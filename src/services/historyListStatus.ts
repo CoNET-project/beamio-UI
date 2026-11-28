@@ -37,6 +37,13 @@ export function onHistoryRetryRequested(l: () => void): () => void {
 		retryListeners.delete(l)
 	}
 }
+/** What a retry does: the history is loaded again, and the full read starts over. */
+export function connectHistoryRetry(load: () => unknown, retry: () => void): () => void {
+	return onHistoryRetryRequested(() => {
+		void load()
+		retry()
+	})
+}
 export function resetHistoryListStatusForTest(): void {
 	status = 'loading'
 	listeners.clear()

@@ -10,6 +10,13 @@ export interface HistoryLoadOutcomeSource {
 	onLoadOutcome?: (cb: (outcome: HistoryLoadOutcome) => void) => () => void
 }
 
+/** 'unknown' without a client. A client that reports no outcome counts as complete (its loads give the page nothing to judge by). */
+export function loadOutcomeOfClient(client: { history: unknown } | null | undefined): HistoryLoadOutcome {
+	if (!client) return 'unknown'
+	const source = client.history as HistoryLoadOutcomeSource
+	return source.loadOutcome ? source.loadOutcome() : 'complete'
+}
+
 export function createLoadOutcomeTracker(): Required<HistoryLoadOutcomeSource> & { note: (outcome: HistoryLoadOutcome) => void } {
 	let current: HistoryLoadOutcome = 'unknown'
 	const listeners = new Set<(outcome: HistoryLoadOutcome) => void>()

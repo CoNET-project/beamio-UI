@@ -79,6 +79,7 @@ describe('the page reads the full corpus through the scheduler, not after a load
 		expect(app).toContain('return waitForHistoryMerge(() => unmergedHistoryEntries(account, restoredHistoryKeysRef.current, entries).length === 0)')
 		expect(app).toContain('loadOutcome: isShellContext() ? () => historyLoadOutcome() : undefined,')
 		expect(app).toContain('pageReady: !!profiles?.[0],')
+		expect(app).toContain("useEffect(() => connectHistoryRetry(() => loadWorkerHistory(undefined, 'foreground_resume'), () => corpusReadRef.current?.retry()), [])")
 		expect(app).toContain('useEffect(() => onHistoryLoadOutcome(() => corpusReadRef.current?.loadOutcomeChanged()), [])')
 		expect(app).toContain('boundAccount: () => boundAccountOfActiveClient(),')
 		expect(app).toContain('onReset: () => restoredHistoryKeysRef.current.clear(),')

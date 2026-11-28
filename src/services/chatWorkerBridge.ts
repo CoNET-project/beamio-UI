@@ -87,7 +87,7 @@ import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { createHistoryLoadGate, type HistoryLoadCaller } from './historyLoadGate'
 import { inboundLineForAccount } from './historyClientBinding'
 import { createHistoryLoadPath } from './historyLoadPath'
-import type { HistoryLoadOutcome, HistoryLoadOutcomeSource } from './historyLoadOutcome'
+import { loadOutcomeOfClient, type HistoryLoadOutcome, type HistoryLoadOutcomeSource } from './historyLoadOutcome'
 import { createHistoryTailWaiter } from './historyTailWaiter'
 import { hasInboundDedupeMarker } from '../utils/inboundDedupeStore'
 import { issueInboundAck, type InboundAckTarget } from './inboundBatchSettle'
@@ -515,12 +515,8 @@ export const onHistoryLoadOutcome = (cb: () => void): (() => void) => {
 		historyLoadOutcomeListeners.delete(cb)
 	}
 }
-/** 'unknown' without a client. A client that reports no outcome counts as complete (its loads give the page nothing to judge by). */
-export const historyLoadOutcome = (): HistoryLoadOutcome => {
-	if (!activeClient) return 'unknown'
-	const source = activeClient.history as unknown as HistoryLoadOutcomeSource
-	return source.loadOutcome ? source.loadOutcome() : 'complete'
-}
+/** The active client's outcome (historyLoadOutcome.ts). */
+export const historyLoadOutcome = (): HistoryLoadOutcome => loadOutcomeOfClient(activeClient)
 
 export const readDecryptedChatHistory = async (
 	options?: HistoryReadOptions,

@@ -50,7 +50,7 @@ import { refreshEvidenceOnWorkerReady, runChatLocalMigration } from "@/services/
 import { unlockChatLocalWallet } from "@/services/chatLocalWallet"
 import { onShellChatStarted, offerContactRoute } from '@/services/chat'
 import { createColdStartBackoff } from '@/services/coldStartBackoff'
-import { onHistoryRetryRequested, setHistoryListStatus } from '@/services/historyListStatus'
+import { connectHistoryRetry, setHistoryListStatus } from '@/services/historyListStatus'
 import { historyLoadOutcome, onHistoryLoadOutcome } from '@/services/chatWorkerBridge'
 import { waitForHistoryMerge } from '@/services/historyMergeWait'
 import { shellPublicEoaOrEmpty, onShellPublicEoaChange } from '@/services/nativeIdentityPublic'
@@ -2026,10 +2026,7 @@ function AppShell() {
 	}
 	useEffect(() => onHistoryLoadOutcome(() => corpusReadRef.current?.loadOutcomeChanged()), [])
 	// the list's retry button: the history is loaded again and the full read starts over
-	useEffect(() => onHistoryRetryRequested(() => {
-		void loadWorkerHistory(undefined, 'foreground_resume')
-		corpusReadRef.current?.retry()
-	}), [])
+	useEffect(() => connectHistoryRetry(() => loadWorkerHistory(undefined, 'foreground_resume'), () => corpusReadRef.current?.retry()), [])
 	const historyKeyPresent = !!(profiles?.[0]?.privateKeyArmor || '').trim()
 	// shell: the read runs again when the chat start succeeds (identity ready, listen started)
 	const [shellStartedTick, setShellStartedTick] = useState(0)

@@ -229,6 +229,7 @@ describe('whole-replacement writers of the account record are a closed list (a n
 		'services/chat.ts': 5, // chat start: chatManager on the profile
 		'services/beamio.ts': 2,
 		'services/chatLocalMigration.ts': 2, // the migration's strip and the cleanup of confirmed bodies (recordBodyCleanup.ts: original kept, read-back, rollback)
+		'services/entrySeed.ts': 1, // reviewed: the conversation rows of the same account move from the module record onto the entry gate's new public seed
 		'utils/ensureConetAa.ts': 1,
 		'utils/sendMerchantGiftRedeemChat.ts': 1,
 		'pages/Pay/PaymentLink/index.tsx': 2,

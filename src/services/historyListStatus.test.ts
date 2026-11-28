@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-import { getHistoryListStatus, resetHistoryListStatusForTest, setHistoryListStatus, subscribeHistoryListStatus } from './historyListStatus'
+import { connectHistoryRetry, requestHistoryRetry, getHistoryListStatus, resetHistoryListStatusForTest, setHistoryListStatus, subscribeHistoryListStatus } from './historyListStatus'
 
 let mockShell = true
 jest.mock('./shellContext', () => ({ isShellContext: () => mockShell }))
@@ -26,5 +26,17 @@ describe('the chat list status', () => {
 		expect(getHistoryListStatus()).toBe('settled')
 		setHistoryListStatus('loading')
 		expect(getHistoryListStatus()).toBe('settled')
+	})
+})
+
+describe('the retry button', () => {
+	it('loads the history again and starts the full read over, until disconnected', () => {
+		const calls: string[] = []
+		const stop = connectHistoryRetry(() => calls.push('load'), () => calls.push('retry'))
+		requestHistoryRetry()
+		expect(calls).toEqual(['load', 'retry'])
+		stop()
+		requestHistoryRetry()
+		expect(calls).toEqual(['load', 'retry'])
 	})
 })

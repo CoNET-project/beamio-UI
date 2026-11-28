@@ -210,6 +210,13 @@ const REGISTRY_GET_POINTER_ABI = [
 const historyEntryKey = (e: HistoryEntry): string =>
 	e.sendId ? `send:${e.sendId}` : `seq:${e.seq}|${e.ts}|${e.peer}`
 
+/** The rows an answer holds, readable or not; -1 when the answer holds no list of rows. */
+function historyRowCount(result: unknown): number {
+	if (Array.isArray(result)) return result.length
+	const entries = result && typeof result === 'object' ? (result as { entries?: unknown }).entries : null
+	return Array.isArray(entries) ? entries.length : -1
+}
+
 /** iOS 0.1.4 answers `{ entries }`; Android and the TS worker answer the array itself. */
 function normalizeHistoryEntries(result: unknown): HistoryEntry[] | null {
 	const raw = Array.isArray(result)
@@ -270,7 +277,8 @@ class NativeHistoryBridge implements BeamioChatHistory {
 		return this.outcome.onLoadOutcome(cb)
 	}
 	private noteOutcome(options: HistoryLoadOptions | undefined, outcome: HistoryLoadOutcome): void {
-		if (!options?.peer) this.outcome.note(outcome)
+		// with a history key that failed, an answered load says nothing about the history
+		if (!options?.peer) this.outcome.note(this.readyState === 'failed' ? 'incomplete' : outcome)
 	}
 	private legacyLoads = 0
 	private legacySynced = false
@@ -424,10 +432,6 @@ class NativeHistoryBridge implements BeamioChatHistory {
 		const running = this.loadsInFlight.get(key)
 		if (running) return running
 		const run = this.waitReady()
-			.catch((ex: unknown) => {
-				this.noteOutcome(options, 'incomplete')
-				throw ex
-			})
 			.then(() => (this.legacy ? this.loadLegacy(options) : this.loadNative(options)))
 			.then(() => this.scheduleAssumedRepeat(options))
 			.finally(() => {
@@ -481,6 +485,7 @@ class NativeHistoryBridge implements BeamioChatHistory {
 
 	private async loadLegacy(options?: HistoryLoadOptions): Promise<void> {
 		const fullLoad = !options?.peer
+		let unreadableRows = false
 		const entries = await this.inLane(async (): Promise<HistoryEntry[] | null> => {
 			this.legacyLoads += 1
 			try {
@@ -493,7 +498,9 @@ class NativeHistoryBridge implements BeamioChatHistory {
 					},
 					HISTORY_LOAD_TIMEOUT_MS,
 				)
-				return normalizeHistoryEntries(result)
+				const rows = normalizeHistoryEntries(result)
+				unreadableRows = !!rows && rows.length < historyRowCount(result)
+				return rows
 			} catch (ex) {
 				this.client.log('warn', `[chatHistory] native history.load failed: ${(ex as Error)?.message ?? String(ex)}`)
 				return null
@@ -508,8 +515,17 @@ class NativeHistoryBridge implements BeamioChatHistory {
 				this._emit({ peer: options?.peer?.toLowerCase() || 'all', entries, isTail: true })
 			}
 		}
-		if (fullLoad && !this.legacySynced) await this.settleLegacySync(entries)
-		this.noteOutcome(options, entries ? 'complete' : 'incomplete')
+		if (!fullLoad) return
+		// whole only when the answer can be trusted: rows came back, or the chain has no pointer (there is no history to return)
+		const trusted = await this.legacyAnswerTrusted(entries)
+		if (!this.legacySynced) this.settleLegacySync(trusted)
+		this.noteOutcome(options, trusted && !unreadableRows ? 'complete' : 'incomplete')
+	}
+
+	private async legacyAnswerTrusted(entries: HistoryEntry[] | null): Promise<boolean> {
+		if (!entries) return false
+		if (entries.length > 0) return true
+		return (await this.client.readPointerSeq().catch(() => null)) === 0
 	}
 
 	/**
@@ -517,9 +533,7 @@ class NativeHistoryBridge implements BeamioChatHistory {
 	 * records, or the chain has no pointer yet (first message of this account). Otherwise
 	 * an append would publish an index that drops every earlier record.
 	 */
-	private async settleLegacySync(entries: HistoryEntry[] | null): Promise<void> {
-		let trusted = !!entries && entries.length > 0
-		if (!trusted && entries) trusted = (await this.client.readPointerSeq()) === 0
+	private settleLegacySync(trusted: boolean): void {
 		if (trusted) {
 			this.legacySynced = true
 			this.clearRetry()
@@ -574,7 +588,12 @@ class NativeHistoryBridge implements BeamioChatHistory {
 		if (!this.legacy) {
 			const startedAt = Date.now()
 			const result = await this.client.request<unknown>({ type: 'historyRead', reqId: 0, options }, 60_000)
-			const entries = normalizeHistoryEntries(result) ?? []
+			const entries = normalizeHistoryEntries(result)
+			const rows = historyRowCount(result)
+			// an answer without a list, or with rows none of which can be read, is a failed read and not an empty history
+			if (!entries || (rows > 0 && entries.length === 0)) throw new Error('history_read_unreadable')
+			// some rows could not be read: what could be is returned, and the history does not count as whole
+			if (entries.length < rows && !options?.query) this.noteOutcome(options, 'incomplete')
 			this.client.log('info', `[chatHistory] native history.read entries=${entries.length} ms=${Date.now() - startedAt}`)
 			return entries
 		}

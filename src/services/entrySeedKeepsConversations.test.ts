@@ -43,6 +43,16 @@ describe('the public seed of the same account', () => {
 		expect(seed.profiles[0].privateKeyArmor).toBeUndefined()
 		expect(seed.profiles[0].chats).toEqual([row])
 	})
+	it('carries the smart-account address, so the writer that would set it again publishes nothing', async () => {
+		const record: any = held()
+		record.profiles[0].aaAccount = '0x' + 'ee'.repeat(20)
+		globals.setCoNET_Data(record as never)
+		globals.setCoNET_Data(seedFor(EOA, globals.CoNET_Data))
+		expect((globals.CoNET_Data as any).profiles[0].aaAccount).toBe('0x' + 'ee'.repeat(20))
+		const published: any[] = []
+		await ensureConetAaForProfileAndPersist(globals.CoNET_Data!.profiles![0], (next) => published.push(next))
+		expect(published).toHaveLength(0)
+	})
 	it('another account carries nothing', () => {
 		const seed: any = seedFor(OTHER, held())
 		expect(seed.profiles[0].chats).toBeUndefined()
