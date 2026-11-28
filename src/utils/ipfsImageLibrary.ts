@@ -1,3 +1,4 @@
+import { imageRecordUrl } from './attachmentBlobType'
 import { safeResourceUrl } from '@/utils/retiredHost'
 /**
  * Local-first permanent IPFS fragment image library (IndexedDB, keyed by keccak hash).
@@ -373,11 +374,7 @@ export async function resolveIpfsImageUrlToObjectUrl(url: string): Promise<strin
   const record = await resolveIpfsFragmentRecord(hash)
   if (!record) return trimmed
 
-  const typedBlob =
-    record.blob.type === record.mime
-      ? record.blob
-      : new Blob([record.blob], { type: record.mime })
-  return URL.createObjectURL(typedBlob)
+  return imageRecordUrl(record.blob, record.mime)
 }
 
 /** Background warm: local-first fetch for each hash extracted from URLs. */

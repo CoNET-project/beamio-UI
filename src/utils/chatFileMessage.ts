@@ -1,5 +1,6 @@
 import { zipSync } from 'fflate'
 import { runChatMediaTask } from './mediaFragment'
+import { PDF_BLOB_TYPE, imageBlobType, isRasterImageType, videoBlobType } from './attachmentBlobType'
 import { fetchAndDecryptFragment } from '../services/chatMediaWorkerBridge'
 import { ethers } from 'ethers'
 
@@ -180,6 +181,12 @@ export async function uploadEncryptedChatFileDataUrl(
 	return fragmentHash
 }
 
+/** A picture whose declared type is not a listed picture type is shown as an ordinary file. */
+export function chatFileManifestForDisplay(manifest: ChatFileMessageManifest): ChatFileMessageManifest {
+	if (manifest.mediaKind !== 'image' || !manifest.mime || isRasterImageType(manifest.mime)) return manifest
+	return { ...manifest, mediaKind: undefined, mime: undefined }
+}
+
 export async function decryptChatFileManifest(manifest: ChatFileMessageManifest, signal?: AbortSignal): Promise<Map<string, Blob>> {
 	// Queued with voice downloads; decode, decrypt and unzip run in the chat
 	// media worker (a video archive is tens of MB).
@@ -198,9 +205,9 @@ export async function decryptChatFileManifest(manifest: ChatFileMessageManifest,
 		const bytes = files[entry.name]
 		if (bytes) {
 			const mime = manifest.mediaKind === 'video'
-				? (manifest.mime || 'video/mp4')
+				? videoBlobType(manifest.mime)
 				: manifest.mediaKind === 'pdf'
-					? (manifest.mime || 'application/pdf')
+					? PDF_BLOB_TYPE
 					: 'application/octet-stream'
 			result.set(entry.name, new Blob([bytes], { type: mime }))
 		}
@@ -208,9 +215,7 @@ export async function decryptChatFileManifest(manifest: ChatFileMessageManifest,
 	if (manifest.previewName) {
 		const previewBytes = files[manifest.previewName]
 		if (previewBytes) {
-			const previewMime = manifest.mediaKind === 'image'
-				? (manifest.mime || 'image/jpeg')
-				: 'image/jpeg'
+			const previewMime = manifest.mediaKind === 'image' ? imageBlobType(manifest.mime) : 'image/jpeg'
 			result.set(manifest.previewName, new Blob([previewBytes], { type: previewMime }))
 		}
 	}

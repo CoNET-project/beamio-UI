@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { safeResourceUrl } from '@/utils/retiredHost'
+import { mediaRecordObjectUrl } from '@/utils/attachmentBlobType'
 import {
   LOCAL_LIBRARY_READ_TIMEOUT_MS,
   parseFragmentHashFromUrl,
@@ -12,11 +13,6 @@ import {
 
 /** Session mirror avoids creating another object URL when the same hash remounts. */
 const objectUrlByFragmentHash = new Map<string, string>()
-
-function objectUrlFromRecord(blob: Blob, mime: string): string {
-  const typed = blob.type === mime ? blob : new Blob([blob], { type: mime })
-  return URL.createObjectURL(typed)
-}
 
 export type UseIpfsMediaSrcOptions = {
   /**
@@ -71,7 +67,7 @@ export function useIpfsMediaSrc(
       ).then(record => {
         if (!active) return
         if (record) {
-          const objUrl = objectUrlFromRecord(record.blob, record.mime)
+          const objUrl = mediaRecordObjectUrl(record.blob, record.mime)
           objectUrlByFragmentHash.set(hash, objUrl)
           setMediaSrc(objUrl)
           return

@@ -1,3 +1,4 @@
+import { mediaRecordObjectUrl } from './attachmentBlobType'
 import { safeResourceUrl } from '@/utils/retiredHost'
 import {
   IPFS_GET_FRAGMENT_BASE,
@@ -229,11 +230,7 @@ export async function resolveIpfsMediaUrlToObjectUrl(url: string): Promise<strin
   if (!hash) return trimmed
   const record = await resolveIpfsMediaRecord(hash)
   if (!record) return trimmed
-  const blob =
-    record.blob.type === record.mime
-      ? record.blob
-      : new Blob([record.blob], { type: record.mime })
-  return URL.createObjectURL(blob)
+  return mediaRecordObjectUrl(record.blob, record.mime)
 }
 
 export function warmIpfsMediaUrls(urls: Array<string | undefined | null>): void {

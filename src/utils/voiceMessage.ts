@@ -1,6 +1,7 @@
 import { ethers } from 'ethers'
 import { runChatMediaTask } from './mediaFragment'
 import { fetchAndDecryptFragment } from '../services/chatMediaWorkerBridge'
+import { audioBlobType } from './attachmentBlobType'
 
 export const VOICE_MESSAGE_TYPE = 'voice_message_v1' as const
 export const VOICE_CHUNK_BYTES = 512 * 1024
@@ -154,6 +155,6 @@ export async function decryptVoiceFragment(
 			'Voice message is unavailable',
 		)
 		if (result.kind !== 'plain') throw new Error('Voice message is unavailable')
-		return new Blob([result.plain], { type: manifest.mime || 'audio/webm' })
+		return new Blob([result.plain], { type: audioBlobType(manifest.mime) })
 	}, signal)
 }
