@@ -52,7 +52,7 @@ describe('wiring', () => {
 		const body = src.slice(start, src.indexOf('export const', start + 10))
 		const guard = body.indexOf('recoverAllowed(source, options.mustReuseKey === true)')
 		// createRecover creates through deps.createWallet (default: createOrGetWallet, the test seam of createRecover); the order is the same.
-		const create = body.indexOf("deps.createWallet('')")
+		const create = body.indexOf("deps.createWallet('', keptBeside)")
 		expect(guard).toBeGreaterThan(0)
 		expect(create).toBeGreaterThan(guard)
 	})

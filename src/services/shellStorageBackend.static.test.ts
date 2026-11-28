@@ -16,7 +16,7 @@ describe('shell wallet record path (plan N)', () => {
 		const block = beamio.slice(at, at + 7000)
 		// r92 step 3: the shell startup read calls shellRecordRead directly (to take the copyValidated result), or readInitObject.
 		expect(block).toMatch(/if \(isShellContext\(\)\) \{[\s\S]{0,1600}(readInitObject\(|shellRecordRead\(|shellNativeFirstRead\()/)
-		expect(block).toMatch(/\} else \{[\s\S]{0,2600}database\.get\("init"/)
+		expect(block).toMatch(/\} else \{[\s\S]{0,2600}database\.get\(await activeDoc\(\)/)
 		// a read error maps through shellStorageErrorReason (native_record, native_recovery_needed, native_retry).
 		// the error mapping sits in the native-first helper
 		const helper = beamio.slice(beamio.indexOf('const shellNativeFirstRead = async'), at)
@@ -39,13 +39,15 @@ describe('shell wallet record path (plan N)', () => {
 		const at = beamio.indexOf('const persistInitRecord = async')
 		// r92 step 3: the shell branch carries the fresh-write guard before its return; the browser write moved to persistInitRecordBrowser
 		// (改写：产品现将 Cache API 备份放在 persistInitRecordBrowser 中，写入被接受之后才缓存；shell 分支仍先 return)
-		const block = beamio.slice(at, at + 3600)
-		expect(block).toMatch(/if \(isShellContext\(\)\) \{[\s\S]{0,3000}return\s*\}/)
+		// the window grew by the per-address page record lines (walletRecordGroups.ts)
+		const block = beamio.slice(at, at + 4200)
+		expect(block).toMatch(/if \(isShellContext\(\)\) \{[\s\S]{0,3600}return\s*\}/)
 		expect(block.indexOf('await persistInitRecordBrowser(temp)')).toBeGreaterThan(block.indexOf('return'))
 		const br = beamio.slice(beamio.indexOf('const persistInitRecordBrowser = async'), beamio.indexOf('const walletStores'))
-		const cacheAt = br.indexOf('cacheStorageBackup(encodeInitRaw(record))')
-		expect(cacheAt).toBeGreaterThan(-1)
-		expect(cacheAt).toBeGreaterThan(br.indexOf('await writeInitObject(record)'))
+		expect(br).toContain('await writeInitObject(record)')
+		// the copy is taken inside the writer, after the read-back of an accepted write, and only of the base record (one slot: another wallet never replaces it)
+		const writer = beamio.slice(beamio.indexOf('const storageHashData = async'), beamio.indexOf('const removeChatAuxDoc = async'))
+		expect(writer.indexOf("if (docId === 'init') await cacheStorageBackup(data)")).toBeGreaterThan(writer.indexOf('verify mismatch'))
 		expect(beamio).toContain('await persistInitRecord(temp)')
 		expect(beamio).not.toMatch(/await storageHashData\("init", dataB64\)\s*\n\s*stored = true/)
 	})

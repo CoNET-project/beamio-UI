@@ -34,7 +34,7 @@ describe('shell record transport and migration wait (source guards)', () => {
 	})
 	it('the pre-save read is a probe read in the shell (it does not move the copy basis)', () => {
 		expect(read('src/services/passcode/walletVault.ts')).toContain('stores.probeInit ? await stores.probeInit() : await stores.readInit()')
-		expect(read('src/services/beamio.ts')).toContain('probeInit: async () => readInitObject({ probe: true })')
+		expect(read('src/services/beamio.ts')).toContain('probeInit: async () => (boundDoc && !isShellContext() ? readRecordDoc(boundDoc) : readInitObject({ probe: true }))')
 	})
 
 	it('every shell record request waits 10 seconds for its reply (4)', () => {

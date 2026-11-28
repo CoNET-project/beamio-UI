@@ -67,8 +67,8 @@ describe('unit g: the four answers map to passcode_not_provided', () => {
 		expect(shellStorageErrorReason(`shell_record_${(write as { reason: string }).reason}`)).toBe('native_passcode_not_provided')
 	})
 
-	it('walletStatus not_ready is a shell wait, never an onboarding entry (no creation, no recovery)', () => {
-		const wait = shellNotReadyWaitReason({ isShell: true, walletStatus: 'not_ready', presence: 'absent' })
+	it('walletStatus not_ready of a passcode account is a shell wait, never an onboarding entry (no creation, no recovery)', () => {
+		const wait = shellNotReadyWaitReason({ isShell: true, walletStatus: 'not_ready', presence: 'absent', notReadyReason: 'passcode_not_provided' })
 		expect(wait).toEqual(expect.stringContaining('wait and retry'))
 	})
 
@@ -228,19 +228,20 @@ describe('unit g rev 2 (pure): SRP v2 / v291 alignment', () => {
 		const base = { pre: { kind: 'absent' }, walletState: 'absent' as const, hasKey: false as const, walletStatus: 'not_ready' }
 		expect(nativeStartRoute({ ...base, passcodePending: true })).toEqual({ route: 'retry', reason: 'passcode_not_provided' })
 		expect(nativeStartRoute({ ...base, walletStatus: 'no_key', passcodePending: true })).toEqual({ route: 'retry', reason: 'passcode_not_provided' })
-		expect(nativeStartRoute({ ...base, hasKey: true, passcodePending: true })).toEqual({ route: 'retry', reason: 'key_marker' })
+		expect(nativeStartRoute({ ...base, hasKey: true, passcodePending: true })).toEqual({ route: 'retry', reason: 'passcode_not_provided' })
 	})
 
-	it('legacy B: without the passcode state a confirmed absent + no_key onboards; not_ready branches by notReadyReason; unknown pre or present record holds', () => {
+	it('legacy B: without the passcode state a confirmed absent phrase onboards (no_key and not_ready); an unknown pre-read holds', () => {
 		const base = { pre: { kind: 'absent' }, walletState: 'absent' as const, hasKey: false as const }
 		expect(nativeStartRoute({ ...base, walletStatus: 'no_key' })).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
-		expect(nativeStartRoute({ ...base, walletStatus: 'not_ready' })).toEqual({ route: 'retry', reason: 'status_not_no_key' })
+		// Key-only and read-failure rules: not_ready with a confirmed absent phrase is the onboarding
+		expect(nativeStartRoute({ ...base, walletStatus: 'not_ready' })).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
 		expect(nativeStartRoute({ ...base, walletStatus: 'not_ready', notReadyReason: 'key_only' })).toEqual({
-			route: 'local',
+			route: 'onboard',
 			reason: 'key_only',
 		})
 		expect(nativeStartRoute({ ...base, pre: { kind: 'unknown' }, walletStatus: 'not_ready' }).route).toBe('retry')
-		expect(nativeStartRoute({ ...base, walletState: 'present' as const, walletStatus: 'not_ready' }).route).toBe('retry')
+		expect(nativeStartRoute({ ...base, walletState: 'present' as const, walletStatus: 'not_ready' }).route).toBe('onboard')
 	})
 
 	it('rule D (static): the storage-unavailable Retry and the old-shell terminal button are browser-only', () => {

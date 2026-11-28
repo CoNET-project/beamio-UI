@@ -31,8 +31,8 @@ jest.mock('pouchdb', () => {
 	}
 	return {
 		default: () => ({
-			get: async () => {
-				if (mockLegacyTitle === null) throw Object.assign(new Error('missing'), { status: 404, name: 'not_found' })
+			get: async (id: string) => {
+				if (mockLegacyTitle === null || id !== 'init') throw Object.assign(new Error('missing'), { status: 404, name: 'not_found' })
 				return { title: mockLegacyTitle }
 			},
 			put: writer('put'),

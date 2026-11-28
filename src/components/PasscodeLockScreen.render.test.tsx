@@ -7,7 +7,7 @@ import PasscodeLockScreen from './PasscodeLockScreen'
 jest.mock('../services/beamio', () => ({
 	unlockWalletVaultWithPasscode: jest.fn(),
 	wipeLocalWalletForRestore: jest.fn(),
-	chatDraftDocAdapter: { list: jest.fn(async () => []) },
+	chatResetDocAdapter: { list: jest.fn(async () => []) },
 }))
 
 describe('R-16 render: forgot-passcode by lock kind', () => {
@@ -31,12 +31,12 @@ describe('R-16 render: forgot-passcode by lock kind', () => {
 // the reset with unsent messages: the count, the effect, Back cancels, deletion only after the user confirmed
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 import { fireEvent, waitFor } from '@testing-library/react'
-import { chatDraftDocAdapter, wipeLocalWalletForRestore } from '../services/beamio'
+import { chatResetDocAdapter, wipeLocalWalletForRestore } from '../services/beamio'
 import { resetChatWriteLockForTest } from '../services/chatWriteLock'
 
 describe('forgot-passcode reset and unsent messages', () => {
 	const wipe = wipeLocalWalletForRestore as unknown as jest.Mock
-	const adapter = chatDraftDocAdapter as unknown as { list: jest.Mock }
+	const adapter = chatResetDocAdapter as unknown as { list: jest.Mock }
 	const open = async () => {
 		render(<PasscodeLockScreen onUnlocked={() => {}} />)
 		fireEvent.click(screen.getByText('Forgot passcode?'))
@@ -123,7 +123,7 @@ describe('forgot-passcode reset and unsent messages', () => {
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 describe('the reset reloads only after a confirmed deletion that has finished', () => {
 	const wipe = wipeLocalWalletForRestore as unknown as jest.Mock
-	const adapter = chatDraftDocAdapter as unknown as { list: jest.Mock }
+	const adapter = chatResetDocAdapter as unknown as { list: jest.Mock }
 	let reload: jest.Mock
 	const deleteButton = () => screen.getByRole('button', { name: 'Delete and re-import' }) as HTMLButtonElement
 	const turn = () => new Promise((r) => setTimeout(r, 20))
@@ -187,7 +187,7 @@ describe('the reset reloads only after a confirmed deletion that has finished', 
 
 describe('reset when only the history side may be unsaved (nothing in the queue or the input)', () => {
 	const wipe = wipeLocalWalletForRestore as unknown as jest.Mock
-	const adapter = chatDraftDocAdapter as unknown as { list: jest.Mock }
+	const adapter = chatResetDocAdapter as unknown as { list: jest.Mock }
 	let reload: jest.Mock
 	const deleteButton = () => screen.getByRole('button', { name: 'Delete and re-import' }) as HTMLButtonElement
 	const turn = () => new Promise((r) => setTimeout(r, 20))

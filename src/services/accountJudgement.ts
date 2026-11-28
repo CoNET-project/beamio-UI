@@ -223,7 +223,7 @@ export const nativeNoKeyRoute = (pre: { kind: 'valid' } | { kind: 'absent' } | {
  * lock is the passcode page; an old shell without the pre-read command goes to the shell's own legacy judgement (nothing waits); every
  * other unknown is a retry with a redacted reason code. Input values are the answers as the gate reads them; no material is involved.
  */
-export type NativeStartRoute = 'restore' | 'native_locked' | 'onboard' | 'retry' | 'legacy' | 'local'
+export type NativeStartRoute = 'restore' | 'native_locked' | 'onboard' | 'retry' | 'legacy'
 export interface NativeStartOutcome {
 	route: NativeStartRoute
 	/** A redacted reason code for the log and the retry state. */
@@ -247,40 +247,17 @@ export const nativeStartRoute = (input: {
 	if (input.pre.kind === 'cipher') return { route: 'native_locked', reason: 'native_locked' }
 	// an old shell that does not know the pre-read command: the legacy judgement (its hasKey and walletStatus rules still apply there)
 	if (input.pre.kind === 'unknown' && input.pre.reason === 'unsupported') return { route: 'legacy', reason: 'pre_read_unsupported' }
-	const readUnknown = input.walletState === 'unknown' || input.walletState === 'timeout' || input.hasKey === 'unknown' || input.walletStatus === 'unknown' || input.walletStatus === 'timeout' || input.walletStatus === 'unavailable'
-	// Three classes of evidence: (i) every source says there is no valid mnemonic (`no_key` + absent pre): onboarding.
-	// (ii) a real ciphertext record on any side is the unlock page (above, and passcodePending below). (iii) a read failure, or two evidences that
-	// contradict each other, keeps the data and waits. walletStatus `not_ready` is never class (i) onboard — branch on notReadyReason:
-	// `key_only` → local mode; any other not_ready → retry / startupWait.
-	const recordPresentWithoutKey = input.walletState === 'present' && input.hasKey !== true
-	if (input.pre.kind === 'absent' && input.passcodePending !== true && !readUnknown && !recordPresentWithoutKey) {
-		if (input.walletStatus === 'not_ready') {
-			if (input.notReadyReason === 'key_only') return { route: 'local', reason: 'key_only' }
-			return { route: 'retry', reason: 'status_not_no_key' }
-		}
-		if (input.walletStatus === 'no_key' || input.walletStatus === undefined || input.walletStatus === '') {
-			return { route: 'onboard', reason: 'confirmed_absent' }
-		}
-		// Other definite statuses with absent pre (unlocked / phrase_only / locked should have been decided earlier; fail closed).
-		return { route: 'retry', reason: 'status_not_no_key' }
-	}
-	if (input.hasKey === true) return { route: 'retry', reason: 'key_marker' }
-	if (input.pre.kind === 'unknown') return { route: 'retry', reason: 'pre_unknown' }
-	// Unit g: a passcode account exists when any source reports passcode_not_provided. It is never a confirmed absence,
-	// so an absent pre-read does not reach onboarding. The data is kept and the start waits in the background.
+	// Three classes of evidence. (i) The pre-read says there is no recovery phrase: the onboarding, with every stored record kept. A leftover key
+	// or key marker, a record without a phrase and a walletStatus `not_ready` do not hold it (the product rule: an account whose recovery phrase cannot be
+	// read goes to the onboarding). (ii) A ciphertext record or a pending passcode answer is a passcode account: the unlock page or a wait. (iii) A read
+	// that did not answer is a wait here; the caller moves it to the onboarding after the read deadline (services/mnemonicReadFailure.ts).
+	// A wallet the native side reports as unlocked or holding a phrase is not decided here: the confirmation read opens the home on it.
+	if (input.pre.kind === 'unknown') return { route: 'retry', reason: input.hasKey === true ? 'key_marker' : 'pre_unknown' }
+	// a passcode account exists when any source reports passcode_not_provided: never a confirmed absence
 	if (input.passcodePending === true) return { route: 'retry', reason: 'passcode_not_provided' }
-	// the pre-read is absent from here on
-	if (input.walletState === 'present') return { route: 'retry', reason: 'record_without_mnemonic' }
-	if (input.walletState === 'unknown' || input.walletState === 'timeout' || input.hasKey === 'unknown') {
+	if (input.walletStatus === 'not_ready') return { route: 'onboard', reason: input.notReadyReason === 'key_only' ? 'key_only' : 'confirmed_absent' }
+	if (input.walletState === 'unknown' || input.walletState === 'timeout' || input.hasKey === 'unknown' || input.walletStatus === 'unknown' || input.walletStatus === 'timeout' || input.walletStatus === 'unavailable') {
 		return { route: 'retry', reason: 'read_failed' }
-	}
-	if (input.walletState !== 'absent' && input.walletState !== 'not_reported') return { route: 'retry', reason: 'record_not_ready' }
-	if (input.walletStatus === 'not_ready') {
-		if (input.notReadyReason === 'key_only') return { route: 'local', reason: 'key_only' }
-		return { route: 'retry', reason: 'status_not_no_key' }
-	}
-	if (input.walletStatus !== 'no_key') {
-		return { route: 'retry', reason: input.walletStatus === 'unknown' || input.walletStatus === 'timeout' || input.walletStatus === 'unavailable' ? 'read_failed' : 'status_not_no_key' }
 	}
 	return { route: 'onboard', reason: 'confirmed_absent' }
 }

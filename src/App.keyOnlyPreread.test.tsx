@@ -296,24 +296,24 @@ describe('key_only entry: the pre-read decides (runtime)', () => {
 		;(race as { preread?: unknown }).preread = undefined
 	})
 
-	// not_ready + key_only → local home (page never waits for SDK delete → no_key; never onboards on key_only alone)
-	it('key_only (walletStatus not_ready + key_only) with the pre-read absent: local home; no onboarding', async () => {
+	// Key-only rule: no readable recovery phrase is the onboarding, with a leftover key too; the native key and stored data stay
+	it('key_only (walletStatus not_ready + key_only) with the pre-read absent: the onboarding; no home', async () => {
 		;(race as { preread?: unknown }).preread = { kind: 'absent' }
 		renderApp()
-		expect(await screen.findByText('HOME_MARK', {}, { timeout: 4000 })).toBeTruthy()
-		expect(screen.queryByText('ONBOARDING_MARK')).toBeNull()
+		expect(await screen.findByText('ONBOARDING_MARK', {}, { timeout: 4000 })).toBeTruthy()
+		expect(screen.queryByText('HOME_MARK')).toBeNull()
 	})
 
-	it('key_only that the SDK never finishes deleting: local home still; no onboarding, no create', async () => {
+	it('key_only that stays key_only: the onboarding stays; a wallet-ready event does not enter the home', async () => {
 		;(race as { preread?: unknown }).preread = { kind: 'absent' }
 		renderApp()
-		expect(await screen.findByText('HOME_MARK', {}, { timeout: 4000 })).toBeTruthy()
+		expect(await screen.findByText('ONBOARDING_MARK', {}, { timeout: 4000 })).toBeTruthy()
 		await act(async () => {
 			window.dispatchEvent(new Event('beamio:native-wallet-ready'))
 		})
 		await new Promise((r) => setTimeout(r, 400))
-		expect(screen.queryByText('ONBOARDING_MARK')).toBeNull()
-		expect(screen.getByText('HOME_MARK')).toBeTruthy()
+		expect(screen.queryByText('HOME_MARK')).toBeNull()
+		expect(screen.getByText('ONBOARDING_MARK')).toBeTruthy()
 	})
 
 	it('key_only with the pre-read read_error (a read failure, not a confirmed absence): never onboarding, the start re-reads in the background', async () => {
@@ -339,7 +339,7 @@ describe('key_only entry: the pre-read decides (runtime)', () => {
 		expect(screen.queryByText('ONBOARDING_MARK')).toBeNull()
 	})
 
-	it('key_only, the pre-read unknown first, then absent on the ready event: local home once absent+key_only', async () => {
+	it('key_only, the pre-read unknown first, then absent on the ready event: the onboarding once absent+key_only', async () => {
 		;(race as { preread?: unknown }).preread = { kind: 'unknown' }
 		renderApp()
 		await waitFor(() => expect(publishNativePwaLog).toHaveBeenCalledWith('warn', expect.stringContaining('startup wait')), { timeout: 3000 })
@@ -348,7 +348,7 @@ describe('key_only entry: the pre-read decides (runtime)', () => {
 		await act(async () => {
 			window.dispatchEvent(new Event('beamio:native-wallet-ready'))
 		})
-		expect(await screen.findByText('HOME_MARK', {}, { timeout: 4000 })).toBeTruthy()
-		expect(screen.queryByText('ONBOARDING_MARK')).toBeNull()
+		expect(await screen.findByText('ONBOARDING_MARK', {}, { timeout: 4000 })).toBeTruthy()
+		expect(screen.queryByText('HOME_MARK')).toBeNull()
 	})
 })

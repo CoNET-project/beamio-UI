@@ -293,10 +293,33 @@ describe('browser entry', () => {
 		expect(storeCalls.storeSystemDataAndWait).toBe(0)
 	})
 
-	it('K2 a browser read that is unknown: not an entry, not onboarding, kept and retryable (no write)', async () => {
+	it('K2 a browser store that cannot be read goes to the onboarding (a read failure changes only where the page goes); nothing is written, nothing enters', async () => {
 		await start({ page: UNKNOWN, nativeEoa: null, preread: null })
 		expect(homeShown()).toBe(false)
-		expect(holdLogged()).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('no readable account (page store timeout): onboarding, stored data kept'))).toBe(true)
+		expect(PWA_LOG.some((l) => l.includes('account judgement=has_account'))).toBe(false)
+		expect(storeCalls.storeSystemDataAndWait).toBe(0)
+	})
+
+	it('K2b a stored record that does not open goes to the onboarding too; nothing is written', async () => {
+		await start({ page: { status: 'unavailable', reason: 'invalid_document' }, nativeEoa: null, preread: null })
+		expect(homeShown()).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('no readable account (page store invalid_document): onboarding'))).toBe(true)
+		expect(storeCalls.storeSystemDataAndWait).toBe(0)
+	})
+
+	it('K2c a passcode-locked store is not a read failure: no onboarding', async () => {
+		await start({ page: { status: 'locked' }, nativeEoa: null, preread: null })
+		expect(homeShown()).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('wallet passcode required'))).toBe(true)
+		expect(PWA_LOG.some((l) => l.includes('no readable account'))).toBe(false)
+	})
+
+	it('K1b a key without a recovery phrase on an account that already has its BeamioTag: the onboarding, not the home; no write', async () => {
+		await start({ page: { status: 'loaded', data: { profiles: [{ keyID: EOA_X, privateKeyArmor: PK_X }], beamio: { accountName: 'synthtag' } } }, nativeEoa: null, preread: null })
+		expect(homeShown()).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('no readable recovery phrase: onboarding, stored data kept'))).toBe(true)
+		expect(PWA_LOG.some((l) => l.includes('browser_key_only_established'))).toBe(false)
 		expect(storeCalls.storeSystemDataAndWait).toBe(0)
 	})
 

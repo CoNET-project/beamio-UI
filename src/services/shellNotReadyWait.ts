@@ -14,8 +14,8 @@
  * locked and unlocked, so a native key that already exists is never overwritten by a creation or recovery entry. Only an explicit
  * `no_key` (native confirmed absent) may reach the onboarding entries.
  *
- * `not_ready` + `notReadyReason: key_only` is **not** held here — the caller enters local mode (address-only home)
- * instead of waiting for the SDK to reach `no_key` or opening onboarding. Other `not_ready` reasons still wait.
+ * `not_ready` is not held here (the recovery phrase cannot be read: the onboarding rules decide, stored data is kept), except
+ * `passcode_not_provided`, which is a passcode account and waits.
  */
 export function shellNotReadyWaitReason(input: {
 	isShell: boolean
@@ -27,7 +27,7 @@ export function shellNotReadyWaitReason(input: {
 	if (!input.isShell) return null
 	if (input.walletStatus === 'no_key') return null
 	if (input.presence === 'has_account') return null
-	// key_only is local mode (caller), not a wait-for-no_key hold
-	if (input.walletStatus === 'not_ready' && input.notReadyReason === 'key_only') return null
+	// not_ready means the recovery phrase cannot be read now: on to the onboarding rules (stored data is kept). A passcode account waits.
+	if (input.walletStatus === 'not_ready' && input.notReadyReason !== 'passcode_not_provided') return null
 	return 'native walletStatus not explicit no_key (shell): wait and retry, no creation, recovery or import entry'
 }

@@ -158,10 +158,10 @@ jest.mock('@/utils/consumerWalletGate', () => {
 	}
 	const eoaOf = (d: any): string => (typeof d?.mnemonicPhrase === 'string' ? fixtures[d.mnemonicPhrase] ?? '' : '')
 	return {
-		hasCompletedBeamioAccount: () => false,
+		hasCompletedBeamioAccount: (d: any) => eoaOf(d) !== '', // the fixture account is a complete one
 		validMnemonicEoa: (d: any) => eoaOf(d),
 		hasValidMnemonic: (d: any) => eoaOf(d) !== '',
-		hasLocalPlaintextMnemonic: () => false,
+		hasLocalPlaintextMnemonic: (d: any) => eoaOf(d) !== '',
 		hasLocalSigningMaterial: () => false,
 		isTrustedEmptyWalletBlob: (d: any) => !d || Object.keys(d).length === 0,
 		pageWalletRecoverNeeded: () => false,
@@ -243,7 +243,6 @@ describe('a shell with a pre-read that answers unknown: the start keeps waiting 
 	it.each([
 		['not_ready', { kind: 'unknown', reason: 'not_ready' }],
 		['read_timeout', { kind: 'unknown', reason: 'read_timeout' }],
-		['read_error', { kind: 'unknown', reason: 'read_error' }],
 	])('the confirmation read answers unknown/%s: no onboarding, no home, no write', async (reason, answer) => {
 		const g = globalThis as Record<string, any>
 		// the start reads absent; the one real read that confirms the absence then answers unknown
@@ -252,6 +251,18 @@ describe('a shell with a pre-read that answers unknown: the start keeps waiting 
 		await waitFor(() => expect(g.__logs.some((l: string) => l.includes(`onboarding confirmation read=unknown reason=${reason}`))).toBe(true), { timeout: 4000 })
 		await settle(300)
 		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
+		expect(g.__persistCalls.n).toBe(0)
+	})
+})
+
+// Read-failure rule: a definite read error opens the onboarding at once; not_ready and a timeout (above) wait for the read deadline first
+describe('a shell whose confirming read fails (read_error)', () => {
+	it('the onboarding, never the home, nothing written', async () => {
+		const g = globalThis as Record<string, any>
+		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'unknown', reason: 'read_error' }]
+		renderAt('/settings')
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 4000 })
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
 		expect(g.__persistCalls.n).toBe(0)
 	})
@@ -274,7 +285,16 @@ describe('a shell with no pre-read command (unsupported, an older build): wallet
 		expect(g.__logs.some((l: string) => /onboarding confirmation platform=\w+ walletStatus=no_key/.test(l))).toBe(true)
 	})
 
-	it.each(['not_ready', 'unknown', 'unlocked'])('unsupported + the confirming walletStatus read answers %s (the start read said no_key): no onboarding', async (status) => {
+	it('unsupported + the confirming walletStatus read answers not_ready: the onboarding (no readable phrase), nothing written', async () => {
+		const g = globalThis as Record<string, any>
+		legacyReportingAbsent()
+		g.__walletStatusList = ['no_key', 'no_key', 'not_ready']
+		renderAt('/settings')
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 4000 })
+		expect(g.__persistCalls.n).toBe(0)
+	})
+
+	it.each(['unknown', 'unlocked'])('unsupported + the confirming walletStatus read answers %s (the start read said no_key): no onboarding', async (status) => {
 		const g = globalThis as Record<string, any>
 		legacyReportingAbsent()
 		// the start's own reads answer no_key; the confirming read answers the other status

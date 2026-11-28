@@ -429,12 +429,11 @@ describe('the onboarding is confirmed by one real native read (SR-10 .. SR-16, S
 		expect(g.__logs.some((l: string) => /onboarding confirmation read=unknown/.test(l))).toBe(true)
 	})
 
-	it('SR-15: the confirming read fails (read_error): wait and retry, no onboarding, nothing written', async () => {
+	// Read-failure rule: a read error opens the onboarding; only the destination changes
+	it('SR-15: the confirming read fails (read_error): the onboarding, no home, nothing written', async () => {
 		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'unknown', reason: 'read_error' }]
 		renderAt('/home')
-		await waitFor(() => expect(g.__calls.preread).toBeGreaterThanOrEqual(2), { timeout: 8000 })
-		await settle(1500)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 8000 })
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 		expect(g.__persistCalls.n).toBe(0)
 	})
@@ -456,17 +455,17 @@ describe('the onboarding is confirmed by one real native read (SR-10 .. SR-16, S
 		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 8000 })
 	})
 
-	it('a shell that declares no valid platform is treated like Android (fail closed): walletStatus must also say no_key; not_ready waits', async () => {
+	it('a shell that declares no valid platform: walletStatus not_ready with an absent phrase is the onboarding', async () => {
 		declare(null)
 		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'absent' }]
 		g.__walletStatus = 'not_ready'
 		renderAt('/home')
-		await waitFor(() => expect(g.__logs.some((l: string) => /onboarding confirmation platform=undeclared walletStatus=not_ready/.test(l))).toBe(true), { timeout: 8000 })
-		await settle(800)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 8000 })
+		expect(g.__logs.some((l: string) => /onboarding confirmation platform=undeclared walletStatus=not_ready/.test(l))).toBe(true)
+		expect(g.__persistCalls.n).toBe(0)
 	})
 
-	it('a shell that declares Android is not helped by an iOS-looking user agent: the declaration decides (walletStatus not_ready waits)', async () => {
+	it('a shell that declares Android is not helped by an iOS-looking user agent: the declaration decides (walletStatus not_ready onboards like every platform)', async () => {
 		const originalUa = window.navigator.userAgent
 		Object.defineProperty(window.navigator, 'userAgent', { value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)', configurable: true })
 		declare('android')
@@ -474,9 +473,8 @@ describe('the onboarding is confirmed by one real native read (SR-10 .. SR-16, S
 		g.__walletStatus = 'not_ready'
 		renderAt('/home')
 		try {
-			await waitFor(() => expect(g.__logs.some((l: string) => /onboarding confirmation platform=android walletStatus=not_ready/.test(l))).toBe(true), { timeout: 8000 })
-			await settle(800)
-			expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+			await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 8000 })
+			expect(g.__logs.some((l: string) => /onboarding confirmation platform=android walletStatus=not_ready/.test(l))).toBe(true)
 		} finally {
 			Object.defineProperty(window.navigator, 'userAgent', { value: originalUa, configurable: true })
 		}
@@ -490,24 +488,15 @@ describe('the onboarding is confirmed by one real native read (SR-10 .. SR-16, S
 		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 8000 })
 	})
 
-	it('SR-22 (Android): the pre-read says absent but walletStatus is not no_key (not_ready, unknown): wait and retry, no onboarding', async () => {
+	it('SR-22 (Android): the pre-read says absent and walletStatus is unknown: wait and retry, no onboarding before the read deadline', async () => {
 		declare('android')
-		for (const status of ['not_ready', 'unknown']) {
-			g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'absent' }]
-			g.__walletStatus = status
-			const view = renderAt('/home')
-			if (status === 'not_ready') {
-				// the start route reaches the confirmation, which reads walletStatus and refuses it
-				await waitFor(() => expect(g.__logs.some((l: string) => /onboarding confirmation platform=android walletStatus=not_ready/.test(l))).toBe(true), { timeout: 8000 })
-			} else {
-				// an unknown walletStatus never reaches the confirmation: the start route itself is a retry
-				await waitFor(() => expect(g.__calls.walletStatus).toBeGreaterThanOrEqual(1), { timeout: 8000 })
-			}
-			await settle(800)
-			expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
-			view.unmount()
-			g.__logs = []
-		}
+		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'absent' }]
+		g.__walletStatus = 'unknown'
+		renderAt('/home')
+		// an unknown walletStatus never reaches the confirmation: the start route itself is a retry
+		await waitFor(() => expect(g.__calls.walletStatus).toBeGreaterThanOrEqual(1), { timeout: 8000 })
+		await settle(800)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 	})
 
 	it('SR-21 (Android): the pre-read says absent but walletStatus holds a wallet (the sealed copy): the home on its address, no onboarding', async () => {
@@ -532,16 +521,14 @@ describe('③ empty and read failure: empty is onboarding; a read failure is hel
 		expect(g.__persistCalls.n).toBe(0)
 	})
 
-	it('③b read_error: never onboarding, nothing written, record_unreadable, no button in the shell', async () => {
+	it('③b read_error: the onboarding (data kept), nothing written, the diagnostic keeps read_error', async () => {
 		g.__prereadAnswers = [{ kind: 'unknown', reason: 'read_error' }]
 		renderAt('/home')
-		await settle(1500)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 8000 })
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 		expect(g.__persistCalls.n).toBe(0)
-		expect(g.__logs.some((l: string) => /reason=record_unreadable/.test(l))).toBe(true)
+		expect(g.__logs.some((l: string) => /no readable account \(pre-read read_error\)/.test(l))).toBe(true)
 		expect(g.__logs.some((l: string) => /confirmed_absent|reason=pre_read_unsupported/.test(l))).toBe(false)
-		expect(screen.queryAllByRole('button')).toHaveLength(0)
 	})
 })
 
@@ -559,16 +546,15 @@ describe('④ IndexedDB valid: the home with zero pre-read and zero native passc
 })
 
 describe('PRR-06: the pre-read says absent but another record shows data: a redacted diagnostic, data kept, no onboarding, no button', () => {
-	it('walletState present with absent pre-read is a contradiction: held, no onboarding', async () => {
+	// A record without a recovery phrase (account_without_key) is the onboarding, the record kept
+	it('walletState present with absent pre-read (an account record without a phrase): the onboarding, nothing written', async () => {
 		g.__prereadAnswers = [{ kind: 'absent' }]
 		g.__passcode = { walletState: 'present', hasKey: 'not_reported' }
+		g.__walletStatus = 'no_key'
 		renderAt('/home')
-		await settle(1500)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 8000 })
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 		expect(g.__persistCalls.n).toBe(0)
-		expect(g.__logs.some((l: string) => /reason=preread_contradiction/.test(l))).toBe(true)
-		expect(screen.queryAllByRole('button')).toHaveLength(0)
 	})
 })
 

@@ -175,7 +175,8 @@ describe('no writer puts its snapshot over the record (read-modify-write wiring)
 		expect(chat.indexOf('const livePs = ')).toBeGreaterThan(i) // after the await, not before it
 	})
 	it('the browser write refuses a record it cannot read (nothing written, the memory copy stays), and only a record that is absent is written without the floor', () => {
-		expect(beamio).toMatch(/const plan = planBrowserWrite\(await readPlainForFloor\(walletStores\(\)\)\)\s*if \(plan\.action === 'refuse'\) throw new Error\(plan\.code\)/)
+		// the floor is read from the record of the wallet being saved (records are kept per address)
+		expect(beamio).toMatch(/const own = walletStores\(await docForRecord\(temp\)\)\s*const plan = planBrowserWrite\(await readPlainForFloor\(own\)\)\s*if \(plan\.action === 'refuse'\) throw new Error\(plan\.code\)/)
 		expect(beamio).not.toMatch(/readPlainForVerify\(walletStores\(\)\)\.catch\(\(\) => null\)/)
 	})
 })

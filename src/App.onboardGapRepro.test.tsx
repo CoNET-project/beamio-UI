@@ -575,10 +575,11 @@ describe('a browser private-key-only copy keeps the key and enters local home (p
 		mockStorageRead.record = keyOnly()
 		mockPage.copy = { status: 'loaded', data: keyOnly() }
 	})
-	it('browser key_only with keyID: local home permit, no onboarding, key kept', async () => {
+	// Key-only rule: a leftover private key without a recovery phrase is the onboarding
+	it('browser key_only with keyID: the onboarding, no write permit, key kept', async () => {
 		renderApp()
-		await waitFor(() => expect(jest.requireActual('@/services/beamio').pageWriteGateStatus().permit).toBe('browser_key_only_established'), { timeout: 4000 })
-		expect(mockOnboarding.props).toBeNull()
+		await waitFor(() => expect(mockOnboarding.props).not.toBeNull(), { timeout: 4000 })
+		expect(jest.requireActual('@/services/beamio').pageWriteGateStatus().permit).toBeNull()
 		expect(deleteCalls()).toBe(0)
 	})
 })

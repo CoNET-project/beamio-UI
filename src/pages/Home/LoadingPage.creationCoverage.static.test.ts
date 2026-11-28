@@ -24,7 +24,11 @@ describe('explicit account-creation callbacks open the page write gate (0.53.44 
 		expect(src).toContain('reuseExistingKey={requireBeamioTagCreate}')
 	})
 	it('both restore writes (recovery and onboarding restore) run inside the restore write window', () => {
-		expect(src.split('runRestoreWrite(temp,').length - 1).toBe(2)
+		// the two restore writes, and the two saves of a created account that pass its temp record (the third, at "enter home", passes the working record)
+		expect(src.split('runRestoreWrite(temp,').length - 1).toBe(4)
+		expect(src).toContain('await runRestoreWrite(temp, () => init(temp, { dontClose: true, deferChat: true, accountName: beamioTag }))')
+		expect(src).toContain('await runRestoreWrite(temp, () => init(temp, { dontClose: true }))')
+		expect(src).toContain('await runRestoreWrite(working as encrypt_keys_object | null | undefined, () => persistAndVerifyLocalWallet(tag || undefined))')
 		// inside the onRestore handler no init runs outside runRestoreWrite
 		const start = src.indexOf('onRestore={async')
 		const end = src.indexOf('/>', start)

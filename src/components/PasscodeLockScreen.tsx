@@ -6,7 +6,7 @@
  */
 import { requestReloadAfterLocalWipe } from '@/services/chatWriteLock'
 import { useEffect, useState, type CSSProperties } from 'react'
-import { chatDraftDocAdapter, readPageCipherEnvelope, unlockWalletVaultWithPasscode, wipeLocalWalletForRestore } from '../services/beamio'
+import { chatResetDocAdapter, readPageCipherEnvelope, unlockWalletVaultWithPasscode, wipeLocalWalletForRestore } from '../services/beamio'
 import { canConfirmReset, hasUnsaved, hasUnsent, readUnsentSummary, unsentWarningLines, type UnsentSummary } from '../services/chatAuxDocs'
 import { shellMnemonicSync } from '../services/shellMnemonicSync'
 import { PASSCODE_DIGITS } from '../services/passcode/passcodeRules'
@@ -69,7 +69,7 @@ export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onNative
 	useEffect(() => {
 		if (!forgot) { setUnsent(null); setConfirmUnsent(false); setConfirmReset(false); return }
 		let live = true
-		void readUnsentSummary(chatDraftDocAdapter, readUnarchived).then((s) => { if (live) setUnsent(s) })
+		void readUnsentSummary(chatResetDocAdapter, readUnarchived).then((s) => { if (live) setUnsent(s) })
 		return () => { live = false }
 	}, [forgot])
 

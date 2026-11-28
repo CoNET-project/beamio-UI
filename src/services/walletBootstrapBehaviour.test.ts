@@ -130,11 +130,10 @@ describe('native webview start route (0.53.39)', () => {
 		const synthetic = nativeStartRoute({ ...base, pre: { kind: 'absent' }, hasKey: true, walletState: 'present' as const })
 		expect(synthetic).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
 		expect(Object.keys(synthetic).sort()).toEqual(['reason', 'route'])
-		// PRR-06 counter examples (concrete evidence of a mnemonic or a ciphertext, so a contradiction, never onboarding): a present record that reports no
-		// key marker, a pending passcode, a cipher or locked pre-read
-		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, hasKey: 'not_reported', walletState: 'present' as const })).toEqual({ route: 'retry', reason: 'record_without_mnemonic' })
-		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, hasKey: false, walletState: 'present' as const })).toEqual({ route: 'retry', reason: 'record_without_mnemonic' })
-		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, hasKey: true, walletState: 'present' as const, passcodePending: true })).toEqual({ route: 'retry', reason: 'key_marker' })
+		// Key-only and read-failure rules: a loaded record without a recovery phrase is the onboarding, with or without a key marker; only a passcode account holds
+		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, hasKey: 'not_reported', walletState: 'present' as const })).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
+		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, hasKey: false, walletState: 'present' as const })).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
+		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, hasKey: true, walletState: 'present' as const, passcodePending: true })).toEqual({ route: 'retry', reason: 'passcode_not_provided' })
 		expect(nativeStartRoute({ ...base, pre: { kind: 'cipher' }, hasKey: true, walletState: 'present' as const }).route).toBe('native_locked')
 		expect(nativeStartRoute({ ...base, pre: { kind: 'locked' }, hasKey: true, walletState: 'present' as const }).route).toBe('native_locked')
 		expect(nativeStartRoute({ ...base, pre: UNKNOWN_PRE, hasKey: true })).toEqual({ route: 'retry', reason: 'key_marker' })
@@ -156,10 +155,11 @@ describe('native webview start route (0.53.39)', () => {
 		expect(o).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
 		expect(Object.keys(o).sort()).toEqual(['reason', 'route'])
 	})
-	it('measured key-only shapes with a read failure: retry, never onboarding', () => {
+	it('measured key-only shapes with a read failure: the route waits (the gate applies the read deadline)', () => {
 		// Android: the walletStatus read fails, or the pre-read itself is unknown; hasKey true then holds as a key marker
-		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'not_reported', hasKey: true, walletStatus: 'unknown' })).toEqual({ route: 'retry', reason: 'key_marker' })
-		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'not_reported', hasKey: true, walletStatus: 'timeout' })).toEqual({ route: 'retry', reason: 'key_marker' })
+		// (the gate moves a read that stays unanswered to the onboarding after the read deadline: mnemonicReadFailure.ts)
+		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'not_reported', hasKey: true, walletStatus: 'unknown' })).toEqual({ route: 'retry', reason: 'read_failed' })
+		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'not_reported', hasKey: true, walletStatus: 'timeout' })).toEqual({ route: 'retry', reason: 'read_failed' })
 		expect(nativeStartRoute({ pre: { kind: 'unknown' }, walletState: 'not_reported', hasKey: true, walletStatus: 'no_key' })).toEqual({ route: 'retry', reason: 'key_marker' })
 		// iOS: the walletState read fails, the walletStatus read fails, or the pre-read is unknown
 		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'unknown', hasKey: false, walletStatus: 'no_key' })).toEqual({ route: 'retry', reason: 'read_failed' })
@@ -188,25 +188,25 @@ describe('native webview start route (0.53.39)', () => {
 		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, hasKey: 'not_reported' })).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
 	})
 
-	it('native present without a valid mnemonic: retry, not an account', () => {
+	it('native present without a valid mnemonic: not an account, the onboarding', () => {
 		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, walletState: 'present' as const })).toEqual({
-			route: 'retry',
-			reason: 'record_without_mnemonic',
+			route: 'onboard',
+			reason: 'confirmed_absent',
 		})
 	})
 
-	it('absent pre-read with walletStatus not_ready: branches on notReadyReason — key_only → local; other not_ready → retry; unavailable → read_failed', () => {
+	it('absent pre-read with walletStatus not_ready: key_only and every other not_ready onboard (diagnostics keep the reason); unavailable → read_failed', () => {
 		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, walletStatus: 'not_ready' })).toEqual({
-			route: 'retry',
-			reason: 'status_not_no_key',
+			route: 'onboard',
+			reason: 'confirmed_absent',
 		})
 		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, walletStatus: 'not_ready', notReadyReason: 'key_only' })).toEqual({
-			route: 'local',
+			route: 'onboard',
 			reason: 'key_only',
 		})
 		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, walletStatus: 'not_ready', notReadyReason: 'unreadable' })).toEqual({
-			route: 'retry',
-			reason: 'status_not_no_key',
+			route: 'onboard',
+			reason: 'confirmed_absent',
 		})
 		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, walletStatus: 'unavailable' })).toEqual({ route: 'retry', reason: 'read_failed' })
 	})
@@ -254,11 +254,11 @@ describe('native lock under the project rule (2026-11-20)', () => {
 		expect(judgeShellFromNative({ idb: 'absent', walletState: 'locked', walletStatus: 'locked' }).action).toBe('unlock')
 		expect(judgeShellFromNative({ idb: 'absent', walletState: 'locked', walletStatus: 'locked' }).account).toBe('undetermined')
 	})
-	it('the native status not_ready while the PWA is missing and the pre-read confirms absent: retry / local by notReadyReason; an unknown pre-read is a retry', () => {
+	it('the native status not_ready while the PWA is missing and the pre-read confirms absent: onboarding; an unknown pre-read is a retry', () => {
 		const o = nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'absent', hasKey: false, walletStatus: 'not_ready' })
-		expect(o).toEqual({ route: 'retry', reason: 'status_not_no_key' })
+		expect(o).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
 		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'absent', hasKey: false, walletStatus: 'not_ready', notReadyReason: 'key_only' })).toEqual({
-			route: 'local',
+			route: 'onboard',
 			reason: 'key_only',
 		})
 		expect(nativeStartRoute({ pre: { kind: 'unknown' }, walletState: 'absent', hasKey: false, walletStatus: 'not_ready' }).route).toBe('retry')
@@ -283,13 +283,13 @@ describe('fresh-install fixtures: iOS (SDK a2767b6, read-only derivation)', () =
 describe('fresh-install fixtures: Android (SDK 866dec70, read-only derivation)', () => {
 	// passcodeStatus before the settle: no walletState field (reported as not_reported), hasKey false
 	const ANDROID_BEFORE_SETTLE = { walletState: 'not_reported' as const, hasKey: false as const }
-	it('not_ready phase: pre-read absent, walletStatus not_ready, no record: retry unless key_only → local; an unknown pre-read in the same phase is a retry', () => {
+	it('not_ready phase: pre-read absent, walletStatus not_ready, no record: onboarding; an unknown pre-read in the same phase is a retry', () => {
 		expect(nativeStartRoute({ ...ANDROID_BEFORE_SETTLE, pre: { kind: 'absent' }, walletStatus: 'not_ready' })).toEqual({
-			route: 'retry',
-			reason: 'status_not_no_key',
+			route: 'onboard',
+			reason: 'confirmed_absent',
 		})
 		expect(nativeStartRoute({ ...ANDROID_BEFORE_SETTLE, pre: { kind: 'absent' }, walletStatus: 'not_ready', notReadyReason: 'key_only' })).toEqual({
-			route: 'local',
+			route: 'onboard',
 			reason: 'key_only',
 		})
 		expect(nativeStartRoute({ ...ANDROID_BEFORE_SETTLE, pre: { kind: 'unknown' }, walletStatus: 'not_ready' }).route).toBe('retry')

@@ -894,7 +894,10 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 			}
 			// 门闸已确认本地无账号（含 IndexedDB 挂起超时降级）：直接进入初始 onboarding 主页（hero），
 			// 不再调用 init() 内的 checkStorage()，避免 Safari 私密模式再次挂起卡成黑屏。
-			if (bootResolved && !hasCompletedBeamioAccount(bootCoNETData)) {
+			// A browser record without a readable recovery phrase (a leftover private key, with or without a BeamioTag) is not opened as that account: the first page
+			// offers a new account and unlock side by side. Opening the restore page here left no way to create one and an empty page after closing it.
+			const phraseUnreadable = !requireWalletRecover && pagePlaintextMnemonicMissing(bootCoNETData, isShellContext())
+			if (bootResolved && (!hasCompletedBeamioAccount(bootCoNETData) || phraseUnreadable)) {
 				setIsInitialLoading(true)
 				setIsInitialEntry(true)
 				onInitComplete?.()
@@ -1031,7 +1034,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 				if (working.beamio) setBeamio(working.beamio)
 			}
 			// Final verified write: mnemonic + accountName must survive refresh without deep-link params.
-			await persistAndVerifyLocalWallet(tag || undefined)
+			await runRestoreWrite(working as encrypt_keys_object | null | undefined, () => persistAndVerifyLocalWallet(tag || undefined))
 			if (profile?.keyID && ethers.isAddress(profile.keyID)) {
 				try {
 					const aa = await ensureConetAaForProfileAndPersist(profile, setProfiles)
@@ -1097,7 +1100,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 		redeemHandledByRecoveryRef.current = true
 		;(async () => {
 			try {
-				await init(temp, { dontClose: true })
+				await runRestoreWrite(temp, () => init(temp, { dontClose: true }))
 				if (cancelled) return
 				const profile = temp?.profiles?.[0]
 				let toUserEOA = ''
@@ -1452,7 +1455,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 										setSettingsOpen('')
 									} : async () => {
 										try {
-											await init(temp, { dontClose: true, deferChat: true, accountName: beamioTag })
+											await runRestoreWrite(temp, () => init(temp, { dontClose: true, deferChat: true, accountName: beamioTag }))
 										} catch (ex) {
 											console.error('[LoadingPage] onboarding init persist failed:', ex)
 											window.alert(

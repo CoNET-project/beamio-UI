@@ -65,20 +65,21 @@ describe('key_only entry (2026-11-20 start route supersedes the 2026-11-18 pre-r
 		expect(gate.indexOf("if (pre.kind === 'valid') {")).toBeLessThan(onboard)
 	})
 
-	it('nativeStartRoute: not_ready without key_only → retry; key_only → local; no_key + absent → onboard; unknown pre → retry; gate onboard branch never deletes', () => {
+	it('nativeStartRoute: not_ready and key_only → onboard; no_key + absent → onboard; unknown pre → retry; gate onboard branch never deletes', () => {
+		// Key-only and read-failure rules: no readable phrase is the onboarding; nothing is deleted
 		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'absent', hasKey: false, walletStatus: 'not_ready' })).toEqual({
-			route: 'retry',
-			reason: 'status_not_no_key',
+			route: 'onboard',
+			reason: 'confirmed_absent',
 		})
 		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'absent', hasKey: false, walletStatus: 'not_ready', notReadyReason: 'key_only' })).toEqual({
-			route: 'local',
+			route: 'onboard',
 			reason: 'key_only',
 		})
 		const at = gate.indexOf("if (outcome.route === 'onboard') {")
 		expect(at).toBeGreaterThan(0)
 		expect(gate.slice(at, gate.indexOf('\n\t\t\t}\n', at))).not.toMatch(/remove|delete|clear|reset|wipe|cleanup/i)
-		expect(gate).toContain("if (outcome.route === 'local')")
-		expect(gate).toContain('enterKeyOnlyLocalMode')
+		expect(gate).not.toContain("outcome.route === 'local'")
+		expect(gate).not.toContain('enterKeyOnlyLocalMode')
 		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'absent', hasKey: false, walletStatus: 'no_key' }).route).toBe('onboard')
 		expect(nativeStartRoute({ pre: { kind: 'unknown' }, walletState: 'absent', hasKey: false, walletStatus: 'no_key' }).route).toBe('retry')
 	})

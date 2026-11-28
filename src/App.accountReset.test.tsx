@@ -613,7 +613,7 @@ describe('Y.163: silent entry, no picker, no popup, data kept (iOS)', () => {
 			})
 		}
 	}
-	it('8. the startup wait re-reads on its interval: 60 s of fake time reads only (no write, no onboarding, no popup)', async () => {
+	it('8. the startup wait re-reads before the read deadline, then opens the onboarding; reads only (no write, no popup)', async () => {
 		race.answered = true
 		race.caps = [...BOTH_CAPS]
 		race.native = { status: 'not_ready', notReadyReason: 'unreadable' }
@@ -629,15 +629,21 @@ describe('Y.163: silent entry, no picker, no popup, data kept (iOS)', () => {
 			expect(publishNativePwaLog).toHaveBeenCalledWith('warn', expect.stringContaining('startup wait'))
 			const before = snapshot()
 			const reachBefore = race.reachCalls
-			for (let i = 0; i < 60; i += 1) {
+			for (let i = 0; i < 12; i += 1) {
+				await tick(1_000)
+			}
+			// before the deadline: a wait with re-reads
+			expect(race.reachCalls).toBeGreaterThan(reachBefore)
+			expect(snapshot()).toBe(before)
+			expect(screen.queryByText('ONBOARDING_MARK')).toBeNull()
+			for (let i = 0; i < 48; i += 1) {
 				await tick(1_000)
 			}
 			await act(async () => {
 				await Promise.resolve()
 			})
-			expect(race.reachCalls).toBeGreaterThan(reachBefore)
-			expect(snapshot()).toBe(before)
-			expect(screen.queryByText('ONBOARDING_MARK')).toBeNull()
+			// Read-failure rule: past the deadline the destination is the onboarding; nothing is written or removed
+			expect(screen.queryByText('ONBOARDING_MARK')).not.toBeNull()
 			expect(race.wipes).toBe(0)
 		} finally {
 			jest.useRealTimers()

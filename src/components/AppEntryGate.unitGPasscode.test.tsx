@@ -300,14 +300,15 @@ describe('unit g runtime: the preread current record as is (the decision; PRR-02
 		expect(g.__calls.preread).toBe(1)
 	})
 
-	it('PRR-04 read_error twice: a bridge fault, data kept, never confirmed missing: no onboarding, no home', async () => {
+	// Read-failure rule: a read failure opens the onboarding (only the destination changes); never the home
+	it('PRR-04 read_error twice: the onboarding with the data kept, never the home', async () => {
 		const g = globalThis as Record<string, any>
 		g.__idbPage = { status: 'empty' }
 		g.__prereadAnswers = [{ kind: 'unknown', reason: 'read_error' }, { kind: 'unknown', reason: 'read_error' }]
 		renderAt('/settings')
-		await settle(900)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 4000 })
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
+		expect((g.__logs as string[] | undefined ?? []).some((l) => l.includes('confirmed_absent'))).toBe(false)
 	})
 
 	it('PRR-03 confirmed_missing with no other source holding a ciphertext and the native key state no_key: onboarding (the only confirmed absence)', async () => {

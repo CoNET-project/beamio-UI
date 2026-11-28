@@ -28,7 +28,7 @@ describe('the entries that open the onboarding for "no account" are confirmed by
 
 	it('the confirmation sends no native command from a page without a bridge, and an unsupported pre-read is confirmed by walletStatus (never an endless wait, never a bare proceed)', () => {
 		const at = SRC.indexOf('const confirmNoMnemonicOnNative = async')
-		const body = SRC.slice(at, at + 5500)
+		const body = SRC.slice(at, at + 6000)
 		const guard = body.indexOf("if (!isShellContext()) return 'proceed'")
 		expect(guard).toBeGreaterThan(0)
 		// the browser guard comes before the native pre-read
@@ -37,7 +37,8 @@ describe('the entries that open the onboarding for "no account" are confirmed by
 		expect(body).toContain("if (real.kind !== 'absent' && !prereadUnsupported) {")
 		// every shell (including iOS with a working pre-read) reads walletStatus after absent/unsupported
 		expect(body).toContain('const ws = await queryNativeWalletStatus()')
-		expect(body).toContain("notReadyReason === 'key_only'")
+		// Key-only and read-failure rules: not_ready (key_only included) proceeds; a pending passcode does not
+		expect(body).toContain("if (ws.status === 'not_ready' && ws.notReadyReason !== 'passcode_not_provided') return 'proceed'")
 		// the other unknowns (not_ready, read_timeout, read_error) keep the wait
 		expect(body).toContain("real.reason === 'read_timeout' ? 'native_read_timeout' : real.reason === 'not_ready' ? 'pre_read_not_ready' : 'record_unreadable'")
 	})
@@ -52,13 +53,14 @@ describe('the entries that open the onboarding for "no account" are confirmed by
 		expect(SRC).toContain("if ((await confirmNoMnemonicOnNative(reqId)) === 'handled') return")
 	})
 
-	it('page purge helpers are abolished; key_only enters local mode; browser key_only keeps the key', () => {
+	it('page purge helpers are abolished; no key-only local home in the shell or the browser (the onboarding, data kept)', () => {
 		expect(SRC).not.toContain('holdUnlessKeyOnlyPurged')
 		expect(SRC).not.toContain('purgeKeyOnlyPageRecord')
-		expect(SRC).toContain('enterKeyOnlyLocalMode')
-		expect(SRC).toContain("notReadyReason === 'key_only'")
+		expect(SRC).not.toContain('enterKeyOnlyLocalMode')
+		expect(SRC).toContain('no readable recovery phrase: onboarding, stored data kept')
 		expect(SRC).toContain("await openOnboardingConfirmed('start route onboard', {")
-		expect(SRC).toContain("notifyShellEntry('browser_key_only_established')")
+		expect(SRC).not.toContain("notifyShellEntry('browser_key_only_established')")
+		expect(SRC).not.toContain("setWritePermit('browser_key_only_established'")
 		expect(SRC).toContain('sendPwaEmptySignalIfExplicitEmpty')
 	})
 
@@ -78,7 +80,8 @@ describe('the entries that open the onboarding for "no account" are confirmed by
 			direct.push(SRC.slice(Math.max(0, i - 160), i).replace(/\s+/g, ' ').slice(-120))
 			i = SRC.indexOf('goOnboarding(false)', i + 1)
 		}
-		// helper (also the start path), sealed-copy check
-		expect(direct.length).toBe(2)
+		// helper (also the start path), sealed-copy check, and the read-failure entry (a read failure opens the onboarding with the write gate closed)
+		expect(direct.length).toBe(3)
+		expect(SRC).toMatch(/const openOnboardingAfterReadFailure = [\s\S]{0,600}setWritePermit\(null[\s\S]{0,500}goOnboarding\(false\)/)
 	})
 })

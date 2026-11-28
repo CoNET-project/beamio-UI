@@ -13,6 +13,8 @@ import { diagnosticCode } from './diagnosticCodes'
 import { qaLine, qaErrorCode, qaErrorName, qaPersistStage, qaPersistStageNow } from '@/utils/qaLog'
 import { isExactRecordWrite, libraryPersistModeFor } from './chatLocalPurge'
 import { isChatAuxDocId, resetPrefixes, wipeChatAuxDocs } from './chatAuxDocs'
+import { announceActiveWalletChanged } from './walletSwitchSignal'
+import { ACTIVE_RECORD_DOC, activePointerValue, activeRecordDocId, metaDocIdFor, ownerOfRecord, recordDocIdForOwner } from './walletRecordGroups'
 import { keepStoredChats, keepMemoryChats, withoutPeerArmorForShell, countPeerArmorRows, planBrowserWrite, CHATS_FLOOR_REFUSED } from './chatsFloor'
 import { fallbackStartOutcome, nativeRecordFallbackOf, noteShellRecordFallback, OLD_SHELL_UPGRADE_REASON, type ShellRecordFallbackReason } from './shellRecordFallback'
 import { buildShellRecordWriteCommand, shellRecordAsWalletRecord, shellRecordRead, shellRecordWrite, prepareShellFreshWrite, validatedCopyAccount } from './shellRecordStore'
@@ -1437,22 +1439,44 @@ const readInitObject = async (options: { probe?: boolean } = {}): Promise<Loose 
     // a probe read (the pre-save read) does not move the write basis.
     return shellRecordAsWalletRecord(await shellRecordRead({ ...options, source: options.probe ? 'probe' : 'init' }))
   }
-  const raw = await readDocTitle('init')
+  return readRecordDoc(await activeDoc())
+}
+
+/** Wallet records are kept per address (walletRecordGroups.ts): the active one is read, a write goes to its own wallet's document. */
+const activeDoc = (): Promise<string> => activeRecordDocId(readDocTitle)
+const docForRecord = (record: unknown): Promise<string> => recordDocIdForOwner(ownerOfRecord(record), readDocTitle, parseInitRaw)
+const readActiveDocTitle = async (): Promise<string | null> => readDocTitle(await activeDoc())
+const readRecordDoc = async (docId: string): Promise<Loose | null> => {
+  const raw = await readDocTitle(docId)
   return raw ? parseInitRaw(raw) : null
+}
+/** A creation or a restore (the only holders of the restore write window) makes its wallet the active one, after its record is saved. */
+const activateAfterRestoreWrite = async (docId: string): Promise<void> => {
+  if (!restoreWriteWindow) return
+  if ((await activeDoc().catch(() => '')) === docId) return
+  await setActiveRecordDoc(docId)
+}
+/** Names the record the app reads, and tells the other tabs (walletSwitchSignal.ts). */
+const setActiveRecordDoc = async (docId: string): Promise<void> => {
+  await putDocDurable(ACTIVE_RECORD_DOC, activePointerValue(docId))
+  announceActiveWalletChanged()
 }
 
 const writeInitObject = async (data: Loose): Promise<void> => {
   // 0.53.39 (independent review item 2): the one persistence writer refuses a record that would lose a stored secret, on both
   // the shell and the browser path. The records built by wrapForDisk already keep the stored secrets; this is the last check before the write.
   // a read that fails throws here: nothing is written and the stored record stays as it is. Only a confirmed absence (null) is an empty record.
-  const stored = ((await readInitObject({ probe: true })) ?? {}) as Loose
-  assertStoredSecretsKept(stored, data)
   if (isShellContext()) {
+    const stored = ((await readInitObject({ probe: true })) ?? {}) as Loose
+    assertStoredSecretsKept(stored, data)
     assertNoPgpPrivate(data)
     await shellRecordWrite(data)
     return
   }
-  await storageHashData('init', encodeInitRaw(data))
+  const docId = await docForRecord(data)
+  assertStoredSecretsKept(((await readRecordDoc(docId)) ?? {}) as Loose, data)
+  await storageHashData(docId, encodeInitRaw(data))
+  await activateAfterRestoreWrite(docId)
 }
 
 /** The write of the wallet record: browser encodes it into PouchDB (with the Cache API copy); the shell writes the native store. */
@@ -1524,9 +1548,11 @@ export const flushShellNativeSync = async (): Promise<void> => {
  */
 const persistPageIdbCopy = async (written: encrypt_keys_object): Promise<void> => {
   let raw: string | null
+  let docId: string
   qaPersistStage('page_idb_read')
   try {
-    raw = await readDocTitle('init')
+    docId = await docForRecord(written)
+    raw = await readDocTitle(docId)
   } catch (err) {
     if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `page_idb read_failed name=${qaErrorName(err)} store=init`)
     throw new Error('page_idb_unknown')
@@ -1535,11 +1561,12 @@ const persistPageIdbCopy = async (written: encrypt_keys_object): Promise<void> =
   qaPersistStage('page_idb_wrap')
   const record = (await wrapForDisk(pageIdbWalletStores(existing), written as unknown as Loose)) as Loose
   qaPersistStage('page_idb_put')
-  await putDocDurable('init', encodeInitRaw(record))
+  await putDocDurable(docId, encodeInitRaw(record))
+  await activateAfterRestoreWrite(docId)
   qaPersistStage('page_idb_readback')
   const phrase = typeof (written as Loose).mnemonicPhrase === 'string' ? ((written as Loose).mnemonicPhrase as string).trim() : ''
   if (phrase) {
-    const back = await readPageIdbInit()
+    const back = await readPageIdbInit(docId)
     if (back.status !== 'valid' || back.phrase !== phrase || back.eoa !== validMnemonicEoa(written)) throw new Error('page_idb_readback_mismatch')
   }
 }
@@ -1555,7 +1582,14 @@ const floorOptionsFor = (record: unknown): { keepMessages: boolean } => {
 export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void> => {
   if (isShellContext()) {
     qaPersistStage('read_page_idb')
-    const pageState = await readPageIdbInit()
+    // the page record of the wallet being saved: another wallet's record is neither the floor nor a reason to refuse
+    let ownDoc: string
+    try {
+      ownDoc = await docForRecord(temp)
+    } catch {
+      throw new Error('page_idb_unknown')
+    }
+    const pageState = await readPageIdbInit(ownDoc)
     if (pageState.status === 'unknown') throw new Error('page_idb_unknown')
     qaPersistStage('read_native_probe')
     // the refusal floor holds against both copies: the page IndexedDB (the start copy) and the native copy (a valid account there is never replaced)
@@ -1624,22 +1658,22 @@ const persistInitRecordBrowser = async (temp: encrypt_keys_object): Promise<void
   // unknown read, then write). The backup copy is taken only after the write was accepted, so a refused record is never cached.
   // the chats floor on the browser path too: the stored rows are kept; an unreadable stored record leaves the copy as it is (the writer's own guard reads it)
   // absent / loaded / unreadable are kept apart. A stored record that exists but cannot be read now is never written over (the memory copy stays; the caller sees a failed write and retries).
-  const plan = planBrowserWrite(await readPlainForFloor(walletStores()))
+  const own = walletStores(await docForRecord(temp))
+  const plan = planBrowserWrite(await readPlainForFloor(own))
   if (plan.action === 'refuse') throw new Error(plan.code)
   const floored = keepStoredChats(temp, plan.floorFrom, floorOptionsFor(temp))
-  const record = (await wrapForDisk(walletStores(), floored as unknown as Loose)) as Loose
+  const record = (await wrapForDisk(own, floored as unknown as Loose)) as Loose
   await writeInitObject(record)
   qaRecordCounts('saved', floored)
-  cacheStorageBackup(encodeInitRaw(record))
 }
 
-const walletStores = (): WalletStores => ({
-  readInit: async () => readInitObject(),
-  probeInit: async () => readInitObject({ probe: true }),
+const walletStores = (boundDoc?: string): WalletStores => ({
+  readInit: async () => (boundDoc && !isShellContext() ? readRecordDoc(boundDoc) : readInitObject()),
+  probeInit: async () => (boundDoc && !isShellContext() ? readRecordDoc(boundDoc) : readInitObject({ probe: true })),
   // storageHashData verifies the read-back and refreshes the Cache API copy (it holds the wrapped blob only).
   writeInit: (data: Loose) => writeInitObject(data),
   readMeta: async (): Promise<WalletMeta> => {
-    const raw = await readDocTitle('meta')
+    const raw = await readDocTitle(metaDocIdFor(boundDoc ?? await activeDoc()))
     try {
       const m = raw ? JSON.parse(raw) : null
       if (!m || typeof m !== 'object') return { failures: 0, nextAt: 0 }
@@ -1653,7 +1687,7 @@ const walletStores = (): WalletStores => ({
       return { failures: 0, nextAt: 0 }
     }
   },
-  writeMeta: (m: WalletMeta) => putDocDurable('meta', JSON.stringify(m)),
+  writeMeta: async (m: WalletMeta) => putDocDurable(metaDocIdFor(boundDoc ?? await activeDoc()), JSON.stringify(m)),
   // unit f3: the cooldown record per account (PWA IndexedDB, atomic update, read back)
   attemptsFor: (eoa: string) => passcodeAttemptRecordStore(idbKeyValueDb(), eoa),
 })
@@ -1754,15 +1788,28 @@ export const lockWalletVaultOnLogout = async (): Promise<boolean> => {
   return pc
 }
 
+/** The chat documents of the active wallet only (ids are `<prefix><address>…`). With a single wallet record this is every document of the prefix. */
+const listActiveWalletDocIds = async (prefix: string): Promise<string[]> => {
+  const ids = await listDocIds(prefix)
+  const doc = await activeDoc()
+  if (doc === 'init' && (await listDocIds('wallet-init-')).length === 0) return ids
+  const owner = ownerOfRecord(await readRecordDoc(doc))
+  return owner ? ids.filter((id) => id.startsWith(`${prefix}${owner}`)) : []
+}
+
+/** What the reset page counts: the same documents the reset may delete. */
+export const chatResetDocAdapter = { list: (prefix: string): Promise<string[]> => listActiveWalletDocIds(prefix) }
+
 /** Explicit reset for "forgot passcode": deletes the local wallet copy so the user can re-import with the recovery phrase. */
 export const wipeLocalWalletForRestore = async (options?: { includeUnsent?: boolean }): Promise<void> => {
   // the receipt and delivered documents of the chat page go first (chatAuxDocs.ts wipeChatAuxDocs; the draft and queue documents are a separate data decision, see that file). A failure throws BEFORE the
   // wallet record is touched, so a failed reset leaves the wallet as it was and the caller shows "reset failed".
   // The unsent classes (queue, draft) go only when the caller says the user confirmed it (PasscodeLockScreen: the count, the effect, a checkbox); without that flag they are never touched here.
-  await wipeChatAuxDocs({ list: (prefix) => listDocIds(prefix), remove: (docId) => removeChatAuxDoc(docId) }, resetPrefixes(options?.includeUnsent === true))
+  const resetDoc = await activeDoc()
+  await wipeChatAuxDocs({ list: (prefix) => listActiveWalletDocIds(prefix), remove: (docId) => removeChatAuxDoc(docId) }, resetPrefixes(options?.includeUnsent === true))
   // Wallet documents only. The device key (IndexedDB 'beamio-vault-v1') is kept: it holds no user data and survives
   // clearing the cache and the local library (implementation note).
-  for (const id of ['init', 'meta']) await removeDocIfExists(id)
+  for (const id of [resetDoc, metaDocIdFor(resetDoc)]) await removeDocIfExists(id)
   try {
     await caches.delete('beamio-wallet-v1')
   } catch {
@@ -2003,7 +2050,7 @@ const readStorageWithStatus = async (allowMigration = true, options: { probe?: b
       const database = PouchDB(localDatabaseName, { auto_compaction: true })
       let doc: { title?: string }
       try {
-        doc = await database.get("init", { latest: true })
+        doc = await database.get(await activeDoc(), { latest: true })
       } catch (error: any) {
         // Missing init doc = trusted empty → onboarding. Never "storage unavailable".
         if (isPouchMissingDocError(error)) return { status: 'empty' }
@@ -2099,7 +2146,7 @@ export const readPageIdbKeyState = async (): Promise<'key_only' | 'unknown'> => 
     const timeoutP = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('idb_timeout')), LEGACY_SHELL_READ_TIMEOUT_MS)
     })
-    raw = await Promise.race([readDocTitle('init'), timeoutP]).finally(() => clearTimeout(timer))
+    raw = await Promise.race([readActiveDocTitle(), timeoutP]).finally(() => clearTimeout(timer))
   } catch {
     return 'unknown'
   }
@@ -2119,7 +2166,7 @@ export const readPageCipherEnvelope = async (): Promise<Record<string, unknown> 
     const timeoutP = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('idb_timeout')), LEGACY_SHELL_READ_TIMEOUT_MS)
     })
-    raw = await Promise.race([readDocTitle('init'), timeoutP]).finally(() => clearTimeout(timer))
+    raw = await Promise.race([readActiveDocTitle(), timeoutP]).finally(() => clearTimeout(timer))
   } catch {
     return null
   }
@@ -2130,7 +2177,7 @@ export const readPageCipherEnvelope = async (): Promise<Record<string, unknown> 
   return field.kind === 'envelope' ? field.envelope : null
 }
 
-export const readPageIdbInit = async (): Promise<PageIdbState> => {
+export const readPageIdbInit = async (docId?: string): Promise<PageIdbState> => {
   let raw: string | null
   try {
     // the timer is cleared when the read settles (no open handle after the read; 2026-11-22 startupIdbFirst)
@@ -2138,7 +2185,7 @@ export const readPageIdbInit = async (): Promise<PageIdbState> => {
     const timeoutP = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('idb_timeout')), LEGACY_SHELL_READ_TIMEOUT_MS)
     })
-    raw = await Promise.race([readDocTitle('init'), timeoutP]).finally(() => clearTimeout(timer))
+    raw = await Promise.race([(docId ? readDocTitle(docId) : readActiveDocTitle()), timeoutP]).finally(() => clearTimeout(timer))
   } catch (err) {
     return { status: 'unknown', reason: err instanceof Error && err.message === 'idb_timeout' ? 'timeout' : 'read_failed' }
   }
@@ -2194,20 +2241,21 @@ export const persistPageIdbPasscodeRecord = async (record: Loose, phrase: string
   const before = await readPageIdbInit()
   if (before.status === 'unknown') return 'unknown_before'
   if (before.status === 'valid' && before.eoa !== want) return 'refused_other_account'
+  let ownDoc: string
+  try {
+    ownDoc = await docForRecord(record)
+  } catch {
+    return 'unknown_before'
+  }
   const pageStores: WalletStores = {
-    ...walletStores(),
-    readInit: async () => {
-      const raw = await readDocTitle('init')
-      return raw ? parseInitRaw(raw) : null
-    },
-    probeInit: async () => {
-      const raw = await readDocTitle('init')
-      return raw ? parseInitRaw(raw) : null
-    },
+    ...walletStores(ownDoc),
+    readInit: async () => readRecordDoc(ownDoc),
+    probeInit: async () => readRecordDoc(ownDoc),
     writeInit: async (data: Loose) => {
-      const raw = await readDocTitle('init')
-      assertStoredSecretsKept(((raw ? parseInitRaw(raw) : null) ?? {}) as Loose, data)
-      await putDocDurable('init', encodeInitRaw(data))
+      assertStoredSecretsKept(((await readRecordDoc(ownDoc)) ?? {}) as Loose, data)
+      await putDocDurable(ownDoc, encodeInitRaw(data))
+      // taking over the native account makes its record the one the app reads
+      if ((await activeDoc()) !== ownDoc) await setActiveRecordDoc(ownDoc)
     },
   }
   let res: SetResult
@@ -2231,15 +2279,17 @@ export const persistPageIdbMnemonic = async (record: Loose, phrase: string, eoa:
   if (before.status === 'valid' && before.eoa !== want) return 'refused_other_account'
   // the existing stored document (IndexedDB, as it is) keeps the stored secrets on the wrap; a read that fails was refused above
   let existing: Loose | null = null
+  let ownDoc: string
   try {
-    const raw = await readDocTitle('init')
-    existing = raw ? parseInitRaw(raw) : null
+    ownDoc = await docForRecord(record)
+    existing = await readRecordDoc(ownDoc)
   } catch {
     return 'unknown_before'
   }
   try {
     const wrapped = (await wrapForDisk(pageIdbWalletStores(existing), record as Loose)) as Loose
-    await putDocDurable('init', encodeInitRaw(wrapped))
+    await putDocDurable(ownDoc, encodeInitRaw(wrapped))
+    if ((await activeDoc()) !== ownDoc) await setActiveRecordDoc(ownDoc)
   } catch {
     return 'write_failed'
   }
@@ -2440,7 +2490,7 @@ const storageHashData = async (docId: string, data: string) => {
       if (typeof written?.title !== 'string' || written.title !== data) {
         throw new Error(`[storageHashData] verify mismatch for ${docId}`)
       }
-      await cacheStorageBackup(data)
+      if (docId === 'init') await cacheStorageBackup(data)
       return
     } catch (ex: any) {
       lastError = ex
@@ -3668,7 +3718,11 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 		const local = await deps.checkStatus({ probe: true })
 		// keyPresent here means local signing material (a mnemonic or a private key). It only drives the account-creation reuse rule
 		// (recoverSourceOf). It is NOT the entry signal: the entry judgement uses valid_mnemonic (accountJudgement.ts), never this value.
-		const source = recoverSourceOf({
+		// a record whose recovery phrase cannot be read (a leftover key, a stub, or bytes that do not open) is never reused and never replaced: the new
+		// wallet gets its own record (walletRecordGroups.ts). A locked store, or a store that cannot be reached, is still refused.
+		const keptBeside = (local.status === 'loaded' && !hasLocalPlaintextMnemonic(local.data))
+			|| (local.status === 'unavailable' && (local.reason === 'invalid_document' || local.reason === 'vault_unreadable'))
+		const source = keptBeside ? 'create_new' : recoverSourceOf({
 			status: local.status === 'unavailable' ? 'unavailable' : local.status,
 			keyPresent: local.status === 'loaded' && hasLocalSigningMaterial(local.data),
 		})
@@ -3677,7 +3731,7 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 		if (!recoverAllowed(source, options.mustReuseKey === true)) throw new LocalCreateError('existing_key_required')
 		const temp = source === 'reuse_local' && local.status === 'loaded'
 			? ensureProfilePrivateKeyArmorFromMnemonic(local.data)
-			: await deps.createWallet('')
+			: await deps.createWallet('', keptBeside)
 		// / A reviewed rule: the reuse keeps the EOA and the private key, or nothing is written (fail closed).
 		if (source === 'reuse_local' && !reuseKeepsKey(local.status === 'loaded' ? local.data : null, temp)) {
 			logRecoverStep('reuse_key_changed', 'fail')
