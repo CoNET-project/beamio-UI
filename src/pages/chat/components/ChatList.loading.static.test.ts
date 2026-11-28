@@ -11,9 +11,11 @@ const list = fs.readFileSync(path.join(__dirname, 'ChatList.tsx'), 'utf8')
 const app = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'App.tsx'), 'utf8')
 
 describe('chat list empty state', () => {
-	it('"No conversations yet" shows only when the read is not loading; loading shows its own line', () => {
+	it('"No conversations yet" shows only when the read is settled; loading and a failed read show their own lines', () => {
 		expect(list).toMatch(/\{!items\.length && historyStatus === 'loading' && \(/)
-		expect(list).toMatch(/\{!items\.length && historyStatus !== 'loading' && \(/)
+		expect(list).toMatch(/\{!items\.length && historyStatus === 'settled' && \(/)
+		expect(list).toMatch(/\{historyStatus === 'error' && \(/)
+		expect(list).toMatch(/onClick=\{requestHistoryRetry\}/)
 		expect(list).toMatch(/tu\('chat\.list_loading'\)/)
 	})
 	it('rows that exist are always shown (the loading line is only for an empty list)', () => {

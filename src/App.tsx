@@ -50,7 +50,9 @@ import { refreshEvidenceOnWorkerReady, runChatLocalMigration } from "@/services/
 import { unlockChatLocalWallet } from "@/services/chatLocalWallet"
 import { onShellChatStarted, offerContactRoute } from '@/services/chat'
 import { createColdStartBackoff } from '@/services/coldStartBackoff'
-import { setHistoryListStatus } from '@/services/historyListStatus'
+import { onHistoryRetryRequested, setHistoryListStatus } from '@/services/historyListStatus'
+import { historyLoadOutcome, onHistoryLoadOutcome } from '@/services/chatWorkerBridge'
+import { waitForHistoryMerge } from '@/services/historyMergeWait'
 import { shellPublicEoaOrEmpty, onShellPublicEoaChange } from '@/services/nativeIdentityPublic'
 import { nativeRoutes } from "@/services/chatWorkerBridge"
 import { nativeReceiptPath } from "@/services/receiptCapability"
@@ -65,7 +67,7 @@ import { recordInboundDedupeMarkers, forgetInboundDedupeMarkers } from "@/utils/
 import { dropTakenInboundLines } from "@/utils/inboundLineQueue"
 import type { HistoryEntry } from "@conet.project/chat-sdk"
 import { unseenHistoryEntries } from '@/services/historyRestoreSeen'
-import { createHistoryApplier, commitRestorePlan } from '@/services/historyRestoreApply'
+import { createHistoryApplier, commitRestorePlan, unmergedHistoryEntries } from '@/services/historyRestoreApply'
 import { shouldApplyBufferBatch, gossipStartDecision, accountChangeAction } from '@/services/historyClientBinding'
 import { accountEoaFor } from '@/services/gossipAckSign'
 import { createCorpusReadScheduler, type CorpusReadScheduler } from '@/services/historyCorpusRead'
@@ -1753,7 +1755,7 @@ function AppShell() {
 	)
 	const historyAccountNow = useCallback((): string => corpusAccountOf(CoNET_Data?.profiles?.[0]), [corpusAccountOf])
 	// the merge of the history restore, for the corpus read scheduler (set by the restore effect while it is mounted).
-	const applyEntriesRef = useRef<((entries: HistoryEntry[]) => void) | null>(null)
+	const applyEntriesRef = useRef<((entries: HistoryEntry[]) => Promise<void>) | null>(null)
 
 	// Restore encrypted chat history on a fresh device (post account delete/restore):
 	// decrypt (worker) → create missing peer sessions → dedup-merge into `profile.chats[].messages`.
@@ -1893,6 +1895,11 @@ function AppShell() {
 			}
 			applier.enqueue(entries)
 		}
+		// the full read asks whether its entries reached the page: this resolves when the batches queued so far have run
+		const applyAndWait = (entries: HistoryEntry[]): Promise<void> => {
+			applyEntries(entries)
+			return applier.idle()
+		}
 		// the inbound lines of a client bound to another account are not delivered while this account is current.
 		setCurrentAccountGetter(() => historyAccountNow())
 		const unsub = onHistoryBuffer((batch, boundEoa) => {
@@ -1901,12 +1908,12 @@ function AppShell() {
 			applyEntries(batch?.entries || [])
 		})
 		// the full corpus read is made by the scheduler below (once per account and key, and once the worker is ready).
-		applyEntriesRef.current = applyEntries
+		applyEntriesRef.current = applyAndWait
 		return () => {
 			cancelled = true
 			unsub()
 			setCurrentAccountGetter(null)
-			if (applyEntriesRef.current === applyEntries) applyEntriesRef.current = null
+			if (applyEntriesRef.current === applyAndWait) applyEntriesRef.current = null
 		}
 	}, [setProfiles, historyAccountNow])
 
@@ -1997,9 +2004,14 @@ function AppShell() {
 		corpusReadRef.current = createCorpusReadScheduler({
 			read: () => readDecryptedChatHistory(),
 			// a result is applied only while its account is still the page's account.
-			apply: (entries, account) => {
-				if (historyAccountNow() === account) applyEntriesRef.current?.(entries)
+			// true only when every message of the read is in the page's conversations (the state update records what it merged).
+			apply: async (entries, account) => {
+				const applyNow = applyEntriesRef.current
+				if (historyAccountNow() !== account || !applyNow) return false
+				await applyNow(entries)
+				return waitForHistoryMerge(() => unmergedHistoryEntries(account, restoredHistoryKeysRef.current, entries).length === 0)
 			},
+			loadOutcome: isShellContext() ? () => historyLoadOutcome() : undefined,
 			isCurrent: (account) => historyAccountNow() === account,
 			boundAccount: () => boundAccountOfActiveClient(),
 			// The seen set is cleared only when the account goes empty or changes; a key that is briefly missing does not clear it.
@@ -2012,6 +2024,12 @@ function AppShell() {
 			log: (line) => publishNativePwaLog('info', line),
 		})
 	}
+	useEffect(() => onHistoryLoadOutcome(() => corpusReadRef.current?.loadOutcomeChanged()), [])
+	// the list's retry button: the history is loaded again and the full read starts over
+	useEffect(() => onHistoryRetryRequested(() => {
+		void loadWorkerHistory(undefined, 'foreground_resume')
+		corpusReadRef.current?.retry()
+	}), [])
 	const historyKeyPresent = !!(profiles?.[0]?.privateKeyArmor || '').trim()
 	// shell: the read runs again when the chat start succeeds (identity ready, listen started)
 	const [shellStartedTick, setShellStartedTick] = useState(0)
@@ -2041,6 +2059,7 @@ function AppShell() {
 			account,
 			keyReady,
 			epoch: workerEpoch + shellStartedTick,
+			pageReady: !!profiles?.[0],
 		})
 	}, [historyKeyPresent, workerEpoch, shellStartedTick, nativeEoaTick, profiles, corpusAccountOf])
 	// shell: when the native chat has started its route table is empty, so the page's table is sent again and the routes of the recent conversations (at most 64)

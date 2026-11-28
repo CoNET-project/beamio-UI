@@ -1,6 +1,7 @@
 /**
- * What the chat list shows while the full history read of a shell settles. 'loading' until the read has settled (entries merged, a
- * confirmed empty result, or the cold-start window used up); 'settled' after. A browser is always 'settled' (its rules are unchanged).
+ * What the chat list shows while the full history read of a shell settles. 'loading' until the read has settled; 'settled' when the whole
+ * history is merged or confirmed empty; 'error' when it could not be read or merged in full (the list offers a retry; it is not an empty
+ * history). A browser is always 'settled' (its list is unchanged).
  */
 import type { CorpusReadStatus } from './historyCorpusRead'
 import { isShellContext } from './shellContext'
@@ -25,7 +26,19 @@ export function subscribeHistoryListStatus(l: (s: CorpusReadStatus) => void): ()
 		listeners.delete(l)
 	}
 }
+const retryListeners = new Set<() => void>()
+/** The list's retry button. */
+export function requestHistoryRetry(): void {
+	for (const l of [...retryListeners]) l()
+}
+export function onHistoryRetryRequested(l: () => void): () => void {
+	retryListeners.add(l)
+	return () => {
+		retryListeners.delete(l)
+	}
+}
 export function resetHistoryListStatusForTest(): void {
 	status = 'loading'
 	listeners.clear()
+	retryListeners.clear()
 }

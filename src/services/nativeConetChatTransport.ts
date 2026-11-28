@@ -67,6 +67,7 @@ import type {
 	Unsubscribe,
 } from '@conet.project/chat-sdk'
 import { NATIVE_SEND_SCHEMA, assertArmorSendCommand, parseNativeSendAnswer, type NativeSendAnswer } from './nativeSendProtocol'
+import { createLoadOutcomeTracker, type HistoryLoadOutcome } from './historyLoadOutcome'
 
 type ListenerBag<K extends ChatEventName> = Set<ChatEventListener<K>>
 
@@ -260,6 +261,17 @@ class NativeHistoryBridge implements BeamioChatHistory {
 	private repeatTimer: ReturnType<typeof setTimeout> | null = null
 	private repeatDone = false
 	private loadsInFlight = new Map<string, Promise<void>>()
+	/** whether the last full load handed over the whole history (historyLoadOutcome.ts) */
+	private outcome = createLoadOutcomeTracker()
+	loadOutcome(): HistoryLoadOutcome {
+		return this.outcome.loadOutcome()
+	}
+	onLoadOutcome(cb: (outcome: HistoryLoadOutcome) => void): Unsubscribe {
+		return this.outcome.onLoadOutcome(cb)
+	}
+	private noteOutcome(options: HistoryLoadOptions | undefined, outcome: HistoryLoadOutcome): void {
+		if (!options?.peer) this.outcome.note(outcome)
+	}
 	private legacyLoads = 0
 	private legacySynced = false
 	private legacyRetries = 0
@@ -412,6 +424,10 @@ class NativeHistoryBridge implements BeamioChatHistory {
 		const running = this.loadsInFlight.get(key)
 		if (running) return running
 		const run = this.waitReady()
+			.catch((ex: unknown) => {
+				this.noteOutcome(options, 'incomplete')
+				throw ex
+			})
 			.then(() => (this.legacy ? this.loadLegacy(options) : this.loadNative(options)))
 			.then(() => this.scheduleAssumedRepeat(options))
 			.finally(() => {
@@ -443,7 +459,9 @@ class NativeHistoryBridge implements BeamioChatHistory {
 			await this.client.request<void>({ type: 'historyLoad', reqId: 0, options }, HISTORY_LOAD_TIMEOUT_MS)
 			this.client.log('info', `[chatHistory] native history.load answered ms=${Date.now() - startedAt}`)
 			this.syncFailedRetries = 0
+			this.noteOutcome(options, 'complete')
 		} catch (ex) {
+			this.noteOutcome(options, 'incomplete')
 			// sync_failed (syncState=error) is retryable: never "synced" and never "no history". The load still rejects (the caller logs it);
 			// the next load is scheduled here, bounded. Any other failure is unchanged.
 			if ((ex as Error)?.message === SYNC_FAILED_CODE) this.scheduleSyncFailedRetry(options)
@@ -491,6 +509,7 @@ class NativeHistoryBridge implements BeamioChatHistory {
 			}
 		}
 		if (fullLoad && !this.legacySynced) await this.settleLegacySync(entries)
+		this.noteOutcome(options, entries ? 'complete' : 'incomplete')
 	}
 
 	/**

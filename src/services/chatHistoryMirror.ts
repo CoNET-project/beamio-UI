@@ -115,6 +115,38 @@ export const backfillChatMessagesToHistory = (
 	}
 }
 
+/** The chat message a history entry holds, or null when the entry holds none. */
+export const historyEntryMessage = (entry: HistoryEntry | undefined): ChatMessage | null => {
+	if (!entry || typeof entry.body !== 'string' || !entry.body) return null
+	let parsed: ChatMessage | null = null
+	try {
+		parsed = JSON.parse(entry.body) as ChatMessage
+	} catch {
+		parsed = null
+	}
+	if (!parsed || typeof parsed !== 'object') return null
+	// The local voice marker never comes from history (v70 §77).
+	parsed = withoutLocalVoiceMarker(parsed)
+
+	// Backfill direction/timestamp from the history envelope when the body omits them.
+	if (parsed.from !== 'me' && parsed.from !== 'them') {
+		parsed.from = entry.dir === 'out' ? 'me' : 'them'
+	}
+	if (parsed.createdAt == null && Number.isFinite(entry.ts)) parsed.createdAt = entry.ts
+	if (!parsed.id) parsed.id = String(parsed.createdAt ?? entry.ts ?? Date.now())
+	if (parsed.status == null) parsed.status = 'sent'
+	return messageDedupKey(parsed) ? parsed : null
+}
+
+/** The entries whose message is in `messages` (added by a merge, or there already). */
+export const historyEntriesHeld = (messages: ChatMessage[] | undefined, entries: HistoryEntry[]): HistoryEntry[] => {
+	const keys = new Set((Array.isArray(messages) ? messages : []).map((m) => messageDedupKey(m)).filter(Boolean))
+	return entries.filter((entry) => {
+		const message = historyEntryMessage(entry)
+		return !!message && keys.has(messageDedupKey(message))
+	})
+}
+
 /**
  * Merge decrypted history entries (from a `historyBuffer` batch) into an existing message
  * list, deduping by sendId/id/createdAt and preserving each entry's own `from` direction.
@@ -135,24 +167,8 @@ export const mergeHistoryEntriesIntoMessages = (
 
 	let added = 0
 	for (const entry of entries) {
-		if (!entry || typeof entry.body !== 'string' || !entry.body) continue
-		let parsed: ChatMessage | null = null
-		try {
-			parsed = JSON.parse(entry.body) as ChatMessage
-		} catch {
-			parsed = null
-		}
-		if (!parsed || typeof parsed !== 'object') continue
-		// The local voice marker never comes from history (v70 §77).
-		parsed = withoutLocalVoiceMarker(parsed)
-
-		// Backfill direction/timestamp from the history envelope when the body omits them.
-		if (parsed.from !== 'me' && parsed.from !== 'them') {
-			parsed.from = entry.dir === 'out' ? 'me' : 'them'
-		}
-		if (parsed.createdAt == null && Number.isFinite(entry.ts)) parsed.createdAt = entry.ts
-		if (!parsed.id) parsed.id = String(parsed.createdAt ?? entry.ts ?? Date.now())
-		if (parsed.status == null) parsed.status = 'sent'
+		const parsed = historyEntryMessage(entry)
+		if (!parsed) continue
 
 		const key = messageDedupKey(parsed)
 		if (!key || seen.has(key)) continue

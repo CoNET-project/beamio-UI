@@ -149,7 +149,7 @@ describe('the app uses the seen set in the history restore', () => {
 		const plan = fs.readFileSync(path.join(__dirname, 'historyRestoreApply.ts'), 'utf8')
 		expect(plan).toContain('if (unseenHistoryEntries(account, deps.seen, entries).length === 0) return')
 		expect(plan).toContain('const fresh = unseenHistoryEntries(owner, input.seen, input.entries)')
-		expect(plan).toContain('markHistoryEntriesSeen(plan.owner, seen, plan.markable)')
+		expect(plan).toContain('markRestorePlanSeen(plan, seen, result.held)')
 	})
 	it('the owner is the account of the signing key (accountEoaFor), not the keyID; the queued batch must match its key', () => {
 		expect(app).toContain('accountOfKey: (pk) => accountEoaFor(pk) || \'\',')

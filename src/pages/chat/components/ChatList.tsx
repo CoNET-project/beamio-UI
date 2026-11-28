@@ -24,7 +24,7 @@ import { chatGenericLinkListPreview } from '@/utils/chatGenericLinkPreview'
 import { findPhoneCallByIds, isVoiceCallOfferActive, isVoiceCallTerminal, storedVoiceSignal } from '@/utils/voiceCallSession'
 import { isCashTreesNativeWebView } from '@/utils/cashTreesNativeNfc'
 import { DeliveryHealthBanner } from '@/components/DeliveryHealthBanner'
-import { getHistoryListStatus, subscribeHistoryListStatus } from '@/services/historyListStatus'
+import { getHistoryListStatus, requestHistoryRetry, subscribeHistoryListStatus } from '@/services/historyListStatus'
 import { qaLine } from '@/utils/qaLog'
 
 // 注意：不再接受 `list` prop。ChatList 内部直接从 useDaemonContext().profiles[0].chats
@@ -842,7 +842,15 @@ export default function ChatList({
               {tu('chat.list_loading')}
             </div>
           )}
-          {!items.length && historyStatus !== 'loading' && (
+          {historyStatus === 'error' && (
+            <div data-testid="chat-list-history-error" role="alert" className="flex flex-col items-center gap-3 px-5 py-6 text-center text-slate-500 text-[14px]">
+              <span>{tu('chat.list_history_error')}</span>
+              <button type="button" onClick={requestHistoryRetry} className="rounded-full bg-[#1652f0] px-4 py-2 text-[13px] font-semibold text-white">
+                {tu('chat.list_history_retry')}
+              </button>
+            </div>
+          )}
+          {!items.length && historyStatus === 'settled' && (
             <div className="px-5 py-10 text-center text-slate-400 text-[14px]">
               No conversations yet
             </div>

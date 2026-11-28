@@ -1073,6 +1073,8 @@
   "chat.create_refused.body": "此操作现在不可用。",
   "chat.create_retry.body": "无法创建聊天身份，请稍后再试。",
   "chat.list_loading": "正在加载会话…",
+  "chat.list_history_error": "聊天记录未能完整加载。",
+  "chat.list_history_retry": "重试",
   "native_preparing_wallet": "正在准备钱包…",
   "native_wallet_ready": "钱包已就绪",
   "chat.try_later.title": "请稍后重试",

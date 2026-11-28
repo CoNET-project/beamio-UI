@@ -3,7 +3,8 @@
  *
  * The App used to hold this logic in its closure, so it could not be run. The two steps are now plain functions:
  * - planRestoreBatch: keeps the entries not merged yet (the seen set), groups them by peer, creates the missing chat stubs (the App
- *   passes the stub creator, which needs the signing key), and records the mergeable entries as merged;
+ *   passes the stub creator, which needs the signing key). Only the entries whose message is in a conversation after the merge are
+ *   recorded as merged (commitRestorePlan);
  * - mergeRestoreIntoProfile: merges the planned entries into a profile (chats, messages, phone calls). It is the body of the App's
  *   setProfiles update, and it is pure: the App keeps the state write, the storage write and the logs.
  *
@@ -13,7 +14,7 @@
 import type { HistoryEntry } from '@conet.project/chat-sdk'
 import { ethers } from 'ethers'
 import { markHistoryEntriesSeen, unseenHistoryEntries } from './historyRestoreSeen'
-import { mergeHistoryEntriesIntoMessages } from './chatHistoryMirror'
+import { historyEntriesHeld, historyEntryMessage, mergeHistoryEntriesIntoMessages } from './chatHistoryMirror'
 import { mergePhoneCallRecord, sameCallId } from '../utils/voiceCallSession'
 import { qaNoteCopy, qaSendIdOfEntry } from '../utils/qaCopySource'
 
@@ -26,7 +27,7 @@ export interface RestorePlan {
 	byPeer: Map<string, HistoryEntry[]>
 	/** The chat stubs created for peers the profile did not have yet. */
 	created: Map<string, chatData>
-	/** The entries to record as merged, once the plan is committed: the fresh entries of the peers that have a chat. */
+	/** The fresh entries of the peers that have a chat. What is recorded as merged is what the merge really holds (MergeRestoreResult.held). */
 	markable: HistoryEntry[]
 }
 
@@ -58,12 +59,14 @@ export interface MergeRestoreResult {
 	profile: profile | undefined
 	changed: boolean
 	logs: RestoreLog[]
+	/** The planned entries whose message is in a conversation of `profile` now (added by this merge, or there already). */
+	held: HistoryEntry[]
 }
 
 /**
  * Plans one batch. Returns null when there is nothing to do (no fresh entry, no valid peer, or the run was cancelled). Nothing is marked
- * here: the entries of a peer that has a chat (existing or created) are recorded as merged only when the plan is committed
- * (commitRestorePlan), so a plan that is dropped or not committed leaves nothing marked.
+ * here: entries are recorded as merged only when the plan is committed (commitRestorePlan) and only those a conversation then holds, so a
+ * plan that is dropped or not committed, or an entry the merge did not take, leaves nothing marked.
  */
 export async function planRestoreBatch(input: PlanRestoreInput): Promise<RestorePlan | null> {
 	const owner = (input.owner || '').toLowerCase()
@@ -105,10 +108,17 @@ export async function planRestoreBatch(input: PlanRestoreInput): Promise<Restore
 	return { owner, fresh, byPeer, created, markable }
 }
 
-/** Records the plan's mergeable entries as merged. Called only by commitRestorePlan, after the account check. */
-export const markRestorePlanSeen = (plan: RestorePlan, seen: Set<string>): void => {
-	markHistoryEntriesSeen(plan.owner, seen, plan.markable)
+/** Records entries of the plan as merged. Called only by commitRestorePlan, after the merge, with the entries a conversation holds. */
+export const markRestorePlanSeen = (plan: RestorePlan, seen: Set<string>, held: readonly HistoryEntry[] = plan.markable): void => {
+	markHistoryEntriesSeen(plan.owner, seen, held)
 }
+
+/** The entries that hold a message for a conversation and are not recorded as merged yet. */
+export const unmergedHistoryEntries = (owner: string, seen: ReadonlySet<string>, entries: readonly HistoryEntry[]): HistoryEntry[] =>
+	unseenHistoryEntries(owner, seen, entries).filter((e) => {
+		const peer = (e.peer || '').toLowerCase()
+		return peer !== 'all' && ethers.isAddress(peer) && !!historyEntryMessage(e)
+	})
 
 /**
  * The state update of a committed plan: the profile list and the account of the page now. Nothing is merged and nothing is marked
@@ -122,8 +132,8 @@ export function commitRestorePlan(
 ): { list: profile[]; changed: boolean; logs: RestoreLog[] } {
 	if (!list[0]) return { list, changed: false, logs: [] }
 	if ((accountNow || '').toLowerCase() !== plan.owner) return { list, changed: false, logs: [] }
-	markRestorePlanSeen(plan, seen)
 	const result = mergeRestoreIntoProfile(list[0], plan)
+	markRestorePlanSeen(plan, seen, result.held)
 	if (!result.changed || !result.profile) return { list, changed: false, logs: result.logs }
 	const next = [...list]
 	next[0] = result.profile
@@ -136,7 +146,8 @@ export function commitRestorePlan(
  */
 export function mergeRestoreIntoProfile(current: profile | undefined, plan: RestorePlan): MergeRestoreResult {
 	const logs: RestoreLog[] = []
-	if (!current) return { profile: current, changed: false, logs }
+	const held: HistoryEntry[] = []
+	if (!current) return { profile: current, changed: false, logs, held }
 
 	let chats: chatData[] = Array.isArray(current.chats) ? [...current.chats] : []
 	let phoneCalls: PhoneCallRecord[] = Array.isArray(current.phoneCalls) ? [...current.phoneCalls] : []
@@ -154,6 +165,7 @@ export function mergeRestoreIntoProfile(current: profile | undefined, plan: Rest
 		}
 		const beforeCount = Array.isArray(chats[idx].messages) ? chats[idx].messages.length : 0
 		const { messages, added } = mergeHistoryEntriesIntoMessages(chats[idx].messages, es)
+		held.push(...historyEntriesHeld(messages, es))
 		// hook variant only (G1-b, first-copy source): the messages this App-level restore ADDED to the page's chat are marked `app_history` (ids only, in memory; nothing is printed)
 		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && added > 0) {
 			const had = new Set((Array.isArray(chats[idx].messages) ? chats[idx].messages : []).map((m) => m?.sendId).filter((x): x is string => typeof x === 'string'))
@@ -202,8 +214,8 @@ export function mergeRestoreIntoProfile(current: profile | undefined, plan: Rest
 			...(last?.createdAt != null ? { lastReadTs: Number(last.createdAt) } : {}),
 		}
 	}
-	if (!localChanged) return { profile: current, changed: false, logs }
-	return { profile: { ...current, chats, phoneCalls }, changed: true, logs }
+	if (!localChanged) return { profile: current, changed: false, logs, held }
+	return { profile: { ...current, chats, phoneCalls }, changed: true, logs, held }
 }
 
 export interface HistoryApplierDeps {

@@ -87,6 +87,7 @@ import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { createHistoryLoadGate, type HistoryLoadCaller } from './historyLoadGate'
 import { inboundLineForAccount } from './historyClientBinding'
 import { createHistoryLoadPath } from './historyLoadPath'
+import type { HistoryLoadOutcome, HistoryLoadOutcomeSource } from './historyLoadOutcome'
 import { createHistoryTailWaiter } from './historyTailWaiter'
 import { hasInboundDedupeMarker } from '../utils/inboundDedupeStore'
 import { issueInboundAck, type InboundAckTarget } from './inboundBatchSettle'
@@ -505,6 +506,21 @@ export const appendWorkerHistoryAck = (entry: Omit<HistoryEntry, 'seq'>): Promis
  */
 export const awaitWorkerHistoryTail = (): Promise<boolean> =>
 	historyTail.await(() => activeClient, HISTORY_TAIL_TIMEOUT_MS)
+
+const historyLoadOutcomeListeners = new Set<() => void>()
+/** Fires when the active client's full history load answers. */
+export const onHistoryLoadOutcome = (cb: () => void): (() => void) => {
+	historyLoadOutcomeListeners.add(cb)
+	return () => {
+		historyLoadOutcomeListeners.delete(cb)
+	}
+}
+/** 'unknown' without a client. A client that reports no outcome counts as complete (its loads give the page nothing to judge by). */
+export const historyLoadOutcome = (): HistoryLoadOutcome => {
+	if (!activeClient) return 'unknown'
+	const source = activeClient.history as unknown as HistoryLoadOutcomeSource
+	return source.loadOutcome ? source.loadOutcome() : 'complete'
+}
 
 export const readDecryptedChatHistory = async (
 	options?: HistoryReadOptions,
@@ -1046,6 +1062,12 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 		}
 		p.onVoiceConflict?.(event)
 	}))
+	// the outcome of this client's full history loads (a client without the signal is treated as before: see historyLoadOutcome()).
+	const stopOutcome = (client.history as unknown as HistoryLoadOutcomeSource).onLoadOutcome?.(() => {
+		if (activeClient !== client) return
+		for (const cb of historyLoadOutcomeListeners) cb()
+	})
+	if (stopOutcome) unsubs.push(stopOutcome)
 	// Fan encrypted-history restore/append batches to host subscribers (ChatList / chat page).
 	unsubs.push(
 		client.history.onBuffer((batch) => {

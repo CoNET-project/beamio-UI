@@ -1073,6 +1073,8 @@
   "chat.create_refused.body": "This action isn't available right now.",
   "chat.create_retry.body": "Couldn't create your Chat identity. Try again later.",
   "chat.list_loading": "Loading conversations…",
+  "chat.list_history_error": "Chat history could not be loaded completely.",
+  "chat.list_history_retry": "Try again",
   "native_preparing_wallet": "Preparing the wallet…",
   "native_wallet_ready": "Wallet is ready",
   "chat.try_later.title": "Please try again later",

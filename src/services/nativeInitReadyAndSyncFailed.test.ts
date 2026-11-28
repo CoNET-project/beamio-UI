@@ -114,6 +114,9 @@ describe('history load answered with sync_failed', () => {
 			loads += 1
 			return loads < 3 ? { type: 'ack', ok: false, error: 'sync_failed' } : { type: 'ack', ok: true, result: {} }
 		}
+		const outcomes: string[] = []
+		;(client.history as any).onLoadOutcome((o: string) => outcomes.push(o))
+		expect((client.history as any).loadOutcome()).toBe('unknown')
 		const first = client.history.load()
 		const firstFailed = expect(first).rejects.toThrow('sync_failed')
 		await advance(READY_WAIT_MS)
@@ -125,6 +128,7 @@ describe('history load answered with sync_failed', () => {
 		expect(loads).toBe(3)
 		await advance(600_000)
 		expect(loads).toBe(3)
+		expect(outcomes).toEqual(['incomplete', 'incomplete', 'complete'])
 	})
 
 	it('is bounded: after the limit no further load is scheduled', async () => {
