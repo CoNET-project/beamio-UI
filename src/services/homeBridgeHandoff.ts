@@ -15,7 +15,7 @@ import {
 } from './pwaWalletSyncTransport'
 import { SHELL_MNEMONIC_SYNC_COMMAND } from './shellMnemonicSync'
 import { sealMnemonicV3, type MnemonicCipherEnvelopeV3 } from './passcode/mnemonicCipherV3'
-import { notifyNativeWalletReady } from './nativeWallet'
+import { notifyNativeWalletReady, rememberNativeEoa } from './nativeWallet'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 
 export type PendingHomeMnemonicHandoff = {
@@ -119,6 +119,8 @@ async function attemptHomeHandoff(): Promise<HandoffOutcome> {
 			clearPendingHomeMnemonicHandoff()
 			// the shell now holds the account; the same session starts the native chat (no cold start needed).
 			try {
+				// the native address, so that a wallet not initialised yet gets its init on the first attempt (as the other sync paths do)
+				rememberNativeEoa(p.eoa)
 				notifyNativeWalletReady(p.tag, p.eoa)
 			} catch {
 				// the handoff itself already succeeded

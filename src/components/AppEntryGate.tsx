@@ -54,7 +54,8 @@ import { NATIVE_WALLET_READY_EVENT, notifyNativeWalletReady, publicWalletSeed, r
 import { readWalletEoaAddress, type WalletEoaAddressAnswer } from '@/services/walletEoaAddress'
 import { shellMnemonicSync } from '@/services/shellMnemonicSync'
 import { markBootScreen } from '@/services/bootTrace'
-import { setCoNET_Data } from '@/utils/globals'
+import { CoNET_Data, setCoNET_Data } from '@/utils/globals'
+import { keepConversations } from '@/services/entrySeed'
 import PasscodeLockScreen from '@/components/PasscodeLockScreen'
 import { PrereadPasscodeUnlock } from '@/components/PrereadPasscodeUnlock'
 import { nativePrereadRoundInFlight } from '@/services/prereadRound'
@@ -527,7 +528,7 @@ export default function AppEntryGate() {
 	// Shell: the native wallet decides. A native wallet enters the app on its public address; the page storage is not read.
 	const applyNativeWalletCore = (eoa: string) => {
 		localModeRef.current = false
-		const seed = publicWalletSeed(eoa)
+		const seed = keepConversations(publicWalletSeed(eoa), CoNET_Data)
 		setCoNET_Data(seed)
 		setBootCoNETData(seed)
 		setRequireWalletRecover(false)
@@ -592,7 +593,7 @@ export default function AppEntryGate() {
 	const applyLocalWalletCore = (eoa: string) => {
 		localModeRef.current = true
 		localHomeEoaRef.current = eoa.trim().toLowerCase()
-		const seed = publicWalletSeed(eoa)
+		const seed = keepConversations(publicWalletSeed(eoa), CoNET_Data)
 		setCoNET_Data(seed)
 		setBootCoNETData(seed)
 		setRequireWalletRecover(false)

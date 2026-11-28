@@ -22,7 +22,9 @@ jest.mock('./pwaWalletSyncTransport', () => ({
 }))
 
 const mockNotifyNativeWalletReady = jest.fn()
+const mockRememberNativeEoa = jest.fn()
 jest.mock('./nativeWallet', () => ({
+	rememberNativeEoa: (...args: unknown[]) => mockRememberNativeEoa(...args),
 	notifyNativeWalletReady: (...args: unknown[]) => mockNotifyNativeWalletReady(...args),
 }))
 
@@ -53,6 +55,22 @@ describe('homeBridgeHandoff', () => {
 		mockSendPwaWalletSync.mockResolvedValue({ code: 'ok' })
 		mockSendPwaWalletSyncCipher.mockResolvedValue({ code: 'ok' })
 		mockNextShellTxSeq.mockReturnValue(42)
+	})
+
+	it('keeps the native address when the shell takes the account, before the ready event', async () => {
+		mockIsCashTreesNativeWebView.mockReturnValue(true)
+		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'x' })
+		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('ok')
+		expect(mockRememberNativeEoa).toHaveBeenCalledWith(EOA)
+		expect(mockRememberNativeEoa.mock.invocationCallOrder[0]).toBeLessThan(mockNotifyNativeWalletReady.mock.invocationCallOrder[0])
+	})
+
+	it('keeps no address when the shell does not take the account', async () => {
+		mockIsCashTreesNativeWebView.mockReturnValue(true)
+		mockSendPwaWalletSync.mockResolvedValue({ code: 'busy' } as never)
+		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'x' })
+		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('retry')
+		expect(mockRememberNativeEoa).not.toHaveBeenCalled()
 	})
 
 	it('rejects invalid pending payloads', () => {
