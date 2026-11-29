@@ -29,6 +29,7 @@ const deleteCalls = (): number => mockDeletes.n + (mockStorageSpies.remove?.mock
 const mockPage: { copy: any } = { copy: { status: 'empty' } }
 // the EOA the page mnemonic derives (real value for the standard phrase is 0x9858...; R2 uses a different one)
 const mockDerived: { eoa: string } = { eoa: '0x9858effd232b4033e47d90003d41ec34ecaeda94' }
+const mockExternalRpc: { calls: string[] } = { calls: [] }
 // '' simulates a derivation failure (the real validMnemonicEoa returns '' on any error)
 const mockNative: { preread: any; walletState: string; hasKey: any; walletStatus: string } = { preread: { kind: 'absent' }, walletState: 'absent', hasKey: false, walletStatus: 'no_key' }
 const App = require('./App').default
@@ -53,6 +54,28 @@ const mockStorageRead: { record: any } = { record: null }
 const mockReadBack: { record: any } = { record: null }
 /** the answer of the password restore (restoreWithUserPin): false = a failed restore */
 const mockRestore: { result: any } = { result: false }
+
+// Keep the real render and handoff code, but pin the two ethers seams this jsdom
+// fixture cannot execute: phrase derivation crosses realms, and RPC is forbidden.
+jest.mock('ethers', () => {
+	const actual = jest.requireActual('ethers')
+	class FixtureWallet extends actual.ethers.Wallet {
+		static fromPhrase(_phrase: string) { return { address: mockDerived.eoa } }
+	}
+	class NoNetworkJsonRpcProvider extends actual.ethers.JsonRpcProvider {
+		async _detectNetwork() { return actual.ethers.Network.from(1) }
+		async send(method: string, _params: unknown[]) {
+			mockExternalRpc.calls.push(method)
+			throw new Error('rpc_disabled_in_restore_fixture')
+		}
+	}
+	return {
+		...actual,
+		Wallet: FixtureWallet,
+		JsonRpcProvider: NoNetworkJsonRpcProvider,
+		ethers: { ...actual.ethers, Wallet: FixtureWallet, JsonRpcProvider: NoNetworkJsonRpcProvider },
+	}
+})
 
 // the shell switch is read at call time (the factories are hoisted above this file's constants)
 // Test fixture: the gate keeps its shell state (the hold exists only in a shell), but the restore screen is rendered in browser
@@ -214,6 +237,7 @@ function resetScenario() {
 	mockRace.storageCalls = 0
 	mockRace.releaseFirstRead = undefined
 	mockDeletes.n = 0
+	mockExternalRpc.calls.length = 0
 	// fresh call-through spies per scenario (the jest config resets mocks before each test)
 	mockStorageSpies.remove?.mockRestore()
 	mockStorageSpies.clear?.mockRestore()
@@ -300,6 +324,8 @@ describe('REAL RENDER: hold restore and onboarding restore through the real rest
 		await writeNowReal()
 		expect(mockWrites.n).toBeGreaterThanOrEqual(1)
 		expect(mockStored.bytes).not.toBe(previousRecord)
+		// Any attempted registry RPC was intercepted by the offline provider stub; no network operation was made.
+		expect(mockExternalRpc.calls.every((method) => method === 'eth_call')).toBe(true)
 	})
 
 	it('0.53.44 (no startup restore entry, retired): hold restore (real): the hold restore button opens the real restore screen → no startup button, no write', async () => {

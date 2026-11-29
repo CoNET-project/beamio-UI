@@ -72,12 +72,12 @@ describe('the send entry points show their error with a fixed code', () => {
 		contains('renderAction/ActionRenderer.tsx', 'Could not get recipient PGP key (${recipientKey.code})')
 	})
 
-	it('group chat: members are resolved at create, send and end; a missing member is an error, not dropped', () => {
+	it('the retired group screen is a controlled unavailable state with no recipient resolution or send entry', () => {
 		const s = text('pages/chat/GroupChatScreen.tsx')
-		expect(s).toContain('resolveRoutes(chats, selected)')
-		expect(s).toContain('resolveRoutes(chats, memberEoas)')
-		expect(s.match(/if \(missing\.length\) throw new Error\(missingText\(missing\)\)/g)?.length).toBe(3)
-		expect(s).not.toContain('routesFor(')
+		expect(s).toContain('GROUP_CHAT_DISABLED_MESSAGE')
+		expect(s).toContain('role="status"')
+		expect(s).toContain('onClick={onClose}')
+		expect(s).not.toMatch(/resolveRecipientForSend|resolveRoutes|createGroupChat|sendGroupChatMessage|endGroupChat/)
 	})
 
 	it('App auto reply: a missing key is stored on the reply with its code', () => {

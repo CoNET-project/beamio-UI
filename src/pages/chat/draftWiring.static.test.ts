@@ -175,8 +175,16 @@ describe('no writer puts its snapshot over the record (read-modify-write wiring)
 		expect(chat.indexOf('const livePs = ')).toBeGreaterThan(i) // after the await, not before it
 	})
 	it('the browser write refuses a record it cannot read (nothing written, the memory copy stays), and only a record that is absent is written without the floor', () => {
-		// the floor is read from the record of the wallet being saved (records are kept per address)
-		expect(beamio).toMatch(/const own = walletStores\(await docForRecord\(temp\)\)\s*const plan = planBrowserWrite\(await readPlainForFloor\(own\)\)\s*if \(plan\.action === 'refuse'\) throw new Error\(plan\.code\)/)
+		// Resolve the actual owner document, fail closed on an unknown read/floor refusal, and only then write that same target.
+		const writerAt = beamio.indexOf('const persistInitRecordBrowser = async')
+		const writerEnd = beamio.indexOf('\nconst walletStores', writerAt)
+		const writer = beamio.slice(writerAt, writerEnd)
+		expect(writer).toMatch(/const owner = ownerOfRecord\(temp\)/)
+		expect(writer).toMatch(/const ownDoc = explicitRestoreOwnerOnly \? explicitRestoreTargetDoc : await docForRecord\(temp\)/)
+		expect(writer).toMatch(/if \(!ownDoc\) throw new Error\('explicit_restore_owner_scope_missing'\)/)
+		expect(writer).toMatch(/const own = walletStores\(ownDoc\)\s*const plan = planBrowserWrite\(await readPlainForFloor\(own\)\)\s*if \(plan\.action === 'refuse'\) throw new Error\(plan\.code\)/)
+		expect(writer.indexOf('await readPlainForFloor(own)')).toBeLessThan(writer.indexOf('await writeInitObject(record'))
+		expect(writer).toContain('await writeInitObject(record, explicitRestoreOwnerOnly ? ownDoc : undefined)')
 		expect(beamio).not.toMatch(/readPlainForVerify\(walletStores\(\)\)\.catch\(\(\) => null\)/)
 	})
 })

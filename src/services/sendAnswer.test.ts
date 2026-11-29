@@ -184,7 +184,17 @@ describe('armor reuse: a retry of the same sendId posts the first armor, never a
 		expect(src).toMatch(/await opts\.armor\.record\(postData, postDigest\)[\s\S]*?armor could not be stored; not sent/)
 		// the record call sits before the wrap and the POST loop
 		expect(src.indexOf('await opts.armor.record(postData, postDigest)')).toBeLessThan(src.indexOf('wrapArmorToMailboxWork(postData'))
-		expect(src).toMatch(/const answer = await res\.text\(\)\.then\(\(t\) => t, \(\) => null\)\s*const verdict = classifySendAnswer\(answer, postDigest\)/)
+		// Preserve the post-await ownership/generation barrier: an old wallet's late body cannot be classified as a receipt.
+		const answerAt = src.indexOf('const answer = await res.text().then((t) => t, () => null)')
+		const answerGuardAt = src.indexOf('if (!pageSendContextIsCurrent(pageSendContext, String(CoNET_Data?.profiles?.[0]?.keyID ?? \'\'))) {', answerAt)
+		const classifyAt = src.indexOf('const verdict = classifySendAnswer(answer, postDigest)', answerAt)
+		const receiptAt = src.indexOf('opts?.onReceipt?.({ kind: verdict, digest: postDigest })', classifyAt)
+		expect(answerAt).toBeGreaterThan(-1)
+		expect(answerGuardAt).toBeGreaterThan(answerAt)
+		expect(classifyAt).toBeGreaterThan(answerGuardAt)
+		expect(receiptAt).toBeGreaterThan(classifyAt)
+		expect(src.slice(answerGuardAt, classifyAt)).toContain("qaSendStage('wallet_changed')")
+		expect(src.slice(answerGuardAt, classifyAt)).toContain('return false')
 		const chat = fs.readFileSync(path.join(__dirname, '../pages/chat/chat.tsx'), 'utf8')
 		expect(chat).toMatch(/const got = await armorContextFor\(\{ rowSendId: \(messagesRef\.current \|\| \[\]\)\.find\(x => x\.id === tempId\)\?\.sendId, wire, queue: sendQueueRef\.current \}\)/)
 		expect(chat).toMatch(/if \(armorUnreadable\) \{ lastSendCodeRef\.current = 'send_failed'; ok = false \} else ok = await sendChatToRecipient\(wire, \{ armor: armorCtx/)

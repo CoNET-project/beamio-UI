@@ -8,6 +8,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { ethers } from 'ethers'
 
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 const EOA = '0xa8E070649A1D98651D281FdD428BD3EeC0d279e0'
@@ -28,7 +29,7 @@ jest.mock('./passcode/mnemonicCipherV3', () => ({ sealMnemonicV3: async () => ({
 let mockSeqNo = 100
 jest.mock('./shellTxSeq', () => ({ nextShellTxSeq: () => ++mockSeqNo }))
 
-import { beginHomeHandoffOperation, homeHandoffEoaMatchesPersisted, resetHomeBridgeHandoffForTests, runColdStartHomeHandoffOnce, setPendingHomeMnemonicHandoff, isHomeHandoffDone } from './homeBridgeHandoff'
+import { beginHomeHandoffOperation, isHomeHandoffDone, peekPendingHomeMnemonicHandoff, resetHomeBridgeHandoffForTests, runColdStartHomeHandoffOnce, setPendingHomeMnemonicHandoff, setPendingHomeMnemonicHandoffFromPhrase } from './homeBridgeHandoff'
 
 const src = (rel: string): string => readFileSync(join(__dirname, '..', rel), 'utf8')
 
@@ -100,22 +101,15 @@ describe('homeBridgeHandoff: one valid handoff per start cycle', () => {
 		expect(mockSend).toHaveBeenCalledTimes(2)
 	})
 
-	it('verified persisted EOA must match the handoff payload before native send; matching account proceeds', async () => {
-		const eoaB = '0xb8E070649A1D98651D281FdD428BD3EeC0d279e0'
-		const operationA = beginHomeHandoffOperation()
-		if (homeHandoffEoaMatchesPersisted(EOA, eoaB)) {
-			setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'mismatch' }, operationA)
-		}
-		expect(homeHandoffEoaMatchesPersisted(EOA, eoaB)).toBe(false)
-		expect(await runColdStartHomeHandoffOnce()).toBe('skipped')
-		expect(mockSend).not.toHaveBeenCalled()
-
-		const operationB = beginHomeHandoffOperation()
-		expect(homeHandoffEoaMatchesPersisted(eoaB, eoaB)).toBe(true)
-		setPendingHomeMnemonicHandoff({ eoa: eoaB, phrase: PHRASE, tag: 'matched' }, operationB)
+	it('an explicit restore stages the address derived from its valid phrase and sends that scoped payload', async () => {
+		const operation = beginHomeHandoffOperation()
+		expect(setPendingHomeMnemonicHandoffFromPhrase({ phrase: PHRASE, tag: 'restored', origin: 'import' }, operation)).toBe(true)
+		const staged = peekPendingHomeMnemonicHandoff()
+		expect(staged?.phrase).toBe(PHRASE)
+		expect(staged?.eoa).toBe(ethers.Wallet.fromPhrase(PHRASE).address)
 		expect(await runColdStartHomeHandoffOnce()).toBe('ok')
 		expect(mockSend).toHaveBeenCalledTimes(1)
-		expect(mockSend.mock.calls[0][3]).toBe(eoaB)
+		expect(mockSend.mock.calls[0][3]).toBe(staged?.eoa)
 	})
 
 	it('browser: no bridge at all', async () => {
@@ -125,15 +119,17 @@ describe('homeBridgeHandoff: one valid handoff per start cycle', () => {
 		expect(mockSend).not.toHaveBeenCalled()
 	})
 
-	it('structure: A has one caller (the /home effect of Home.tsx, only on "/"), and its pending is set only at "You\'re all set"', () => {
+	it('the /home effect is the sole Path A caller; successful create and restore converge on phrase-derived staging', () => {
 		const home = src('components/Home/Home.tsx')
 		expect((home.match(/runColdStartHomeHandoffOnce\(\)/g) || []).length).toBe(1)
 		expect(home).toMatch(/if \(location\.pathname !== '\/'\) return;?\s*void runColdStartHomeHandoffOnce\(\)/)
 		const loading = src('pages/Home/LoadingPage.tsx')
-		expect((loading.match(/setPendingHomeMnemonicHandoff\(\{/g) || []).length).toBe(1) // both explicit paths share one verified staging function
-		expect((loading.match(/stageVerifiedHomeHandoff\(/g) || []).length).toBe(2) // create and restore call sites
-		expect(loading).toContain('const stageVerifiedHomeHandoff = async')
-		expect(loading).toContain('homeHandoffEoaMatchesPersisted(eoa, storedEoa)')
+		expect(loading).toContain('const stageMnemonicHomeHandoff = (')
+		expect(loading).toContain('setPendingHomeMnemonicHandoffFromPhrase({ phrase, tag, origin }, operation)')
+		expect(loading).toContain('homeHandoffOperationRef.current = qr.handoffOperation ?? null')
+		expect(loading).toContain('homeHandoffOperationRef.current = handoffOperation ?? null')
+		expect((loading.match(/stageMnemonicHomeHandoff\(/g) || []).length).toBe(3) // create and restore success call sites
+		expect(loading).not.toContain('homeHandoffEoaMatchesPersisted')
 	})
 
 	it('structure: B and C carry the every-cold-start duty and are each guarded against a second send', () => {
