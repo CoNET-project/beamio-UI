@@ -43,7 +43,8 @@ import { sendChatViaNativeDaemon, getWorkerGossipListenParams, getWorkerGossipRo
 import { isCashTreesAndroidChatModuleRunning } from '@/utils/cashTreesAndroidConetChat'
 import { androidChatModulePresent } from '@/utils/androidChatChannel'
 import { hasEntryPgpKey, wrapArmorToEntryRoute, wrapArmorToMailboxWork, type AccountSignFn } from '@conet.project/chat-sdk'
-import { readNativeIdentityPublic, shellAccountKeyOrEmpty } from './nativeIdentityPublic'
+import { readNativeIdentityPublic, shellAccountKeyOrEmpty, shellPublicEoaOrEmpty } from './nativeIdentityPublic'
+import { createOwnMailboxForQuery } from './ownMailboxForQuery'
 import { initShellIdentityOnly } from './chatWorkerBridge'
 import { boundAccountOfActiveClient, applyNativeRouteEligibility } from '@/services/chatWorkerBridge'
 import { createReceiptRouteTrust, createStoredTrustReader } from '@/services/receiptRouteTrust'
@@ -1774,6 +1775,18 @@ const readOwnMailboxFromChain = async (
 	return 'unreachable'
 }
 
+const ownMailboxForQuery = createOwnMailboxForQuery<nodeInfo>({
+	liveDomains: () => gossipDeliveryAckContext?.mailboxDomains ?? [],
+	cachedArmor: (wallet) => cachedOwnMailbox(wallet)?.armor ?? '',
+	readChain: (wallet) => readOwnMailboxFromChain(wallet),
+	remember: (wallet, chainId, armor) => rememberOwnMailbox({ wallet, chainId, armor, at: Date.now() }),
+	domainsFor: (nodes, armor) => pickRouteNodesByArmoredKey(nodes, armor).map((n) => n.domain).filter(Boolean),
+})
+
+/** The wallet whose mailbox a query's entries leave out: the native identity in a shell, the page key's account in a browser. */
+const queryOwnWallet = (privateKeyArmor: string): string =>
+	((isShellContext() ? shellPublicEoaOrEmpty() : accountEoaFor(privateKeyArmor)) || '').toLowerCase()
+
 /**
  * Own mailbox route key for excluding it from voice relay / entry choices:
  * the live listen's key, else the chain mailbox read before the dial.
@@ -2912,6 +2925,10 @@ export const queryMailboxWalletOnline = async (opts: {
 	if (!probeHasSigner(isShellContext(), privateKeyArmor)) return null
 	if (!entryNodes?.length) return null
 	try {
+		// the entries leave out the contact's mailbox and this account's own; while the own one is unknown, nothing is asked
+		const own = await ownMailboxForQuery(queryOwnWallet(privateKeyArmor), entryNodes)
+		if (!own.known) return null
+		const excluded = new Set([...mailboxDomains, ...own.domains])
 		const signed = await probeSignedMessage('wallet_online_query', targetWallet, privateKeyArmor)
 		if (!signed) return null
 		const { message, signMessage } = signed
@@ -2925,7 +2942,7 @@ export const queryMailboxWalletOnline = async (opts: {
 			config: { preferredCompressionAlgorithm: enums.compression.zlib },
 		})
 		const armored = typeof postData === 'string' ? postData : String((postData as any)?.data ?? postData)
-		const viaShell = await postQueryViaNativeShell(armored, entryNodes, mailboxDomains)
+		const viaShell = await postQueryViaNativeShell(armored, entryNodes, excluded)
 		if (viaShell !== 'fallback') {
 			if (viaShell && typeof viaShell === 'object' && (viaShell as { ok?: boolean }).ok === true) {
 				return { ok: true, online: !!(viaShell as { online?: boolean }).online }
@@ -2934,9 +2951,9 @@ export const queryMailboxWalletOnline = async (opts: {
 		}
 		// Entries without a PGP key are skipped. Each target gets its own outer wrap; a
 		// failed wrap skips that target, and nothing is posted unwrapped (2.4).
-		const pool = entryNodes.filter(n => n?.domain && hasEntryPgpKey(n) && !mailboxDomains.has(n.domain))
+		const pool = entryNodes.filter(n => n?.domain && hasEntryPgpKey(n) && !excluded.has(n.domain))
 		if (!pool.length) return null
-		const entries = await pickGossipEntryNodesForSend(pool, 4, mailboxDomains)
+		const entries = await pickGossipEntryNodesForSend(pool, 4, excluded)
 		const targets = entries.length ? entries : getRandomNodes(pool, Math.min(4, pool.length))
 		if (!targets.length) return null
 		const results = await Promise.all(
@@ -3006,6 +3023,10 @@ export const queryMailboxNativeWakeable = async (opts: {
 	if (!probeHasSigner(isShellContext(), privateKeyArmor)) return null
 	if (!entryNodes?.length) return null
 	try {
+		// the entries leave out the contact's mailbox and this account's own; while the own one is unknown, nothing is asked
+		const own = await ownMailboxForQuery(queryOwnWallet(privateKeyArmor), entryNodes)
+		if (!own.known) return null
+		const excluded = new Set([...mailboxDomains, ...own.domains])
 		const signed = await probeSignedMessage('wallet_native_wake_query', targetWallet, privateKeyArmor)
 		if (!signed) return null
 		const { message, signMessage } = signed
@@ -3019,7 +3040,7 @@ export const queryMailboxNativeWakeable = async (opts: {
 			config: { preferredCompressionAlgorithm: enums.compression.zlib },
 		})
 		const armored = typeof postData === 'string' ? postData : String((postData as any)?.data ?? postData)
-		const viaShell = await postQueryViaNativeShell(armored, entryNodes, mailboxDomains)
+		const viaShell = await postQueryViaNativeShell(armored, entryNodes, excluded)
 		if (viaShell !== 'fallback') {
 			if (viaShell && typeof viaShell === 'object' && (viaShell as { ok?: boolean }).ok === true) {
 				return { ok: true, nativeWakeable: !!(viaShell as { nativeWakeable?: boolean }).nativeWakeable }
@@ -3028,9 +3049,9 @@ export const queryMailboxNativeWakeable = async (opts: {
 		}
 		// Entries without a PGP key are skipped. Each target gets its own outer wrap; a
 		// failed wrap skips that target, and nothing is posted unwrapped (2.4).
-		const pool = entryNodes.filter(n => n?.domain && hasEntryPgpKey(n) && !mailboxDomains.has(n.domain))
+		const pool = entryNodes.filter(n => n?.domain && hasEntryPgpKey(n) && !excluded.has(n.domain))
 		if (!pool.length) return null
-		const entries = await pickGossipEntryNodesForSend(pool, 4, mailboxDomains)
+		const entries = await pickGossipEntryNodesForSend(pool, 4, excluded)
 		const targets = entries.length ? entries : getRandomNodes(pool, Math.min(4, pool.length))
 		if (!targets.length) return null
 		const results = await Promise.all(

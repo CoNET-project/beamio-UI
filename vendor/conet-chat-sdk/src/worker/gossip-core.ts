@@ -1131,12 +1131,21 @@ export class GossipCore {
 		return r.nativeWakeable
 	}
 
+	/** A query's entries leave out the contact's mailbox and this account's own. Null while the own route key is not known: nothing is asked. */
+	private queryExclusion(mailboxDomains: Set<string>): Set<string> | null {
+		const ownRoute = this.cfg?.identity.ownRouteArmoredPublicKey || ''
+		if (!ownRoute) return null
+		return new Set([...mailboxDomains, ...mailboxDomainsFor(this.nodes, ownRoute)])
+	}
+
 	private async walletOnlineQuery(
 		targetWallet: string,
 		routerArmoredPublicKey: string,
 		mailboxDomains: Set<string>,
 	): Promise<{ ok: boolean; online: boolean } | null> {
 		if (!this.wallet) return null
+		const excluded = this.queryExclusion(mailboxDomains)
+		if (!excluded) return null
 		try {
 			const timestamp = Math.floor(Date.now() / 1000)
 			const command = {
@@ -1146,9 +1155,9 @@ export class GossipCore {
 				timestamp,
 			}
 			const innerArmor = await encryptRouteCommand(this.wallet, command, routerArmoredPublicKey)
-			const pool = this.nodes.filter((n) => n?.domain && hasEntryPgpKey(n) && !mailboxDomains.has(n.domain))
+			const pool = this.nodes.filter((n) => n?.domain && hasEntryPgpKey(n) && !excluded.has(n.domain))
 			if (!pool.length) return null
-			const entries = await pickGossipEntryNodesForSend(pool, 4, mailboxDomains)
+			const entries = await pickGossipEntryNodesForSend(pool, 4, excluded)
 			const targets = entries.length ? entries : getRandomNodes(pool, Math.min(4, pool.length))
 			if (!targets.length) return null
 			const results = await Promise.all(
@@ -1196,6 +1205,8 @@ export class GossipCore {
 		mailboxDomains: Set<string>,
 	): Promise<{ ok: boolean; nativeWakeable: boolean } | null> {
 		if (!this.wallet) return null
+		const excluded = this.queryExclusion(mailboxDomains)
+		if (!excluded) return null
 		try {
 			const timestamp = Math.floor(Date.now() / 1000)
 			const command = {
@@ -1205,9 +1216,9 @@ export class GossipCore {
 				timestamp,
 			}
 			const innerArmor = await encryptRouteCommand(this.wallet, command, routerArmoredPublicKey)
-			const pool = this.nodes.filter((n) => n?.domain && hasEntryPgpKey(n) && !mailboxDomains.has(n.domain))
+			const pool = this.nodes.filter((n) => n?.domain && hasEntryPgpKey(n) && !excluded.has(n.domain))
 			if (!pool.length) return null
-			const entries = await pickGossipEntryNodesForSend(pool, 4, mailboxDomains)
+			const entries = await pickGossipEntryNodesForSend(pool, 4, excluded)
 			const targets = entries.length ? entries : getRandomNodes(pool, Math.min(4, pool.length))
 			if (!targets.length) return null
 			const results = await Promise.all(
