@@ -85,6 +85,7 @@ describe('shell chat start from identityPublic (G2)', () => {
 		await startShellChatFromNativeIdentity(deps)
 		const planned = (calls.onListenPlanned[0] as [{ entryNodes: Array<{ domain: string }>; mailboxDomains: Set<string> }])[0]
 		expect(planned.mailboxDomains.has('MAILBOX')).toBe(true)
+		expect((calls.onListenPlanned[0] as [{ account: string }])[0].account).toBe(EOA)
 		expect(planned.entryNodes.map((n) => n.domain).sort()).toEqual(['NODEA', 'NODEB'])
 	})
 

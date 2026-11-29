@@ -47,7 +47,8 @@ export interface ShellChatStartDeps {
 	/** Healthy entries among the candidates (host probe). */
 	pickEntries: (candidates: nodeInfo[]) => Promise<nodeInfo[]>
 	/** Called once the listen has its entries, before it starts: the ack context uses the same mailboxes and entries. */
-	onListenPlanned: (plan: { routeArmored: string; entryNodes: nodeInfo[]; mailboxDomains: Set<string> }) => void
+	/** `account` is the native identity's address: what the page keeps of this listen belongs to it. */
+	onListenPlanned: (plan: { account: string; routeArmored: string; entryNodes: nodeInfo[]; mailboxDomains: Set<string> }) => void
 	/** Called with the controller that owns the listen, so the caller can tear it down. */
 	onController: (controller: AbortController) => void
 	startListen: (p: ShellListenParams) => Promise<boolean>
@@ -224,7 +225,7 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 		return 'failed'
 	}
 
-	deps.onListenPlanned({ routeArmored: route, entryNodes, mailboxDomains })
+	deps.onListenPlanned({ account: id.eoa, routeArmored: route, entryNodes, mailboxDomains })
 	const controller = new AbortController()
 	deps.onController(controller)
 	deps.setGossip(true)

@@ -773,6 +773,7 @@ const shellChatStartDeps = (ctx: {
 	pickEntries: async (c) => (await pickHealthyGossipNodes(c as unknown as nodeInfo[])) as unknown as Array<{ domain: string; armoredPublicKey?: string }>,
 	onListenPlanned: (plan) => {
 		gossipDeliveryAckContext = {
+			ownerEoa: plan.account.toLowerCase(),
 			routerArmoredPublicKey: plan.routeArmored,
 			privateKeyArmor: '',
 			entryNodes: plan.entryNodes as unknown as nodeInfo[],
@@ -1679,6 +1680,8 @@ export let currentGossipAbortController: AbortController | null = null;
 
 /** Last live gossip listen context — used for mailbox delivery ACK (encrypt to B). */
 let gossipDeliveryAckContext: {
+	/** The account (lower-case address) the listen was planned for. The context counts for that account only. */
+	ownerEoa: string
 	routerArmoredPublicKey: string
 	privateKeyArmor: string
 	entryNodes: nodeInfo[]
@@ -1687,6 +1690,14 @@ let gossipDeliveryAckContext: {
 
 const mailboxKeyId = (domain: string): string =>
 	domain.split('.')[0].trim().toUpperCase()
+
+/** The listen context when it belongs to this wallet, else null. */
+const listenContextOf = (wallet: string) =>
+	gossipDeliveryAckContext && wallet && gossipDeliveryAckContext.ownerEoa === wallet.toLowerCase() ? gossipDeliveryAckContext : null
+
+/** The account the page is on: the native identity in a shell, the signing key's account in a browser. */
+const currentListenAccount = (): string =>
+	((isShellContext() ? shellPublicEoaOrEmpty() : accountEoaFor(resolveSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0]))) || '').toLowerCase()
 
 /**
  * Voice listen encrypts to the route key frozen when gossip started.
@@ -1776,7 +1787,7 @@ const readOwnMailboxFromChain = async (
 }
 
 const ownMailboxForQuery = createOwnMailboxForQuery<nodeInfo>({
-	liveDomains: () => gossipDeliveryAckContext?.mailboxDomains ?? [],
+	liveDomains: (wallet) => listenContextOf(wallet)?.mailboxDomains ?? [],
 	cachedRecord: (wallet) => cachedOwnMailbox(wallet),
 	readChain: (wallet) => readOwnMailboxFromChain(wallet),
 	remember: (wallet, chainId, armor) => rememberOwnMailbox({ wallet, chainId, armor, at: Date.now() }),
@@ -1801,8 +1812,8 @@ export async function alignLiveGossipRouteToChain(
 ): Promise<boolean> {
 	const normalizeRouteArmor = (value?: string) => (value || '').replace(/\r/g, '').trim()
 	lastMailboxAlignFailure = null
-	const live = mailboxKeyId(gossipDeliveryAckContext?.mailboxDomains?.[0] || '')
 	const wallet = cachedWallet(privateKeyArmor).address.toLowerCase()
+	const live = mailboxKeyId(listenContextOf(wallet)?.mailboxDomains?.[0] || '')
 	const workerArmor = normalizeRouteArmor(getWorkerGossipRouteArmor())
 	// Mailbox we already know: the last good chain read, else the one the live listen is on.
 	const cached = cachedOwnMailbox(wallet)
@@ -1934,10 +1945,12 @@ export async function alignLiveGossipRouteToChain(
 	const workerMatches = liveWorkerArmor === targetArmor
 	if (workerMatches && live === chainId) return true
 	if (workerMatches && gossipDeliveryAckContext) {
-		gossipDeliveryAckContext = {
-			...gossipDeliveryAckContext,
-			routerArmoredPublicKey: targetArmor,
-			mailboxDomains: [mailboxDomain],
+		if (listenContextOf(wallet)) {
+			gossipDeliveryAckContext = {
+				...gossipDeliveryAckContext,
+				routerArmoredPublicKey: targetArmor,
+				mailboxDomains: [mailboxDomain],
+			}
 		}
 		return true
 	}
@@ -1953,7 +1966,7 @@ export async function alignLiveGossipRouteToChain(
 		lastMailboxAlignFailure = 'listen_down'
 		return false
 	}
-	if (gossipDeliveryAckContext) {
+	if (gossipDeliveryAckContext && listenContextOf(wallet)) {
 		gossipDeliveryAckContext = {
 			...gossipDeliveryAckContext,
 			routerArmoredPublicKey: targetArmor,
@@ -1974,12 +1987,13 @@ export function getGossipDeliveryAckContext(): {
 	entryNodes: nodeInfo[]
 	mailboxDomains: Set<string>
 } | null {
-	if (!gossipDeliveryAckContext) return null
+	const context = listenContextOf(currentListenAccount())
+	if (!context) return null
 	return {
-		routerArmoredPublicKey: gossipDeliveryAckContext.routerArmoredPublicKey,
-		privateKeyArmor: gossipDeliveryAckContext.privateKeyArmor,
-		entryNodes: gossipDeliveryAckContext.entryNodes,
-		mailboxDomains: new Set(gossipDeliveryAckContext.mailboxDomains),
+		routerArmoredPublicKey: context.routerArmoredPublicKey,
+		privateKeyArmor: context.privateKeyArmor,
+		entryNodes: context.entryNodes,
+		mailboxDomains: new Set(context.mailboxDomains),
 	}
 }
 
@@ -2195,6 +2209,7 @@ export const connectToGossipNode = async (
       }
 
       gossipDeliveryAckContext = {
+        ownerEoa: (accountEoaFor(privateKeyArmor) || '').toLowerCase(),
         routerArmoredPublicKey: nodeArmoredPublicKey,
         privateKeyArmor: privateKeyArmor,
         entryNodes,

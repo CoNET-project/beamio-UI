@@ -65,6 +65,16 @@ describe('this account\'s mailbox for a query', () => {
 		await Promise.all([resolve(WALLET, NODES), resolve(WALLET, NODES), resolve(WALLET, NODES)])
 		expect(state.reads).toBe(1)
 	})
+	it('asks for the live listen of the wallet in question, before and after a read', async () => {
+		const asked: string[] = []
+		const resolve = createOwnMailboxForQuery<Node>({
+			liveDomains: (wallet) => { asked.push(wallet); return [] }, cachedRecord: () => null, remember: () => {}, domainsFor: () => [],
+			readChain: async () => 'unregistered',
+		})
+		await resolve(WALLET, NODES)
+		expect(asked.length).toBeGreaterThanOrEqual(2)
+		expect(asked.every((w) => w === WALLET)).toBe(true)
+	})
 	it('is unknown without a wallet', async () => {
 		const { state, resolve } = setup({ cached: 'OWN' })
 		await expect(resolve('', NODES)).resolves.toEqual({ known: false })

@@ -16,8 +16,8 @@ export const mailboxKeyLabel = (domainOrKeyId: string): string => String(domainO
 export type OwnMailboxHeld = { chainId: string; armor: string }
 
 export interface OwnMailboxForQueryDeps<Node extends { domain?: string }> {
-	/** The own mailbox domains of the live listen (empty before it is planned). */
-	liveDomains: () => string[]
+	/** The own mailbox domains of this wallet's live listen (empty before it is planned, and for any other wallet's listen). */
+	liveDomains: (wallet: string) => string[]
 	/** The cached chain record of this wallet, or null. */
 	cachedRecord: (wallet: string) => OwnMailboxHeld | null
 	readChain: (wallet: string) => Promise<OwnMailboxRead>
@@ -50,7 +50,7 @@ export function createOwnMailboxForQuery<Node extends { domain?: string }>(deps:
 
 	/** What is known without a read, or null. */
 	const held = (wallet: string, nodes: Node[]): string[] | null => {
-		const live = deps.liveDomains().filter(Boolean)
+		const live = deps.liveDomains(wallet).filter(Boolean)
 		const cached = deps.cachedRecord(wallet)
 		if (!live.length && !cached) return null
 		return identify(nodes, live, cached)
@@ -78,7 +78,7 @@ export function createOwnMailboxForQuery<Node extends { domain?: string }>(deps:
 		if (typeof answer === 'object') {
 			if (answer.armor) deps.remember(wallet, answer.chainId, answer.armor)
 			// the listen can have been planned while the read was on its way: it counts as well
-			const found = identify(nodes, deps.liveDomains().filter(Boolean), answer)
+			const found = identify(nodes, deps.liveDomains(wallet).filter(Boolean), answer)
 			if (found) {
 				unknownSince.delete(wallet)
 				return { known: true, domains: found }
