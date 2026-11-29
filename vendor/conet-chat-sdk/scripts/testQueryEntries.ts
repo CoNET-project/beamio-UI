@@ -57,6 +57,17 @@ for (const [name, ask] of queries) {
 		await ask(worker(mailboxes, ownRoute))
 		assert.deepEqual(posted, [])
 	})
+	for (const [what, nodes] of [
+		['the own nodes carry another key', [node('own1', k1), node('own2', k2), node('peerbox', peerRoute), node('e1', k1), node('e2', k2)]],
+		['the own nodes carry no key', [node('own1', ''), node('own2', ''), node('peerbox', peerRoute), node('e1', k1), node('e2', k2)]],
+		['the own nodes are not in the node list', [node('peerbox', peerRoute), node('e1', k1), node('e2', k2)]],
+	] as const) {
+		await check(`${name}: posts nothing when ${what}`, async () => {
+			posted.length = 0
+			for (let i = 0; i < 4; i += 1) await ask(worker([...nodes], ownRoute))
+			assert.deepEqual(posted, [])
+		})
+	}
 	await check(`${name}: posts nothing while the own route key is not known`, async () => {
 		posted.length = 0
 		await ask(worker(all, ''))

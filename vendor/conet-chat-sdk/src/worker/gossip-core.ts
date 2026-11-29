@@ -1131,11 +1131,15 @@ export class GossipCore {
 		return r.nativeWakeable
 	}
 
-	/** A query's entries leave out the contact's mailbox and this account's own. Null while the own route key is not known: nothing is asked. */
+	/**
+	 * A query's entries leave out the contact's mailbox and this account's own. Null while the own route key is not known, or serves no
+	 * node of the list: nothing is asked.
+	 */
 	private queryExclusion(mailboxDomains: Set<string>): Set<string> | null {
 		const ownRoute = this.cfg?.identity.ownRouteArmoredPublicKey || ''
-		if (!ownRoute) return null
-		return new Set([...mailboxDomains, ...mailboxDomainsFor(this.nodes, ownRoute)])
+		const own = ownRoute ? [...mailboxDomainsFor(this.nodes, ownRoute)] : []
+		if (!own.length) return null
+		return new Set([...mailboxDomains, ...own])
 	}
 
 	private async walletOnlineQuery(

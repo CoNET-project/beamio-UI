@@ -82,9 +82,9 @@ jest.setTimeout(60_000)
 
 for (const name of ['queryMailboxWalletOnline', 'queryMailboxNativeWakeable'] as const) {
 	describe(name, () => {
-		const ask = async (others = true) => {
+		const ask = async (others = true, list?: never[]) => {
 			const chat = require('./chat')
-			return chat[name]({ targetWallet: PEER_WALLET, routerArmoredPublicKey: peerRoute, privateKeyArmor: 'KEY', entryNodes: nodes(others), mailboxDomains: new Set(['peerbox']) })
+			return chat[name]({ targetWallet: PEER_WALLET, routerArmoredPublicKey: peerRoute, privateKeyArmor: 'KEY', entryNodes: list ?? nodes(others), mailboxDomains: new Set(['peerbox']) })
 		}
 		it('posts to neither the contact\'s mailbox nor this account\'s own', async () => {
 			holdCache()
@@ -118,6 +118,31 @@ for (const name of ['queryMailboxWalletOnline', 'queryMailboxNativeWakeable'] as
 			expect(posted.length).toBeGreaterThan(0)
 			expect(posted).not.toContain('peerbox')
 		})
+		const ID = 'ABCDEF0123456789'
+		for (const source of ['cached', 'chain'] as const) {
+			const hold = () => (source === 'cached' ? store.set('beamio.ownChatMailbox.v1', JSON.stringify({ wallet: mockEoa, chainId: ID, armor: ownRoute, at: 1 })) : chainSays(ownRoute, ID))
+			for (const [what, listed] of [['another key', 'stale-key'], ['no key', '']] as const) {
+				it(`${source} record: leaves out the node named by the route key ID when the list gives it ${what}`, async () => {
+					hold()
+					const list = [node(ID, '10.0.0.9', listed), node('peerbox', '10.0.0.3', peerRoute), node('e1', '10.0.1.1', 'k1'), node('e2', '10.0.1.2', 'k2')] as never[]
+					for (let i = 0; i < 8; i += 1) await ask(true, list)
+					expect(posted.length).toBeGreaterThan(0)
+					expect([...new Set(posted)].sort()).toEqual(['e1', 'e2'])
+					mockShell.on = true
+					await ask(true, list)
+					expect(mockShell.excluded).toEqual([['10.0.0.3', '10.0.0.9']])
+				})
+			}
+			it(`${source} record: posts nothing, and asks the shell nothing, when no node of the list is the mailbox's`, async () => {
+				hold()
+				const list = [node('peerbox', '10.0.0.3', peerRoute), node('e1', '10.0.1.1', 'k1'), node('e2', '10.0.1.2', 'k2')] as never[]
+				await expect(ask(true, list)).resolves.toBeNull()
+				mockShell.on = true
+				await expect(ask(true, list)).resolves.toBeNull()
+				expect(posted).toEqual([])
+				expect(mockShell.excluded).toEqual([])
+			})
+		}
 		it('gives the native shell both mailboxes to leave out', async () => {
 			holdCache()
 			mockShell.on = true

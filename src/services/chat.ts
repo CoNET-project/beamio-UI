@@ -1777,7 +1777,7 @@ const readOwnMailboxFromChain = async (
 
 const ownMailboxForQuery = createOwnMailboxForQuery<nodeInfo>({
 	liveDomains: () => gossipDeliveryAckContext?.mailboxDomains ?? [],
-	cachedArmor: (wallet) => cachedOwnMailbox(wallet)?.armor ?? '',
+	cachedRecord: (wallet) => cachedOwnMailbox(wallet),
 	readChain: (wallet) => readOwnMailboxFromChain(wallet),
 	remember: (wallet, chainId, armor) => rememberOwnMailbox({ wallet, chainId, armor, at: Date.now() }),
 	domainsFor: (nodes, armor) => pickRouteNodesByArmoredKey(nodes, armor).map((n) => n.domain).filter(Boolean),
