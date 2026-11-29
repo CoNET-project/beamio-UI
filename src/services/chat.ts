@@ -2495,7 +2495,7 @@ export const sendMessage = async (
 	}
 	const recipientMailboxDomains = new Set(recipientMailboxes.map((n) => n.domain))
 	// Rule 19: nor our own mailbox (known once the listen is up; native shells add it themselves).
-	const ownMailboxDomains = new Set(gossipDeliveryAckContext?.mailboxDomains ?? [])
+	const ownMailboxDomains = new Set(listenContextOf(queryOwnWallet(privateKeyArmor))?.mailboxDomains ?? [])
 	const entryPool = entryNodes.filter((n) => !recipientMailboxDomains.has(n.domain) && !ownMailboxDomains.has(n.domain))
 	if (!pgpPublic?.trim()) {
 		console.error('[sendMessage] missing recipient publicArmored')

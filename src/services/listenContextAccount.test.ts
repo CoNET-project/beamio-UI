@@ -10,7 +10,7 @@ if (!(globalThis as { crypto?: { subtle?: unknown } }).crypto?.subtle) (globalTh
 
 const A = '0x' + 'a1'.repeat(20)
 const B = '0x' + 'b2'.repeat(20)
-const mockState = { eoa: '', routes: {} as Record<string, string>, nodes: [] as unknown[], excluded: [] as string[][], chain: null as null | (() => Promise<unknown>), reads: [] as string[], listens: 0 }
+const mockState = { eoa: '', routes: {} as Record<string, string>, nodes: [] as unknown[], excluded: [] as string[][], chain: null as null | (() => Promise<unknown>), reads: [] as string[], listens: 0, shell: true }
 
 const deepStub = () => new Proxy({}, { get: (_t, k) => (k === '__esModule' ? true : jest.fn()) })
 jest.mock('@/workers/appDaemon/client', () => deepStub())
@@ -26,17 +26,20 @@ jest.mock('@/services/chatWorkerBridge', () => {
 	}
 	return new Proxy(stubs, { get: (t, k) => (k === '__esModule' ? true : (t[k as string] ??= jest.fn())) })
 })
-jest.mock('@/services/shellChatCapability', () => ({ ensureShellChatState: async () => 'native_chat', isShellContext: () => true, onShellChatCapabilityResolved: () => () => undefined, shellChatBlockedNow: () => false }))
+jest.mock('@/services/shellChatCapability', () => ({ ensureShellChatState: async () => 'native_chat', isShellContext: () => mockState.shell, onShellChatCapabilityResolved: () => () => undefined, shellChatBlockedNow: () => false }))
 jest.mock('./nativeIdentityPublic', () => ({
 	...jest.requireActual('./nativeIdentityPublic'),
 	readNativeIdentityPublic: async () => ({ kind: 'ok', eoa: mockState.eoa, accountKey: `${mockState.eoa}:default`, pgpReady: true, pgpPublicKeyArmored: 'synthetic', ownRouteArmoredPublicKey: mockState.routes[mockState.eoa] }),
 	shellPublicEoaOrEmpty: () => mockState.eoa,
 }))
 jest.mock('./coNETNodeRead', () => ({ ...jest.requireActual('./coNETNodeRead'), loadCoNETNodesOutcome: async () => ({ ok: true, nodes: mockState.nodes }), readNodeListForInit: async () => mockState.nodes }))
+jest.mock('@/services/nativeSigning', () => ({ signAccountMessageFor: async () => '0xsig' }))
+jest.mock('@/services/gossipAckSign', () => ({ ...jest.requireActual('@/services/gossipAckSign'), accountEoaFor: () => mockState.eoa }))
+jest.mock('@conet.project/chat-sdk', () => ({ ...jest.requireActual('@conet.project/chat-sdk'), hasEntryPgpKey: () => true, wrapArmorToEntryRoute: async (a: string) => a, wrapArmorToMailboxWork: async (a: string) => a }))
 jest.mock('@/services/mailboxProbeSigning', () => ({ probeHasSigner: () => true, signMailboxProbe: async () => ({ message: '{}', signMessage: '0xsig' }) }))
 jest.mock('@/utils/cashTreesNativeNfc', () => ({
 	...jest.requireActual('@/utils/cashTreesNativeNfc'),
-	isCashTreesNativeWebView: () => true,
+	isCashTreesNativeWebView: () => mockState.shell,
 	setNativeVoiceRelayNodes: () => undefined,
 	postNativePgpCiphertext: async (_a: string, excludeIps: string[]) => { mockState.excluded.push([...excludeIps].sort()); return { ok: true, status: 200, body: JSON.stringify({ ok: true, online: true, nativeWakeable: true }) } },
 }))
@@ -109,6 +112,31 @@ it('the other account reads its own mailbox from the chain and leaves that one o
 	mockState.chain = async () => ({ routePgpKeyID: '0123456789abcdef', routePublicKeyArmored: Buffer.from(mockState.routes[B]).toString('base64') })
 	await expect(chat.queryMailboxNativeWakeable({ targetWallet: '0xcccc000000000000000000000000000000000003', routerArmoredPublicKey: peerRoute, privateKeyArmor: '', entryNodes: mockState.nodes as never[], mailboxDomains: new Set(['peerbox']) })).resolves.toMatchObject({ ok: true })
 	expect(mockState.excluded).toEqual([['10.0.0.2', '10.0.0.3']])
+})
+
+it('a page send leaves out the listen\'s own mailbox only while the page is on that account', async () => {
+	jest.resetModules()
+	const chat = require('./chat') as typeof import('./chat')
+	mockState.shell = true
+	mockState.eoa = A
+	await chat.initChat(noop, noop, noop, false, noop)
+	mockState.shell = false
+	const posted: string[] = []
+	;(globalThis as any).fetch = async (url: string, init?: { method?: string }) => {
+		if (init?.method === 'POST') posted.push(new URL(url).hostname.split('.')[0])
+		return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) }
+	}
+	const recipient = await key('recipient')
+	// the only node besides the recipient's mailbox is the one that serves the listen
+	const list = [node('boxa', '10.0.0.1', mockState.routes[A]), node('peerbox', '10.0.0.3', peerRoute)] as never[]
+	const send = () => chat.sendMessage(recipient, 'synthetic', 'KEY', list, { recipientRouteArmored: peerRoute })
+	await expect(send()).resolves.toBe(false)
+	expect(posted).toEqual([])
+	// another account: that listen says nothing about it, and the send goes as it does before a listen is planned
+	mockState.eoa = B
+	await send()
+	expect(posted).toEqual(['boxa'])
+	mockState.shell = true
 })
 
 describe('the paths this file does not run (source pins)', () => {
