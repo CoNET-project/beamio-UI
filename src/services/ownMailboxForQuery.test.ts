@@ -69,7 +69,7 @@ describe('this account\'s mailbox for a query', () => {
 		const asked: string[] = []
 		const resolve = createOwnMailboxForQuery<Node>({
 			liveDomains: (wallet) => { asked.push(wallet); return [] }, cachedRecord: () => null, remember: () => {}, domainsFor: () => [],
-			readChain: async () => 'unregistered',
+			readChain: async () => (asked.length > 3 ? 'unregistered' : { chainId: 'c', armor: '' }),
 		})
 		await resolve(WALLET, NODES)
 		expect(asked.length).toBeGreaterThanOrEqual(2)
@@ -106,6 +106,15 @@ describe('which nodes are the mailbox\'s', () => {
 	it('an empty route key ID matches no domain', async () => {
 		const { resolve } = setup({ answer: { chainId: '', armor: '' } })
 		await expect(resolve(WALLET, [{ domain: '', key: 'X' }, { domain: '.x', key: 'X' }])).resolves.toEqual({ known: false })
+	})
+	it('a listen planned while the read was on its way is joined with what the read names', async () => {
+		const state = { live: [] as string[] }
+		const resolve = createOwnMailboxForQuery<Node>({
+			liveDomains: () => state.live, cachedRecord: () => null, remember: () => {},
+			domainsFor: (nodes, armor) => nodes.filter((n) => n.key === armor).map((n) => n.domain),
+			readChain: async () => { state.live = ['own9']; return { chainId: '', armor: 'OWN' } },
+		})
+		await expect(resolve(WALLET, NODES)).resolves.toEqual({ known: true, domains: ['own9', 'own1', 'own2'] })
 	})
 	it('a listen planned while the read was on its way counts', async () => {
 		const state = { live: [] as string[] }
