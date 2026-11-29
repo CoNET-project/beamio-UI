@@ -204,6 +204,7 @@ describe('nativeWalletRecovery typed chat handoff', () => {
 		['wrong sequence', { seq: 48 }],
 		['wrong operation', { operationId: 'recovery-47-old' }],
 		['pending state', { state: 'pending_passcode' }],
+		['non-string owner', { eoa: [EOA] }],
 	])('rejects an ACK with %s', async (_label, mismatch) => {
 		iosSent = []
 		w.CashTreesIOS = {

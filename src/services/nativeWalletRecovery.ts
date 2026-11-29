@@ -116,6 +116,6 @@ export async function sendNativeWalletRecovery(input: Input): Promise<NativeWall
 	const payload = answer.payload
 	if (payload.type !== 'ack' || payload.reqId !== reqId || payload.ok !== true || !isPlain(payload.result)) return 'no_answer'
 	const result = payload.result
-	if (result.state !== 'accepted' || String(result.eoa || '').trim().toLowerCase() !== eoa || result.seq !== input.seq || result.operationId !== `recovery-${input.seq}`) return 'no_answer'
+	if (typeof result.eoa !== 'string' || result.state !== 'accepted' || result.eoa.trim().toLowerCase() !== eoa || result.seq !== input.seq || result.operationId !== `recovery-${input.seq}`) return 'no_answer'
 	return 'accepted'
 }
