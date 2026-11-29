@@ -46,16 +46,33 @@ describe('shell wallet entry on the native wallet', () => {
 		expect(b).not.toMatch(/delete \(temp as any\)\.profiles/)
 	})
 
-	it('a native recovery success signals the app instead of reloading the page', () => {
+	it('a native recovery success continues through the gate without reloading the page', () => {
 		const screenCode = read('pages/Home/RestoreWalletUnifiedScreen.tsx').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
 		expect(screenCode).not.toMatch(/onNativeRecoveryResult|reachNativeWallet|notifyNativeWalletReady/)
 		const g = read('components/AppEntryGate.tsx')
-		const start = g.indexOf("return onNativeRecoveryResult(({ code, eoa }) => {")
-		expect(start).toBeGreaterThan(-1)
-		const block = g.slice(start, start + 1400)
-		expect(block).toContain('announceNativeWalletEstablished()')
-		expect(block).toContain("void reachNativeWallet().then(() => notifyNativeWalletReady(''))")
-		expect(block).not.toContain('window.location.reload()')
+		const afterStart = g.indexOf('const after = createAfterNativeRecovery({')
+		const listenerStart = g.indexOf('const off = onNativeRecoveryResult(({ code, eoa }) => {', afterStart)
+		expect(afterStart).toBeGreaterThan(-1)
+		expect(listenerStart).toBeGreaterThan(afterStart)
+
+		const continuation = g.slice(afterStart, listenerStart)
+		expect(continuation).toContain('showCipher: (cipher) => showPrereadCipher(cipher, newStartReqId())')
+		expect(continuation).toContain("reachWallet: () => void reachNativeWallet().then(() => notifyNativeWalletReady(''))")
+
+		const success = g.slice(listenerStart, listenerStart + 700)
+		expect(success).toContain("if (code === 'ok')")
+		expect(success).toContain('if (!after.start()) return')
+		expect(success).toContain('announceNativeWalletEstablished()')
+		expect(success).not.toMatch(/(?:window\.)?location\.reload\s*\(/)
+
+		const showCipherStart = g.indexOf('const showPrereadCipher = (cipher: unknown, reqId: string) => {')
+		const showCipher = g.slice(showCipherStart, showCipherStart + 700)
+		expect(showCipherStart).toBeGreaterThan(-1)
+		expect(showCipher).toContain('setPrereadCipher({ cipher, reqId })')
+		const passcodeStart = g.indexOf(') : prereadCipher ? (')
+		expect(passcodeStart).toBeGreaterThan(-1)
+		expect(g.slice(passcodeStart, passcodeStart + 700)).toContain('<PrereadPasscodeUnlock')
+		expect(g.slice(passcodeStart, passcodeStart + 700)).toContain('cipher={prereadCipher.cipher}')
 	})
 
 	it('AppShell reads the in-memory native seed in a shell and does not treat a missing local mnemonic as a recover there', () => {

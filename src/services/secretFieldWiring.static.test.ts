@@ -54,20 +54,28 @@ describe('shell recovery path', () => {
 		expect(restore.slice(k - 600, k + 1200)).toMatch(/autoComplete="off"[\s\S]*autoCorrect="off"|autoCorrect="off"[\s\S]*autoComplete="off"/)
 	})
 
-	it('the recovery submit in a shell goes to the engine before any in-page restore call', () => {
+	it('the recovery submit uses the PWA restore service and leaves no native submit path', () => {
 		const fn = restore.indexOf('const handleRecoverySubmit = async')
-		const guard = restore.indexOf('if (shell) {', fn)
 		const call = restore.indexOf('restoreWithRedeemDetailed(recoveryCode', fn)
 		expect(fn).toBeGreaterThan(0)
-		expect(guard).toBeGreaterThan(fn)
-		expect(call).toBeGreaterThan(guard)
+		expect(call).toBeGreaterThan(fn)
+		const end = restore.indexOf('const onScannedCode', call)
+		const submit = restore.slice(fn, end)
+		expect(submit).toContain("if (outcome.kind === 'invalid_code')")
+		expect(submit).toContain("if (outcome.kind !== 'ok')")
+		expect(submit).toContain('await onRestore({')
+		expect(submit).not.toMatch(/nativeRecoverySubmit\s*\(|onNativeRecoveryResult\s*\(|location\.reload\s*\(/)
 	})
 
-	it('the shell outcome is a short code: ok enters without a reload, the others show PWA copy', () => {
-		expect(restore).toMatch(/onNativeRecoveryResult\(\(\{ code, eoa, cooldownSec \}\) => \{/)
-		expect(restore).toMatch(/if \(code === 'ok'\) \{[\s\S]{0,700}notifyNativeWalletReady\(initialBeamioTag, eoa\)/)
-		expect(restore).not.toMatch(/if \(code === 'ok'\) \{\s*window\.location\.reload\(\)/)
-		expect(restore).toMatch(/nativeRecoveryCopyKey\(code\)/)
+	it('PWA restore distinguishes invalid code, unavailable outcomes and success without a reload', () => {
+		const fn = restore.indexOf('const handleRecoverySubmit = async')
+		const end = restore.indexOf('const onScannedCode', fn)
+		const submit = restore.slice(fn, end)
+		expect(submit).toContain('const outcome = await restoreWithRedeemDetailed(recoveryCode,')
+		expect(submit).toContain("if (outcome.kind === 'invalid_code')")
+		expect(submit).toContain("if (outcome.kind !== 'ok')")
+		expect(submit).toContain('await onRestore({')
+		expect(submit).not.toMatch(/onNativeRecoveryResult\s*\(|nativeRecoverySubmit\s*\(|location\.reload\s*\(/)
 	})
 
 	it('the open command carries only its type and reqId; the credential goes only in the submit action', () => {

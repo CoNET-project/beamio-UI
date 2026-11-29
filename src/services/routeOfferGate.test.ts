@@ -123,7 +123,7 @@ describe('an account change or an identity clear also clears the gate', () => {
 	})
 	it('the identity clear and the own-account change both clear the table and the shared gate (source guard)', () => {
 		const bridge = fs.readFileSync(path.join(__dirname, 'chatWorkerBridge.ts'), 'utf8')
-		expect(bridge).toContain('export const clearNativeRouteState = (): void => {\n\tnativeRoutes.clear()\n\tsharedOfferGate.reset()')
+		expect(bridge).toContain('export const clearNativeRouteState = (): void => {\n\tnativeRoutes.clear()\n\tnativeRoutesOwnerEoa = \'\'\n\tsharedOfferGate.reset()')
 		expect(bridge).toMatch(/export const clearNativeChatIdentity = \(\): void => \{\n\tclearNativeRouteState\(\)/)
 		expect(bridge).toContain('if (lastOwnEoaForRoutes && eoa !== lastOwnEoaForRoutes) clearNativeRouteState()')
 		expect(sharedOfferGate).toBeDefined()

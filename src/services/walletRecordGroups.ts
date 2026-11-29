@@ -7,6 +7,7 @@
 export const BASE_RECORD_DOC = 'init'
 export const ACTIVE_RECORD_DOC = 'wallet-active'
 const GROUP_PREFIX = 'wallet-init-'
+const OWNER_ROUTE_PREFIX = 'wallet-owner-route-v1:'
 const GROUP_DOC = /^wallet-init-0x[0-9a-f]{40}$/
 const ADDRESS = /^0x[0-9a-f]{40}$/
 
@@ -22,6 +23,20 @@ export const ownerOfRecord = (data: unknown): string => {
 }
 
 export const groupDocId = (owner: string): string => `${GROUP_PREFIX}${owner.trim().toLowerCase()}`
+
+/** A verified, non-secret route from an authenticated wallet owner to its existing account document. */
+export const ownerRouteDocId = (owner: string): string => `${OWNER_ROUTE_PREFIX}${owner.trim().toLowerCase()}`
+
+export const trustedOwnerRouteTarget = (raw: string, owner: string): string | null => {
+	let value: unknown
+	try { value = JSON.parse(raw) } catch { return null }
+	if (!value || typeof value !== 'object') return null
+	const route = value as { v?: unknown; eoa?: unknown; doc?: unknown }
+	const normalized = owner.trim().toLowerCase()
+	if (route.v !== 1 || route.eoa !== normalized || typeof route.doc !== 'string') return null
+	if (route.doc !== BASE_RECORD_DOC && !(GROUP_DOC.test(route.doc) && route.doc === groupDocId(normalized))) return null
+	return route.doc
+}
 
 /** The passcode counters and markers belong to one record, never to another wallet. */
 export const metaDocIdFor = (recordDoc: string): string => (recordDoc === BASE_RECORD_DOC ? 'meta' : `wallet-meta-${recordDoc.slice(GROUP_PREFIX.length)}`)

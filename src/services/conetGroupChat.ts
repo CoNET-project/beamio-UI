@@ -20,6 +20,7 @@ import {
 	onGroupInbound,
 	sendWorkerGroupMessage,
 } from '@/services/chatWorkerBridge'
+import { assertGroupChatEnabled, GROUP_CHAT_ENABLED } from '@/services/groupChatPolicy'
 
 export interface StoredGroupV1 {
 	roster: GroupRosterV1
@@ -102,6 +103,7 @@ function acceptMessage(message: GroupMessageV1): void {
 }
 
 function applyInbound(event: GroupInboundEvent): void {
+	if (!GROUP_CHAT_ENABLED) return
 	if (event.kind === 'roster' && event.roster) {
 		const next = event.roster
 		const current = groups[next.groupId]
@@ -159,6 +161,7 @@ function applyInbound(event: GroupInboundEvent): void {
 }
 
 export function startGroupChatInbound(): () => void {
+	if (!GROUP_CHAT_ENABLED) return () => undefined
 	if (!inboundAttached) {
 		inboundAttached = true
 		onGroupInbound(applyInbound)
@@ -167,6 +170,7 @@ export function startGroupChatInbound(): () => void {
 }
 
 export async function loadGroupChats(eoa: string): Promise<void> {
+	if (!GROUP_CHAT_ENABLED) return
 	ownerEoa = eoa.trim().toLowerCase()
 	groups = {}
 	states.clear()
@@ -193,6 +197,7 @@ export async function loadGroupChats(eoa: string): Promise<void> {
 }
 
 export function listGroupChats(): StoredGroupV1[] {
+	if (!GROUP_CHAT_ENABLED) return []
 	return Object.values(groups).sort((a, b) => b.roster.issuedAt - a.roster.issuedAt)
 }
 
@@ -206,6 +211,7 @@ export async function createGroupChat(input: {
 	memberEoas: string[]
 	routes: ChatRoute[]
 }): Promise<{ acceptedRecipients: number; failedRecipients: number }> {
+	assertGroupChatEnabled()
 	const name = input.name.trim()
 	if (!name) throw new Error('Enter a group name')
 	const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000
@@ -229,6 +235,7 @@ export async function sendGroupChatMessage(
 	body: string,
 	routes: ChatRoute[],
 ): Promise<{ acceptedRecipients: number; failedRecipients: number }> {
+	assertGroupChatEnabled()
 	const text = body.trim()
 	if (!text) throw new Error('Enter a message')
 	const record = groups[groupId]
@@ -252,6 +259,7 @@ export async function endGroupChat(
 	groupId: string,
 	routes: ChatRoute[],
 ): Promise<{ acceptedRecipients: number; failedRecipients: number }> {
+	assertGroupChatEnabled()
 	const record = groups[groupId]
 	if (!record || record.tombstone) throw new Error('This group is already closed')
 	const result = await issueWorkerGroupTombstone({ roster: record.roster, routes })

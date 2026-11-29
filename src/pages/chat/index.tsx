@@ -10,9 +10,7 @@ import { useScrollCapsuleOpacity } from "@/hooks/useScrollCapsuleOpacity"
 import Chat from './chat'
 
 import ChatList from './components/ChatList'
-import GroupChatScreen from './GroupChatScreen'
 import { useBeamioTagDatabase } from '@/providers/BeamioTagDatabaseProvider'
-import { loadGroupChats, startGroupChatInbound } from '@/services/conetGroupChat'
 
 type ChatRouteLocationState = {
 	chatBackToDiscoverMerchantCard?: string
@@ -41,7 +39,6 @@ const Home = () => {
 	// the reject, so the caller's conversation never opens.
 	const [backgroundReject, setBackgroundReject] = useState(false)
 	const [threadHidden, setThreadHidden] = useState(false)
-	const [groupsOpen, setGroupsOpen] = useState(false)
 	const [privateKey, setPrivate] = useState('')
 	const didInitRef = useRef(false)
 	const {
@@ -72,15 +69,9 @@ const Home = () => {
 	}, [profiles])
 
 	useEffect(() => {
-		if (location.pathname.toLowerCase() !== '/chat' || chatData || groupsOpen) return
+		if (location.pathname.toLowerCase() !== '/chat' || chatData) return
 		setShowFooter(true)
-	}, [chatData, groupsOpen, location.pathname, setShowFooter])
-
-	useEffect(() => {
-		startGroupChatInbound()
-		if (!ownEoa) return
-		void loadGroupChats(ownEoa)
-	}, [ownEoa])
+	}, [chatData, location.pathname, setShowFooter])
 
 	useEffect(() => {
 		if (voiceCallActive || !threadHidden) return
@@ -133,17 +124,7 @@ const Home = () => {
   return (
 		<div className="w-full h-full min-h-0 h-screen bg-[#F1F8ED] overflow-hidden relative flex flex-col pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
 		{/* ✅ 当没选中聊天对象时：固定胶囊 + ChatList。通话进行中返回列表时仍保留会话，避免卸掉通话。 */}
-		{groupsOpen && !chatData ? (
-			<GroupChatScreen
-				chats={profiles?.[0]?.chats ?? []}
-				ownEoa={ownEoa}
-				onClose={() => {
-					setGroupsOpen(false)
-					setShowFooter(true)
-				}}
-			/>
-		) : null}
-		{(!chatData || threadHidden || backgroundReject) && !groupsOpen && (
+		{(!chatData || threadHidden || backgroundReject) && (
 			<>
 				{/* 与 Home / Wallet / Discover：Footer 同款图标 + 胶囊样式，随滚动渐隐 */}
 				<div

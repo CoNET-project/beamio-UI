@@ -127,6 +127,8 @@ export interface NativeSendInput {
 	onReceipt?: (receipt: SendReceipt) => void
 	/** plain-word stage codes (QA); never a value */
 	stage?: (code: string) => void
+	/** Rechecked at each native bridge boundary so account changes during prepare/storage cannot post an old wallet. */
+	canContinue?: () => boolean
 }
 
 const errMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e))
@@ -136,17 +138,21 @@ const errMessage = (e: unknown): string => (e instanceof Error ? e.message : Str
  */
 export async function sendViaNative(input: NativeSendInput): Promise<{ ok: boolean; code?: string }> {
 	const stage = input.stage ?? (() => undefined)
+	const canContinue = input.canContinue ?? (() => true)
 	const sendId = wireSendId(input.payload)
 	const c = input.client
+	if (!canContinue()) return { ok: false, code: 'account_handoff_changed' }
 	const canReuse = input.reuse && !!sendId && !!input.armor && typeof c.sendPrepare === 'function' && typeof c.sendArmored === 'function'
 	if (!canReuse) {
 		// the old path (an older shell, or a payload with no sendId / no queue): the native layer encrypts and posts; its `sent: true` only says the post was accepted: unconfirmed, never a proof
 		try {
+			if (!canContinue()) return { ok: false, code: 'account_handoff_changed' }
 			await c.sendMessage(input.to, input.payload, input.beamioNoPush ? { beamioNoPush: true } : undefined)
 		} catch (e) {
 			stage(`native_error:${errMessage(e).slice(0, 40)}`)
 			return { ok: false, code: 'native_error' }
 		}
+		if (!canContinue()) return { ok: false, code: 'account_handoff_changed' }
 		input.onReceipt?.({ kind: 'legacy_empty', digest: '' })
 		return { ok: true }
 	}
@@ -155,11 +161,13 @@ export async function sendViaNative(input: NativeSendInput): Promise<{ ok: boole
 	const prepare = async (): Promise<{ armor: string; digest: string } | { code: string }> => {
 		let p: { sendId: string; armor: string; armorDigest: string }
 		try {
+			if (!canContinue()) return { code: 'account_handoff_changed' }
 			p = await (c.sendPrepare as NonNullable<NativeSendClient['sendPrepare']>)(input.to, input.payload, id)
 		} catch (e) {
 			stage(`native_prepare_failed:${errMessage(e).slice(0, 40)}`)
 			return { code: 'native_prepare_failed' }
 		}
+		if (!canContinue()) return { code: 'account_handoff_changed' }
 		if (p.sendId !== id) return { code: 'native_answer_mismatch' }
 		const inner = asPgpMessageArmor(p.armor)
 		if (!inner) return { code: 'native_armor_invalid' }
@@ -167,11 +175,13 @@ export async function sendViaNative(input: NativeSendInput): Promise<{ ok: boole
 		if (String(p.armorDigest).toLowerCase() !== digest.toLowerCase()) return { code: 'native_digest_mismatch' }
 		// the armor is stored BEFORE the first request leaves: no stored copy -> nothing is sent
 		try {
+			if (!canContinue()) return { code: 'account_handoff_changed' }
 			await ctx.record(inner, digest)
 		} catch {
 			stage('armor_not_stored')
 			return { code: 'armor_not_stored' }
 		}
+		if (!canContinue()) return { code: 'account_handoff_changed' }
 		return { armor: inner, digest }
 	}
 	let armor: string
@@ -180,6 +190,7 @@ export async function sendViaNative(input: NativeSendInput): Promise<{ ok: boole
 	const stored = ctx.armor
 	// a blank stored armor is no armor: a new one is prepared (it is never sent: the armored command needs a non-empty armor string, assertArmorSendCommand)
 	if (stored && stored.trim() && (input.matchesRecipient ? await input.matchesRecipient(stored).catch(() => false) : true)) {
+		if (!canContinue()) return { ok: false, code: 'account_handoff_changed' }
 		// the same sendId again: the armor of the first attempt, byte for byte
 		armor = asPgpMessageArmor(stored) ?? stored
 		digest = armorDigest(armor)
@@ -191,8 +202,10 @@ export async function sendViaNative(input: NativeSendInput): Promise<{ ok: boole
 		digest = p.digest
 	}
 	const attempt = async (): Promise<NativeSendVerdict | { retryPrepare: true }> => {
+		if (!canContinue()) return { ok: false, code: 'account_handoff_changed' }
 		let answer: NativeSendAnswer | null
 		try {
+			if (!canContinue()) return { ok: false, code: 'account_handoff_changed' }
 			answer = await (c.sendArmored as NonNullable<NativeSendClient['sendArmored']>)(input.to, input.payload, { sendId: id, armor, armorDigest: digest, ...(input.beamioNoPush ? { beamioNoPush: true } : {}) })
 		} catch (e) {
 			const m = errMessage(e)
@@ -201,6 +214,7 @@ export async function sendViaNative(input: NativeSendInput): Promise<{ ok: boole
 			stage(`native_error:${m.slice(0, 40)}`)
 			return { ok: false, code: 'native_error' }
 		}
+		if (!canContinue()) return { ok: false, code: 'account_handoff_changed' }
 		return classifyNativeSendAnswer(answer, { sendId: id, digest })
 	}
 	let verdict = await attempt()
@@ -217,6 +231,7 @@ export async function sendViaNative(input: NativeSendInput): Promise<{ ok: boole
 		stage(verdict.code)
 		return { ok: false, code: verdict.code }
 	}
+	if (!canContinue()) return { ok: false, code: 'account_handoff_changed' }
 	input.onReceipt?.(verdict.receipt)
 	return { ok: true }
 }

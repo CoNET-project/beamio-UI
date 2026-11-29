@@ -6,12 +6,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ShellIdentityClosedNotice, ShellRetryExhaustedNotice } from './ShellIdentityClosedNotice'
 import { clearShellChatIdentity, getIdentityClosed, setIdentityClosed } from '../services/shellIdentityClosed'
 import { requestShellRetryNow, setShellRetryExhausted } from '../services/shellChatRetryCap'
-import { nativeRecoveryOpen } from '../services/nativeRecovery'
+import { requestShellImportRestoreEntry } from '../services/restoreRetryEntry'
 
 jest.mock('../locale/beamioLocale', () => ({ tu: (key: string) => key }))
 jest.mock('../services/nativeChatRouteRegister', () => ({ requestNativeAck: jest.fn(), nextReqId: () => 1, probeNativeCapabilities: jest.fn(), helloWithinWindow: () => true, onHelloValid: () => () => undefined, getCachedHello: () => undefined, getCachedHelloRaw: () => undefined }))
-jest.mock('../services/nativeRecovery', () => ({ nativeRecoveryOpen: jest.fn(async () => ({ ok: true })) }))
-jest.mock('../pages/Home/RestoreWalletUnifiedScreen', () => ({ __esModule: true, default: () => <div data-testid="pwa-restore-page" /> }))
+jest.mock('../services/restoreRetryEntry', () => ({ requestShellImportRestoreEntry: jest.fn(() => true) }))
 // the local page record decides the refused copy (the decision): mocked per case here
 const mockLocalPage: { next: 'valid' | 'no_mnemonic' | 'address_only' | 'throws' } = { next: 'valid' }
 jest.mock('../services/beamio', () => ({
@@ -34,12 +33,12 @@ jest.mock('../services/shellChatRetryCap', () => {
 
 const clearMock = clearShellChatIdentity as jest.MockedFunction<typeof clearShellChatIdentity>
 const retryMock = requestShellRetryNow as jest.MockedFunction<typeof requestShellRetryNow>
-const openMock = nativeRecoveryOpen as jest.MockedFunction<typeof nativeRecoveryOpen>
+const openRestoreMock = requestShellImportRestoreEntry as jest.MockedFunction<typeof requestShellImportRestoreEntry>
 
 beforeEach(() => {
 	clearMock.mockReset()
 	retryMock.mockReset()
-	openMock.mockClear()
+	openRestoreMock.mockClear()
 	setIdentityClosed(null)
 	setShellRetryExhausted(false)
 })
@@ -138,14 +137,14 @@ describe('the clear answers that are neither a clear nor a missing account', () 
 })
 
 describe('the closed notice from an import switch', () => {
-	it('the button is the import retry and opens the PWA restore page (no native recovery page); nothing is cleared from here', async () => {
+	it('the button enters the shared PWA restore flow (not native recovery); the closed state stays until persistence and handoff complete', async () => {
 		setIdentityClosed({ reason: 'unregister_refused', source: 'import' })
 		render(<ShellIdentityClosedNotice />)
 		expect(screen.queryByRole('button', { name: 'chat.clear_failed.entry' })).toBeNull()
 		fireEvent.click(screen.getByRole('button', { name: 'chat.import_retry.entry' }))
-		expect(await screen.findByTestId('pwa-restore-page')).toBeTruthy()
-		expect(openMock).not.toHaveBeenCalled()
+		expect(openRestoreMock).toHaveBeenCalledTimes(1)
 		expect(clearMock).not.toHaveBeenCalled()
+		expect(getIdentityClosed()).toEqual({ reason: 'unregister_refused', source: 'import' })
 	})
 })
 

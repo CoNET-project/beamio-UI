@@ -97,7 +97,8 @@ function passwordRuleChecks(password: string) {
 const CreateUsernamePinScreen = forwardRef<
 	CreateUsernamePinScreenRef,
 	{
-		close: (val: { qrDataUrl: string; pin: string; passcode: string; temp: any; beamioTag: string }) => void,
+		close: (val: { qrDataUrl: string; pin: string; passcode: string; temp: any; beamioTag: string; handoffOperation?: { id: number; generation: number } }) => void,
+		onHandoffOperationStart?: () => { id: number; generation: number },
 		isRedeemFlow?: boolean,
 		onRequestClose?: () => void,
 		/** 创建钱包 loading 时通知父级（用于隐藏顶栏、整页垂直居中，避免光晕被裁切） */
@@ -111,7 +112,7 @@ const CreateUsernamePinScreen = forwardRef<
 		resumeTag?: string,
 	}
 >(function CreateUsernamePinScreen(
-	{ close, isRedeemFlow = false, onRequestClose, onCreatingWalletChange, reuseExistingKey = false, onRequestRestore, resumeEoa, resumeTag },
+	{ close, onHandoffOperationStart, isRedeemFlow = false, onRequestClose, onCreatingWalletChange, reuseExistingKey = false, onRequestRestore, resumeEoa, resumeTag },
 	ref
 ) {
 	const { tu } = useTu()
@@ -466,6 +467,7 @@ const CreateUsernamePinScreen = forwardRef<
 		setCreateError("")
 		// Argon2 runs in a Worker; still wait one paint so ripple/orbit start before network/crypto
 		await waitForLoadingPaint()
+		const handoffOperation = onHandoffOperationStart?.()
 
 		// home-bridge-deferred-sdk: PWA owns Create end-to-end (including shell).
 		// Native page-create (the native account-create open call) / early Chat SDK = 0.
@@ -500,6 +502,7 @@ const CreateUsernamePinScreen = forwardRef<
 			passcode: kks.recoverCode,
 			temp: kks.temp,
 			beamioTag: trimmedTag,
+			handoffOperation,
 		})
 		// 0.53.48.1: the account is registered but this device could not save the wallet yet. The recovery code page is open; the
 		// onboarding save runs again after it. Say so, so the user keeps the code and does not make a second account.

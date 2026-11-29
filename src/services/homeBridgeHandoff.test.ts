@@ -39,12 +39,21 @@ jest.mock('./shellTxSeq', () => ({
 
 import {
 	clearPendingHomeMnemonicHandoff,
+	captureHomeHandoffInitContext,
+	clearReadyHandoffForActiveAccount,
+	beginHomeHandoffOperation,
+	consumeAppEntryGateHandoffClaim,
+	getHomeHandoffView,
+	homeHandoffFailureCameFromImport,
 	isHomeHandoffDone,
 	peekPendingHomeMnemonicHandoff,
+	reportHomeHandoffInitResult,
 	resetHomeBridgeHandoffForTests,
+	retryHomeBridgeHandoff,
 	runColdStartHomeHandoffOnce,
 	setPendingHomeMnemonicHandoff,
 } from './homeBridgeHandoff'
+import { homeHandoffAllowsEgress } from './homeHandoffEgressGuard'
 
 describe('homeBridgeHandoff', () => {
 	beforeEach(() => {
@@ -86,11 +95,103 @@ describe('homeBridgeHandoff', () => {
 			eoa: EOA,
 			phrase: PHRASE,
 			tag: 'Demo',
+			origin: 'create',
 			passcode: undefined,
 			seq: undefined,
 		})
 		clearPendingHomeMnemonicHandoff()
 		expect(peekPendingHomeMnemonicHandoff()).toBeNull()
+	})
+
+	it('Path A failure keeps B pending and retries the same EOA and seq; ready is only announced after an ok ack', async () => {
+		mockIsCashTreesNativeWebView.mockReturnValue(true)
+		mockSendPwaWalletSync.mockResolvedValueOnce({ code: 'no_answer' } as never).mockResolvedValueOnce({ code: 'ok' })
+		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'x' })
+		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('retry')
+		expect(getHomeHandoffView()).toMatchObject({ kind: 'failed', eoa: EOA, seq: 42 })
+		expect(peekPendingHomeMnemonicHandoff()).toMatchObject({ eoa: EOA, seq: 42 })
+		expect(mockNotifyNativeWalletReady).not.toHaveBeenCalled()
+		await expect(retryHomeBridgeHandoff()).resolves.toBe('ok')
+		expect(mockSendPwaWalletSync).toHaveBeenNthCalledWith(2, 'pwaWalletSync', 42, PHRASE, EOA)
+		expect(mockNotifyNativeWalletReady).toHaveBeenCalledWith('x', EOA)
+		expect(getHomeHandoffView()).toMatchObject({ kind: 'awaiting_init', eoa: EOA, seq: 42 })
+		const context = captureHomeHandoffInitContext(EOA)
+		expect(context).not.toBeNull()
+		expect(reportHomeHandoffInitResult(context!, 'ready')).toBe(true)
+		expect(getHomeHandoffView()).toMatchObject({ kind: 'ready', eoa: EOA, seq: 42 })
+	})
+
+	it('a late A ack cannot clear or ready a newer B handoff; B is sent after A settles with its own higher seq', async () => {
+		mockIsCashTreesNativeWebView.mockReturnValue(true)
+		mockNextShellTxSeq.mockReturnValueOnce(42).mockReturnValueOnce(43)
+		let resolveA!: (value: { code: 'ok' }) => void
+		mockSendPwaWalletSync
+			.mockImplementationOnce(() => new Promise((resolve) => { resolveA = resolve }))
+			.mockResolvedValueOnce({ code: 'ok' })
+		const accountA = '0x' + 'aa'.repeat(20)
+		const accountB = '0x' + 'bb'.repeat(20)
+		setPendingHomeMnemonicHandoff({ eoa: accountA, phrase: PHRASE, tag: 'A' })
+		const aAttempt = runColdStartHomeHandoffOnce()
+		setPendingHomeMnemonicHandoff({ eoa: accountB, phrase: PHRASE, tag: 'B' })
+		const bAttempt = retryHomeBridgeHandoff()
+		resolveA({ code: 'ok' })
+		await expect(aAttempt).resolves.toBe('skipped')
+		await expect(bAttempt).resolves.toBe('ok')
+		expect(mockSendPwaWalletSync).toHaveBeenNthCalledWith(1, 'pwaWalletSync', 42, PHRASE, accountA)
+		expect(mockSendPwaWalletSync).toHaveBeenNthCalledWith(2, 'pwaWalletSync', 43, PHRASE, accountB)
+		expect(mockNotifyNativeWalletReady).toHaveBeenCalledTimes(1)
+		expect(mockNotifyNativeWalletReady).toHaveBeenCalledWith('B', accountB)
+		expect(peekPendingHomeMnemonicHandoff()).toBeNull()
+		expect(getHomeHandoffView()).toMatchObject({ kind: 'awaiting_init', eoa: accountB, seq: 43 })
+	})
+
+	it('AppEntryGate consumes the staged Path A claim so it cannot start a competing Path B send', () => {
+		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'x' })
+		expect(consumeAppEntryGateHandoffClaim(EOA)).toBe(true)
+		expect(consumeAppEntryGateHandoffClaim(EOA)).toBe(false)
+	})
+
+	it('import source classification is bound to the accepted EOA/seq/generation and does not carry to a new account', async () => {
+		mockIsCashTreesNativeWebView.mockReturnValue(true)
+		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'x', origin: 'import' })
+		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('ok')
+		const context = captureHomeHandoffInitContext(EOA)
+		expect(context?.origin).toBe('import')
+		expect(homeHandoffFailureCameFromImport(context, EOA)).toBe(true)
+		expect(reportHomeHandoffInitResult(context!, 'failed', 'clear_failed')).toBe(true)
+		setPendingHomeMnemonicHandoff({ eoa: '0x' + 'cc'.repeat(20), phrase: PHRASE, tag: 'new' }, beginHomeHandoffOperation())
+		expect(homeHandoffFailureCameFromImport(context, EOA)).toBe(false)
+		expect(reportHomeHandoffInitResult(context!, 'ready')).toBe(false)
+	})
+
+	it('a late init result for the same EOA cannot release a newer staged generation', async () => {
+		mockIsCashTreesNativeWebView.mockReturnValue(true)
+		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'first' })
+		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('ok')
+		const oldInit = captureHomeHandoffInitContext(EOA)!
+		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: `${PHRASE} abandon`, tag: 'second' }, beginHomeHandoffOperation())
+		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('ok')
+		const currentInit = captureHomeHandoffInitContext(EOA)!
+		expect(currentInit.generation).not.toBe(oldInit.generation)
+		expect(reportHomeHandoffInitResult(oldInit, 'ready')).toBe(false)
+		expect(getHomeHandoffView()).toMatchObject({ kind: 'awaiting_init', generation: currentInit.generation, eoa: EOA, seq: 42 })
+		expect(reportHomeHandoffInitResult(currentInit, 'failed', 'closed')).toBe(true)
+		expect(getHomeHandoffView()).toMatchObject({ kind: 'failed', generation: currentInit.generation, code: 'init:closed' })
+	})
+
+	it('a completed B handoff releases its egress marker only after a different account is actually active', async () => {
+		mockIsCashTreesNativeWebView.mockReturnValue(true)
+		const accountB = EOA
+		const accountA = '0x1111111111111111111111111111111111111111'
+		setPendingHomeMnemonicHandoff({ eoa: accountB, phrase: PHRASE, tag: 'B' })
+		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('ok')
+		const init = captureHomeHandoffInitContext(accountB)!
+		expect(reportHomeHandoffInitResult(init, 'ready')).toBe(true)
+		expect(homeHandoffAllowsEgress(accountB, accountB)).toBe(true)
+		expect(homeHandoffAllowsEgress(accountA, accountA)).toBe(false)
+		clearReadyHandoffForActiveAccount(accountA)
+		expect(getHomeHandoffView()).toMatchObject({ kind: 'idle' })
+		expect(homeHandoffAllowsEgress(accountA, accountA)).toBe(true)
 	})
 
 	it('keeps six-digit passcode only', () => {

@@ -46,6 +46,9 @@ jest.mock('pouchdb', () => {
 		const docs = dbs.get(name)!
 		return {
 			get: async (id: string) => {
+				const g = globalThis as { __pouchReadFailures?: Set<string>; __pouchReadIds?: string[] }
+				;(g.__pouchReadIds ??= []).push(id)
+				if (g.__pouchReadFailures?.has(id)) throw new Error('synthetic_old_wallet_read_failure')
 				const d = docs.get(id)
 				if (!d) {
 					const e: { status?: number; name?: string; message?: string } = new Error('missing')
@@ -56,6 +59,9 @@ jest.mock('pouchdb', () => {
 				return { ...d }
 			},
 			put: async (doc: { _id: string; _rev?: string; title?: string }) => {
+				const g = globalThis as { __pouchWriteIds?: string[]; __pouchWriteFailures?: Set<string> }
+				;(g.__pouchWriteIds ??= []).push(doc._id)
+				if (g.__pouchWriteFailures?.has(doc._id)) throw new Error('synthetic_wallet_route_write_failure')
 				const cur = docs.get(doc._id)
 				if (cur && doc._rev !== cur._rev) {
 					const e: { status?: number; name?: string } = new Error('conflict')
@@ -70,6 +76,8 @@ jest.mock('pouchdb', () => {
 			allDocs: async (o: { startkey?: string; endkey?: string } = {}) => ({ rows: [...docs.keys()].filter((k) => k >= (o.startkey ?? '') && k <= (o.endkey ?? '\uffff')).sort().map((id) => ({ id })) }),
 			remove: async (arg: string | { _id: string }) => {
 				const id = typeof arg === 'string' ? arg : arg._id
+				const g = globalThis as { __pouchRemoveIds?: string[] }
+				;(g.__pouchRemoveIds ??= []).push(id)
 				docs.delete(id)
 			},
 			close: async () => undefined,
@@ -262,6 +270,15 @@ describe('wallet records per address: the whole chain from a key-only device', (
 		globals.setCoNET_Data(null)
 		mod.setPageWritePermit(null)
 	}
+	/** A was actually authenticated from its mnemonic and used the legacy `init` record before B is restored. */
+	const seedAuthenticatedLegacyA = async () => {
+		await restartEmpty()
+		db().set('init', { _id: 'init', _rev: '1-p', title: encodeInitRaw({ ...full(PHRASE_A, A), profiles: [{ ...A, chats: [A_ROW] }] }) })
+		mod.setPageWritePermit('page_valid_mnemonic')
+		await storesOf(A).queueStore.put(A_ITEM)
+		mod.setPageWritePermit(null)
+		globals.setCoNET_Data(null)
+	}
 	const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
 	const full = (phrase: string, a: { keyID: string; privateKeyArmor: string }) => ({ mnemonicPhrase: phrase, isReady: true, profiles: [{ ...a }] })
 	/** the page's restore: the wallet from the phrase, saved inside the restore write window */
@@ -270,6 +287,16 @@ describe('wallet records per address: the whole chain from a key-only device', (
 		try {
 			await mod.createOrGetWallet(phrase)
 			return await mod.persistAndVerifyLocalWallet()
+		} finally {
+			mod.endRestoreWriteWindow()
+		}
+	}
+	/** explicit LoadingPage path: a validated restore already supplies `temp`, so init(temp) sets that wallet before the durable save */
+	const persistExplicitRestoreTemp = async (phrase: string, account: { keyID: string; privateKeyArmor: string }) => {
+		globals.setCoNET_Data(clone(full(phrase, account)))
+		mod.allowRestoreWrite()
+		try {
+			return await mod.persistAndVerifyLocalWallet(undefined, { explicitRecoveryOwnerOnly: true })
 		} finally {
 			mod.endRestoreWriteWindow()
 		}
@@ -359,6 +386,67 @@ describe('wallet records per address: the whole chain from a key-only device', (
 		await restore(PHRASE_B)
 		expect(db().get('init')!.title).toBe('not-a-record')
 		expect((await restart()).data!.profiles[0].keyID.toLowerCase()).toBe(B.keyID)
+	})
+
+	it('restore: B uses only its owner document when reads of A and A queue are failing', async () => {
+		await seedAuthenticatedLegacyA()
+		const authenticatedA = await restart()
+		expect(authenticatedA.status).toBe('loaded')
+		const aRouteId = `wallet-owner-route-v1:${A.keyID}`
+		const aRouteBefore = snapshot().get(aRouteId)
+		expect(JSON.parse(aRouteBefore!).doc).toBe('init')
+		const before = snapshot()
+		const g = globalThis as { __pouchReadFailures?: Set<string>; __pouchReadIds?: string[]; __pouchWriteIds?: string[]; __pouchRemoveIds?: string[] }
+		g.__pouchReadIds = []
+		g.__pouchWriteIds = []
+		g.__pouchRemoveIds = []
+		g.__pouchReadFailures = new Set(['init', `chat-queue-v1:${A.keyID}:${A_ITEM.sendId}`])
+		try {
+			await persistExplicitRestoreTemp(PHRASE_B, B)
+			const read = await restart()
+			expect(read.status).toBe('loaded')
+			expect(read.data!.profiles[0].keyID.toLowerCase()).toBe(B.keyID)
+			unchanged(before)
+			expect(g.__pouchReadIds).not.toContain('init')
+			expect(g.__pouchReadIds).not.toContain(aRouteId)
+			expect(g.__pouchReadIds).not.toContain(`chat-queue-v1:${A.keyID}:${A_ITEM.sendId}`)
+			expect(g.__pouchWriteIds).not.toContain('init')
+			expect(g.__pouchWriteIds).not.toContain(aRouteId)
+			expect(g.__pouchWriteIds).not.toContain(`chat-queue-v1:${A.keyID}:${A_ITEM.sendId}`)
+			expect(g.__pouchRemoveIds).not.toContain('init')
+			expect(g.__pouchRemoveIds).not.toContain(`chat-queue-v1:${A.keyID}:${A_ITEM.sendId}`)
+			await expectCannotSeeA(B, read.data!)
+			expect(snapshot().get(aRouteId)).toBe(aRouteBefore)
+		} finally {
+			g.__pouchReadFailures = undefined
+			g.__pouchReadIds = undefined
+		}
+		await persistExplicitRestoreTemp(PHRASE_A, A)
+		await expectAIsBack()
+	})
+
+	it('a verified legacy A route write failure is unavailable and retries before A→B→A', async () => {
+		await seedAuthenticatedLegacyA()
+		const routeId = `wallet-owner-route-v1:${A.keyID}`
+		const initBefore = snapshot().get('init')
+		const g = globalThis as { __pouchWriteFailures?: Set<string>; __pouchWriteIds?: string[] }
+		g.__pouchWriteFailures = new Set([routeId])
+		g.__pouchWriteIds = []
+		try {
+			expect((await restart()).status).toBe('unavailable')
+			expect(snapshot().get(routeId)).toBeUndefined()
+			expect(snapshot().get('init')).toBe(initBefore)
+			expect(g.__pouchWriteIds).toContain(routeId)
+		} finally {
+			g.__pouchWriteFailures = undefined
+		}
+		expect((await restart()).status).toBe('loaded')
+		expect(JSON.parse(snapshot().get(routeId)!).doc).toBe('init')
+		expect(snapshot().get('init')).toBe(initBefore)
+		await persistExplicitRestoreTemp(PHRASE_B, B)
+		await persistExplicitRestoreTemp(PHRASE_A, A)
+		await expectAIsBack()
+		expect(snapshot().get('init')).toBe(initBefore)
 	})
 
 	it('a created second wallet whose first save failed: a later save inside the restore write window makes it the active one; outside the window it would not', async () => {

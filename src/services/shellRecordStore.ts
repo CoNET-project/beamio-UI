@@ -23,7 +23,7 @@ import { nextReqId } from './nativeChatRouteRegister'
 import { sendShellRecordCommand, type ShellRecordAnswer } from './shellRecordTransport'
 import { setDeferredLocalOnly } from './pendingServerSync'
 import { publishNativePwaLog } from '../utils/cashTreesNativePwaLog'
-import { assertNoPgpPrivate, BRIDGE_LIMIT_BYTES, canonicalizeProfileKeyIDs, pgpPublicPaths, sanitizeForBridge, shellWalletState, stripWalletFields, utf8ByteLength } from './shellRecordSanitizer'
+import { assertNoPgpPrivate, BRIDGE_LIMIT_BYTES, canonicalAccountAddress, canonicalizeProfileKeyIDs, pgpPublicPaths, sanitizeForBridge, shellWalletState, stripWalletFields, utf8ByteLength } from './shellRecordSanitizer'
 import { backoffDelayMs } from './retryBackoff'
 import { isMnemonicPhrase } from './walletCredential'
 import { notifyAppUpdateRequired } from './appUpdatePrompt'
@@ -41,7 +41,7 @@ type Loose = Record<string, unknown>
 
 export type ShellRecordRead =
 	| { status: 'absent' }
-	| { status: 'ok'; record: Loose; rev: number; walletFieldsRedacted: boolean; copyValidated?: boolean; eoa?: string | null }
+	| { status: 'ok'; record: Loose; rev: number; walletFieldsRedacted: boolean; copyValidated?: boolean; eoa?: string | null; /** the shell keeps this account under a passcode ciphertext: the record carries no wallet field */ ciphertextAccount?: boolean }
 	| { status: 'error'; reason: string; notReady?: { retryable: unknown; notReadyReason?: string; unreadableCause?: string; persistent: boolean }; keylessRecord?: Loose }
 
 export type ShellRecordWrite = { status: 'ok'; rev: number } | { status: 'conflict'; currentRev: number | null } | { status: 'error'; reason: string; notReady?: { retryable: unknown; notReadyReason?: string; persistent: boolean } }
@@ -116,6 +116,12 @@ export function legacyRetryable(payload: Loose): boolean {
 	return true
 }
 
+/** The account a record names: its first profile's keyID, a valid address. */
+function recordNamesAccount(record: unknown): boolean {
+	const first = isPlain(record) && Array.isArray(record.profiles) ? (record.profiles as unknown[])[0] : undefined
+	return isPlain(first) && typeof first.keyID === 'string' && canonicalAccountAddress(first.keyID.trim()) !== null
+}
+
 /** A plaintext mnemonic on the record (the account credential, the recorded rule). */
 function recordHasPlaintextMnemonic(record: unknown): boolean {
 	return isPlain(record) && typeof record.mnemonicPhrase === 'string' && record.mnemonicPhrase.trim() !== ''
@@ -138,6 +144,10 @@ export function parseShellRecordRead(payload: Loose | null): ShellRecordRead {
 	if (!result || typeof result !== 'object') return { status: 'error', reason: 'bad_answer' }
 	const r = result as Loose
 	if (r.code === 'absent') return { status: 'absent' }
+	// The shell keeps this account under a passcode ciphertext and hands out no wallet fields (`result.ciphertextAccount`, the boolean true, beside `code`). It says nothing about a passcode on the page: the
+	// page takes the key from its own source. With `migrating` it means no copy is built because of the ciphertext.
+	const ciphertextAccount = r.ciphertextAccount === true
+	if (ciphertextAccount && r.code === 'migrating') return { status: 'error', reason: 'ciphertext_no_copy' }
 	// v162 §182 / v4: not_ready is result.code under ok:true (with notReadyReason, retryable, unreadableCause); not_ready_persistent is
 	// result.code "error" with sub "not_ready_persistent". Both carry the class fields for the ceiling (notReadyClass).
 	// SRP v2 / v291 (unit g): the native passcode state is not_ready with notReadyReason passcode_not_provided. It is a pending sync, never a read error.
@@ -171,8 +181,11 @@ export function parseShellRecordRead(payload: Loose | null): ShellRecordRead {
 			// 0.53.44: a keyless record with no plaintext mnemonic is not refused here.
 			// It is returned as keylessRecord, so the start can apply the 11-17 rule (no key + no mnemonic → onboarding, data kept). With a
 			// mnemonic on the record a missing key stays needs_native_recovery (a hold, never onboarding).
-			if (state === 'needs_native_recovery' && !recordHasPlaintextMnemonic(record)) return { status: 'error', reason: state, keylessRecord: record as Loose }
-			if (state !== 'ok') return { status: 'error', reason: state }
+			// for a ciphertext account a record without the key is the normal form, provided it names its account
+			if (!(ciphertextAccount && state === 'needs_native_recovery' && recordNamesAccount(record))) {
+				if (state === 'needs_native_recovery' && !recordHasPlaintextMnemonic(record)) return { status: 'error', reason: state, keylessRecord: record as Loose }
+				if (state !== 'ok') return { status: 'error', reason: state }
+			}
 		} else if (!Array.isArray((record as Loose).profiles)) {
 			return { status: 'error', reason: 'wallet_fields_missing' }
 		}
@@ -184,6 +197,7 @@ export function parseShellRecordRead(payload: Loose | null): ShellRecordRead {
 			rev,
 			walletFieldsRedacted: r.walletFieldsRedacted === true,
 			...(copyValidated ? { copyValidated, eoa } : {}),
+			...(ciphertextAccount ? { ciphertextAccount: true } : {}),
 		}
 	}
 	return { status: 'error', reason: typeof r.code === 'string' ? r.code : 'bad_answer' }
@@ -249,7 +263,7 @@ export function shellRecordAsWalletRecord(r: ShellRecordRead): Loose | null {
 	if (r.walletFieldsRedacted) throw new Error('shell_record_wallet_fields_redacted')
 	// the record state; only ok is entered. needs_native_recovery and wallet_fields_missing are holds, never onboarding.
 	const state = shellWalletState(r.record)
-	if (state !== 'ok') throw new Error(`shell_record_${state}`)
+	if (state !== 'ok' && !(r.ciphertextAccount === true && state === 'needs_native_recovery' && recordNamesAccount(r.record))) throw new Error(`shell_record_${state}`)
 	return r.record
 }
 

@@ -16,12 +16,16 @@ jest.mock('@/workers/appDaemon/client', () => deepStub())
 jest.mock('pdfjs-dist', () => deepStub())
 jest.mock('@/services/passcode/chatAccessGuard', () => ({ chatAccessRefused: () => false }))
 jest.mock('@/services/nativeSigning', () => ({ signAccountMessageFor: async () => '0xsig' }))
-jest.mock('@/services/gossipAckSign', () => ({ accountEoaFor: () => '0x00000000000000000000000000000000000000aa' }))
+jest.mock('@/services/gossipAckSign', () => ({ accountEoaFor: () => String((globalThis as { __mockSigningEoa?: string }).__mockSigningEoa || '0x00000000000000000000000000000000000000aa') }))
 jest.mock('@conet.project/chat-sdk', () => ({
 	hasEntryPgpKey: () => true,
 	wrapArmorToEntryRoute: async (a: string) => a,
 	// the wrap carries the inner armor as it is; the endpoint stub peels it
-	wrapArmorToMailboxWork: async (a: string) => `WRAP<<${a}>>`,
+	wrapArmorToMailboxWork: async (a: string) => {
+		const wait = (globalThis as { __armorWrapWait?: { promise: Promise<void>; calls: number } }).__armorWrapWait
+		if (wait) { wait.calls += 1; await wait.promise }
+		return `WRAP<<${a}>>`
+	},
 }))
 
 import { generateKey } from 'openpgp'
@@ -29,18 +33,37 @@ import { armorDigest } from './sendAnswer'
 import { armorContextFor, noteArmorContextUnreadable } from './sendArmorContext'
 import { createQueueStore, createSendQueue, type QueueDocAdapter, type QueueItem } from './sendQueue'
 import { base64JsonCodec } from './chatDraftStore'
+import { resetHomeHandoffEgressForTests, setHomeHandoffEgressState } from './homeHandoffEgressGuard'
 
 const chat = require('./chat') as typeof import('./chat')
 
 const PEER = '0xcccc000000000000000000000000000000000003'
 const EOA = '0xabc0000000000000000000000000000000000001'
 const NODES = ['n1', 'n2', 'n3', 'n4', 'n5'].map((d) => ({ domain: d, ip_addr: '1.1.1.1', region: 'x', armoredPublicKey: '', nftNumber: '1', pgpKeyID: '' })) as never
+const ACTIVE_SEND_EOA = EOA
+const ACTIVE_B_EOA = '0x2222222222222222222222222222222222222222'
+const globals = require('@/utils/globals') as typeof import('@/utils/globals')
+
+beforeEach(() => {
+	;(globalThis as { __mockSigningEoa?: string }).__mockSigningEoa = ACTIVE_SEND_EOA
+	globals.setCoNET_Data({ profiles: [{ keyID: ACTIVE_SEND_EOA }] } as never)
+	;(globalThis as { __armorWrapWait?: { promise: Promise<void>; calls: number } }).__armorWrapWait = undefined
+	resetHomeHandoffEgressForTests()
+})
+afterEach(() => {
+	;(globalThis as { __mockSigningEoa?: string }).__mockSigningEoa = undefined
+	globals.setCoNET_Data(null)
+	;(globalThis as { __armorWrapWait?: { promise: Promise<void>; calls: number } }).__armorWrapWait = undefined
+	resetHomeHandoffEgressForTests()
+})
 
 /** the endpoint: counts, per inner armor, how many times each outcome was answered */
 function makeEndpoint() {
 	const state = { mode: 'store_failed' as 'store_failed' | 'ok', stored: new Map<string, number>(), seen: new Map<string, number>(), posts: 0 }
 	const fetchStub = async (_url: string, init: { body: string }) => {
 		state.posts += 1
+		const responseWait = (globalThis as { __postResponseWait?: { promise: Promise<void> } }).__postResponseWait
+		if (responseWait) await responseWait.promise
 		const wrapped = JSON.parse(init.body).data as string
 		const inner = wrapped.replace(/^WRAP<</, '').replace(/>>$/, '')
 		const h = armorDigest(inner)
@@ -101,6 +124,7 @@ describe('armor reuse across rejected attempts, retries, a forced reload and rec
 	function page(disk: Disk) {
 		const store = createQueueStore({ eoa: EOA, doc: makeDoc(disk), codec: base64JsonCodec() })
 		const timers: Array<() => void> = []
+		const receipts: Array<{ kind: string }> = []
 		let queueRef: ReturnType<typeof createSendQueue>
 		const deliver = async (sendId: string): Promise<{ kind: 'sent'; persisted: boolean } | { kind: 'failed' } | { kind: 'awaiting'; persisted: boolean }> => {
 			const q = queueRef
@@ -108,7 +132,7 @@ describe('armor reuse across rejected attempts, retries, a forced reload and rec
 			let armorCtx: Awaited<ReturnType<typeof q.armorContext>>
 			try { armorCtx = (await armorContextFor({ rowSendId: sendId, wire: '{}', queue: q })).ctx } catch { noteArmorContextUnreadable(() => undefined); return { kind: 'failed' } }
 			let receipt: { kind: string } | null = null
-			const ok = await chat.sendMessage(keyPublic, JSON.stringify({ sendId, text: 'hello' }), 'KEY', NODES, { recipientRouteArmored: route, armor: armorCtx, onReceipt: (r) => { receipt = r } })
+			const ok = await chat.sendMessage(keyPublic, JSON.stringify({ sendId, text: 'hello' }), 'KEY', NODES, { recipientRouteArmored: route, armor: armorCtx, onReceipt: (r) => { receipt = r; receipts.push(r) } })
 			if (!ok) return { kind: 'failed' }
 			return receipt && (receipt as { kind: string }).kind === 'bound' ? { kind: 'sent', persisted: true } : { kind: 'awaiting', persisted: true }
 		}
@@ -117,7 +141,7 @@ describe('armor reuse across rejected attempts, retries, a forced reload and rec
 			setTimer: (fn: () => void) => { timers.push(fn); return timers.length }, clearTimer: () => undefined, retryDelaysMs: [1, 1, 1],
 			resume: (item: QueueItem) => deliver(item.sendId),
 		} as never)
-		return { queue: queueRef, deliver, timers }
+		return { queue: queueRef, deliver, timers, receipts }
 	}
 
 	it('rejected, retried by every trigger, reloaded, recovered: one inner armor, stored once', async () => {
@@ -152,6 +176,72 @@ describe('armor reuse across rejected attempts, retries, a forced reload and rec
 		;(globalThis as { fetch?: unknown }).fetch = (url: string, init: { body: string }) => (String(url).endsWith('/post') ? endpoint.fetchStub(url, init) : Promise.resolve({ ok: true, json: async () => ({}), text: async () => '' }))
 	}
 	const item = (sendId: string): QueueItem => ({ v: 1, sendId, peer: PEER, text: 'hello', createdAt: 1, queuedAt: 1 })
+
+	it('pure browser 1:1 still uses the page POST path during a native-only handoff guard state', async () => {
+		const endpoint = makeEndpoint()
+		endpoint.state.mode = 'ok'
+		install(endpoint)
+		setHomeHandoffEgressState('pending', '0x2222222222222222222222222222222222222222', 1)
+		try {
+			const sent = await chat.sendMessage(keyPublic, 'browser synthetic message', 'SYNTHETIC-PRIV', NODES, { recipientRouteArmored: route })
+			expect(sent).toBe(true)
+			expect(endpoint.state.posts).toBe(1)
+		} finally {
+			resetHomeHandoffEgressForTests()
+		}
+	})
+
+	it('a delayed A send is held through B and cannot revive after A returns; the same A queue item can be sent by a new generation', async () => {
+		const endpoint = makeEndpoint(); endpoint.state.mode = 'ok'; install(endpoint)
+		const disk: Disk = new Map()
+		const a = page(disk)
+		await a.queue.enqueue(item('sid-a-to-b'), { inline: true })
+		let release!: () => void
+		const promise = new Promise<void>((resolve) => { release = resolve })
+		;(globalThis as { __armorWrapWait?: { promise: Promise<void>; calls: number } }).__armorWrapWait = { promise, calls: 0 }
+		const oldA = a.deliver('sid-a-to-b')
+		await until(() => ((globalThis as { __armorWrapWait?: { calls: number } }).__armorWrapWait?.calls ?? 0) === 1)
+		globals.setCoNET_Data({ profiles: [{ keyID: ACTIVE_B_EOA }] } as never)
+		setHomeHandoffEgressState('pending', ACTIVE_B_EOA, 1)
+		globals.setCoNET_Data({ profiles: [{ keyID: ACTIVE_SEND_EOA }] } as never)
+		setHomeHandoffEgressState('ready', ACTIVE_SEND_EOA, 2)
+		release()
+		expect(await oldA).toEqual({ kind: 'failed' })
+		expect(endpoint.state.posts).toBe(0)
+		expect([...disk.keys()]).toContain(`chat-queue-v1:${EOA}:${'sid-a-to-b'}`)
+		expect(a.queue.snapshot().map((x) => x.sendId)).toContain('sid-a-to-b')
+		;(globalThis as { __armorWrapWait?: { promise: Promise<void>; calls: number } }).__armorWrapWait = undefined
+		expect(await a.deliver('sid-a-to-b')).toEqual({ kind: 'sent', persisted: true })
+		expect(endpoint.state.posts).toBe(1)
+		a.queue.dispose()
+	})
+
+	it('a late HTTP receipt after A→B→A cannot complete the old A attempt or invoke its receipt callback', async () => {
+		const endpoint = makeEndpoint(); endpoint.state.mode = 'ok'; install(endpoint)
+		const disk: Disk = new Map()
+		const a = page(disk)
+		await a.queue.enqueue(item('sid-late-http-a'), { inline: true })
+		let release!: () => void
+		const response = new Promise<void>((resolve) => { release = resolve })
+		;(globalThis as { __postResponseWait?: { promise: Promise<void> } }).__postResponseWait = { promise: response }
+		const oldA = a.deliver('sid-late-http-a')
+		await until(() => endpoint.state.posts === 1)
+		globals.setCoNET_Data({ profiles: [{ keyID: ACTIVE_B_EOA }] } as never)
+		setHomeHandoffEgressState('pending', ACTIVE_B_EOA, 1)
+		globals.setCoNET_Data({ profiles: [{ keyID: ACTIVE_SEND_EOA }] } as never)
+		setHomeHandoffEgressState('ready', ACTIVE_SEND_EOA, 2)
+		release()
+		expect(await oldA).toEqual({ kind: 'failed' })
+		expect(a.receipts).toHaveLength(0)
+		expect(a.queue.snapshot().map((x) => x.sendId)).toContain('sid-late-http-a')
+		expect(endpoint.state.posts).toBe(1)
+		;(globalThis as { __postResponseWait?: { promise: Promise<void> } }).__postResponseWait = undefined
+		const newA = await a.deliver('sid-late-http-a')
+		expect(newA.kind).toBe('sent')
+		expect(a.receipts).toHaveLength(1)
+		expect(endpoint.state.posts).toBe(2)
+		a.queue.dispose()
+	})
 
 	it('an attempt that finds NO slot in memory (the queue was rebuilt and has not loaded yet) still posts the stored armor and never writes a second one', async () => {
 		const endpoint = makeEndpoint(); install(endpoint)

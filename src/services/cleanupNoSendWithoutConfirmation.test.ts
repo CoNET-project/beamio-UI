@@ -7,11 +7,10 @@ import { join } from 'path'
 
 const read = (rel: string) => readFileSync(join(__dirname, '..', rel), 'utf8')
 
-describe('the silent cleanup is wired on the verified recovery only', () => {
-	it('the gate calls the verified entry on the recovery ok branch, nowhere else', () => {
+describe('the silent cleanup: not wired while deletion is paused', () => {
+	it('while deletion is paused the gate calls it nowhere', () => {
 		const gate = read('components/AppEntryGate.tsx')
-		expect(gate.split('cleanupAfterVerifiedRecovery(').length - 1).toBe(1)
-		expect(gate.indexOf('cleanupAfterVerifiedRecovery(window.localStorage')).toBeGreaterThan(gate.indexOf("if (code === 'ok') {"))
+		expect(gate.split('cleanupAfterVerifiedRecovery(').length - 1).toBe(0)
 	})
 	it('entering the home (the loading page) never references the cleanup', () => {
 		const loading = read('pages/Home/LoadingPage.tsx')

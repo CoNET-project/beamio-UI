@@ -19,6 +19,8 @@ import { requestShellRetryNow } from '../services/shellChatRetryCap'
 import { getFirstIdentitySetup, subscribeFirstIdentitySetup, type FirstIdentitySetup } from '../services/shellFirstIdentitySetup'
 import { useHelloWindowOpen, useVisibleReadPoll } from '../hooks/useHelloWait'
 import { getNativeIdentityCapability, requestNativeIdentityRetry, subscribeNativeIdentityCapability } from '../services/nativeIdentityProbeRetry'
+import HomeBridgeHandoffNotice from './Home/HomeBridgeHandoffNotice'
+import { useHomeHandoffView } from '../services/homeBridgeHandoff'
 
 function usePgpTemporary(): boolean {
 	return useSyncExternalStore(subscribeShellPgpTemporary, getShellPgpTemporary, getShellPgpTemporary)
@@ -164,6 +166,7 @@ export function ShellIdentityRetryNotice() {
  * stopped automatic retries, then the unavailable state, then the identity and restore notices.
  */
 export function ShellChatGate({ children }: { children: ReactNode }) {
+	const homeHandoff = useHomeHandoffView()
 	const state = useShellChatUiState()
 	const pgp = usePgpRestoreFailure()
 	const identityPending = useShellIdentityPending()
@@ -172,6 +175,7 @@ export function ShellChatGate({ children }: { children: ReactNode }) {
 	const setup = useFirstIdentitySetup()
 	const closed = useIdentityClosedState()
 	const retriesStopped = useShellRetryExhausted()
+	if (homeHandoff.kind === 'pending' || homeHandoff.kind === 'syncing' || homeHandoff.kind === 'failed' || homeHandoff.kind === 'awaiting_init') return <HomeBridgeHandoffNotice />
 	if (closed) return <ShellIdentityClosedNotice />
 	if (retriesStopped) return <ShellRetryExhaustedNotice />
 	if (state === 'chat_unavailable') return <ShellChatUnavailableNotice />

@@ -15,6 +15,7 @@
 
 import { createLocalSyncOnce, type LocalSyncHistory, type LocalSyncOnce } from './chatLocalSyncOnce'
 import { nativeReceiptPath } from './receiptCapability'
+import { assertGroupChatEnabled, GROUP_CHAT_ENABLED } from './groupChatPolicy'
 import { isShellContext } from './shellContext'
 import { sharedOfferGate } from './routeOfferGate'
 import { invalidateStoredTrust } from './receiptRouteTrust'
@@ -25,6 +26,7 @@ import { qaEvent } from '@/utils/qaAckOrder'
 import { qaPlainPurgeEventsOf } from '@/utils/qaPlainCache'
 import { qaTransportFaultGate } from './qaTransportFault'
 import { nativeSendReuseOf, sendViaNative, type NativeSendClient } from './nativeSendProtocol'
+import { getHomeHandoffEgressGeneration, homeHandoffAllowsEgress, homeHandoffCanWaitForClient } from './homeHandoffEgressGuard'
 import type { SendArmorContext, SendReceipt } from './sendAnswer'
 import { NATIVE_CLIENT_HAS_LOCAL_LIBRARY } from './historyCapability'
 import {
@@ -137,6 +139,7 @@ export const setCurrentAccountGetter = (fn: (() => string) | null): void => {
 /** The account the active worker client is bound to (lower case), or null when there is no client. Reads and buffer batches are checked
  * against it (historyClientBinding.ts), so an old client never feeds a new account. */
 export const boundAccountOfActiveClient = (): string | null => (activeClient ? activeClientEoa : null)
+let nativeRoutesOwnerEoa = ''
 
 /**
  * The contact routes handed to the native module for its own delivered-receipt path (nativeRouteTable.ts). Memory only. The table is sent only
@@ -145,22 +148,32 @@ export const boundAccountOfActiveClient = (): string | null => (activeClient ? a
 export const nativeRoutes: RouteTable = createRouteTable({
 	send: (routes) => {
 		if (!nativeReceiptPath() || !activeClient || !activeClientIsNative || !nativeSendReady()) return false
+		if (!nativeRoutesOwnerEoa || nativeRoutesOwnerEoa !== activeClientEoa || !homeHandoffAllowsEgress(activeClientEoa ?? '', activeClientEoa ?? '')) return false
 		activeClient.setRoutes(routes)
 		return true
 	},
 })
 /** A contact's route becomes known (a successful recipient lookup, an inbound sender): offered to the native module, for a contact the page already knows. */
-export const noteNativeContactRoute = (address: string, userPublicKeyArmored: string, routerArmoredPublicKey: string): boolean =>
-	nativeReceiptPath() ? nativeRoutes.note(address, userPublicKeyArmored, routerArmoredPublicKey) : false
+export const noteNativeContactRoute = (address: string, userPublicKeyArmored: string, routerArmoredPublicKey: string): boolean => {
+	if (!nativeReceiptPath() || !activeClientEoa) return false
+	const noted = nativeRoutes.note(address, userPublicKeyArmored, routerArmoredPublicKey)
+	if (noted) nativeRoutesOwnerEoa = activeClientEoa
+	return noted
+}
 /** One eligibility of a contact's receipt route (offer, keep, remove); only on the native receipt path. */
 export const applyNativeRouteEligibility = (
 	address: string,
 	eligibility: RouteEligibility,
 	route: { publicArmored: string; routersArmoreds: string } | undefined,
-): 'offered' | 'removed' | 'unchanged' => applyRouteEligibility(nativeRoutes, nativeReceiptPath, address, eligibility, route)
+): 'offered' | 'removed' | 'unchanged' => {
+	const result = applyRouteEligibility(nativeRoutes, nativeReceiptPath, address, eligibility, route)
+	if (result !== 'unchanged' && activeClientEoa) nativeRoutesOwnerEoa = activeClientEoa
+	return result
+}
 /** An account change or an identity clear: the route table, the offer gate's spacing records and its running reads all go (nothing of the old account stays). */
 export const clearNativeRouteState = (): void => {
 	nativeRoutes.clear()
+	nativeRoutesOwnerEoa = ''
 	sharedOfferGate.reset()
 	invalidateStoredTrust()
 }
@@ -190,6 +203,21 @@ const daemonAllows = (cap: ChatDaemonCapability): boolean =>
 
 const NATIVE_SEND_READY_WAIT_MS = 10_000
 
+/** Preserve the ordinary startup wait while aborting as soon as account/generation ownership changes. */
+export async function waitForNativeSendReady(
+	ready: () => boolean,
+	canContinue: () => boolean,
+	timeoutMs = NATIVE_SEND_READY_WAIT_MS,
+	intervalMs = 200,
+): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs
+	while (!ready() && Date.now() < deadline) {
+		if (!canContinue()) return false
+		await new Promise((resolve) => setTimeout(resolve, intervalMs))
+	}
+	return ready() && canContinue()
+}
+
 /** The native daemon is up and negotiated `send.mailboxWrap`. */
 const nativeSendReady = (): boolean =>
 	!!activeClient && activeClientIsNative &&
@@ -205,19 +233,37 @@ const nativeSendReady = (): boolean =>
 export async function sendChatViaNativeDaemon(
 	to: ChatRoute,
 	payload: string,
-	opts?: { beamioNoPush?: boolean; armor?: SendArmorContext; matchesRecipient?: (armor: string) => Promise<boolean>; onReceipt?: (receipt: SendReceipt) => void },
+	opts?: { beamioNoPush?: boolean; armor?: SendArmorContext; matchesRecipient?: (armor: string) => Promise<boolean>; onReceipt?: (receipt: SendReceipt) => void; senderEoa?: string },
 ): Promise<boolean> {
 	// unit e: the UI lock refuses the send before any bridge request.
 	if (chatAccessRefused('send')) {
 		qaSendStage('access_refused')
 		return false
 	}
-	const deadline = Date.now() + NATIVE_SEND_READY_WAIT_MS
-	while (!nativeSendReady() && Date.now() < deadline) {
-		await new Promise((resolve) => setTimeout(resolve, 200))
+	const startingClient = activeClient
+	const startingClientEoa = activeClientEoa ?? ''
+	let client = startingClient
+	let clientEoa = startingClientEoa
+	const senderEoa = opts?.senderEoa ?? startingClientEoa
+	const handoffGeneration = getHomeHandoffEgressGeneration()
+	const canContinue = () => {
+		if (getHomeHandoffEgressGeneration() !== handoffGeneration) return false
+		if (startingClient && activeClient !== startingClient) return false
+		if (!activeClient) return !startingClient && homeHandoffCanWaitForClient(senderEoa)
+		if (!client) {
+			client = activeClient
+			clientEoa = activeClientEoa ?? ''
+		}
+		if (activeClient !== client || activeClientEoa !== clientEoa) return false
+		if (!activeClientIsNative) return true
+		return homeHandoffAllowsEgress(senderEoa || clientEoa, clientEoa)
 	}
-	const client = activeClient
-	if (!client || !nativeSendReady()) {
+	if (!canContinue()) {
+		qaSendStage('wallet_handoff_pending')
+		return false
+	}
+	const ready = await waitForNativeSendReady(nativeSendReady, canContinue)
+	if (!client || !ready) {
 		console.warn('[chat] native daemon not ready after 10 s; send failed')
 		qaSendStage('daemon_not_ready')
 		return false
@@ -238,6 +284,7 @@ export async function sendChatViaNativeDaemon(
 		armor: opts?.armor,
 		matchesRecipient: opts?.matchesRecipient,
 		onReceipt: opts?.onReceipt,
+		canContinue,
 		stage: qaSendStage,
 	})
 	return result.ok
@@ -310,20 +357,24 @@ export const captureInboundAckTarget = (): InboundAckTarget => {
 		}
 	}
 	const native = client && isNativeConetChatClient(client) && daemonAllows('inbound.deferAck') ? client : null
+	const nativeEoa = activeClientEoa ?? ''
+	const handoffGeneration = getHomeHandoffEgressGeneration()
 	return {
 		browser: false,
 		nativeAckAfterAppend: native !== null,
 		alreadyAcked: (armorHash) => nativeAckedHashes.has(armorHash),
 		ackMailbox: () => undefined,
 		// Recorded only when the call is made: no client, or a throw, leaves the hashes unrecorded.
-		ackDisplayed: (armorHashes) =>
-			void issueInboundAck(native ? (hashes) => native.ackInbound(hashes) : null, armorHashes, (h) => {
+		ackDisplayed: (armorHashes) => {
+			if (!native || activeClient !== client || activeClientEoa !== nativeEoa || getHomeHandoffEgressGeneration() !== handoffGeneration || !homeHandoffAllowsEgress(nativeEoa, nativeEoa)) return
+			void issueInboundAck((hashes) => native.ackInbound(hashes), armorHashes, (h) => {
 				nativeAckedHashes.add(h)
 				if (nativeAckedHashes.size > NATIVE_ACKED_MAX) {
 					const oldest = nativeAckedHashes.values().next().value
 					if (oldest) nativeAckedHashes.delete(oldest)
 				}
-			}),
+			})
+		},
 	}
 }
 let workerInitPromise: Promise<boolean> | null = null
@@ -394,6 +445,7 @@ export const onVoiceConflict = (cb: (event: VoiceConflictEvent) => void): (() =>
 }
 
 export const onGroupInbound = (cb: (event: GroupInboundEvent) => void): (() => void) => {
+	if (!GROUP_CHAT_ENABLED) return () => undefined
 	groupInboundListeners.add(cb)
 	return () => groupInboundListeners.delete(cb)
 }
@@ -401,23 +453,29 @@ export const onGroupInbound = (cb: (event: GroupInboundEvent) => void): (() => v
 export const issueWorkerGroupRoster = async (
 	request: GroupIssueRosterRequest,
 ): Promise<GroupIssueRosterResult> => {
+	assertGroupChatEnabled()
 	const client = activeClient
 	if (!client) throw new Error('Chat is not connected')
+	if (activeClientIsNative && !homeHandoffAllowsEgress(activeClientEoa ?? '', activeClientEoa ?? '')) throw new Error('Wallet handoff is pending')
 	return client.issueGroupRoster(request)
 }
 
 export const sendWorkerGroupMessage = async (request: GroupSendRequest): Promise<GroupSendResult> => {
+	assertGroupChatEnabled()
 	if (chatAccessRefused('send')) throw new Error('Chat is locked')
 	const client = activeClient
 	if (!client) throw new Error('Chat is not connected')
+	if (activeClientIsNative && !homeHandoffAllowsEgress(activeClientEoa ?? '', activeClientEoa ?? '')) throw new Error('Wallet handoff is pending')
 	return client.sendGroupMessage(request)
 }
 
 export const issueWorkerGroupTombstone = async (
 	request: GroupIssueTombstoneRequest,
 ): Promise<GroupIssueTombstoneResult> => {
+	assertGroupChatEnabled()
 	const client = activeClient
 	if (!client) throw new Error('Chat is not connected')
+	if (activeClientIsNative && !homeHandoffAllowsEgress(activeClientEoa ?? '', activeClientEoa ?? '')) throw new Error('Wallet handoff is pending')
 	return client.issueGroupTombstone(request)
 }
 
@@ -1325,6 +1383,7 @@ export const postWorkerOwnMailboxCommand = async (
 	command: Record<string, unknown>,
 ): Promise<boolean> => {
 	if (!activeClient) return false
+	if (activeClientIsNative && !homeHandoffAllowsEgress(activeClientEoa ?? '', activeClientEoa ?? '')) return false
 	try {
 		return await activeClient.postOwnMailboxCommand(command)
 	} catch {
@@ -1336,6 +1395,7 @@ export const postWorkerOwnMailboxCommand = async (
 export const sendWorkerVoiceOffer = async (offer: VoiceOfferArgs): Promise<{ ok: boolean; pushed: boolean }> => {
 	const client = await waitForVoiceWorker()
 	if (!client?.sendVoiceOffer) return { ok: false, pushed: false }
+	if (activeClientIsNative && (!homeHandoffAllowsEgress(activeClientEoa ?? '', activeClientEoa ?? '') || activeClient !== client)) return { ok: false, pushed: false }
 	try {
 		return await client.sendVoiceOffer(offer)
 	} catch {
@@ -1363,8 +1423,11 @@ export const sendWorkerVoiceFrame = async (
 	frame: Record<string, unknown>,
 ): Promise<boolean> => {
 	if (!activeClient) return false
+	const client = activeClient
+	if (activeClientIsNative && !homeHandoffAllowsEgress(activeClientEoa ?? '', activeClientEoa ?? '')) return false
 	try {
-		return await activeClient.sendVoiceFrame(routerArmoredPublicKey, frame)
+		if (activeClient !== client || (activeClientIsNative && !homeHandoffAllowsEgress(activeClientEoa ?? '', activeClientEoa ?? ''))) return false
+		return await client.sendVoiceFrame(routerArmoredPublicKey, frame)
 	} catch {
 		return false
 	}

@@ -106,13 +106,10 @@ describe('2026-11-17 rule: a page recovery never starts the cleanup; only the na
 		expect(mod).not.toContain('eoaOfRestoredRecord')
 	})
 
-	it('the gate connects the silent cleanup on the recovery ok branch only, and resumes a pending marker at start', () => {
+	// While deletion is paused the gate is not connected to the cleanup at all (oldAccountCleanupPaused.test.ts). The module below keeps its own rules for the day it is connected again.
+	it('while deletion is paused the gate starts no cleanup after a recovery and resumes no marker at start', () => {
 		const gate = readFileSync(join(__dirname, '..', 'components', 'AppEntryGate.tsx'), 'utf8')
-		const okAt = gate.indexOf("if (code === 'ok') {")
-		const callAt = gate.indexOf('cleanupAfterVerifiedRecovery(window.localStorage, eoa, readPageDerivedAddress)')
-		expect(okAt).toBeGreaterThan(0)
-		expect(callAt).toBeGreaterThan(okAt)
-		expect(gate).toContain('readCleanupPending(window.localStorage)')
+		expect(gate).not.toMatch(/cleanupAfterVerifiedRecovery|startCleanupAfterRecovery|readCleanupPending/)
 	})
 
 	it('the marker is written before the native request, so an interrupted run resumes; the request is sent only after that', async () => {
