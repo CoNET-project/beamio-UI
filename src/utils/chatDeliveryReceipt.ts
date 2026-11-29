@@ -114,8 +114,7 @@ async function postEncryptedToMailboxRoute(
 ): Promise<boolean> {
 	// Entries without a PGP key cannot take the outer wrap: they are skipped (2.4).
 	const candidates = entryNodes.filter(n => !mailboxDomains.has(n.domain) && hasEntryPgpKey(n))
-	const pool = candidates.length ? candidates : entryNodes.filter(n => hasEntryPgpKey(n))
-	if (!pool.length) return false
+	if (!entryNodes.some(n => hasEntryPgpKey(n))) return false
 	if (isCashTreesNativeWebView()) {
 		const excludeIps = entryNodes
 			.filter(n => n?.ip_addr && mailboxDomains.has(n.domain))
@@ -126,6 +125,9 @@ async function postEncryptedToMailboxRoute(
 			return shell.ok
 		}
 	}
+	// an entry is never one of the mailbox's own nodes: with no other node, nothing is posted in this round
+	const pool = candidates
+	if (!pool.length) return false
 	// One entry at a time; the next only after a clear failure. Each entry gets its
 	// own outer wrap. A wrap that fails skips that entry: the store-list roster is
 	// never POSTed with the unwrapped armor (2.4).
