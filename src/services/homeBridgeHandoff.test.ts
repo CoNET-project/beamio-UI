@@ -9,6 +9,8 @@ const mockIsCashTreesNativeWebView = jest.fn(() => false)
 const mockPwaWalletSyncTransportAvailable = jest.fn(() => true)
 const mockSendPwaWalletSync = jest.fn(async () => ({ code: 'ok' as const }))
 const mockSendPwaWalletSyncCipher = jest.fn(async () => ({ code: 'ok' as const }))
+const mockSendNativeWalletRecovery = jest.fn(async () => 'accepted' as const)
+const mockSealMnemonicV3 = jest.fn(async () => ({ v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'AA==', iv: 'AA==', ct: 'AA==', eoa: EOA }))
 const mockNextShellTxSeq = jest.fn(() => 42)
 
 jest.mock('@/utils/cashTreesNativeNfc', () => ({
@@ -19,6 +21,14 @@ jest.mock('./pwaWalletSyncTransport', () => ({
 	pwaWalletSyncTransportAvailable: (...args: unknown[]) => mockPwaWalletSyncTransportAvailable(...args),
 	sendPwaWalletSync: (...args: unknown[]) => mockSendPwaWalletSync(...args),
 	sendPwaWalletSyncCipher: (...args: unknown[]) => mockSendPwaWalletSyncCipher(...args),
+}))
+
+jest.mock('./nativeWalletRecovery', () => ({
+	sendNativeWalletRecovery: (...args: unknown[]) => mockSendNativeWalletRecovery(...args),
+}))
+
+jest.mock('./passcode/mnemonicCipherV3', () => ({
+	sealMnemonicV3: (...args: unknown[]) => mockSealMnemonicV3(...args),
 }))
 
 const mockNotifyNativeWalletReady = jest.fn()
@@ -63,6 +73,8 @@ describe('homeBridgeHandoff', () => {
 		mockPwaWalletSyncTransportAvailable.mockReturnValue(true)
 		mockSendPwaWalletSync.mockResolvedValue({ code: 'ok' })
 		mockSendPwaWalletSyncCipher.mockResolvedValue({ code: 'ok' })
+		mockSendNativeWalletRecovery.mockResolvedValue('accepted')
+		mockSealMnemonicV3.mockResolvedValue({ v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'AA==', iv: 'AA==', ct: 'AA==', eoa: EOA })
 		mockNextShellTxSeq.mockReturnValue(42)
 	})
 
@@ -72,6 +84,44 @@ describe('homeBridgeHandoff', () => {
 		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('ok')
 		expect(mockRememberNativeEoa).toHaveBeenCalledWith(EOA)
 		expect(mockRememberNativeEoa.mock.invocationCallOrder[0]).toBeLessThan(mockNotifyNativeWalletReady.mock.invocationCallOrder[0])
+	})
+
+	it('explicit native restore uses the typed owner handoff and not legacy sync before native chat ready', async () => {
+		mockIsCashTreesNativeWebView.mockReturnValue(true)
+		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'x', origin: 'import' })
+		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('ok')
+		expect(mockSendNativeWalletRecovery).toHaveBeenCalledTimes(1)
+		expect(mockSendNativeWalletRecovery).toHaveBeenCalledWith(expect.objectContaining({ seq: 42, eoa: EOA, phrase: PHRASE, isCurrent: expect.any(Function) }))
+		expect(mockSendPwaWalletSync).not.toHaveBeenCalled()
+		expect(mockSendPwaWalletSyncCipher).not.toHaveBeenCalled()
+		expect(mockRememberNativeEoa).toHaveBeenCalledWith(EOA)
+	})
+
+	it('keeps explicit native restore pending and does not announce ready without the typed owner ack', async () => {
+		mockIsCashTreesNativeWebView.mockReturnValue(true)
+		mockSendNativeWalletRecovery.mockResolvedValue('no_answer')
+		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'x', origin: 'import' })
+		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('retry')
+		expect(getHomeHandoffView()).toMatchObject({ kind: 'failed', eoa: EOA, seq: 42 })
+		expect(peekPendingHomeMnemonicHandoff()).toMatchObject({ eoa: EOA, seq: 42, origin: 'import' })
+		expect(mockRememberNativeEoa).not.toHaveBeenCalled()
+		expect(mockNotifyNativeWalletReady).not.toHaveBeenCalled()
+		expect(mockSendPwaWalletSync).not.toHaveBeenCalled()
+	})
+
+	it('explicit native restore with a passcode sends only the sealed cipher handoff', async () => {
+		mockIsCashTreesNativeWebView.mockReturnValue(true)
+		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'x', origin: 'import', passcode: '123456' })
+		expect(peekPendingHomeMnemonicHandoff()).toMatchObject({ origin: 'import', passcode: '123456' })
+		const result = await runColdStartHomeHandoffOnce()
+		expect(mockSealMnemonicV3).toHaveBeenCalled()
+		expect(await mockSealMnemonicV3.mock.results[0].value).toMatchObject({ v: 3, eoa: EOA })
+		expect(mockIsCashTreesNativeWebView).toHaveReturnedWith(true)
+		expect(mockSendNativeWalletRecovery).toHaveBeenCalled()
+		expect(result).toBe('ok')
+		expect(mockSealMnemonicV3).toHaveBeenCalledWith(PHRASE, EOA, '123456')
+		expect(mockSendNativeWalletRecovery).toHaveBeenCalledWith(expect.objectContaining({ seq: 42, eoa: EOA, phrase: PHRASE, cipher: expect.objectContaining({ v: 3, eoa: EOA }), passcode: '123456' }))
+		expect(mockSendPwaWalletSyncCipher).not.toHaveBeenCalled()
 	})
 
 	it('keeps no address when the shell does not take the account', async () => {
