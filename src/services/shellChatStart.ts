@@ -98,7 +98,9 @@ export interface ShellChatStartDeps {
 	/** the closed reason of the listen start (`clear_failed`or `unregister_refused`), read once. Null otherwise. */
 	takeIdentityClosed?: () => 'clear_failed' | 'unregister_refused' | null
 	/** shows the closed notice with its button. No automatic retry follows. */
-	showIdentityClosed?: (reason: 'clear_failed' | 'unregister_refused') => void
+	showIdentityClosed?: (reason: 'clear_failed' | 'unregister_refused', eoa: string) => void
+	/** Reports the EOA whose native identity actually started; used to release only its matching handoff gate. */
+	onChatStarted?: (eoa: string) => void
 }
 
 /**
@@ -246,7 +248,7 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 		const closed = deps.takeIdentityClosed?.() ?? null
 		if (closed) {
 			deps.log('warn', `shell chat: the native layer closed the identity (${closed}); no automatic retry, the closed notice is shown`)
-			deps.showIdentityClosed?.(closed)
+			deps.showIdentityClosed?.(closed, id.eoa)
 			return 'identity_closed'
 		}
 		//a refusal of the account is not a failure to retry. No retry, no init loop, and no import or lock page.
@@ -258,6 +260,7 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 		deps.retry('native listen did not start')
 		return 'failed'
 	}
+	deps.onChatStarted?.(id.eoa)
 	return 'started'
 }
 

@@ -350,9 +350,16 @@ describe('late events and the passive subscription: no extra navigation', () => 
 	it('the entry gate subscribes only while the native recovery exit is on screen, and its cleanup is the unsubscribe (a late event after the exit is gone cannot navigate)', () => {
 		const fs = require('fs') as typeof import('fs')
 		const gate = fs.readFileSync(require('path').join(__dirname, '../components/AppEntryGate.tsx'), 'utf8')
-		expect(gate).toMatch(/if \(storageUnavailable !== 'native_recovery_needed'\) return\s*\n\s*return onNativeRecoveryResult\(\(\{ code, eoa \}\) => \{/)
-		expect(gate).toMatch(/\}\)\s*\}, \[storageUnavailable\]\)/)
-		// the ok branch ends the exit first (setStorageUnavailable(null)) and then asks for the wallet once
-		expect(gate).toMatch(/setStorageUnavailable\(null\)\s*\n\s*void reachNativeWallet\(\)\.then\(\(\) => notifyNativeWalletReady\(''\)\)\s*\n\s*return/)
+		const from = gate.indexOf("if (storageUnavailable !== 'native_recovery_needed') return")
+		const effect = gate.slice(from, gate.indexOf('}, [storageUnavailable])', from))
+		expect(from).toBeGreaterThan(0)
+		expect(effect).toMatch(/const off = onNativeRecoveryResult\(\(\{ code, eoa \}\) => \{/)
+		// leaving the exit cancels the run and unsubscribes
+		expect(effect).toMatch(/return \(\) => \{\s*after\.cancel\(\)\s*off\(\)\s*\}/)
+		// the ok branch only starts the one run (once-only, the order of its steps and cancellation: afterNativeRecovery.test.ts); the exit ends and the wallet is asked from inside it
+		expect(effect).toMatch(/if \(!after\.start\(\)\) return/)
+		expect(effect).toMatch(/endExit: \(\) => setStorageUnavailable\(null\),/)
+		expect(effect).toMatch(/reachWallet: \(\) => void reachNativeWallet\(\)\.then\(\(\) => notifyNativeWalletReady\(''\)\),/)
+		expect(effect.split('setStorageUnavailable(null)').length - 1).toBe(1)
 	})
 })

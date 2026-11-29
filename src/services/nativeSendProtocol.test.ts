@@ -10,6 +10,7 @@ import { decideReceipt } from './sendReceiptPolicy'
 import { NATIVE_SEND_REUSE_CAPABILITY, classifyNativeSendAnswer, nativeSendReuseOf, parseNativeSendAnswer, sendViaNative, wireSendId, type NativeEntryAnswer, type NativeSendAnswer, type NativeSendClient } from './nativeSendProtocol'
 import { createQueueStore, createSendQueue, type QueueDocAdapter, type QueueItem } from './sendQueue'
 import { base64JsonCodec } from './chatDraftStore'
+import { homeHandoffAllowsEgress, resetHomeHandoffEgressForTests, setHomeHandoffEgressState } from './homeHandoffEgressGuard'
 
 if (!(globalThis as { crypto?: { subtle?: unknown } }).crypto?.subtle) {
 	// eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -103,6 +104,87 @@ describe('vector 1: the first send: prepare, store the armor, then send it', () 
 		const b = await send(m, ctx)
 		expect(b).toMatchObject({ ok: false, code: 'armor_not_stored' })
 		expect(m.calls.send).toBe(0)
+	})
+})
+
+describe('native shell egress follows the active handoff account', () => {
+	afterEach(() => resetHomeHandoffEgressForTests())
+
+	it('active native A cannot post after B becomes pending during A prepare; it keeps A queue state and emits no receipt', async () => {
+		const accountA = '0x1111111111111111111111111111111111111111'
+		const accountB = '0x2222222222222222222222222222222222222222'
+		setHomeHandoffEgressState('idle')
+		const n = fakeNative()
+		const ctx = armorStore()
+		const receipts: SendReceipt[] = []
+		const originalPrepare = n.client.sendPrepare!
+		n.client.sendPrepare = async (...args) => {
+			const prepared = await originalPrepare(...args)
+			setHomeHandoffEgressState('pending', accountB)
+			return prepared
+		}
+		const outcome = await sendViaNative({
+			client: n.client,
+			reuse: true,
+			to: TO,
+			payload: PAYLOAD,
+			armor: ctx,
+			canContinue: () => homeHandoffAllowsEgress(accountA, accountA),
+			onReceipt: (receipt) => receipts.push(receipt),
+		})
+		expect(outcome).toEqual({ ok: false, code: 'account_handoff_changed' })
+		expect(n.calls).toMatchObject({ prepare: 1, send: 0 })
+		expect(ctx.recorded).toEqual([])
+		expect(receipts).toEqual([])
+		expect(homeHandoffAllowsEgress(accountA, accountA)).toBe(false)
+	})
+
+	it('a native response already in flight when B becomes pending is not recorded as A success or B receipt', async () => {
+		const accountA = '0x1111111111111111111111111111111111111111'
+		const accountB = '0x2222222222222222222222222222222222222222'
+		setHomeHandoffEgressState('idle')
+		const n = fakeNative()
+		const ctx = armorStore()
+		const receipts: SendReceipt[] = []
+		const sendArmored = n.client.sendArmored!
+		n.client.sendArmored = async (...args) => {
+			const answer = await sendArmored(...args)
+			setHomeHandoffEgressState('pending', accountB)
+			return answer
+		}
+		const outcome = await sendViaNative({
+			client: n.client,
+			reuse: true,
+			to: TO,
+			payload: PAYLOAD,
+			armor: ctx,
+			canContinue: () => homeHandoffAllowsEgress(accountA, accountA),
+			onReceipt: (receipt) => receipts.push(receipt),
+		})
+		expect(outcome).toEqual({ ok: false, code: 'account_handoff_changed' })
+		expect(n.calls.send).toBe(1) // this command had already crossed the bridge; the page cannot revoke it
+		expect(receipts).toEqual([])
+		expect(ctx.armor).toBe(n.sendArgs[0].armor) // A's retry record stays intact
+	})
+
+	it('B can post only after its native init is ready on the matching B client', async () => {
+		const accountA = '0x1111111111111111111111111111111111111111'
+		const accountB = '0x2222222222222222222222222222222222222222'
+		setHomeHandoffEgressState('ready', accountB)
+		expect(homeHandoffAllowsEgress(accountA, accountA)).toBe(false)
+		expect(homeHandoffAllowsEgress(accountB, accountA)).toBe(false)
+		expect(homeHandoffAllowsEgress(accountB, accountB)).toBe(true)
+		const b = fakeNative()
+		const sent = await sendViaNative({
+			client: b.client,
+			reuse: true,
+			to: TO,
+			payload: PAYLOAD,
+			armor: armorStore(),
+			canContinue: () => homeHandoffAllowsEgress(accountB, accountB),
+		})
+		expect(sent.ok).toBe(true)
+		expect(b.calls.send).toBe(1)
 	})
 })
 

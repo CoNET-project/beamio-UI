@@ -70,14 +70,18 @@ describe('static pins: the gate sends only through pageSyncPayload', () => {
 	it('AppEntryGate calls pageSyncPayload before shellMnemonicSync.sync', () => {
 		const gate = require('fs').readFileSync(require('path').join(__dirname, '..', 'components', 'AppEntryGate.tsx'), 'utf8') as string
 		const at = gate.indexOf('const syncPageMnemonicToShell')
-		// the window covers the C1 pre-check and the record clear (v10 §五, §六.1) before the send
-		const block = gate.slice(at, at + 1500)
+		const blockEnd = gate.indexOf('\n\t/**\n\t * v10 §六.3', at)
+		const block = gate.slice(at, blockEnd)
 		expect(block.indexOf('pageSyncPayload(ev)')).toBeGreaterThan(0)
 		// the send goes through the per-session send-once guard (review item A), which calls shellMnemonicSync.sync after the guard
 		expect(block.indexOf('sendPhraseOnce(payload)')).toBeGreaterThan(block.indexOf('pageSyncPayload(ev)'))
-		const guard = gate.slice(gate.indexOf('const sendPhraseOnce'), gate.indexOf('const sendPhraseOnce') + 500)
+		const guardStart = gate.indexOf('const sendPhraseOnce = async')
+		const guardEnd = gate.indexOf('\n\t/** The read-back check', guardStart)
+		const guard = gate.slice(guardStart, guardEnd)
 		expect(guard.indexOf('sets.inFlight.has(key)')).toBeGreaterThan(0)
 		expect(guard.indexOf('shellMnemonicSync.sync(payload.phrase')).toBeGreaterThan(guard.indexOf('sets.inFlight.has(key)'))
+		expect(guard).toContain('consumeAppEntryGateHandoffClaim(payload.eoa)')
+		expect(guard).toContain('isHomeHandoffOwnedByPathA()')
 		expect(block).not.toMatch(/ev\.kind === 'valid' && ev\.phrase/)
 	})
 })

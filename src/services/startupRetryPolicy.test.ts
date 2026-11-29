@@ -128,10 +128,9 @@ describe('static pins: the visible retry button and no permanent skip', () => {
 	})
 })
 
-describe('the silent cleanup is connected in the gate', () => {
+describe('the silent cleanup while deletion is paused', () => {
 	const gateSrc = readFileSync(join(__dirname, '..', 'components', 'AppEntryGate.tsx'), 'utf8')
-	it('the gate calls the verified entry on recovery ok and resumes a pending marker at start', () => {
-		expect(gateSrc).toContain('cleanupAfterVerifiedRecovery(window.localStorage, eoa, readPageDerivedAddress)')
-		expect(gateSrc).toContain('readCleanupPending(window.localStorage)')
+	it('is not connected in the gate: no call after a recovery and no resume of a marker at start', () => {
+		expect(gateSrc).not.toMatch(/cleanupAfterVerifiedRecovery|readCleanupPending|startCleanupAfterRecovery/)
 	})
 })

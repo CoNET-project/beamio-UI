@@ -10,7 +10,7 @@
  *
  * The copy is a placeholder pending final wording. SYNTHETIC values only.
  */
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { requestUserReload } from '@/services/chatWriteLock'
 import { tu } from '../locale/beamioLocale'
 import { useVisibleReadPoll } from '../hooks/useHelloWait'
@@ -22,8 +22,7 @@ import {
 	type IdentityClosedState,
 } from '../services/shellIdentityClosed'
 import { getShellRetryExhausted, requestShellRetryNow, subscribeShellRetryExhausted } from '../services/shellChatRetryCap'
-// loaded on demand: the restore page is heavy and only the import-retry button needs it
-const RestoreWalletUnifiedScreen = lazy(() => import('../pages/Home/RestoreWalletUnifiedScreen'))
+import { requestShellImportRestoreEntry } from '../services/restoreRetryEntry'
 
 export function useIdentityClosedState(): IdentityClosedState {
 	const [state, setState] = useState<IdentityClosedState>(() => getIdentityClosed())
@@ -80,8 +79,7 @@ export function ShellIdentityClosedNotice({
 	const [view, setView] = useState<View>('idle')
 	const [notice, setNotice] = useState<ClearNotice>('none')
 	const [localKey, setLocalKey] = useState<LocalKeyState>('unknown')
-	/** 0.53.49: the import retry opens the PWA restore page (no native recovery page); it hands the credential to the native engine. */
-	const [restoring, setRestoring] = useState(false)
+	const [restoreLaunchFailed, setRestoreLaunchFailed] = useState(false)
 	useEffect(() => {
 		if (notice !== 'refused') return
 		let alive = true
@@ -93,15 +91,6 @@ export function ShellIdentityClosedNotice({
 		}
 	}, [notice])
 	if (!closed) return null
-	if (restoring) {
-		return (
-			<div className="fixed inset-0 z-[70] flex min-h-0 flex-col bg-[#f3f4fb]">
-				<Suspense fallback={null}>
-					<RestoreWalletUnifiedScreen onClose={() => setRestoring(false)} onRestore={async () => undefined} />
-				</Suspense>
-			</div>
-		)
-	}
 	const fromImport = closed.source === 'import'
 
 	const clear = async () => {
@@ -134,6 +123,9 @@ export function ShellIdentityClosedNotice({
 						{tu('chat.clear_incomplete.body')}
 					</p>
 				)}
+				{restoreLaunchFailed && fromImport && view !== 'confirm' && (
+					<p role="alert" className="mt-3 text-sm leading-6 text-amber-200">{tu('chat.import_retry.unavailable')}</p>
+				)}
 				{notice === 'refused' && view !== 'confirm' && (
 					<p role="alert" className="mt-3 text-sm leading-6 text-amber-200">
 						{localKey === 'key_only' ? tu('chat.refused_key_only.body') : localKey === 'has_mnemonic' ? tu('chat.clear_refused.body') : tu('chat.refused_unknown.body')}
@@ -161,7 +153,7 @@ export function ShellIdentityClosedNotice({
 						<button
 							type="button"
 							disabled={view === 'busy'}
-							onClick={() => setRestoring(true)}
+							onClick={() => setRestoreLaunchFailed(!requestShellImportRestoreEntry())}
 							className="rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#071126] disabled:opacity-60"
 						>
 							{tu('chat.import_retry.entry')}

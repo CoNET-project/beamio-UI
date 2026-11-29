@@ -7,7 +7,7 @@ import { watchActiveWalletChanges } from '@/services/walletSwitchSignal'
 import { useEffect, useRef, useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { useDaemonContext } from '@/providers/DaemonProvider'
-import { checkStorageWithStatus, checkStorageWithStatusWithTimeout, checkStorageWithTransientRetry, persistPageIdbMnemonic, registrationStateVia, persistPageIdbPasscodeRecord, readStoredRecordForVerify, sendPendingProfileSync, storeSystemDataAndWait } from '@/services/beamio'
+import { checkStorageWithStatus, checkStorageWithStatusWithTimeout, checkStorageWithTransientRetry, persistPageIdbMnemonic, registrationStateVia, persistPageIdbPasscodeRecord, readStoredRecordForVerify, shellCiphertextRecordAccount, sendPendingProfileSync, storeSystemDataAndWait } from '@/services/beamio'
 import { sendPwaEmptySignalIfExplicitEmpty } from '@/services/pwaEmptySignal'
 import { allowRestoreWrite, endRestoreWriteWindow, setPageWritePermit, type PageWritePermit } from '@/services/beamio'
 import { checkRecoveredRecord, checkShellReadBack, recoveredPageRecord } from '@/services/recoveredMnemonicRecord'
@@ -30,7 +30,7 @@ import { queryNativeWalletStatusForPreCheck } from '@/services/syncPreCheckReads
 import { classifyPageKeyState } from '@/services/pageRecordKeyState'
 import { installPasscodeStateWatcher } from '@/services/passcodeStateWatch'
 import { decideNoKeyEntry, readNoKeyFacts } from '@/services/noKeyEntry'
-import { cleanupAfterVerifiedRecovery, readCleanupPending, startCleanupAfterRecovery } from '@/services/accountCleanupPending'
+import { createAfterNativeRecovery } from '@/services/afterNativeRecovery'
 import { AppEntryNoKeyController } from './appEntryNoKeyController'
 import { NATIVE_WALLET_ESTABLISHED_EVENT } from '@/services/nativeWalletEstablished'
 import { NATIVE_FLOW_PENDING_EVENT } from '@/services/nativeFlowPending'
@@ -100,6 +100,8 @@ import { isMnemonicCipherEnvelope, pageMnemonicField } from '@/services/pageMnem
 import { isTrustedTopFrame } from '@/utils/androidChatChannel'
 import { copyPageEvidence, copyPreHoldAction, decidePrepareEntry, decidePrereadEntry, isNativeCopyValidated } from '@/services/copyValidatedEntry'
 import { setShellSyncRetry } from '@/services/shellSyncStatus'
+import { consumeAppEntryGateHandoffClaim, getHomeHandoffGeneration, isHomeHandoffOwnedByPathA } from '@/services/homeBridgeHandoff'
+import { registerShellImportRestoreEntry } from '@/services/restoreRetryEntry'
 
 /** Unit (b): the first re-request of an unknown pre-read (the Android first call only starts the read). Later unknowns back off (startupRetryPolicy). */
 const PREREAD_QUICK_RETRY_MS = 750
@@ -163,7 +165,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
 /** The page's IDB-derived account address (profiles[0].keyID), read once through the read-only probe; null when not readable (v191 §211). */
 async function readPageDerivedAddress(): Promise<unknown> {
 	const r = await checkStorageWithStatus({ probe: true })
-	if (r.status !== 'loaded') return null
+	// a ciphertext account's record names its account even while the storage read waits: the address check is not skipped for want of a key
+	if (r.status !== 'loaded') return shellCiphertextRecordAccount()
 	const profiles = (r.data as { profiles?: Array<{ keyID?: unknown }> } | null)?.profiles
 	return profiles?.[0]?.keyID ?? null
 }
@@ -246,30 +249,42 @@ export default function AppEntryGate() {
 	useEffect(() => {
 		markBootScreen('splash')
 	}, [])
-	// decision: the silent cleanup of the old account is part of this version. A pending cleanup from an
-	// earlier verified recovery resumes at start with the same idempotencyKey (the marker is written only after a verified recovery).
-	useEffect(() => {
-		const pending = readCleanupPending(window.localStorage)
-		if (pending) void startCleanupAfterRecovery(window.localStorage, pending.accountKey).catch(() => undefined)
-	}, [])
+	// While deletion is paused the page sends no old-account cleanup in any state: nothing is resumed at start, and a marker an earlier version stored is left as it is.
 	// while the unavailable screen offers the native recovery exit, its result enters the app (the native side keeps the key).
 	useEffect(() => {
 		if (storageUnavailable !== 'native_recovery_needed') return
-		return onNativeRecoveryResult(({ code, eoa }) => {
+		// one run for this showing of the exit. Leaving the exit or unmounting cancels it, and nothing of it takes effect afterwards
+		const after = createAfterNativeRecovery({
+			ask: async () => {
+				// the pre-read is asked again: after a recovery it has just verified itself, the native side may hand the phrase over, once. The page opens nothing for that; it only asks as it does at start.
+				// It is waited for as long as the pre-read itself waits (no shorter limit here), so an answer that comes late within that is not dropped
+				const pre = await queryNativeMnemonicPreread().catch((): MnemonicPreread => ({ kind: 'unknown' }))
+				publishNativePwaLog('info', `[startup] preread_after_recovery=${pre.kind}`)
+				return pre
+			},
+			// a phrase: checked against the local record, written to the page's own record and read back, as at start
+			adopt: (pre) => adoptValidPreread(pre, newStartReqId()),
+			endExit: () => setStorageUnavailable(null),
+			showCipher: (cipher) => showPrereadCipher(cipher, newStartReqId()),
+			reachWallet: () => void reachNativeWallet().then(() => notifyNativeWalletReady('')),
+			failed: () => publishNativePwaLog('warn', '[startup] after the native recovery: not completed (nothing deleted)'),
+		})
+		const off = onNativeRecoveryResult(({ code, eoa }) => {
 			if (code === 'ok') {
+				// a repeated answer changes nothing
+				if (!after.start()) return
 				setNativeRecoveryNotice('')
 				announceNativeWalletEstablished()
 				rememberNativeEoa(eoa)
-				// silent cleanup: only a verified recovery (native ok and the page's derived address agrees) starts it; any other
-				// case deletes nothing. No button, no pick, no notice.
-				if (eoa) void cleanupAfterVerifiedRecovery(window.localStorage, eoa, readPageDerivedAddress).catch(() => undefined)
-				setStorageUnavailable(null)
-				void reachNativeWallet().then(() => notifyNativeWalletReady(''))
 				return
 			}
 			const copyKey = nativeRecoveryCopyKey(code)
 			if (copyKey) setNativeRecoveryNotice(tu(copyKey))
 		})
+		return () => {
+			after.cancel()
+			off()
+		}
 	}, [storageUnavailable])
 	// 任一终态（进入 App / onboarding / recover）已确定；用于 Splash 兜底时安全降级。
 	const decisionMadeRef = useRef(false)
@@ -316,6 +331,17 @@ export default function AppEntryGate() {
 	const [prereadCipher, setPrereadCipher] = useState<{ cipher: unknown; reqId: string } | null>(null)
 	/** 2026-11-21: the hold page's restore button opened the existing restore screen (RestoreWalletUnifiedScreen) directly. */
 	const [restoreFromHold, setRestoreFromHold] = useState(false)
+	useEffect(() => {
+		registerShellImportRestoreEntry(() => {
+			setRequireWalletRecover(false)
+			setRequireBeamioTagCreate(false)
+			setRestoreFromHold(true)
+			setShowBeamioOnboardingModal(true)
+			setSplashVisible(false)
+			setGateDecided(true)
+		})
+		return () => registerShellImportRestoreEntry(null)
+	}, [])
 	// the terminal screen's one Retry: while its probe runs the control is disabled (no second probe, no second control)
 	const [terminalProbing, setTerminalProbing] = useState(false)
 	const terminalProbeRef = useRef(false)
@@ -890,6 +916,14 @@ export default function AppEntryGate() {
 	}, [])
 
 	const sendPhraseOnce = async (payload: { phrase: string; eoa: string }): Promise<void> => {
+		if (consumeAppEntryGateHandoffClaim(payload.eoa)) {
+			publishNativePwaLog('info', '[sync] AppEntryGate send joined staged /home Path A handoff; no second seq')
+			return
+		}
+		if (isHomeHandoffOwnedByPathA()) {
+			publishNativePwaLog('info', '[sync] Path A owns the active /home handoff; AppEntryGate does not send a competing account')
+			return
+		}
 		const key = `${payload.eoa}|${payload.phrase}`
 		const sets = phraseSyncs.current
 		if (sets.confirmed.has(key) || sets.inFlight.has(key)) return
@@ -945,7 +979,12 @@ export default function AppEntryGate() {
 	 */
 	const syncPageMnemonicToShell = () => {
 		if (!isCashTreesNativeWebView()) return
+		const handoffGenerationAtRead = getHomeHandoffGeneration()
 		void readPageMnemonic().then(async (ev) => {
+			if (getHomeHandoffGeneration() !== handoffGenerationAtRead) {
+				publishNativePwaLog('info', '[sync] AppEntryGate page read superseded by a newer /home handoff; discarded')
+				return
+			}
 			const payload = pageSyncPayload(ev)
 			if (!payload) return
 			// v10 §六.1: a held record of another account is cleared (the account changed).
@@ -2232,6 +2271,11 @@ export default function AppEntryGate() {
 				<BeamioOnboardingModal
 					requireWalletRecover={requireWalletRecover}
 					openRestoreFromHold={restoreFromHold}
+					onRestoreFromHoldClose={() => {
+						setShowBeamioOnboardingModal(false)
+						setRestoreFromHold(false)
+						setRequireWalletRecover(false)
+					}}
 					requireBeamioTagCreate={requireBeamioTagCreate}
 					resumeCreate={resumeCreate}
 					onNewAccountCreated={() => setWritePermit('new_account_created', 'onboarding: new account created')}

@@ -14,11 +14,11 @@ import { qaLine, qaErrorCode, qaErrorName, qaPersistStage, qaPersistStageNow } f
 import { isExactRecordWrite, libraryPersistModeFor } from './chatLocalPurge'
 import { isChatAuxDocId, resetPrefixes, wipeChatAuxDocs } from './chatAuxDocs'
 import { announceActiveWalletChanged } from './walletSwitchSignal'
-import { ACTIVE_RECORD_DOC, activePointerValue, activeRecordDocId, metaDocIdFor, ownerOfRecord, recordDocIdForOwner } from './walletRecordGroups'
+import { ACTIVE_RECORD_DOC, activePointerValue, activeRecordDocId, groupDocId, metaDocIdFor, ownerOfRecord, ownerRouteDocId, recordDocIdForOwner, trustedOwnerRouteTarget } from './walletRecordGroups'
 import { keepStoredChats, keepMemoryChats, withoutPeerArmorForShell, countPeerArmorRows, planBrowserWrite, CHATS_FLOOR_REFUSED } from './chatsFloor'
 import { fallbackStartOutcome, nativeRecordFallbackOf, noteShellRecordFallback, OLD_SHELL_UPGRADE_REASON, type ShellRecordFallbackReason } from './shellRecordFallback'
 import { buildShellRecordWriteCommand, shellRecordAsWalletRecord, shellRecordRead, shellRecordWrite, prepareShellFreshWrite, validatedCopyAccount } from './shellRecordStore'
-import { isUntrustedSourceAnswer, shellStorageErrorReason } from './shellStoreWait'
+import { isPasscodeNotProvidedAnswer, isUntrustedSourceAnswer, shellStorageErrorReason } from './shellStoreWait'
 import { setShellReadHold } from './shellTerminalState'
 import { commitStoredRead, type StoredReadEffects } from './walletCopyCommit'
 import { assertNoPgpPrivate } from './shellRecordSanitizer'
@@ -1450,6 +1450,30 @@ const readRecordDoc = async (docId: string): Promise<Loose | null> => {
   const raw = await readDocTitle(docId)
   return raw ? parseInitRaw(raw) : null
 }
+/** Explicit A restore reads only A's previously authenticated owner route; absent metadata selects A's canonical group without probing legacy init. */
+const explicitRestoreTargetForOwner = async (owner: string): Promise<string> => {
+  const raw = await readDocTitle(ownerRouteDocId(owner))
+  const target = raw === null ? groupDocId(owner) : trustedOwnerRouteTarget(raw, owner)
+  if (!target) throw new Error('wallet_owner_route_invalid')
+  const recordRaw = await readDocTitle(target)
+  if (recordRaw !== null) {
+    const record = parseInitRaw(recordRaw)
+    if (!record || ownerOfRecord(record) !== owner) throw new Error('wallet_owner_route_target_mismatch')
+  }
+  return target
+}
+/** Register a route only after the active record was decrypted and its mnemonic-derived EOA matched its stored profile. */
+const registerVerifiedOwnerRoute = async (owner: string, docId: string): Promise<void> => {
+  // Only the legacy singleton needs routing metadata; canonical owner groups are self-identifying.
+  if (!owner || docId !== 'init') return
+  const routeId = ownerRouteDocId(owner)
+  const existing = await readDocTitle(routeId)
+  if (existing !== null) {
+    if (trustedOwnerRouteTarget(existing, owner) !== docId) throw new Error('wallet_owner_route_conflict')
+    return
+  }
+  await putDocDurable(routeId, JSON.stringify({ v: 1, eoa: owner, doc: docId }))
+}
 /** A creation or a restore (the only holders of the restore write window) makes its wallet the active one, after its record is saved. */
 const activateAfterRestoreWrite = async (docId: string): Promise<void> => {
   if (!restoreWriteWindow) return
@@ -1462,7 +1486,7 @@ const setActiveRecordDoc = async (docId: string): Promise<void> => {
   announceActiveWalletChanged()
 }
 
-const writeInitObject = async (data: Loose): Promise<void> => {
+const writeInitObject = async (data: Loose, browserTargetDoc?: string): Promise<void> => {
   // 0.53.39 (independent review item 2): the one persistence writer refuses a record that would lose a stored secret, on both
   // the shell and the browser path. The records built by wrapForDisk already keep the stored secrets; this is the last check before the write.
   // a read that fails throws here: nothing is written and the stored record stays as it is. Only a confirmed absence (null) is an empty record.
@@ -1473,7 +1497,11 @@ const writeInitObject = async (data: Loose): Promise<void> => {
     await shellRecordWrite(data)
     return
   }
-  const docId = await docForRecord(data)
+  const owner = ownerOfRecord(data)
+  if (browserTargetDoc && (!explicitRestoreOwnerOnly || owner !== explicitRestoreOwnerOnly || browserTargetDoc !== explicitRestoreTargetDoc)) {
+    throw new Error('explicit_restore_owner_scope_mismatch')
+  }
+  const docId = browserTargetDoc ?? await docForRecord(data)
   assertStoredSecretsKept(((await readRecordDoc(docId)) ?? {}) as Loose, data)
   await storageHashData(docId, encodeInitRaw(data))
   await activateAfterRestoreWrite(docId)
@@ -1658,12 +1686,16 @@ const persistInitRecordBrowser = async (temp: encrypt_keys_object): Promise<void
   // unknown read, then write). The backup copy is taken only after the write was accepted, so a refused record is never cached.
   // the chats floor on the browser path too: the stored rows are kept; an unreadable stored record leaves the copy as it is (the writer's own guard reads it)
   // absent / loaded / unreadable are kept apart. A stored record that exists but cannot be read now is never written over (the memory copy stays; the caller sees a failed write and retries).
-  const own = walletStores(await docForRecord(temp))
+  const owner = ownerOfRecord(temp)
+  if (explicitRestoreOwnerOnly && owner !== explicitRestoreOwnerOnly) throw new Error('explicit_restore_owner_scope_mismatch')
+  const ownDoc = explicitRestoreOwnerOnly ? explicitRestoreTargetDoc : await docForRecord(temp)
+  if (!ownDoc) throw new Error('explicit_restore_owner_scope_missing')
+  const own = walletStores(ownDoc)
   const plan = planBrowserWrite(await readPlainForFloor(own))
   if (plan.action === 'refuse') throw new Error(plan.code)
   const floored = keepStoredChats(temp, plan.floorFrom, floorOptionsFor(temp))
   const record = (await wrapForDisk(own, floored as unknown as Loose)) as Loose
-  await writeInitObject(record)
+  await writeInitObject(record, explicitRestoreOwnerOnly ? ownDoc : undefined)
   qaRecordCounts('saved', floored)
 }
 
@@ -1875,6 +1907,8 @@ const shellNoKeyWithoutMnemonic = async (): Promise<boolean> => {
     if (!(native.kind === 'refused' && native.code === NO_KEY_ERROR)) return false
     const raw = await shellRecordRead({ probe: true, raw: true, source: 'probe' })
     // 0.53.44 (sc): the parser returns a keyless record with no mnemonic as keylessRecord; with native no_key that is no account (11-17 rule)
+    // a ciphertext account is an account, whatever the shell can say about its key
+    if ((raw.status === 'ok' && raw.ciphertextAccount) || (raw.status === 'error' && raw.reason === 'ciphertext_no_copy')) return false
     if (raw.status === 'error' && raw.keylessRecord) return true
     if (raw.status === 'absent') return true
     if (raw.status !== 'ok') return false
@@ -1918,16 +1952,25 @@ const readLegacyShellInit = async (): Promise<{ status: 'valid'; data: Loose } |
  */
 /** The fallback decision of the last shell start read (2026-11-21): null, 'onboard' (walletEoaAddress no_key) or 'hold'. */
 
-type ShellNativeFirst = { kind: 'result'; result: CheckStorageResult } | { kind: 'empty' } | { kind: 'fallback'; reason: ShellRecordFallbackReason } | { kind: 'rec'; rec: Loose }
+type ShellNativeFirst = { kind: 'result'; result: CheckStorageResult } | { kind: 'empty' } | { kind: 'fallback'; reason: ShellRecordFallbackReason } | { kind: 'rec'; rec: Loose; ciphertextAccount?: boolean } | { kind: 'ciphertext_no_copy' }
 const shellNativeFirstRead = async (options: { probe?: boolean }): Promise<ShellNativeFirst> => {
   // Plan N: the native store holds the record; the page sees the sanitized copy. No store means no read (fail closed).
   let rec: Loose | null
   // validatedEoa is set below
   let validatedEoa: string | null = null
+  let ciphertextAccount = false
   try {
     const read = await shellRecordRead({ ...options, source: options.probe ? 'probe' : 'init' })
     // an answered read (ok or absent) releases a not_ready hold; a not_ready sets it in the catch below (v4 ceilings)
     if (read.status === 'ok' || read.status === 'absent') setShellReadHold('none')
+    ciphertextAccount = read.status === 'ok' && read.ciphertextAccount === true
+    const named = read.status === 'ok' && read.ciphertextAccount === true ? (read.record.profiles as Loose[] | undefined)?.[0]?.keyID : undefined
+    ciphertextRecordAccount = typeof named === 'string' && named.trim() ? named.trim() : null
+    // no native copy is built for this account because of its ciphertext: the page's own record is the source (never empty, never a recovery case)
+    if (read.status === 'error' && read.reason === 'ciphertext_no_copy') {
+      setShellReadHold('none')
+      return { kind: 'ciphertext_no_copy' }
+    }
     if (read.status === 'ok' && validatedCopyAccount(read)) {
       rec = read.record
       validatedEoa = read.eoa as string
@@ -1935,6 +1978,7 @@ const shellNativeFirstRead = async (options: { probe?: boolean }): Promise<Shell
       rec = shellRecordAsWalletRecord(read)
     }
   } catch (err) {
+    ciphertextRecordAccount = null
     // a record without the EOA key for the account is the native recovery case (a hold, never onboarding).
     const msg = err instanceof Error ? err.message : String(err)
     const readReason = shellStorageErrorReason(msg)
@@ -1971,6 +2015,16 @@ const shellNativeFirstRead = async (options: { probe?: boolean }): Promise<Shell
     await commitStoredRead(options, { cleaned: validated, hadPeerPrivateArmored: false }, storedReadEffects)
     return { kind: 'result', result: { status: 'loaded', data: validated as unknown as encrypt_keys_object, copyValidated: true } }
   }
+  // A ciphertext account: the record has no wallet field by design, so it is not judged by what it holds. Its account must still be the shell's account whenever the shell names one. A shell that holds
+  // no key to name it (no_key, passcode not provided) does not make this a missing account; any other refusal is a wait.
+  if (rec && ciphertextAccount) {
+    const native = await readWalletEoaAddress().catch(() => ({ kind: 'refused' as const, code: 'error' }))
+    const recordEoa = String((rec.profiles as Loose[] | undefined)?.[0]?.keyID ?? '').trim().toLowerCase()
+    if (native.kind === 'address' && native.eoa !== recordEoa) return { kind: 'result', result: { status: 'unavailable', reason: 'eoa_mismatch' } }
+    if (native.kind === 'refused' && native.code !== NO_KEY_ERROR && !isPasscodeNotProvidedAnswer(native.code)) return { kind: 'result', result: { status: 'unavailable', reason: 'native_retry' } }
+    // the key of an unlocked page session, when one is held for this account, is on the in-memory copy only
+    return { kind: 'rec', rec: injectShellSessionKey(rec), ciphertextAccount: true }
+  }
   // the record is returned only when its account is the native account and it holds a credential. A refusal or a timeout
   // is a retry; a different account is never used.
   if (rec) {
@@ -1991,9 +2045,19 @@ const shellNativeFirstRead = async (options: { probe?: boolean }): Promise<Shell
   return { kind: 'rec', rec }
 }
 
+/**
+ * The account the shell record of the last native-first read named, when that record was a ciphertext account's; otherwise null. For the check that an address from elsewhere agrees with the local record:
+ * such a record still names its account while the storage read waits, so the check is not skipped for want of a key. Nothing is read here.
+ */
+export const shellCiphertextRecordAccount = (): string | null => ciphertextRecordAccount
+let ciphertextRecordAccount: string | null = null
+
 const readStorageWithStatus = async (allowMigration = true, options: { probe?: boolean } = {}): Promise<CheckStorageResult> => {
   try {
     let data: encrypt_keys_object
+    let browserRecordDocId: string | null = null
+    /** the record came from the shell of a ciphertext account and holds no key by design */
+    let keylessByDesign = false
     if (isShellContext() && !options.probe) {
       // Unit (b), the decision: the page's own IndexedDB is read first and on its own. A native not_ready, lock or
       // refusal does not block it, and a valid mnemonic here enters the home without any native read (the native side is a background
@@ -2024,7 +2088,8 @@ const readStorageWithStatus = async (allowMigration = true, options: { probe?: b
         // entered over it. A different account (or no native record) keeps the r94 entry, as before.
         const legacyEoa = String((legacy.data.profiles as Loose[] | undefined)?.[0]?.keyID ?? '').toLowerCase()
         const nativeEoa = nativeFirst.kind === 'rec' ? String((nativeFirst.rec.profiles as Loose[] | undefined)?.[0]?.keyID ?? '').toLowerCase() : ''
-        if (!(nativeFirst.kind === 'rec' && nativeEoa !== '' && nativeEoa === legacyEoa)) {
+        // for a ciphertext account the shell's record holds no wallet field: the page's own record is where the page's keys are, so it is not hidden behind it
+        if (!(nativeFirst.kind === 'rec' && !nativeFirst.ciphertextAccount && nativeEoa !== '' && nativeEoa === legacyEoa)) {
           // the page copy is cleaned like the native read (no PGP container); the old store itself is not changed
           const entered = injectShellSessionKey(stripLegacyChatContainers(legacy.data))
           await commitStoredRead(options, { cleaned: entered, hadPeerPrivateArmored: false }, storedReadEffects)
@@ -2033,6 +2098,8 @@ const readStorageWithStatus = async (allowMigration = true, options: { probe?: b
         }
       }
       if (nativeFirst.kind === 'empty') return { status: 'empty' }
+      // no native copy because of the ciphertext, and the page's own record did not enter above: a wait, never "no account"
+      if (nativeFirst.kind === 'ciphertext_no_copy') return { status: 'unavailable', reason: 'native_retry' }
       if (nativeFirst.kind === 'fallback') {
         // the decision (2026-11-21): the shell's native record command is definitely absent. The page store was read above:
         // here it is absent (an unknown answer returned earlier). A confirmed empty page store is the terminal update prompt; nothing
@@ -2043,6 +2110,7 @@ const readStorageWithStatus = async (allowMigration = true, options: { probe?: b
         if (outcome === 'terminal') return { status: 'unavailable', reason: OLD_SHELL_UPGRADE_REASON }
         return { status: 'unavailable', reason: 'native_retry' }
       }
+      keylessByDesign = nativeFirst.ciphertextAccount === true
       data = nativeFirst.rec as unknown as encrypt_keys_object
     } else {
       const blobCompat = await idbBlobCompatReady()
@@ -2050,7 +2118,8 @@ const readStorageWithStatus = async (allowMigration = true, options: { probe?: b
       const database = PouchDB(localDatabaseName, { auto_compaction: true })
       let doc: { title?: string }
       try {
-        doc = await database.get(await activeDoc(), { latest: true })
+        browserRecordDocId = await activeDoc()
+        doc = await database.get(browserRecordDocId, { latest: true })
       } catch (error: any) {
         // Missing init doc = trusted empty → onboarding. Never "storage unavailable".
         if (isPouchMissingDocError(error)) return { status: 'empty' }
@@ -2078,6 +2147,9 @@ const readStorageWithStatus = async (allowMigration = true, options: { probe?: b
     if (opened.status === 'locked') return { status: 'locked' }
     if (opened.status === 'error') return { status: 'unavailable', reason: 'vault_unreadable' }
     data = opened.data as unknown as encrypt_keys_object
+    // a ciphertext account's record from the shell, with or without the key of an unlocked session on it: the normal state of that account. It is not judged by what it holds (not the recovery entry, not
+    // "no account", not an empty blob). Only a read that answers its caller gets here, so nothing is written from it.
+    if (keylessByDesign) return { status: 'loaded', data }
     const hydrated = ensureProfilePrivateKeyArmorFromMnemonic(data)
     if (!hydrated) {
       // no EOA key on the record. A completed Beamio account is an existing account without a local key: a browser loads it (recover);
@@ -2109,6 +2181,14 @@ const readStorageWithStatus = async (allowMigration = true, options: { probe?: b
     // Drop our own PGP private key that old builds copied into peer chats, and write the cleaned data back once (start-up reads only).
     const { data: cleaned, changed: hadPeerPrivateArmored } = stripPeerChatPrivateArmored(hydrated)
     await commitStoredRead(options, { cleaned: cleaned as unknown as Record<string, unknown>, hadPeerPrivateArmored }, storedReadEffects)
+    if (!isShellContext() && browserRecordDocId) {
+      const owner = ownerOfRecord(cleaned)
+      if (owner && owner === validMnemonicEoa(cleaned)) {
+        // Do not make a legacy A session usable when its recovery route could not be durably registered.
+        // The outer read handler reports unavailable, and the next read retries registration.
+        await registerVerifiedOwnerRoute(owner, browserRecordDocId)
+      }
+    }
     return { status: 'loaded', data: cleaned }
   } catch {
     return { status: 'unavailable', reason: 'indexeddb' }
@@ -2543,6 +2623,9 @@ let restoreWriteWindow = false
 let pageWriteDiscarded = 0
 let pageWriteLastDiscardCode: string | null = null
 let pageRecordOverwriteRefused = 0
+/** The first durable save of an explicit browser restore is scoped to its phrase-derived owner group. */
+let explicitRestoreOwnerOnly: string | null = null
+let explicitRestoreTargetDoc: string | null = null
 
 /** AppEntryGate sets the permit (null = closed). */
 export const setPageWritePermit = (permit: PageWritePermit | null): void => {
@@ -2792,6 +2875,7 @@ export const flushStoreSystemData = async (): Promise<boolean> => flushContract(
  */
 export const persistAndVerifyLocalWallet = async (
   expectedAccountName?: string,
+  options: { explicitRecoveryOwnerOnly?: boolean } = {},
 ): Promise<encrypt_keys_object> => {
   if (!CoNET_Data?.profiles?.length) {
     throw new Error('[persistAndVerifyLocalWallet] CoNET_Data is empty')
@@ -2809,7 +2893,22 @@ export const persistAndVerifyLocalWallet = async (
   if (!hasLocalPlaintextMnemonic(CoNET_Data)) {
     throw new Error('[persistAndVerifyLocalWallet] missing mnemonicPhrase')
   }
-  await flushStoreSystemData()
+  if (options.explicitRecoveryOwnerOnly && !isShellContext()) {
+    const owner = ownerOfRecord(CoNET_Data)
+    const phraseOwner = validMnemonicEoa(CoNET_Data)
+    if (!owner || owner !== phraseOwner) throw new Error('[persistAndVerifyLocalWallet] explicit restore identity mismatch')
+    if (!restoreWriteWindow || explicitRestoreOwnerOnly || explicitRestoreTargetDoc) throw new Error('[persistAndVerifyLocalWallet] explicit restore write scope unavailable')
+    explicitRestoreTargetDoc = await explicitRestoreTargetForOwner(owner)
+    explicitRestoreOwnerOnly = owner
+    try {
+      await flushStoreSystemData()
+    } finally {
+      explicitRestoreOwnerOnly = null
+      explicitRestoreTargetDoc = null
+    }
+  } else {
+    await flushStoreSystemData()
+  }
 
   checkStorageInFlight = null
   // the re-read checks the write; it does not move the copy basis (a probe in the shell).
@@ -2833,6 +2932,11 @@ export const persistAndVerifyLocalWallet = async (
   }
   if (tagWanted && !hasCompletedBeamioAccount(loaded)) {
     throw new Error('[persistAndVerifyLocalWallet] IndexedDB missing beamio.accountName')
+  }
+  if (!isShellContext()) {
+    const activeRecordDoc = await activeDoc()
+    const owner = ownerOfRecord(loaded)
+    if (owner && owner === validMnemonicEoa(loaded)) await registerVerifiedOwnerRoute(owner, activeRecordDoc)
   }
   setCoNET_Data(loaded)
   return loaded

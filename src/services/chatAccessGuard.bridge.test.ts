@@ -22,6 +22,16 @@ jest.mock('./chatWorkerBridge', () => {
 	new Function('require', 'module', 'exports', js)(require, mod, mod.exports)
 	return mod.exports
 })
+jest.mock('./shellChatCapability', () => ({ shellChatBlockedNow: () => false }))
+
+const mockCreateNativeClient = jest.fn()
+jest.mock('./nativeConetChatTransport', () => ({
+	createNativeConetChatClient: (...args: unknown[]) => mockCreateNativeClient(...args),
+	initNativeIdentityOnly: async () => undefined,
+	isCashTreesIosShell: () => !!(globalThis as unknown as { window?: { CashTreesIOS?: unknown } }).window?.CashTreesIOS,
+	isNativeConetChatClient: () => true,
+	preferIosNativeChatClient: () => !!(globalThis as unknown as { window?: { CashTreesIOS?: unknown } }).window?.CashTreesIOS,
+}))
 
 /** openpgp is not used on the refused path; its CJS build fails to load under Jest here, so the names chat.ts imports are stubbed. */
 jest.mock('openpgp', () => ({
@@ -66,6 +76,7 @@ const mockOverrides: Record<string, unknown> = {
 	'history.append': mockRec('history.append', async () => undefined),
 	sendGroupMessage: mockRec('sendGroupMessage', async () => ({ ok: true })),
 	sendMessage: mockRec('sendMessage', async () => undefined),
+	hello: mockRec('hello', async () => ({ protocolVersion: 1, capabilities: ['send.mailboxWrap', 'send.armorReuse.v1', 'inbound.deferAck'] })),
 }
 
 /** Any property of the stub is callable; each call is recorded. Overrides above give the answers the bridge reads. */
@@ -89,8 +100,8 @@ const mockMakeCountingClient = (path: string[] = []): unknown =>
  */
 jest.mock('@conet.project/chat-sdk', () => {
 	const impl: Record<string, unknown> = {
-		negotiateChatDaemon: () => ({ status: 'legacy', capabilities: [] }),
-		hasCapability: () => false,
+		negotiateChatDaemon: (answer: { capabilities?: unknown[] } | null) => answer ? ({ status: 'negotiated', capabilities: answer.capabilities ?? [] }) : ({ status: 'legacy', capabilities: [] }),
+		hasCapability: (features: { capabilities?: unknown[] }, capability: unknown) => !!features.capabilities?.includes(capability),
 		createBeamioChatClient: () => mockMakeCountingClient(),
 	}
 	const noop = () => undefined
@@ -129,6 +140,7 @@ beforeEach(() => {
 	jest.spyOn(console, 'warn').mockImplementation(() => undefined)
 	jest.spyOn(console, 'info').mockImplementation(() => undefined)
 	jest.spyOn(console, 'log').mockImplementation(() => undefined)
+	mockCreateNativeClient.mockReset()
 })
 afterEach(() => {
 	jest.restoreAllMocks()
@@ -170,7 +182,7 @@ describe('chat bridge access guard (real chatWorkerBridge, counting client)', ()
 		expect(await bridge.readLocalChatHistory('0xpeer', { rootFontSizePx: 16, innerWidth: 400, innerHeight: 800 })).toEqual({ kind: 'not_ready' })
 		expect(await bridge.loadOlderLocalChatPage('0xpeer', 'c', { rootFontSizePx: 16, innerWidth: 400, innerHeight: 800 })).toBeNull()
 		await expect(bridge.loadWorkerHistory({})).resolves.toBeUndefined()
-		await expect(bridge.sendWorkerGroupMessage({} as never)).rejects.toThrow('Chat is locked')
+		await expect(bridge.sendWorkerGroupMessage({} as never)).rejects.toThrow('group_chat_disabled')
 		expect(await bridge.sendChatViaNativeDaemon({ address: '', userPublicKeyArmored: 'x', routerArmoredPublicKey: 'y' } as never, 'hi')).toBe(false)
 		await flush(30)
 
@@ -230,5 +242,70 @@ describe('chat bridge access guard (real chatWorkerBridge, counting client)', ()
 		guard.unlockChatAccess(ACCT_B)
 		expect(guard.getChatAccessState().unlockedAccount).toBe(ACCT_B)
 		expect(await bridge.readDecryptedChatHistory({})).toEqual([{ id: 'h1' }])
+	})
+
+	test('native shell: active A has zero send bridge calls once restored B is pending', async () => {
+		jest.resetModules()
+		const win = window as unknown as { CashTreesIOS?: unknown; webkit?: { messageHandlers?: Record<string, unknown> } }
+		const original = win.CashTreesIOS
+		const originalWebkit = win.webkit
+		win.CashTreesIOS = {}
+		win.webkit = { messageHandlers: { CashTreesIOS: {} } }
+		try {
+			const guardState = require('./homeHandoffEgressGuard')
+			guardState.resetHomeHandoffEgressForTests()
+			guardState.setHomeHandoffEgressState('pending', ACCT_B, 1)
+			jest.doMock('./nativeConetChatTransport', () => ({
+				createNativeConetChatClient: (...args: unknown[]) => mockCreateNativeClient(...args),
+				initNativeIdentityOnly: async () => undefined,
+				isCashTreesIosShell: () => true,
+				isNativeConetChatClient: () => true,
+				preferIosNativeChatClient: () => true,
+			}))
+			const bridge = require('./chatWorkerBridge')
+			mockCreateNativeClient.mockImplementation(() => mockMakeCountingClient())
+			await startBridge(bridge, jest.fn(async () => '0xsig'))
+			expect(bridge.isWorkerGossipActive()).toBe(true)
+			expect(bridge.isNativeChatListenOwner()).toBe(true)
+			expect(bridge.boundAccountOfActiveClient()).toBe(ACCT_A.toLowerCase())
+			mockBridgeRequests.length = 0
+			expect(await bridge.sendChatViaNativeDaemon({ address: '', userPublicKeyArmored: 'synthetic-peer', routerArmoredPublicKey: 'synthetic-route' }, 'synthetic-A-message', { senderEoa: ACCT_A })).toBe(false)
+			const ackTarget = bridge.captureInboundAckTarget()
+			ackTarget.ackDisplayed(['synthetic-armor-hash'])
+			expect(mockBridgeRequests).toEqual([])
+		} finally {
+			win.CashTreesIOS = original
+			win.webkit = originalWebkit
+			mockCreateNativeClient.mockReset()
+			jest.dontMock('./nativeConetChatTransport')
+		}
+	})
+
+	test('native send readiness preserves ordinary delayed start but stops immediately for B pending', async () => {
+		jest.resetModules()
+		const bridge = require('./chatWorkerBridge')
+		const guardState = require('./homeHandoffEgressGuard')
+		guardState.resetHomeHandoffEgressForTests()
+		let ready = false
+		const delayed = bridge.waitForNativeSendReady(() => ready, () => guardState.homeHandoffCanWaitForClient(ACCT_A), 500, 5)
+		setTimeout(() => { ready = true }, 20)
+		await expect(delayed).resolves.toBe(true)
+		ready = false
+		guardState.setHomeHandoffEgressState('pending', ACCT_B, 1)
+		await expect(bridge.waitForNativeSendReady(() => ready, () => guardState.homeHandoffCanWaitForClient(ACCT_A), 500, 5)).resolves.toBe(false)
+	})
+
+	test('group commands are denied before either browser Worker or native client dispatch', async () => {
+		jest.resetModules()
+		const guardState = require('./homeHandoffEgressGuard')
+		guardState.resetHomeHandoffEgressForTests()
+		guardState.setHomeHandoffEgressState('pending', ACCT_B, 1)
+		const bridge = require('./chatWorkerBridge')
+		await startBridge(bridge, jest.fn(async () => '0xsig'))
+		mockBridgeRequests.length = 0
+		await expect(bridge.issueWorkerGroupRoster({} as never)).rejects.toThrow('group_chat_disabled')
+		await expect(bridge.sendWorkerGroupMessage({} as never)).rejects.toThrow('group_chat_disabled')
+		await expect(bridge.issueWorkerGroupTombstone({} as never)).rejects.toThrow('group_chat_disabled')
+		expect(mockBridgeRequests).toEqual([])
 	})
 })

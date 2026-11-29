@@ -52,7 +52,9 @@ import { gossipStartDecision, listenParamsFitAccount } from '@/services/historyC
 import { readRecipientRecord, isRecipientReadError, RecipientReadError, RecipientInternalError, type RecipientLookup } from './recipientRecord'
 import { resolveSigningPrivateKeyArmor } from '@/utils/resolveSigningPrivateKeyArmor'
 import { readPersistedShellEoa, setShellFirstIdentity, setShellIdentityPending } from './shellIdentitySource'
-import { identityClosedSource, importSwitchFailedThisSession, setIdentityClosed } from './shellIdentityClosed'
+import { identityClosedSource, setIdentityClosed } from './shellIdentityClosed'
+import { captureHomeHandoffInitContext, clearReadyHandoffForActiveAccount, getHomeHandoffView, homeHandoffFailureCameFromImport, reportHomeHandoffInitResult, type HomeHandoffInitContext } from './homeBridgeHandoff'
+import { capturePageSendContext, pageSendContextIsCurrent } from './homeHandoffEgressGuard'
 import { createShellRetryCap, registerShellRetryNow, setShellRetryExhausted, SHELL_CHAT_RETRY_LIMIT } from './shellChatRetryCap'
 import { SHELL_G1_INIT_ENABLED, startShellChatFromNativeIdentity, type ShellChatStartDeps } from './shellChatStart'
 import { createOwnRegisterBackoff, pickRecordedMailbox, planOwnChatRoute, readOwnChainState, recheckListenRoute, resolveCurrentMailbox, verifyRegistration } from '@/services/chatOwnRoutePlan'
@@ -733,6 +735,7 @@ const shellChatStartDeps = (ctx: {
 	setAllNodes: (val: nodeInfo[]) => void
 	setGossip: (val: boolean) => void
 	newMessage: (val: string) => void
+	homeHandoffContext: HomeHandoffInitContext | null
 }): ShellChatStartDeps => ({
 	readIdentity: readNativeIdentityPublic,
 	readPersistedEoa: readPersistedShellEoa,
@@ -842,7 +845,26 @@ const shellChatStartDeps = (ctx: {
 	},
 	listenRefusal: () => takeListenRefusal(),
 	takeIdentityClosed: () => takeIdentityClosedRefusal(),
-	showIdentityClosed: (reason) => setIdentityClosed({ reason, source: identityClosedSource(reason, importSwitchFailedThisSession()) }),
+	showIdentityClosed: (reason, eoa) => {
+		const handoff = ctx.homeHandoffContext
+		if (handoff) {
+			if (handoff.eoa.toLowerCase() !== eoa.toLowerCase() || !reportHomeHandoffInitResult(handoff, 'failed', reason)) {
+				chatBootLog(`identity close for stale handoff ignored (reason=${reason})`, 'info')
+				return
+			}
+			const imported = homeHandoffFailureCameFromImport(handoff, eoa)
+			setIdentityClosed({ reason, source: identityClosedSource(reason, imported) })
+			return
+		}
+		setIdentityClosed({ reason, source: identityClosedSource(reason, false) })
+	},
+	onChatStarted: (eoa) => {
+		const handoff = ctx.homeHandoffContext
+		if (!handoff) return
+		if (handoff.eoa.toLowerCase() !== eoa.toLowerCase() || !reportHomeHandoffInitResult(handoff, 'ready')) {
+			chatBootLog('native chat start did not match the current handoff EOA/generation; the B gate stays closed', 'warn')
+		}
+	},
 });
 
 export const initChat = async (setProfiles: (val: profile[]) => void, setAllNodes: (val: nodeInfo[]) => void, setGossip: (val: boolean) => void, gossip: boolean, newMessage: (val: string) => void) => {
@@ -899,7 +921,20 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 		installShellReentry()
 		initChatInProgress = true
 		try {
-			const result = await startShellChatFromNativeIdentity(shellChatStartDeps({ setProfiles, setAllNodes, setGossip, newMessage }))
+			const homeHandoffContext = captureHomeHandoffInitContext(pageAccount)
+			const result = await startShellChatFromNativeIdentity(shellChatStartDeps({ setProfiles, setAllNodes, setGossip, newMessage, homeHandoffContext }))
+			if (homeHandoffContext && result !== 'started' && result !== 'identity_closed') {
+				reportHomeHandoffInitResult(homeHandoffContext, 'failed', String(result))
+			}
+			if (homeHandoffContext && result === 'started') {
+				const homeView = getHomeHandoffView()
+				if (homeView.kind === 'awaiting_init' && homeView.generation === homeHandoffContext.generation) {
+					reportHomeHandoffInitResult(homeHandoffContext, 'failed', 'account_mismatch')
+				}
+			}
+			if (!homeHandoffContext && result === 'started' && pageAccount && boundAccountOfActiveClient()?.toLowerCase() === pageAccount) {
+				clearReadyHandoffForActiveAccount(pageAccount)
+			}
 			chatBootLog(`shell chat start: ${result}`)
 			lastShellStartResult = result
 			// a started chat is live (shellChatLive.ts); any other end of a start is not
@@ -2511,6 +2546,7 @@ export const sendMessage = async (
 			{ address: '', userPublicKeyArmored: pgpPublic, routerArmoredPublicKey: recipientRoute },
 			text,
 			{
+				senderEoa: accountEoaFor(privateKeyArmor),
 				...(opts?.beamioNoPush ? { beamioNoPush: true } : {}),
 				armor: opts?.armor,
 				matchesRecipient: (armor) => armorMatchesRecipient(armor, pgpPublic),
@@ -2520,6 +2556,11 @@ export const sendMessage = async (
 	}
 
 	const from = accountEoaFor(privateKeyArmor)
+	const pageSendContext = capturePageSendContext(from, String(CoNET_Data?.profiles?.[0]?.keyID ?? ''))
+	if (!pageSendContext) {
+		qaSendStage('wallet_changed')
+		return false
+	}
 	const signMessage = await signAccountMessageFor({ kind: 'envelope', message: text, privateKeyArmor })
 	const message = {
 		timestamp: Date.now(),
@@ -2595,6 +2636,11 @@ export const sendMessage = async (
 	for (let attempt = 0; attempt < SEND_MAX_ENTRIES && Date.now() - started < SEND_TOTAL_BUDGET_MS; attempt++) {
 		const [node] = await pickGossipEntryNodesForSend(entryPool, 1, tried)
 		if (!node) break
+		// Recheck after every await and immediately before the HTTP request. A browser client can outlive the wallet that started it.
+		if (!pageSendContextIsCurrent(pageSendContext, String(CoNET_Data?.profiles?.[0]?.keyID ?? ''))) {
+			qaSendStage('wallet_changed')
+			return false
+		}
 		tried.add(node.domain)
 		const url = `https://${node.domain}.conet.network/post`
 		try {
@@ -2605,6 +2651,12 @@ export const sendMessage = async (
 				// Avoid Chrome Network panel noise; does not fix node/SI failures.
 				referrerPolicy: 'no-referrer',
 			}, SEND_ATTEMPT_TIMEOUT_MS)
+			// Wallet ownership may change while the request is in flight. The request cannot
+			// be recalled, but a late response must not complete or release the old wallet's queue item.
+			if (!pageSendContextIsCurrent(pageSendContext, String(CoNET_Data?.profiles?.[0]?.keyID ?? ''))) {
+				qaSendStage('wallet_changed')
+				return false
+			}
 			if (!res.ok) {
 				console.warn(`[sendMessage] ${url} → HTTP ${res.status}`)
 				markGossipNodeBad(node.domain)
@@ -2612,6 +2664,10 @@ export const sendMessage = async (
 			}
 			// a body that cannot be read is NOT an empty body: it is an unknown answer, this attempt failed
 			const answer = await res.text().then((t) => t, () => null)
+			if (!pageSendContextIsCurrent(pageSendContext, String(CoNET_Data?.profiles?.[0]?.keyID ?? ''))) {
+				qaSendStage('wallet_changed')
+				return false
+			}
 			const verdict = classifySendAnswer(answer, postDigest)
 			if (verdict === 'reject') {
 				console.warn(`[sendMessage] ${url} → answer is not a receipt for this message`)

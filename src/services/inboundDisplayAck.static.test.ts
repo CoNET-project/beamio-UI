@@ -51,8 +51,11 @@ describe('ackInbound and the server ACK', () => {
 		const capture = block(bridge, 'export const captureInboundAckTarget')
 		expect(capture).toContain("daemonAllows('inbound.deferAck')")
 		expect(capture).toContain('const native = client && isNativeConetChatClient(client) && daemonAllows')
-		// The client is captured once, not read again when the commit resolves.
-		expect(capture.slice(capture.indexOf('ackDisplayed: (armorHashes)'))).not.toContain('activeClient')
+		// The client and account are captured once; the commit-time callback rechecks both plus the handoff generation before ackInbound.
+		expect(capture).toContain("const nativeEoa = activeClientEoa ?? ''")
+		expect(capture).toContain('const handoffGeneration = getHomeHandoffEgressGeneration()')
+		expect(capture.slice(capture.indexOf('ackDisplayed: (armorHashes)'))).toContain('activeClient !== client')
+		expect(capture.slice(capture.indexOf('ackDisplayed: (armorHashes)'))).toContain('homeHandoffAllowsEgress(nativeEoa, nativeEoa)')
 		expect(capture.slice(capture.indexOf('ackMailbox: (armorHashes)'), capture.indexOf('ackDisplayed: () => undefined'))).not.toContain('activeClient')
 		expect(bridge).not.toContain('confirmInboundStored')
 		expect(bridge).not.toContain('ackInboundDisplayed')

@@ -8,8 +8,11 @@ const nodeUtil = require('util')
 Object.assign(globalThis, { TextEncoder: nodeUtil.TextEncoder, TextDecoder: nodeUtil.TextDecoder }, require('stream/web'))
 if (!(globalThis as { crypto?: { subtle?: unknown } }).crypto?.subtle) (globalThis as unknown as { crypto: unknown }).crypto = require('crypto').webcrypto
 
-const A = '0x' + 'a1'.repeat(20)
-const B = '0x' + 'b2'.repeat(20)
+const A_PRIVATE_KEY = '0x' + 'a1'.repeat(32)
+const B_PRIVATE_KEY = '0x' + 'b2'.repeat(32)
+const ActualWallet = jest.requireActual('ethers').ethers.Wallet
+const A = new ActualWallet(A_PRIVATE_KEY).address
+const B = new ActualWallet(B_PRIVATE_KEY).address
 const mockState = { eoa: '', routes: {} as Record<string, string>, nodes: [] as unknown[], excluded: [] as string[][], chain: null as null | (() => Promise<unknown>), reads: [] as string[], listens: 0, shell: true }
 
 const deepStub = () => new Proxy({}, { get: (_t, k) => (k === '__esModule' ? true : jest.fn()) })
@@ -59,6 +62,12 @@ const key = async (name: string) => (await generateKey({ type: 'ecc', curve: 'cu
 let peerRoute = ''
 const node = (domain: string, ip: string, armoredPublicKey: string) => ({ domain, ip_addr: ip, region: 'x', armoredPublicKey, nftNumber: '1', pgpKeyID: '' })
 const noop = () => undefined
+const setPageAccount = (eoa: string) => {
+	mockState.eoa = eoa
+	const privateKeyArmor = eoa === A ? A_PRIVATE_KEY : B_PRIVATE_KEY
+	const { setCoNET_Data } = require('@/utils/globals') as typeof import('@/utils/globals')
+	setCoNET_Data({ profiles: [{ keyID: eoa, privateKeyArmor, publicKeyArmor: mockState.routes[eoa], chats: [] }] } as any)
+}
 jest.setTimeout(60_000)
 
 beforeAll(async () => {
@@ -76,6 +85,7 @@ it('after the account changes, the earlier account\'s listen counts for nothing 
 
 	mockState.eoa = A
 	mockState.chain = async () => { throw new Error('not expected') }
+	mockState.shell = true
 	await chat.initChat(noop, noop, noop, false, noop)
 	expect(mockState.listens).toBe(1)
 	expect([...chat.getGossipDeliveryAckContext()!.mailboxDomains]).toEqual(['boxa'])
@@ -90,7 +100,7 @@ it('after the account changes, the earlier account\'s listen counts for nothing 
 	await expect(query()).resolves.toBeNull()
 	expect(mockState.excluded).toEqual([])
 	expect(mockState.reads.length).toBeGreaterThan(0)
-	expect(mockState.reads.every((w) => w === B)).toBe(true)
+	expect(mockState.reads.every((w) => w === B.toLowerCase())).toBe(true)
 
 	// back on the first account its listen counts again
 	mockState.eoa = A
@@ -104,6 +114,7 @@ it('after the account changes, the earlier account\'s listen counts for nothing 
 it('the other account reads its own mailbox from the chain and leaves that one out', async () => {
 	jest.resetModules()
 	const chat = require('./chat') as typeof import('./chat')
+	mockState.shell = true
 	mockState.eoa = A
 	mockState.excluded = []
 	mockState.reads = []
@@ -121,6 +132,7 @@ it('a page send leaves out the listen\'s own mailbox only while the page is on t
 	mockState.eoa = A
 	await chat.initChat(noop, noop, noop, false, noop)
 	mockState.shell = false
+	setPageAccount(A)
 	const posted: string[] = []
 	;(globalThis as any).fetch = async (url: string, init?: { method?: string }) => {
 		if (init?.method === 'POST') posted.push(new URL(url).hostname.split('.')[0])
@@ -133,7 +145,7 @@ it('a page send leaves out the listen\'s own mailbox only while the page is on t
 	await expect(send()).resolves.toBe(false)
 	expect(posted).toEqual([])
 	// another account: that listen says nothing about it, and the send goes as it does before a listen is planned
-	mockState.eoa = B
+	setPageAccount(B)
 	await send()
 	expect(posted).toEqual(['boxa'])
 	mockState.shell = true

@@ -58,7 +58,9 @@ describe('the page calls setRoutes only when the native module declares the capa
 	})
 	it('without the capability a shell behaves as before: no route is noted or sent, the page receipt code is not skipped', () => {
 		expect(bridge).toContain('if (!nativeReceiptPath() || !activeClient || !activeClientIsNative || !nativeSendReady()) return false')
-		expect(bridge).toContain('nativeReceiptPath() ? nativeRoutes.note(')
+		expect(bridge).toContain("if (!nativeReceiptPath() || !activeClientEoa) return false")
+		expect(bridge).toContain('const noted = nativeRoutes.note(address, userPublicKeyArmored, routerArmoredPublicKey)')
+		expect(bridge).toContain('nativeRoutesOwnerEoa !== activeClientEoa || !homeHandoffAllowsEgress(activeClientEoa ?? \'\', activeClientEoa ?? \'\')')
 		expect(app).toContain('if (!nativeReceiptPath() && !inboundAckIsBrowser() && armorHashRaw')
 		expect(app).toContain('if (pk && !nativeReceiptPath()) {')
 	})

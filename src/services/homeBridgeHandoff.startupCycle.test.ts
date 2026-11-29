@@ -8,6 +8,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { ethers } from 'ethers'
 
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 const EOA = '0xa8E070649A1D98651D281FdD428BD3EeC0d279e0'
@@ -28,7 +29,7 @@ jest.mock('./passcode/mnemonicCipherV3', () => ({ sealMnemonicV3: async () => ({
 let mockSeqNo = 100
 jest.mock('./shellTxSeq', () => ({ nextShellTxSeq: () => ++mockSeqNo }))
 
-import { resetHomeBridgeHandoffForTests, runColdStartHomeHandoffOnce, setPendingHomeMnemonicHandoff, isHomeHandoffDone } from './homeBridgeHandoff'
+import { beginHomeHandoffOperation, isHomeHandoffDone, peekPendingHomeMnemonicHandoff, resetHomeBridgeHandoffForTests, runColdStartHomeHandoffOnce, setPendingHomeMnemonicHandoff, setPendingHomeMnemonicHandoffFromPhrase } from './homeBridgeHandoff'
 
 const src = (rel: string): string => readFileSync(join(__dirname, '..', rel), 'utf8')
 
@@ -84,6 +85,33 @@ describe('homeBridgeHandoff: one valid handoff per start cycle', () => {
 		expect(mockSend).not.toHaveBeenCalled()
 	})
 
+	it('a completed explicit create or restore opens one new generation after no_pending; stale operation cannot replace it', async () => {
+		const stale = beginHomeHandoffOperation()
+		expect(await runColdStartHomeHandoffOnce()).toBe('skipped')
+		const operationB = beginHomeHandoffOperation()
+		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'B', origin: 'import' }, operationB)
+		setPendingHomeMnemonicHandoff({ eoa: '0xb8E070649A1D98651D281FdD428BD3EeC0d279e0', phrase: PHRASE, tag: 'stale-A', origin: 'create' }, stale)
+		mockSend.mockResolvedValueOnce({ code: 'busy' } as never)
+		expect(await runColdStartHomeHandoffOnce()).toBe('retry')
+		expect(await runColdStartHomeHandoffOnce()).toBe('ok')
+		expect(mockSend).toHaveBeenCalledTimes(2)
+		expect(mockSend.mock.calls[0][1]).toBe(mockSend.mock.calls[1][1])
+		expect(mockSend.mock.calls[0][3]).toBe(EOA)
+		expect(await runColdStartHomeHandoffOnce()).toBe('skipped')
+		expect(mockSend).toHaveBeenCalledTimes(2)
+	})
+
+	it('an explicit restore stages the address derived from its valid phrase and sends that scoped payload', async () => {
+		const operation = beginHomeHandoffOperation()
+		expect(setPendingHomeMnemonicHandoffFromPhrase({ phrase: PHRASE, tag: 'restored', origin: 'import' }, operation)).toBe(true)
+		const staged = peekPendingHomeMnemonicHandoff()
+		expect(staged?.phrase).toBe(PHRASE)
+		expect(staged?.eoa).toBe(ethers.Wallet.fromPhrase(PHRASE).address)
+		expect(await runColdStartHomeHandoffOnce()).toBe('ok')
+		expect(mockSend).toHaveBeenCalledTimes(1)
+		expect(mockSend.mock.calls[0][3]).toBe(staged?.eoa)
+	})
+
 	it('browser: no bridge at all', async () => {
 		mockIsShell.mockReturnValue(false)
 		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'demo' })
@@ -91,19 +119,30 @@ describe('homeBridgeHandoff: one valid handoff per start cycle', () => {
 		expect(mockSend).not.toHaveBeenCalled()
 	})
 
-	it('structure: A has one caller (the /home effect of Home.tsx, only on "/"), and its pending is set only at "You\'re all set"', () => {
+	it('the /home effect is the sole Path A caller; successful create and restore converge on phrase-derived staging', () => {
 		const home = src('components/Home/Home.tsx')
 		expect((home.match(/runColdStartHomeHandoffOnce\(\)/g) || []).length).toBe(1)
 		expect(home).toMatch(/if \(location\.pathname !== '\/'\) return;?\s*void runColdStartHomeHandoffOnce\(\)/)
 		const loading = src('pages/Home/LoadingPage.tsx')
-		expect((loading.match(/setPendingHomeMnemonicHandoff\(\{/g) || []).length).toBe(1)
+		expect(loading).toContain('const stageMnemonicHomeHandoff = (')
+		expect(loading).toContain('setPendingHomeMnemonicHandoffFromPhrase({ phrase, tag, origin }, operation)')
+		expect(loading).toContain('homeHandoffOperationRef.current = qr.handoffOperation ?? null')
+		expect(loading).toContain('homeHandoffOperationRef.current = handoffOperation ?? null')
+		expect((loading.match(/stageMnemonicHomeHandoff\(/g) || []).length).toBe(3) // create and restore success call sites
+		expect(loading).not.toContain('homeHandoffEoaMatchesPersisted')
 	})
 
 	it('structure: B and C carry the every-cold-start duty and are each guarded against a second send', () => {
 		const gate = src('components/AppEntryGate.tsx')
-		// B: the valid page mnemonic at the start judgement sends through sendPhraseOnce, which refuses a key that is confirmed or in flight
+		// B: the valid page mnemonic at the start judgement sends through sendPhraseOnce with the Path-A claim/owner gates and per-key dedupe.
 		expect(gate).toMatch(/\[syncSender\] src=coldStartPageValid/)
-		expect(gate).toMatch(/const sendPhraseOnce = async[\s\S]{0,200}if \(sets\.confirmed\.has\(key\) \|\| sets\.inFlight\.has\(key\)\) return/)
+		const sendStart = gate.indexOf('const sendPhraseOnce = async')
+		const sendEnd = gate.indexOf('\n\t/** The read-back check', sendStart)
+		const send = gate.slice(sendStart, sendEnd)
+		expect(send).toContain('consumeAppEntryGateHandoffClaim(payload.eoa)')
+		expect(send).toContain('isHomeHandoffOwnedByPathA()')
+		expect(send).toMatch(/sets\.confirmed\.has\(key\)\s*\|\|\s*sets\.inFlight\.has\(key\)/)
+		expect(send.indexOf('shellMnemonicSync.sync(payload.phrase')).toBeGreaterThan(send.indexOf('sets.inFlight.add(key)'))
 		// C: the passcode account syncs once per page session after the unlock
 		expect(gate).toMatch(/once per page session, after the page unlock/)
 	})

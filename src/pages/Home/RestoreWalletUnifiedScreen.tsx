@@ -89,6 +89,7 @@ function scanRecoveryQrWithIosBridge() {
 export type RestoreWalletFlowPayload = {
 	temp: encrypt_keys_object
 	beamioTag: string
+	handoffOperation?: { id: number; generation: number }
 }
 
 
@@ -98,6 +99,7 @@ export const RESULT_WAIT_TIMEOUT_MS = 120_000
 export type RestoreWalletUnifiedScreenProps = {
 	onClose: () => void
 	onRestore: (payload: RestoreWalletFlowPayload) => void | Promise<void>
+	onHandoffOperationStart?: () => { id: number; generation: number }
 	initialRecoveryCode?: string
 	/** Prefill Beamio ID on Welcome Back when tag is known (local storage or URL). */
 	initialBeamioTag?: string
@@ -107,6 +109,7 @@ export type RestoreWalletUnifiedScreenProps = {
 export default function RestoreWalletUnifiedScreen({
 	onClose,
 	onRestore,
+	onHandoffOperationStart,
 	initialRecoveryCode = '',
 	initialBeamioTag = '',
 }: RestoreWalletUnifiedScreenProps) {
@@ -242,6 +245,7 @@ export default function RestoreWalletUnifiedScreen({
 		// home-bridge-deferred-sdk: PWA restores with Tag+password even in shell (nativeRecoverySubmit = 0).
 		setRestoreStep(0)
 		setLoginLoading(true)
+		const handoffOperation = onHandoffOperationStart?.()
 		try {
 			const canRestore = await restoreWithUserPin(trimmed, password)
 			if (!canRestore || typeof canRestore === 'boolean') {
@@ -261,6 +265,7 @@ export default function RestoreWalletUnifiedScreen({
 			await onRestore({
 				temp: canRestore,
 				beamioTag: beamioProfile.accountName || trimmed,
+				handoffOperation,
 			})
 		} catch {
 			setLoginError(tu('something_went_wrong_while_restoring_your_wallet'))
@@ -279,6 +284,7 @@ export default function RestoreWalletUnifiedScreen({
 		}
 		setRestoreStep(0)
 		setRecoveryLoading(true)
+		const handoffOperation = onHandoffOperationStart?.()
 		try {
 			// home-bridge-deferred-sdk: PWA restores with the recovery code even in shell (nativeRecoverySubmit = 0).
 			// 2026-11-17: only a wrong code says "invalid"; a failed chain read or a derivation failure is not reported as a wrong code.
@@ -296,6 +302,7 @@ export default function RestoreWalletUnifiedScreen({
 			await onRestore({
 				temp: canRestore,
 				beamioTag: canRestore?.beamio?.accountName || '',
+				handoffOperation,
 			})
 		} catch {
 			setRecoveryError(tu('something_went_wrong_while_restoring_your_wallet'))

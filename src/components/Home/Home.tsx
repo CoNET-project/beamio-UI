@@ -78,7 +78,8 @@ import { ensureConetAaForProfileAndPersist } from '@/utils/ensureConetAa'
 import { tu } from '@/locale/beamioLocale'
 import ShellSyncNotice from '@/components/Home/ShellSyncNotice'
 import { HomeLanguageSelector } from './HomeLanguageSelector'
-import { runColdStartHomeHandoffOnce } from '@/services/homeBridgeHandoff'
+import { runColdStartHomeHandoffOnce, useHomeHandoffView } from '@/services/homeBridgeHandoff'
+import HomeBridgeHandoffNotice from './HomeBridgeHandoffNotice'
 import {
 	CoinbaseCMark,
 	ReceiveWalletClusterMark,
@@ -584,13 +585,14 @@ const Home = (_props: HomeProps) => {
 	const { resolveName, resolveImage, registerCardAddresses } = useMerchantCardDatabase()
 	const navigate = useNavigate()
 	const location = useLocation()
+	const homeHandoff = useHomeHandoffView()
 
 	// home-bridge-deferred-sdk: first actual /home entry hands mnemonic to shell (once per JS process).
 	// Browser → no-op. Revisit with no pending → skip. Failure keeps pending for retry.
 	useEffect(() => {
 		if (location.pathname !== '/') return
 		void runColdStartHomeHandoffOnce()
-	}, [location.pathname])
+	}, [location.pathname, homeHandoff.generation])
 
 	useEffect(() => {
 		const addrs = myBrandCards.map((c) => c.cardAddress).filter(Boolean)
@@ -2867,6 +2869,7 @@ const Home = (_props: HomeProps) => {
 				backgroundImage: 'radial-gradient(circle at 70% 17%, rgba(77,166,255,.34), transparent 24%), radial-gradient(circle at 70% 72%, rgba(74,151,255,.16), transparent 25%), linear-gradient(150deg, #f8fcff 0%, #eef8ff 52%, #f8fbff 100%)',
 			}}
 		>
+			<HomeBridgeHandoffNotice />
 			<ShellSyncNotice />
 			{/* <div className="px-5 pt-6 flex flex-col gap-2">
 				<button

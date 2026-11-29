@@ -82,7 +82,7 @@ import {
 import { routeDiscoverMerchantDeepLink } from '@/utils/routeDiscoverMerchantDeepLink'
 import { stashAgentInviteIntroducerFromCurrentUrl } from '@/utils/agentInviteIntroducerStash'
 import { bindStashedAgentInviteReferrerIfNeeded } from '@/utils/agentInviteReferrerBind'
-import { setPendingHomeMnemonicHandoff } from '@/services/homeBridgeHandoff'
+import { beginHomeHandoffOperation, isHomeHandoffOperationCurrent, setPendingHomeMnemonicHandoffFromPhrase, type HomeHandoffOperation } from '@/services/homeBridgeHandoff'
 
 
 const APP_VERSION = (packageJson as { version?: string }).version ?? ''
@@ -439,6 +439,8 @@ type Props = {
 		onRestoreWriteEnd?: (ok: boolean, temp: encrypt_keys_object | null | undefined) => void | Promise<void>
 	/** 2026-11-21: the hold page's restore button. Opens the existing restore screen at once (no onboarding entry, no create). */
 	openRestoreFromHold?: boolean
+	/** Return from the shell identity restore entry to its still-closed chat gate. */
+	onRestoreFromHoldClose?: () => void
 }
 
 const TOP_OFFSET = "calc(env(safe-area-inset-top) + 4rem)"
@@ -536,7 +538,7 @@ function parseRedeemFromUrl(): { cardAddress: string; redeemCode: string } | nul
 	}
 }
 
-export default function BeamioOnboardingModal({ home, onInitComplete, requireWalletRecover = false, bootResolved = false, bootCoNETData = null, requireBeamioTagCreate = false, resumeCreate = null, onNewAccountCreated, onRestoreWriteStart, onRestoreWriteEnd, openRestoreFromHold = false }: Props) {
+export default function BeamioOnboardingModal({ home, onInitComplete, requireWalletRecover = false, bootResolved = false, bootCoNETData = null, requireBeamioTagCreate = false, resumeCreate = null, onNewAccountCreated, onRestoreWriteStart, onRestoreWriteEnd, openRestoreFromHold = false, onRestoreFromHoldClose }: Props) {
 	/** 0.53.44: the restore write runs inside the restore window; AppEntryGate opens the page gate only after its read-back. */
 	const runRestoreWrite = async (temp: encrypt_keys_object | null | undefined, write: () => Promise<unknown>): Promise<void> => {
 		onRestoreWriteStart?.()
@@ -565,6 +567,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 	const [recoveryCode, setRecoveryCode]  = useState('')
 	const [beamioTag, setBeamioTag] = useState('')
 	const [temp, setTemp] = useState<any>()
+	const [handoffOrigin, setHandoffOrigin] = useState<'create' | 'import'>('create')
 
 	// Redeem from URL (beamiocard + redeemcode)
 	const [redeemFromUrl, setRedeemFromUrl] = useState<{ cardAddress: string; redeemCode: string } | null>(null)
@@ -583,11 +586,27 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 	const createUsernameRef = useRef<CreateUsernamePinScreenRef>(null)
 	const homeCalledRef = useRef(false)
 	const enterHomeInFlightRef = useRef(false)
+	const homeHandoffOperationRef = useRef<HomeHandoffOperation | null>(null)
 	const merchantDeepLinkRoutingRef = useRef(false)
 	const [redeemActivating, setRedeemActivating] = useState(false)
 	const [redeemPostCreateInProgress, setRedeemPostCreateInProgress] = useState(false)
 	/** Create Wallet 加密中：全屏居中 loading，隐藏 BeamioNavBack，避免顶光晕被裁切 */
 	const [createWalletLoading, setCreateWalletLoading] = useState(false)
+	const stageMnemonicHomeHandoff = (
+		operation: HomeHandoffOperation | null,
+		wallet: encrypt_keys_object | null | undefined,
+		tag: string,
+		origin: 'create' | 'import',
+	): boolean => {
+		if (!operation) return true
+		if (!wallet) return false
+		const phrase = String(wallet.mnemonicPhrase || '').trim()
+		const staged = setPendingHomeMnemonicHandoffFromPhrase({ phrase, tag, origin }, operation)
+		if (homeHandoffOperationRef.current === operation) homeHandoffOperationRef.current = null
+		if (staged) return true
+		if (!isHomeHandoffOperationCurrent(operation)) throw new Error('home_handoff_operation_superseded')
+		throw new Error('home_handoff_stage_failed')
+	}
 
 	useEffect(() => {
 		if (settingsOpen !== "CreateUsernamePinScreen") setCreateWalletLoading(false)
@@ -616,7 +635,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 		return () => setShowFooter?.(true)
 	}, [setShowFooter])
 
-	const init = async (temp?: encrypt_keys_object, opts?: { dontClose?: boolean; deferChat?: boolean; accountName?: string }) => {
+	const init = async (temp?: encrypt_keys_object, opts?: { dontClose?: boolean; deferChat?: boolean; accountName?: string; explicitRecoveryOwnerOnly?: boolean; handoffOperation?: HomeHandoffOperation; handoffOrigin?: 'create' | 'import' }) => {
 		// 显式传入的 restore/create 结果优先；仅缺失时才读本地（带超时，避免 Safari 私密模式挂起）。
 		let working = temp?.profiles?.length ? temp : null
 		if (!working) {
@@ -722,7 +741,8 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 			setBeamio(bo)
 			working.beamio = bo
 			setCoNET_Data(working)
-			await persistAndVerifyLocalWallet(accountName || undefined)
+			await persistAndVerifyLocalWallet(accountName || undefined, { explicitRecoveryOwnerOnly: opts?.explicitRecoveryOwnerOnly })
+			if (opts?.handoffOperation) stageMnemonicHomeHandoff(opts.handoffOperation, working, accountName || working.beamio?.accountName || '', opts.handoffOrigin || 'import')
 			const eoaNow = profiles[0]?.keyID?.trim()
 			if (eoaNow && ethers.isAddress(eoaNow)) {
 				setEoaAddress(eoaNow)
@@ -770,7 +790,8 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 		if (mayWriteRecord) working.beamio = bo
 
 		setCoNET_Data(working)
-		await persistAndVerifyLocalWallet(accountName || undefined)
+		await persistAndVerifyLocalWallet(accountName || undefined, { explicitRecoveryOwnerOnly: opts?.explicitRecoveryOwnerOnly })
+		if (opts?.handoffOperation) stageMnemonicHomeHandoff(opts.handoffOperation, working, accountName || working.beamio?.accountName || '', opts.handoffOrigin || 'import')
 		const eoa = profiles[0]?.keyID?.trim()
 		if (eoa && ethers.isAddress(eoa)) {
 			setEoaAddress(eoa)
@@ -859,18 +880,13 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 			}
 
 			if (requireWalletRecover) {
-				// 优先用门闸已读到的快照，避免 Safari 私密模式 checkStorage 二次挂起。
-				const got = bootResolved ? bootCoNETData : await readWalletRecordForOnboardingGate()
-				// a held read is not an absent wallet; the recover flow is not entered from an unknown state.
-				if (got === WALLET_STORAGE_HOLD) return
-				const isAcc = got
-				if (isAcc && pageWalletRecoverNeeded(isAcc, isShellContext())) {
-					setIsInitialEntry(false)
-					setSettingsOpen('RestoreWalletScreen')
-					setHasCheckedUrl(true)
-					onInitComplete?.()
-					return
-				}
+				// The gate explicitly requested recovery. Do not require a readable prior record to expose the PWA restore flow;
+				// the decrypted mnemonic is validated and the normal write/read-back path still reports local I/O failures.
+				setIsInitialEntry(false)
+				setSettingsOpen('RestoreWalletScreen')
+				setHasCheckedUrl(true)
+				onInitComplete?.()
+				return
 			}
 			const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null
 			const beamioTagParam = legacyRestore?.beamioTag || urlParams?.get('beamioTag')
@@ -1011,14 +1027,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 			// Prefer `temp` (Create/Restore still holds plaintext); fall back to working.
 			const phraseSource = temp ?? working
 			const handoffPhrase = String(phraseSource?.mnemonicPhrase || '').trim()
-			const handoffEoa = String(profile?.keyID || phraseSource?.profiles?.[0]?.keyID || '').trim()
-			if (handoffPhrase.split(/\s+/).length >= 12 && ethers.isAddress(handoffEoa)) {
-				setPendingHomeMnemonicHandoff({
-					eoa: ethers.getAddress(handoffEoa),
-					phrase: handoffPhrase,
-					tag,
-				})
-			}
+			const handoffOperation = homeHandoffOperationRef.current
 			if (working) {
 				// Always re-bind module CoNET_Data before flush — flush no-ops when CoNET_Data is null
 				// even if `temp` already holds mnemonic + accountName.
@@ -1035,6 +1044,8 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 			}
 			// Final verified write: mnemonic + accountName must survive refresh without deep-link params.
 			await runRestoreWrite(working as encrypt_keys_object | null | undefined, () => persistAndVerifyLocalWallet(tag || undefined))
+			// Register only after the local wallet write has completed and passed its read-back.
+			if (handoffOperation) stageMnemonicHomeHandoff(handoffOperation, phraseSource as encrypt_keys_object, tag, handoffOrigin)
 			if (profile?.keyID && ethers.isAddress(profile.keyID)) {
 				try {
 					const aa = await ensureConetAaForProfileAndPersist(profile, setProfiles)
@@ -1427,8 +1438,10 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 						>
 							
 							{
-								settingsOpen === 'CreateUsernamePinScreen' && <CreateUsernamePinScreen ref={createUsernameRef} isRedeemFlow={!!redeemFromUrl} resumeEoa={resumeCreate?.eoa} resumeTag={resumeCreate?.tag} onRequestRestore={(tag) => { setRestoreFromUrlBeamioTag(tag.trim().replace(/^@+/, '')); setSettingsOpen('RestoreWalletScreen') }} onRequestClose={requireBeamioTagCreate ? undefined : () => setSettingsOpen('')} reuseExistingKey={requireBeamioTagCreate} onCreatingWalletChange={setCreateWalletLoading} close={qr => {
-									// 0.53.44: the account creation is complete: the page write gate opens before any onboarding save (persistAndVerifyLocalWallet, init).
+							settingsOpen === 'CreateUsernamePinScreen' && <CreateUsernamePinScreen ref={createUsernameRef} isRedeemFlow={!!redeemFromUrl} resumeEoa={resumeCreate?.eoa} resumeTag={resumeCreate?.tag} onHandoffOperationStart={beginHomeHandoffOperation} onRequestRestore={(tag) => { setRestoreFromUrlBeamioTag(tag.trim().replace(/^@+/, '')); setSettingsOpen('RestoreWalletScreen') }} onRequestClose={requireBeamioTagCreate ? undefined : () => setSettingsOpen('')} reuseExistingKey={requireBeamioTagCreate} onCreatingWalletChange={setCreateWalletLoading} close={qr => {
+											homeHandoffOperationRef.current = qr.handoffOperation ?? null
+											// 0.53.44: the account creation is complete: the page write gate opens before any onboarding save (persistAndVerifyLocalWallet, init).
+											setHandoffOrigin('create')
 									onNewAccountCreated?.()
 									setQrDataUrl(qr.qrDataUrl)
 									setRecoveryCode(qr.passcode)
@@ -1540,6 +1553,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 							{
 								settingsOpen === 'RestoreWalletScreen' && (
 									<RestoreWalletUnifiedScreen
+						onHandoffOperationStart={beginHomeHandoffOperation}
 										initialRecoveryCode={restoreFromUrlMasterKey}
 										initialBeamioTag={
 											restoreFromUrlBeamioTag ||
@@ -1548,12 +1562,18 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 											beamioTag.trim().replace(/^@+/, '')
 										}
 										onClose={() => {
+											if (openRestoreFromHold) {
+												onRestoreFromHoldClose?.()
+												return
+											}
 											if (requireWalletRecover || pageWalletRecoverNeeded(CoNET_Data, isShellContext())) return
 											setSettingsOpen('')
 											setRestoreFromUrlMasterKey('')
 											setRestoreFromUrlBeamioTag('')
 										}}
-										onRestore={async ({ temp, beamioTag }) => {
+						onRestore={async ({ temp, beamioTag, handoffOperation }) => {
+							homeHandoffOperationRef.current = handoffOperation ?? null
+											setHandoffOrigin('import')
 											setRestoreFromUrlMasterKey('')
 											setRestoreFromUrlBeamioTag('')
 											if (!hasLocalPlaintextMnemonic(temp)) {
@@ -1564,11 +1584,21 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 											if (requireWalletRecover) {
 												// Same as Recovery Next: persist locally and enter the app.
 												// Do not hold Unlock on registry retries or the chat worker.
-												await runRestoreWrite(temp, () => init(temp, {
-													dontClose: true,
-													deferChat: true,
-													accountName: beamioTag,
-												}))
+								try {
+									await runRestoreWrite(temp, () => init(temp, {
+										dontClose: true,
+										deferChat: true,
+										accountName: beamioTag,
+										explicitRecoveryOwnerOnly: true,
+										handoffOperation,
+										handoffOrigin: 'import',
+									}))
+								} catch (ex) {
+									if (handoffOperation && isHomeHandoffOperationCurrent(handoffOperation)) {
+										window.alert(ex instanceof Error ? ex.message : 'Could not save your wallet locally. Please try again.')
+									}
+									return
+								}
 												home()
 												return
 											}
@@ -1576,7 +1606,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 											// "Save your Recovery Code": save locally, then show You're All Set.
 											const restoredTag = beamioTag || temp?.beamio?.accountName || ''
 											try {
-												await runRestoreWrite(temp, () => init(temp, { dontClose: true, deferChat: true, accountName: restoredTag }))
+								await runRestoreWrite(temp, () => init(temp, { dontClose: true, deferChat: true, accountName: restoredTag, explicitRecoveryOwnerOnly: true, handoffOperation, handoffOrigin: 'import' }))
 											} catch (ex) {
 												console.error('[LoadingPage] restore init persist failed:', ex)
 												window.alert(

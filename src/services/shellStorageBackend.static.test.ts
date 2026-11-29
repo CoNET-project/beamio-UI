@@ -1,53 +1,81 @@
 /**
- * Plan N: the shell's wallet record path, read from the source. The shell reads and writes the native store; the
- * PouchDB `init` document and the Cache API copy are browser-only. A removed guard fails this test.
+ * Current wallet storage boundaries: the browser reads/writes the owner's PouchDB document; a shell enters from the
+ * page's own wallet record first and syncs the accepted page record to native storage through the guarded helper.
  */
 import { readFileSync } from 'fs'
 import { join } from 'path'
 
 const read = (rel: string) => readFileSync(join(__dirname, '..', '..', rel), 'utf8')
 
-describe('shell wallet record path (plan N)', () => {
+const between = (source: string, start: string, end: string) => {
+	const at = source.indexOf(start)
+	const to = source.indexOf(end, at + start.length)
+	return at < 0 || to < 0 ? '' : source.slice(at, to)
+}
+
+describe('owner-bound wallet record storage', () => {
 	const beamio = read('src/services/beamio.ts')
 
-	it('the startup read takes the native record in a shell and keeps the PouchDB read for the browser', () => {
-		const at = beamio.indexOf('const readStorageWithStatus = async')
-		// 2026-11-18: the window grew by the blob-compatibility probe await (idbBlobCompat); the pin still covers the whole read.
-		const block = beamio.slice(at, at + 7000)
-		// r92 step 3: the shell startup read calls shellRecordRead directly (to take the copyValidated result), or readInitObject.
-		expect(block).toMatch(/if \(isShellContext\(\)\) \{[\s\S]{0,1600}(readInitObject\(|shellRecordRead\(|shellNativeFirstRead\()/)
-		expect(block).toMatch(/\} else \{[\s\S]{0,2600}database\.get\(await activeDoc\(\)/)
-		// a read error maps through shellStorageErrorReason (native_record, native_recovery_needed, native_retry).
-		// the error mapping sits in the native-first helper
-		const helper = beamio.slice(beamio.indexOf('const shellNativeFirstRead = async'), at)
-		expect(helper).toContain('shellStorageErrorReason(msg)')
-		const wait = readFileSync(join(__dirname, 'shellStoreWait.ts'), 'utf8')
-		expect(wait).toContain("'native_record'")
-		expect(wait).toContain("'native_recovery_needed'")
-		expect(wait).toContain("'native_retry'")
+	it('shell startup prefers its page wallet and holds an unknown read; browser startup resolves its active record', () => {
+		const startup = between(beamio, 'const readStorageWithStatus = async', '\nexport const checkStorageWithStatus')
+		const shell = startup.slice(0, startup.indexOf('    } else {\n      const blobCompat'))
+		const pageRead = shell.indexOf('const page = await readPageIdbInit()')
+		const unknown = shell.indexOf("if (page.status === 'unknown')", pageRead)
+		const absent = shell.indexOf("if (page.status === 'absent') return { status: 'empty' }", pageRead)
+		const nativeRead = shell.indexOf('const nativeFirst = await shellNativeFirstRead(options)')
+		expect(pageRead).toBeGreaterThan(-1)
+		expect(unknown).toBeGreaterThan(pageRead)
+		expect(shell.slice(unknown, absent)).toContain("return { status: 'unavailable', reason: 'native_retry' }")
+		expect(absent).toBeGreaterThan(unknown)
+		expect(nativeRead).toBeGreaterThan(absent)
+		expect(shell.slice(pageRead, nativeRead)).toContain("if (page.status === 'absent') return { status: 'empty' }")
+		expect(shell.slice(pageRead, nativeRead)).toContain("return { status: 'loaded', data: entered as unknown as encrypt_keys_object }")
+
+		const browser = startup.slice(startup.indexOf('    } else {\n      const blobCompat'))
+		expect(browser).toContain('browserRecordDocId = await activeDoc()')
+		expect(browser).toContain('database.get(browserRecordDocId, { latest: true })')
+		expect(browser).toContain('if (isPouchMissingDocError(error)) return { status: \'empty\' }')
+		expect(browser).toContain("return { status: 'unavailable', reason: 'indexeddb' }")
 	})
 
-	it('the shell read and write go through the native store helpers, not through PouchDB', () => {
-		const at = beamio.indexOf('const readInitObject = async')
-		const block = beamio.slice(at, at + 3000) // 3000: the read and the guarded writer (0.53.39) together
-		expect(block).toMatch(/if \(isShellContext\(\)\) \{[\s\S]{0,400}shellRecordRead\(/)
-		expect(block).toMatch(/const writeInitObject = async[\s\S]{0,1300}shellRecordWrite\(data\)/) // the refusal check (0.53.39) sits before the shell write
-		expect(block).toContain('assertNoPgpPrivate(data)')
+	it('the native sync writer probes and protects the existing shell record before calling the bridge', () => {
+		const readInit = between(beamio, 'const readInitObject = async', '/** Explicit A restore')
+		expect(readInit).toContain("return shellRecordAsWalletRecord(await shellRecordRead({ ...options, source: options.probe ? 'probe' : 'init' }))")
+		const writer = between(beamio, 'const writeInitObject = async', '/** The write of the wallet record')
+		expect(writer).toContain('readInitObject({ probe: true })')
+		expect(writer).toContain('assertStoredSecretsKept(stored, data)')
+		expect(writer).toContain('assertNoPgpPrivate(data)')
+		expect(writer).toContain('await shellRecordWrite(data)')
+		expect(writer.indexOf('assertStoredSecretsKept(stored, data)')).toBeLessThan(writer.indexOf('await shellRecordWrite(data)'))
+		expect(writer).not.toContain('PouchDB(')
 	})
 
-	it('the write path uses persistInitRecord; the Cache API copy is browser-only and is taken after the accepted write', () => {
-		const at = beamio.indexOf('const persistInitRecord = async')
-		// r92 step 3: the shell branch carries the fresh-write guard before its return; the browser write moved to persistInitRecordBrowser
-		// (改写：产品现将 Cache API 备份放在 persistInitRecordBrowser 中，写入被接受之后才缓存；shell 分支仍先 return)
-		// the window grew by the per-address page record lines (walletRecordGroups.ts)
-		const block = beamio.slice(at, at + 4200)
-		expect(block).toMatch(/if \(isShellContext\(\)\) \{[\s\S]{0,3600}return\s*\}/)
-		expect(block.indexOf('await persistInitRecordBrowser(temp)')).toBeGreaterThan(block.indexOf('return'))
-		const br = beamio.slice(beamio.indexOf('const persistInitRecordBrowser = async'), beamio.indexOf('const walletStores'))
-		expect(br).toContain('await writeInitObject(record)')
-		// the copy is taken inside the writer, after the read-back of an accepted write, and only of the base record (one slot: another wallet never replaces it)
-		const writer = beamio.slice(beamio.indexOf('const storageHashData = async'), beamio.indexOf('const removeChatAuxDoc = async'))
-		expect(writer.indexOf("if (docId === 'init') await cacheStorageBackup(data)")).toBeGreaterThan(writer.indexOf('verify mismatch'))
+	it('a shell saves and verifies its page wallet before starting native sync; browser writes target the owner document', () => {
+		const persist = between(beamio, 'export const persistInitRecord = async', '/** The native copy of a shell save')
+		const pageWrite = persist.indexOf('await persistPageIdbCopy(written)')
+		const nativeSync = persist.indexOf('const sync = syncShellNativeCopy(written)')
+		expect(persist).toContain('let ownDoc: string')
+		expect(persist).toContain('const pageState = await readPageIdbInit(ownDoc)')
+		expect(persist).toContain("if (pageState.status === 'unknown') throw new Error('page_idb_unknown')")
+		expect(pageWrite).toBeGreaterThan(-1)
+		expect(nativeSync).toBeGreaterThan(pageWrite)
+
+		const browser = between(beamio, 'const persistInitRecordBrowser = async', 'const walletStores')
+		expect(browser).toContain('const owner = ownerOfRecord(temp)')
+		expect(browser).toContain('const ownDoc = explicitRestoreOwnerOnly ? explicitRestoreTargetDoc : await docForRecord(temp)')
+		expect(browser).toContain('const own = walletStores(ownDoc)')
+		expect(browser).toContain('const plan = planBrowserWrite(await readPlainForFloor(own))')
+		expect(browser).toContain("if (plan.action === 'refuse') throw new Error(plan.code)")
+		expect(browser.indexOf('await readPlainForFloor(own)')).toBeLessThan(browser.indexOf('await writeInitObject(record'))
+		expect(browser).toContain('await writeInitObject(record, explicitRestoreOwnerOnly ? ownDoc : undefined)')
+	})
+
+	it('a Cache API backup is written only for the legacy init record and only after durable read-back', () => {
+		const writer = between(beamio, 'const storageHashData = async', 'const removeChatAuxDoc = async')
+		const verify = writer.indexOf('const written = await database.get(docId, { latest: true })')
+		const backup = writer.indexOf("if (docId === 'init') await cacheStorageBackup(data)")
+		expect(verify).toBeGreaterThan(-1)
+		expect(backup).toBeGreaterThan(verify)
 		expect(beamio).toContain('await persistInitRecord(temp)')
 		expect(beamio).not.toMatch(/await storageHashData\("init", dataB64\)\s*\n\s*stored = true/)
 	})

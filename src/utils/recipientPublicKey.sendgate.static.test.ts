@@ -14,7 +14,6 @@ describe('the screens other than the chat page refuse a held key (resolveRecipie
 		'App.tsx',
 		'renderAction/ActionRenderer.tsx',
 		'utils/sendMerchantGiftRedeemChat.ts',
-		'pages/chat/GroupChatScreen.tsx',
 		'pages/Pay/send/index.tsx',
 		'pages/Pay/PaymentLink/index.tsx',
 		'pages/Vouchers/TopUpAccount.tsx',
@@ -26,6 +25,13 @@ describe('the screens other than the chat page refuse a held key (resolveRecipie
 			expect(s).not.toContain('resolveRecipientPublicArmored(')
 		})
 	}
+
+	it('the disabled legacy group screen cannot submit a message or resolve a recipient key', () => {
+		const s = text('pages/chat/GroupChatScreen.tsx')
+		expect(s).toContain('GROUP_CHAT_DISABLED_MESSAGE')
+		expect(s).toContain('role="status"')
+		expect(s).not.toMatch(/resolveRecipientForSend|resolveRecipientPublicArmored|sendGroupChatMessage|createGroupChat/)
+	})
 
 	it('aaMultisigGossip: the inner is sent only through resolveRecipientForSend', () => {
 		const s = text('services/aaMultisigGossip.ts')

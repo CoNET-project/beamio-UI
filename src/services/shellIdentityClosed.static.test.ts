@@ -14,6 +14,9 @@ const start = read('services/shellChatStart.ts')
 const bridge = read('services/chatWorkerBridge.ts')
 const gate = read('components/ShellChatUnavailableNotice.tsx')
 const restore = read('pages/Home/RestoreWalletUnifiedScreen.tsx')
+const closedNotice = read('components/ShellIdentityClosedNotice.tsx')
+const homeGate = read('components/AppEntryGate.tsx')
+const handoff = read('services/homeBridgeHandoff.ts')
 
 const KEYS = [
 	'chat.clear_failed.body',
@@ -57,8 +60,13 @@ describe('wiring', () => {
 		expect(unavailableAt).toBeGreaterThan(retriesAt)
 	})
 
-	it('a failed import switch is marked, so a later closed state offers the import retry', () => {
-		expect(restore).toContain("if (code === 'clear_failed' || code === 'unregister_refused') markImportSwitchFailed()")
+	it('Retry Import re-enters the existing PWA restore route; it does not call the retired native marker or native recovery page', () => {
+		expect(restore).not.toContain('markImportSwitchFailed')
+		expect(closedNotice).toContain('requestShellImportRestoreEntry')
+		expect(homeGate).toContain('registerShellImportRestoreEntry')
+		expect(homeGate).toContain('openRestoreFromHold={restoreFromHold}')
+		expect(handoff).toContain("origin?: 'create' | 'import'")
+		expect(handoff).toContain('homeHandoffFailureCameFromImport')
 	})
 
 	it('the chat module counts only failures against the limit, and a success or the manual retry starts again', () => {
