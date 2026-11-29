@@ -88,12 +88,14 @@ describe('homeBridgeHandoff', () => {
 
 	it('explicit native restore uses the typed owner handoff and not legacy sync before native chat ready', async () => {
 		mockIsCashTreesNativeWebView.mockReturnValue(true)
+		mockPwaWalletSyncTransportAvailable.mockReturnValue(false)
 		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'x', origin: 'import' })
 		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('ok')
 		expect(mockSendNativeWalletRecovery).toHaveBeenCalledTimes(1)
 		expect(mockSendNativeWalletRecovery).toHaveBeenCalledWith(expect.objectContaining({ seq: 42, eoa: EOA, phrase: PHRASE, isCurrent: expect.any(Function) }))
 		expect(mockSendPwaWalletSync).not.toHaveBeenCalled()
 		expect(mockSendPwaWalletSyncCipher).not.toHaveBeenCalled()
+		expect(mockPwaWalletSyncTransportAvailable).not.toHaveBeenCalled()
 		expect(mockRememberNativeEoa).toHaveBeenCalledWith(EOA)
 	})
 

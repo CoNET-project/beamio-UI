@@ -292,7 +292,8 @@ async function attemptHomeHandoff(generation: number): Promise<HandoffOutcome> {
 	const seq = p.seq && p.seq > 0 ? p.seq : nextShellTxSeq()
 	pending = { ...p, seq }
 	if (handoffGeneration === generation) publishHandoffView({ kind: 'syncing', generation, eoa: p.eoa, seq, origin: p.origin })
-	if (!pwaWalletSyncTransportAvailable()) {
+	const useTypedNativeRecovery = p.origin === 'import' && isCashTreesNativeWebView()
+	if (!useTypedNativeRecovery && !pwaWalletSyncTransportAvailable()) {
 		if (handoffGeneration === generation) publishHandoffView({ kind: 'failed', generation, eoa: p.eoa, seq, code: 'unavailable', origin: p.origin })
 		return { result: 'unavailable', stage: 'transport', code: 'unavailable', seq, mode }
 	}
@@ -307,7 +308,7 @@ async function attemptHomeHandoff(generation: number): Promise<HandoffOutcome> {
 			if (handoffGeneration !== generation || pending?.eoa.toLowerCase() !== p.eoa.toLowerCase() || pending?.seq !== seq) {
 				return { result: 'skipped', stage: 'stale_before_send', code: 'none', seq, mode }
 			}
-			if (p.origin === 'import' && isCashTreesNativeWebView()) {
+			if (useTypedNativeRecovery) {
 				const outcome = await sendNativeWalletRecovery({
 					seq,
 					eoa: p.eoa,
@@ -324,7 +325,7 @@ async function attemptHomeHandoff(generation: number): Promise<HandoffOutcome> {
 			if (handoffGeneration !== generation || pending?.eoa.toLowerCase() !== p.eoa.toLowerCase() || pending?.seq !== seq) {
 				return { result: 'skipped', stage: 'stale_before_send', code: 'none', seq, mode }
 			}
-			if (p.origin === 'import' && isCashTreesNativeWebView()) {
+			if (useTypedNativeRecovery) {
 				const outcome = await sendNativeWalletRecovery({
 					seq,
 					eoa: p.eoa,
