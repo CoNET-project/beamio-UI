@@ -7,7 +7,7 @@ import { watchActiveWalletChanges } from '@/services/walletSwitchSignal'
 import { useEffect, useRef, useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { useDaemonContext } from '@/providers/DaemonProvider'
-import { checkStorageWithStatus, checkStorageWithStatusWithTimeout, checkStorageWithTransientRetry, persistPageIdbMnemonic, registrationStateVia, persistPageIdbPasscodeRecord, readStoredRecordForVerify, shellCiphertextRecordAccount, sendPendingProfileSync, storeSystemDataAndWait } from '@/services/beamio'
+import { checkStorageWithStatus, checkStorageWithStatusWithTimeout, checkStorageWithTransientRetry, persistPageIdbMnemonic, registrationStateVia, persistPageIdbPasscodeRecord, readPageCipherEnvelope, readStoredRecordForVerify, shellCiphertextRecordAccount, sendPendingProfileSync, storeSystemDataAndWait } from '@/services/beamio'
 import { sendPwaEmptySignalIfExplicitEmpty } from '@/services/pwaEmptySignal'
 import { allowRestoreWrite, endRestoreWriteWindow, setPageWritePermit, type PageWritePermit } from '@/services/beamio'
 import { checkRecoveredRecord, checkShellReadBack, recoveredPageRecord } from '@/services/recoveredMnemonicRecord'
@@ -102,7 +102,21 @@ import { isMnemonicCipherEnvelope, pageMnemonicField } from '@/services/pageMnem
 import { isTrustedTopFrame } from '@/utils/androidChatChannel'
 import { copyPageEvidence, copyPreHoldAction, decidePrepareEntry, decidePrereadEntry, isNativeCopyValidated } from '@/services/copyValidatedEntry'
 import { setShellSyncRetry } from '@/services/shellSyncStatus'
-import { consumeAppEntryGateHandoffClaim, getHomeHandoffGeneration, isHomeHandoffOwnedByPathA } from '@/services/homeBridgeHandoff'
+import { consumeAppEntryGateHandoffClaim, getHomeHandoffGeneration, getHomeHandoffView, isHomeHandoffOwnedByPathA } from '@/services/homeBridgeHandoff'
+import {
+	afterCipherSync,
+	decideFirstHomeSync,
+	decideHeldCipherSend,
+	decideValidCipherRoute,
+	forgetConfirmedCiphers,
+	heldPasscodeFor,
+	isCipherConfirmed,
+	releasePasscodeForSync,
+	setFirstHomeSyncHandler,
+	type FirstHomeAnswer,
+	type PageForFirstHome,
+} from '@/services/coldStartSync'
+import { passcodeSessionUnlocked } from '@/services/passcode/walletVault'
 import { registerShellImportRestoreEntry } from '@/services/restoreRetryEntry'
 
 /** Unit (b): the first re-request of an unknown pre-read (the Android first call only starts the read). Later unknowns back off (startupRetryPolicy). */
@@ -906,13 +920,35 @@ export default function AppEntryGate() {
 	 */
 	const cipherSyncs = useRef<{ confirmed: Set<string>; inFlight: Set<string> }>({ confirmed: new Set(), inFlight: new Set() })
 	const cipherRetryAttemptRef = useRef(0)
-	const sendCipherOnce = async (payload: { cipher: Record<string, unknown>; eoa: string }): Promise<void> => {
-		const key = `${payload.eoa}|${String(payload.cipher.ct)}`
+	const sendCipherOnce = async (payload: { cipher: Record<string, unknown>; eoa: string; passcode?: string }): Promise<void> => {
+		// C20 (decision 12): a passcode sync carries its passcode on every attempt, the first and the resend alike; the outcome is recorded (confirmed or held)
+		const ct = String(payload.cipher.ct)
+		const key = `${payload.eoa}|${ct}`
 		const sets = cipherSyncs.current
-		if (sets.confirmed.has(key) || sets.inFlight.has(key)) return
+		if (sets.confirmed.has(key) || sets.inFlight.has(key) || isCipherConfirmed(payload.eoa, ct)) return
 		sets.inFlight.add(key)
 		try {
-			const out = await shellMnemonicSync.syncCipher(payload.cipher, payload.eoa)
+			// C21 (decision 18): a held passcode is sent only with the page's current ciphertext. A different current record discards the hold;
+			// a record that cannot be read right now waits (the hold is kept and the next attempt asks again).
+			const verdict =
+				payload.passcode === undefined
+					? 'send'
+					: decideHeldCipherSend({
+							sendCt: ct,
+							currentCt: await readPageCipherEnvelope().then(
+								(env) => (env && typeof env.ct === 'string' ? env.ct : null),
+								() => null,
+							),
+						})
+			if (verdict === 'discard') {
+				releasePasscodeForSync(payload.eoa)
+				publishNativePwaLog('warn', '[sync] pending cipher is not the page record any more: the held passcode is dropped, nothing sent')
+				return
+			}
+			const out: Awaited<ReturnType<typeof shellMnemonicSync.syncCipher>> =
+				verdict === 'wait' ? { kind: 'unavailable', tx: 0 } : await shellMnemonicSync.syncCipher(payload.cipher, payload.eoa, payload.passcode)
+			// the outcome decides the hold: confirmed releases, a terminal refusal releases, any other unconfirmed attempt keeps it for the resend
+			afterCipherSync(payload.eoa, ct, payload.passcode, out)
 			if (out.kind === 'synced') {
 				sets.confirmed.add(key)
 				cipherRetryAttemptRef.current = 0
@@ -943,8 +979,8 @@ export default function AppEntryGate() {
 	// through sendCipherOnce ( schedule; completion only on the shell's read-back). Registered only in the native shell.
 	useEffect(() => {
 		if (!isCashTreesNativeWebView()) return
-		setSyncPendingHandler((cipher, eoa) => {
-			void sendCipherOnce({ cipher, eoa })
+		setSyncPendingHandler((cipher, eoa, passcode) => {
+			void sendCipherOnce({ cipher, eoa, passcode })
 		})
 		return () => setSyncPendingHandler(null)
 		// eslint-disable-next-line react-hooks/exhaustive-deps
@@ -996,6 +1032,68 @@ export default function AppEntryGate() {
 			sets.inFlight.delete(key)
 		}
 	}
+	// C20 (decision 12): the first /home entry of this JS process syncs the page mnemonic to the shell. Home calls runFirstHomeSyncOnce once Path A
+	// has decided (Path A owns its own handoff when it has one). The sends below are this gate's own sends and keep their retry rules.
+	// the confirmed ledger of the shell syncs follows this mount, as the gate's own sets do
+	useEffect(() => {
+		forgetConfirmedCiphers()
+	}, [])
+	const firstHomeSyncOnce = async (): Promise<FirstHomeAnswer> => {
+		const pathA = getHomeHandoffView().kind
+		const ev = await readPageMnemonic()
+		const page: PageForFirstHome =
+			ev.kind === 'valid'
+				? { kind: 'valid', eoa: ev.eoa, phrase: ev.phrase }
+				: ev.kind === 'valid_cipher'
+					? { kind: 'valid_cipher', eoa: ev.eoa, cipher: ev.cipher as Record<string, unknown> }
+					: ev.kind === 'unknown'
+						? { kind: 'unknown' }
+						: { kind: 'none' }
+		const eoa = page.kind === 'valid' || page.kind === 'valid_cipher' ? page.eoa : ''
+		const ct = page.kind === 'valid_cipher' ? String(page.cipher.ct) : ''
+		const alreadyConfirmed =
+			page.kind === 'valid'
+				? phraseSyncs.current.confirmed.has(`${eoa}|${page.phrase}`)
+				: page.kind === 'valid_cipher'
+					? cipherSyncs.current.confirmed.has(`${eoa}|${ct}`) || isCipherConfirmed(eoa, ct)
+					: false
+		const action = decideFirstHomeSync({
+			shell: isCashTreesNativeWebView(),
+			pathA,
+			page,
+			alreadyConfirmed,
+			heldPasscode: eoa ? heldPasscodeFor(eoa, ct) : undefined,
+		})
+		switch (action.kind) {
+			case 'send_plain':
+				publishNativePwaLog('info', '[syncSender] src=firstHome')
+				void sendPhraseOnce({ phrase: action.phrase, eoa: action.eoa })
+				return 'done'
+			case 'send_cipher':
+				publishNativePwaLog('info', '[syncSender] src=firstHomeCipher')
+				void sendCipherOnce({ cipher: action.cipher, eoa: action.eoa, passcode: action.passcode })
+				return 'done'
+			case 'retry':
+				publishNativePwaLog('warn', '[sync] first /home entry: the page read is unknown; asked again on the schedule')
+				return 'retry'
+			case 'hold':
+				// a passcode account whose unlock sync could not be made (no readable cipher): nothing is sent without its passcode (decision 12)
+				publishNativePwaLog('warn', '[sync] first /home entry: passcode account with no passcode in memory: not sent (no cipher without its passcode)')
+				return 'done'
+			case 'skip':
+				publishNativePwaLog('info', `[sync] first /home entry: nothing sent (${action.reason})`)
+				return 'skip'
+			case 'none':
+				return 'done'
+		}
+	}
+	useEffect(() => {
+		if (!isCashTreesNativeWebView()) return
+		setFirstHomeSyncHandler(firstHomeSyncOnce)
+		return () => setFirstHomeSyncHandler(null)
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [])
+
 	/** The read-back check of a restore: the shell compares the keyID (the phrase is never in the shell read-back); the browser keeps the phrase check. */
 	const checkStoredRecord = (readBack: Parameters<typeof checkRecoveredRecord>[0], eoa: string) =>
 		isShellContext() ? checkShellReadBack(readBack, eoa) : checkRecoveredRecord(readBack, eoa)
@@ -1602,6 +1700,18 @@ export default function AppEntryGate() {
 				return
 			}
 			if (first.kind === 'valid_cipher') {
+				// C20 (decision 12): a passcode account that this session has not unlocked does not enter /home. The lock is shown, as for a locked store;
+				// the unlock then runs the cipher sync with its passcode and the start runs again into /home.
+				if (decideValidCipherRoute(passcodeSessionUnlocked(first.eoa)) === 'lock') {
+					publishNativePwaLog('info', `[AppEntryGate] page record is the v3 ciphertext and not unlocked: the lock, no /home (reqId=${reqId} idb=valid_cipher)`)
+					markDecided()
+					setSplashVisible(false)
+					setGateDecided(false)
+					setVaultLockKind('page')
+					lockChatAccess()
+					setVaultLocked(true)
+					return
+				}
 				// the home on the record's EOA with no native read (preread and walletStatus are not asked); the cipher goes to the shell as stored
 				publishNativePwaLog('info', `[AppEntryGate] page record is the v3 ciphertext: the home on its EOA; no native read (reqId=${reqId} idb=valid_cipher preread=not_called)`)
 				applyLocalWallet(first.eoa, resume !== null ? () => isOwner(resume.ticket) : undefined, {

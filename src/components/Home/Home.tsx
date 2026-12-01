@@ -79,6 +79,8 @@ import { tu } from '@/locale/beamioLocale'
 import ShellSyncNotice from '@/components/Home/ShellSyncNotice'
 import { HomeLanguageSelector } from './HomeLanguageSelector'
 import { runColdStartHomeHandoffOnce, useHomeHandoffView } from '@/services/homeBridgeHandoff'
+import { runFirstHomeSyncOnce, startFirstHomeLoop } from '@/services/coldStartSync'
+import { startupRetryDelayMs } from '@/services/startupRetryPolicy'
 import HomeBridgeHandoffNotice from './HomeBridgeHandoffNotice'
 import {
 	CoinbaseCMark,
@@ -589,9 +591,19 @@ const Home = (_props: HomeProps) => {
 
 	// home-bridge-deferred-sdk: first actual /home entry hands mnemonic to shell (once per JS process).
 	// Browser → no-op. Revisit with no pending → skip. Failure keeps pending for retry.
+	// C20 (decision 12): after Path A has decided, the first /home entry of this process also syncs the page mnemonic (runFirstHomeSyncOnce).
+	// An unknown page read is asked again on the start-up schedule while this page stays on /home.
 	useEffect(() => {
 		if (location.pathname !== '/') return
-		void runColdStartHomeHandoffOnce()
+		// C21 (review point 2): the loop is cancelled by this cleanup; a run that answers after the cancel schedules nothing and runs nothing
+		return startFirstHomeLoop({
+			awaitPathA: () => runColdStartHomeHandoffOnce(),
+			// a browser has no shell to sync to: nothing is asked again there
+			run: () => (isCashTreesNativeWebView() ? runFirstHomeSyncOnce() : Promise.resolve('skip' as const)),
+			delayFor: (attempt) => startupRetryDelayMs(attempt),
+			schedule: (fn, ms) => window.setTimeout(fn, ms),
+			clear: (handle) => window.clearTimeout(handle as number),
+		})
 	}, [location.pathname, homeHandoff.generation])
 
 	useEffect(() => {

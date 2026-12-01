@@ -187,9 +187,10 @@ describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () 
 	})
 
 
-	it('an ok reply without result.sync is not a success: no_answer, retryable', async () => {
+	// C20 (decision 12): the shell's ok completes the sync; result.sync is not required (this was "not a success" before C20)
+	it('an ok reply without result.sync is a success (C20): synced', async () => {
 		installShell(() => ({ ok: true, result: {} }))
-		expect(await syncOverRealBridge().sync(PHRASE, EOA)).toEqual({ kind: 'failed', tx: 1, code: 'no_answer', retryable: true })
+		expect(await syncOverRealBridge().sync(PHRASE, EOA)).toEqual({ kind: 'synced', tx: 1 })
 	})
 
 	it('an unknown error text is not a wire code: no_answer, retryable', async () => {
@@ -249,6 +250,7 @@ describe('mapSyncReply (the closed wire set)', () => {
 		expect(mapSyncReply({ ok: false, error: 'write_failed', reason: 'storage_write' })).toEqual({ code: 'write_failed', reason: 'storage_write' })
 		expect(mapSyncReply({ ok: false, error: 'write_failed' })).toEqual({ code: 'write_failed', reason: 'internal_state' })
 		expect(mapSyncReply({ ok: false, error: 'key_over_bridge_refused' })).toEqual({ code: 'key_over_bridge_refused' })
-		expect(mapSyncReply({ ok: true, result: { sync: 'other' } })).toEqual({ code: 'no_answer' })
+		// C20: an ok completes whatever its sync value says (the value is not folded into the decision)
+		expect(mapSyncReply({ ok: true, result: { sync: 'other' } })).toEqual({ code: 'ok' })
 	})
 })

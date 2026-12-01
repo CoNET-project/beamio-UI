@@ -7,7 +7,7 @@
  * 合成数据：无真实口令、助记词或地址。
  *
  * 退避节奏：单次 syncCipher 内层重试 2 s / 10 s / 30 s；gate 外层未确认后按 startupRetryDelayMs 2 s、4 s…重试。
- * 只有原生桥回 ok 且 stored=true、readback=match、decrypted 与无口令分支一致（false）时才完成；完成后不再发送。
+ * C20（决定 12）：原生桥回 ok 即完成（读回字段不参与判定）；write_failed 等非 ok 答复仍按排期重发；完成后不再发送。
  * 环境与 harness 参照 AppEntryGate.unitGPasscode.test.tsx。
  */
 import { act, render } from '@testing-library/react'
@@ -263,22 +263,27 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		expect(bridge().sends).toHaveLength(0)
 	})
 
-	it('读回前不计完成：stored=false、readback 不符、decrypted 与无口令分支不一致、write_failed 均不写完成标记，也不停止重试', async () => {
-		bridge().script = [
-			{ ok: true, result: { code: 'ok', stored: false, readback: 'match', decrypted: false } },
-			{ ok: true, result: { code: 'ok', stored: true, readback: 'mismatch', decrypted: false } },
-			{ ok: true, result: { code: 'ok', stored: true, readback: 'match', decrypted: true } },
-			{ ok: false, error: 'write_failed', reason: 'storage_write' },
-		]
+	// C20 (decision 12) changed this rule: the shell's ok completes the cipher sync; the read-back fields are not used.
+	// The earlier expectation (a read-back mismatch keeps the sync open) is rewritten below.
+	it('C20: an ok reply completes the cipher sync whatever its read-back fields say (stored, readback, decrypted are not used)', async () => {
+		bridge().script = [{ ok: true, result: { code: 'ok', stored: false, readback: 'mismatch', decrypted: true } }]
 		renderGate()
 		handOffSyncPending(CIPHER, EOA)
-		// sends at 0 s, 2 s, 12 s (inner schedule 2 s / 10 s), 42 s (write_failed: no inner retry), gate retry after 2 s: none before 44 s
 		await runFor(43000)
-		expect(sentAt()).toEqual([0, 2000, 12000, 42000])
-		expect(allowFirstNativeWrite).not.toHaveBeenCalled()
-		expect(retryDeferredWriteNow).not.toHaveBeenCalled()
-		expect(confirmedLogged()).toBe(false)
-		expect(getShellSyncState().kind).not.toBe('synced')
+		expect(sentAt()).toEqual([0])
+		expect(allowFirstNativeWrite).toHaveBeenCalled()
+		expect(retryDeferredWriteNow).toHaveBeenCalled()
+		expect(confirmedLogged()).toBe(true)
+		expect(getShellSyncState().kind).toBe('synced')
+	})
+
+	it('C20: write_failed keeps the sync open: it is resent on the schedule and an ok then completes', async () => {
+		bridge().script = [{ ok: false, error: 'write_failed', reason: 'storage_write' }, OK_CONFIRMED]
+		renderGate()
+		handOffSyncPending(CIPHER, EOA)
+		await runFor(3000)
+		expect(sentAt()).toEqual([0, 2000])
+		expect(getShellSyncState().kind).toBe('synced')
 	})
 
 	it('退避节奏：内层 2 s / 10 s / 30 s，外层 startupRetryDelayMs 2 s 起；读回确认（stored、readback match、decrypted=false）后才完成，且不再重试', async () => {

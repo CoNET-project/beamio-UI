@@ -11,16 +11,17 @@
  * A call that must carry such a word in a literal string is not affected: string literals are removed before the check.
  */
 import { execSync } from 'child_process'
-import { readFileSync } from 'fs'
+import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 
 const ROOT = join(__dirname, '..', '..')
 
+// A tracked file deleted in the working tree (not yet committed) is still listed by git ls-files: it has no text to scan.
 const files = (): string[] =>
 	execSync('git ls-files -z src vendor/conet-chat-sdk/src', { cwd: ROOT, maxBuffer: 64 * 1024 * 1024 })
 		.toString('utf8')
 		.split('\0')
-		.filter((f) => /\.(ts|tsx)$/.test(f) && !/\.test\.|__tests__|\.static\.|\/devtools\/|副本/.test(f))
+		.filter((f) => /\.(ts|tsx)$/.test(f) && !/\.test\.|__tests__|\.static\.|\/devtools\/|副本/.test(f) && existsSync(join(ROOT, f)))
 
 const CALL = /(?:console\.(?:log|info|warn|error|debug)|publishNativePwaLog\s*\(\s*['"`]\w+['"`]\s*,|\bdeps\.log|\blog\b(?=\())\s*\(/g
 const FORBID = /\b(passcode|oldPasscode|newPasscode|phrase|mnemonic\w*|privateKey\w*|private_key|secret\w*|seed|cipher|envelope|armor|salt|iv|ct|decrypted|plain\w*)\b|\.ct\b|\.salt\b|\.iv\b/i

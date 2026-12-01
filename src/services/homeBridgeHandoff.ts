@@ -19,7 +19,6 @@ import { sealMnemonicV3, type MnemonicCipherEnvelopeV3 } from './passcode/mnemon
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { setHomeHandoffEgressState } from './homeHandoffEgressGuard'
 import { ethers } from 'ethers'
-import { sendNativeWalletRecovery } from './nativeWalletRecovery'
 
 export type PendingHomeMnemonicHandoff = {
 	eoa: string
@@ -292,8 +291,7 @@ async function attemptHomeHandoff(generation: number): Promise<HandoffOutcome> {
 	const seq = p.seq && p.seq > 0 ? p.seq : nextShellTxSeq()
 	pending = { ...p, seq }
 	if (handoffGeneration === generation) publishHandoffView({ kind: 'syncing', generation, eoa: p.eoa, seq, origin: p.origin })
-	const useTypedNativeRecovery = p.origin === 'import' && isCashTreesNativeWebView()
-	if (!useTypedNativeRecovery && !pwaWalletSyncTransportAvailable()) {
+	if (!pwaWalletSyncTransportAvailable()) {
 		if (handoffGeneration === generation) publishHandoffView({ kind: 'failed', generation, eoa: p.eoa, seq, code: 'unavailable', origin: p.origin })
 		return { result: 'unavailable', stage: 'transport', code: 'unavailable', seq, mode }
 	}
@@ -308,34 +306,12 @@ async function attemptHomeHandoff(generation: number): Promise<HandoffOutcome> {
 			if (handoffGeneration !== generation || pending?.eoa.toLowerCase() !== p.eoa.toLowerCase() || pending?.seq !== seq) {
 				return { result: 'skipped', stage: 'stale_before_send', code: 'none', seq, mode }
 			}
-			if (useTypedNativeRecovery) {
-				const outcome = await sendNativeWalletRecovery({
-					seq,
-					eoa: p.eoa,
-					phrase: p.phrase,
-					cipher: sealed,
-					passcode: p.passcode,
-					isCurrent: () => handoffGeneration === generation && pending?.eoa.toLowerCase() === p.eoa.toLowerCase() && pending?.seq === seq,
-				})
-				reply = { code: outcome === 'accepted' ? 'ok' : outcome === 'bad_request' ? 'bad_request' : outcome === 'unavailable' ? 'no_answer' : 'no_answer' }
-			} else {
-				reply = await sendPwaWalletSyncCipher(SHELL_MNEMONIC_SYNC_COMMAND, seq, sealed, p.passcode)
-			}
+			reply = await sendPwaWalletSyncCipher(SHELL_MNEMONIC_SYNC_COMMAND, seq, sealed, p.passcode)
 		} else {
 			if (handoffGeneration !== generation || pending?.eoa.toLowerCase() !== p.eoa.toLowerCase() || pending?.seq !== seq) {
 				return { result: 'skipped', stage: 'stale_before_send', code: 'none', seq, mode }
 			}
-			if (useTypedNativeRecovery) {
-				const outcome = await sendNativeWalletRecovery({
-					seq,
-					eoa: p.eoa,
-					phrase: p.phrase,
-					isCurrent: () => handoffGeneration === generation && pending?.eoa.toLowerCase() === p.eoa.toLowerCase() && pending?.seq === seq,
-				})
-				reply = { code: outcome === 'accepted' ? 'ok' : outcome === 'bad_request' ? 'bad_request' : 'no_answer' }
-			} else {
-				reply = await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, seq, p.phrase, p.eoa)
-			}
+			reply = await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, seq, p.phrase, p.eoa)
 		}
 		const code = String(reply?.code ?? 'none')
 		if (handoffGeneration !== generation || pending?.eoa.toLowerCase() !== p.eoa.toLowerCase() || pending?.seq !== seq) {

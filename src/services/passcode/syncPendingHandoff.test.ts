@@ -25,6 +25,15 @@ describe('sync_pending hand-off', () => {
 		expect(calls).toEqual([[CIPHER, EOA]])
 	})
 
+	it('C20: with a passcode, the mechanism receives the passcode too (a pending sync resend must carry it)', () => {
+		const seen: unknown[][] = []
+		setSyncPendingHandler((c, e, p) => {
+			seen.push([c, e, p])
+		})
+		expect(handOffSyncPending(CIPHER, EOA, '482913')).toBe(true)
+		expect(seen).toEqual([[CIPHER, EOA, '482913']])
+	})
+
 	it('removing the registration stops the hand-off', () => {
 		const calls: unknown[] = []
 		setSyncPendingHandler(() => {

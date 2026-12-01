@@ -130,12 +130,12 @@ describe('MP-15 / MP-16 / MP-18: an account switch (updated) is a success, not a
 		// the older envelope-error shape stays
 		expect(mapCipherSyncReply({ type: 'ack', ok: false, error: 'unlock_failed' }, true)).toEqual({ code: 'unlock_failed' })
 		expect(mapCipherSyncReply({ type: 'ack', ok: false, error: 'verify_failed' }, true)).toEqual({ code: 'verify_failed' })
-		// anything else that is ok:true without the full confirmation is still not a completion
-		expect(mapCipherSyncReply({ type: 'ack', ok: true, result: { code: 'ok', stored: true } }, true).code).toBe('no_answer')
+		// C20 (decision 12): the shell's ok completes; the read-back fields are not required (this line was "not a completion" before C20)
+		expect(mapCipherSyncReply({ type: 'ack', ok: true, result: { code: 'ok', stored: true } }, true).code).toBe('ok')
 	})
-	it('unchanged (a plaintext request refused because the native record is a protected v3 set) is a handled answer, not no_answer', () => {
+	it('unchanged and any other sync value on an ok reply complete the plaintext sync (C20: the sync value is not folded)', () => {
 		expect(mapSyncReply({ type: 'ack', ok: true, result: { eoa: EOA, sync: 'unchanged' } })).toEqual({ code: 'ok' })
-		expect(mapSyncReply({ type: 'ack', ok: true, result: { eoa: EOA, sync: 'other' } })).toEqual({ code: 'no_answer' })
+		expect(mapSyncReply({ type: 'ack', ok: true, result: { eoa: EOA, sync: 'other' } })).toEqual({ code: 'ok' })
 	})
 	it('a wrong passcode or a failed identity check is not retried (the passcode goes out once) and is recorded as the code', async () => {
 		for (const code of ['unlock_failed', 'verify_failed'] as const) {

@@ -843,12 +843,14 @@ describe('native reads: 30 s cap (200 ms in this test), a timeout is logged, a l
 // pwaWalletSync{eoa, cipher, passcode, seq} (PasscodeLockScreen / afterUiUnlock, see passcodeUnlockSync.test.ts); a refusal or no answer is a
 // pending sync recorded by the sync itself, never a plaintext phrase.
 describe('valid v3 record in the page IndexedDB: zero native reads; the sync waits for the unlock (M6)', () => {
-	it('V1 the home with zero preread, walletStatus and passcode reads; no sync, no phrase and no page write before the unlock', async () => {
+	// C20 (decision 12): a passcode account that is not unlocked does not enter /home (the lock is shown). The earlier expectation (the home at once)
+	// is rewritten to that rule; the zero native reads and the zero sync before the unlock are kept.
+	it('V1 a passcode account not unlocked stays off /home: zero preread, walletStatus and passcode reads; no sync, no phrase and no page write before the unlock', async () => {
 		const stored = JSON.parse(JSON.stringify(CIPHER_ENVELOPE))
 		g.__idbPage = { status: 'loaded', data: { mnemonicPhrase: stored, profiles: [{ keyID: EOA_CIPHER }], beamio: {} } }
 		renderAt('/home')
-		await waitFor(() => expect(screen.getByText('HOME-PAGE')).toBeTruthy(), { timeout: 4000 })
 		await settle(1500)
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 		expect(g.__cipherCalls.length).toBe(0)
 		expect(g.__calls.preread).toBe(0)
 		expect(g.__calls.walletStatus).toBe(0)

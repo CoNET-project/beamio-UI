@@ -20,10 +20,11 @@ describe('cipher reply mapping keeps the f2 closed codes', () => {
 		expect(mapCipherSyncReply({ ok: false, error: 'unlock_failed' }, true).code).not.toBe('ok')
 		expect(mapCipherSyncReply({ ok: false, error: 'verify_failed' }, true).code).not.toBe('ok')
 	})
-	it('ok without a confirmed read-back, or with decrypted not equal to the passcode branch, is not completed', () => {
-		expect(mapCipherSyncReply({ ok: true, result: { code: 'ok', stored: true, readback: 'mismatch', decrypted: true } }, true).code).not.toBe('ok')
-		expect(mapCipherSyncReply(done(false), true).code).not.toBe('ok')
-		expect(mapCipherSyncReply(done(true), false).code).not.toBe('ok')
+	// C20 (decision 12): the shell's ok completes; the read-back fields are not read (rewritten from the earlier read-back rule)
+	it('ok completes whatever its read-back fields say (C20)', () => {
+		expect(mapCipherSyncReply({ ok: true, result: { code: 'ok', stored: true, readback: 'mismatch', decrypted: true } }, true).code).toBe('ok')
+		expect(mapCipherSyncReply(done(false), true).code).toBe('ok')
+		expect(mapCipherSyncReply(done(true), false).code).toBe('ok')
 	})
 	it('the confirmed ok with the passcode branch is completed', () => {
 		expect(mapCipherSyncReply(done(true), true)).toEqual({ code: 'ok' })

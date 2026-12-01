@@ -21,9 +21,6 @@ import { prereadReqIdFor, pwaWalletSyncReqIdFor } from './reqIdSpaces'
 import { isMnemonicCipherEnvelope } from './pageMnemonicField'
 
 const ERROR_CODES: ReadonlySet<string> = new Set(['untrusted_source', 'key_over_bridge_refused', 'bad_request', 'stale_seq', 'write_failed', 'locked'])
-// `unchanged` (M6 v3.2): the native record of this account is a protected v3 set and the plaintext request was refused as a downgrade. It is a handled
-// answer (the native side keeps the protected record), not a missing one: never retried as no_answer.
-const SYNC_RESULTS: ReadonlySet<string> = new Set(['updated', 'idempotent', 'unchanged'])
 const WRITE_FAILED_REASONS: ReadonlySet<string> = new Set(['internal_state', 'storage_write', 'rollback_pending', 'old_copy_unverified'])
 const EOA_RE = /^0x[0-9a-f]{40}$/
 const PHRASE_RE = /^[a-z]+( [a-z]+)*$/
@@ -118,13 +115,15 @@ export async function sendPwaWalletSyncCipher(command: string, seq: number, ciph
  * Every other reply is not a completed sync. The write_failed position (result.code or the envelope error) is not decided here: both
  * placements are not a completion, and the mapping of the envelope error stays as mapSyncReply has it (spec 30.4, pending v286/v291).
  */
-export function mapCipherSyncReply(payload: Record<string, unknown>, withPasscode: boolean): PwaSyncReply {
+export function mapCipherSyncReply(payload: Record<string, unknown>, _withPasscode: boolean): PwaSyncReply {
 	if (payload.ok === true) {
 		const r = payload.result
 		// The SDKs answer a wrong passcode and an identity check failure as ok:true with result.code (answerShapes of the M6 vectors): the closed codes.
 		if (isPlain(r) && (r.code === 'unlock_failed' || r.code === 'verify_failed')) return { code: r.code }
-		const done = isPlain(r) && r.code === 'ok' && r.stored === true && r.readback === 'match' && r.decrypted === withPasscode
-		return done ? { code: 'ok' } : { code: 'no_answer' }
+		// C20 (decision 12): the shell's ok completes the sync. The read-back fields (stored, readback, decrypted) are not required and not read.
+		// A result.code other than ok is an explicit failure answer and is not a completion.
+		if (isPlain(r) && typeof r.code === 'string' && r.code !== 'ok') return { code: 'no_answer' }
+		return { code: 'ok' }
 	}
 	if (payload.ok !== false) return { code: 'no_answer' }
 	const error = typeof payload.error === 'string' ? payload.error : ''
@@ -135,9 +134,10 @@ export function mapCipherSyncReply(payload: Record<string, unknown>, withPasscod
 /** The reply mapping, exported for the fixtures. */
 export function mapSyncReply(payload: Record<string, unknown>): PwaSyncReply {
 	if (payload.ok === true) {
+		// C20 (decision 12): the shell's ok completes the plaintext sync. The sync value (updated, idempotent, unchanged) is not folded into the decision.
 		const result = payload.result
-		const sync = isPlain(result) ? result.sync : undefined
-		return typeof sync === 'string' && SYNC_RESULTS.has(sync) ? { code: 'ok' } : { code: 'no_answer' }
+		if (isPlain(result) && typeof result.code === 'string' && result.code !== 'ok') return { code: 'no_answer' }
+		return { code: 'ok' }
 	}
 	if (payload.ok !== false) return { code: 'no_answer' }
 	const error = typeof payload.error === 'string' ? payload.error : ''

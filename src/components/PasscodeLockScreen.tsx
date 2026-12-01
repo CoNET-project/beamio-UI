@@ -17,6 +17,8 @@ import PasscodeDotInput from './passcode/PasscodeDotInput'
 import { afterUiUnlock, type UiUnlockNativeDeps } from '../services/passcode/uiUnlockNative'
 import { probeNativeCapabilities, requestNativeAck } from '../services/nativeChatRouteRegister'
 import { lockWalletSession } from '../services/passcode/walletVault'
+import { afterCipherSync, shouldHandOverCipher } from '../services/coldStartSync'
+import { handOffSyncPending } from '../services/passcode/syncPendingHandoff'
 import { unlockChatAccess } from '../services/passcode/chatAccessGuard'
 import { isShellContext } from '../services/shellContext'
 import { accountEoaFor } from '../services/gossipAckSign'
@@ -34,7 +36,15 @@ const nativeUnlockDeps = (): UiUnlockNativeDeps => ({
 		return answer.kind === 'payload' ? answer.payload : null
 	},
 	readCipher: () => readPageCipherEnvelope(),
-	syncCipher: (cipher, eoa, passcode) => shellMnemonicSync.syncCipher(cipher, eoa, passcode),
+	syncCipher: async (cipher, eoa, passcode) => {
+		const outcome = await shellMnemonicSync.syncCipher(cipher, eoa, passcode)
+		const synced = outcome.kind === 'synced'
+		afterCipherSync(eoa, String(cipher.ct ?? ''), passcode, outcome)
+		// C20 (decision 12): an unconfirmed passcode sync is resent with its passcode through the pending-sync mechanism. A closed refusal and a superseded
+		// answer are not handed over: nothing would change by a resend.
+		if (!synced && passcode !== undefined && shouldHandOverCipher(outcome)) handOffSyncPending(cipher, eoa, passcode)
+		return outcome
+	},
 })
 
 /** The current account's address (public), from the unlocked profile. Null when none is loaded. */

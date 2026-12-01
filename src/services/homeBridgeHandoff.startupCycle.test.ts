@@ -23,15 +23,6 @@ jest.mock('./pwaWalletSyncTransport', () => ({
 	sendPwaWalletSync: (...a: unknown[]) => mockSend(...a),
 	sendPwaWalletSyncCipher: (...a: unknown[]) => mockSendCipher(...a),
 }))
-// Fixture (798f02e routed a native-shell 'import' origin over the typed recovery transport; this file was not updated with it).
-// The adapter forwards that route to the same pwaWalletSync recorder, so the retry / same-seq / scoped-payload assertions stay as written.
-// 'ok' maps to 'accepted'; any other reply maps to 'no_answer'. The typed ack binding is covered by nativeWalletRecovery.test.ts.
-jest.mock('./nativeWalletRecovery', () => ({
-	sendNativeWalletRecovery: async (input: { seq: number; eoa: string; phrase: string }) => {
-		const reply = await mockSend('pwaWalletSync', input.seq, input.phrase, input.eoa)
-		return reply.code === 'ok' ? 'accepted' : 'no_answer'
-	},
-}))
 jest.mock('./nativeWallet', () => ({ notifyNativeWalletReady: jest.fn(), rememberNativeEoa: jest.fn() }))
 jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: jest.fn() }))
 jest.mock('./passcode/mnemonicCipherV3', () => ({ sealMnemonicV3: async () => ({ v: 3 }) }))
@@ -131,7 +122,11 @@ describe('homeBridgeHandoff: one valid handoff per start cycle', () => {
 	it('the /home effect is the sole Path A caller; successful create and restore converge on phrase-derived staging', () => {
 		const home = src('components/Home/Home.tsx')
 		expect((home.match(/runColdStartHomeHandoffOnce\(\)/g) || []).length).toBe(1)
-		expect(home).toMatch(/if \(location\.pathname !== '\/'\) return;?\s*void runColdStartHomeHandoffOnce\(\)/)
+		// C20: the /home effect still calls Path A first on the home route; the first-entry sync (runFirstHomeSyncOnce) follows Path A's answer
+		// C21: the first-entry loop starts with Path A (awaitPathA) on the home route and is cancelled by the effect cleanup
+		expect(home).toMatch(/if \(location\.pathname !== '\/'\) return;?[\s\S]*?awaitPathA: \(\) => runColdStartHomeHandoffOnce\(\)/)
+		expect(home).toMatch(/return startFirstHomeLoop\(/)
+		expect(home).toMatch(/runFirstHomeSyncOnce\(\)/)
 		const loading = src('pages/Home/LoadingPage.tsx')
 		expect(loading).toContain('const stageMnemonicHomeHandoff = (')
 		expect(loading).toContain('setPendingHomeMnemonicHandoffFromPhrase({ phrase, tag, origin }, operation)')

@@ -55,21 +55,23 @@ describe('the request shape (spec 30.6): {type, reqId, seq, cipher}, the cipher 
 	})
 })
 
-describe('no-passcode cipher reply (spec 30.1): completed only on stored and readback match', () => {
+// C20 (decision 12) changed this rule: the shell's ok completes the sync; the read-back fields are not required and not read.
+// The previous expectations (completed only on stored and readback match) are rewritten to the new rule; the closed codes are tested below.
+describe('no-passcode cipher reply (C20): the shell ok completes; read-back fields are not used', () => {
 	it('ok, stored:true, readback match, decrypted false: completed', () => {
 		expect(mapCipherSyncReply({ ok: true, result: { code: 'ok', stored: true, readback: 'match', decrypted: false } }, false)).toEqual({ code: 'ok' })
 	})
-	it('readback not a match: not completed', () => {
-		expect(mapCipherSyncReply({ ok: true, result: { code: 'ok', stored: true, readback: 'mismatch', decrypted: false } }, false)).toEqual({ code: 'no_answer' })
+	it('readback not a match: completed (the field is not read)', () => {
+		expect(mapCipherSyncReply({ ok: true, result: { code: 'ok', stored: true, readback: 'mismatch', decrypted: false } }, false)).toEqual({ code: 'ok' })
 	})
-	it('not stored: not completed', () => {
-		expect(mapCipherSyncReply({ ok: true, result: { code: 'ok', stored: false, readback: 'match', decrypted: false } }, false)).toEqual({ code: 'no_answer' })
+	it('not stored: completed (the field is not read)', () => {
+		expect(mapCipherSyncReply({ ok: true, result: { code: 'ok', stored: false, readback: 'match', decrypted: false } }, false)).toEqual({ code: 'ok' })
 	})
-	it('a bare ok without the fields is not completed (no completion by a plain ok)', () => {
-		expect(mapCipherSyncReply({ ok: true, result: { sync: 'updated' } }, false)).toEqual({ code: 'no_answer' })
+	it('a bare ok without the fields is completed', () => {
+		expect(mapCipherSyncReply({ ok: true, result: { sync: 'updated' } }, false)).toEqual({ code: 'ok' })
 	})
-	it('decrypted true without a passcode is not completed', () => {
-		expect(mapCipherSyncReply({ ok: true, result: { code: 'ok', stored: true, readback: 'match', decrypted: true } }, false)).toEqual({ code: 'no_answer' })
+	it('decrypted true without a passcode is completed (the field is not read)', () => {
+		expect(mapCipherSyncReply({ ok: true, result: { code: 'ok', stored: true, readback: 'match', decrypted: true } }, false)).toEqual({ code: 'ok' })
 	})
 })
 

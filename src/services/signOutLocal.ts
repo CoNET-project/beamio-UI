@@ -10,11 +10,14 @@ import { sendGlobalDestroyOnLogout } from './nativeKeyState'
 import { VAULT_LOCKED_EVENT } from './walletVaultEvents'
 import { SHELL_ENTRY_RESET_EVENT } from './shellEntryReset'
 import { releaseShellSessionSignerHold } from './shellSessionSigner'
+import { releaseAllPasscodeHolds } from './coldStartSync'
 
 export async function signOutLocalWallet(): Promise<void> {
 	// the page-session key leaves memory first: a sign-out holds no account key.
 	// hold-only release: the profile in memory is not blanked (the sign-out deletes no wallet; see the review)
 	releaseShellSessionSignerHold()
+	// C21 (decision 18): a sign-out leaves no held passcode in memory
+	releaseAllPasscodeHolds()
 	// the App forgets the entered account, so a later wake-up for it runs the init again.
 	if (typeof window !== 'undefined') window.dispatchEvent(new Event(SHELL_ENTRY_RESET_EVENT))
 	await lockChatLocalOnLogout()

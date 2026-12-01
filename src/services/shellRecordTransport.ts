@@ -116,7 +116,7 @@ function parseReply(data: unknown): Loose | null {
 }
 
 /** One open request: the reply that answers it (the first valid one). */
-type OpenRequest = { deliver: (payload: Loose) => void; bareOk: boolean; expectedEventName?: (typeof NATIVE_EVENT_NAMES)[number] }
+type OpenRequest = { deliver: (payload: Loose) => void; bareOk: boolean }
 
 /** Open requests on the injected object, by reqId. A request whose reqId is open is never sent again. */
 const hostOpen = new Map<unknown, OpenRequest>()
@@ -180,19 +180,15 @@ function chatListener(ev: Event): void {
 	const payload = eventPayloadOf(ev)
 	if (!payload) return
 	const open = chatOpen.get(payload.reqId)
-	if (!open || (open.expectedEventName && open.expectedEventName !== ev.type)) return
+	if (!open) return
 	if (!wellFormedAck(payload, open.bareOk)) return
 	open.deliver(payload)
 }
-
-type ChatCommandSender = (cmd: Loose) => boolean
 
 function sendViaChat(
 	cmd: Loose,
 	timeoutMs: number,
 	bareOk = false,
-	sendCommand: ChatCommandSender = postChatModuleCommand,
-	expectedEventName?: (typeof NATIVE_EVENT_NAMES)[number],
 	onSent?: () => void,
 ): Promise<ShellRecordAnswer> {
 	const reqId = cmd.reqId
@@ -208,7 +204,7 @@ function sendViaChat(
 			}
 			resolve(answer)
 		}
-		const entry: OpenRequest = { deliver: (payload) => finish({ kind: 'payload', payload }), bareOk, expectedEventName }
+		const entry: OpenRequest = { deliver: (payload) => finish({ kind: 'payload', payload }), bareOk }
 		chatOpen.set(reqId, entry)
 		if (!chatListening) {
 			for (const name of NATIVE_EVENT_NAMES) window.addEventListener(name, chatListener)
@@ -217,31 +213,13 @@ function sendViaChat(
 		timer = setTimeout(() => finish({ kind: 'timeout' }), timeoutMs)
 		let sent = false
 		try {
-			sent = sendCommand(cmd)
+			sent = postChatModuleCommand(cmd)
 		} catch {
 			sent = false
 		}
 		if (!sent) finish({ kind: 'unavailable' })
 		else onSent?.()
 	})
-}
-
-/** The page-side top-frame and origin gate for typed native chat commands. */
-export function nativeChatCommandOriginAllowed(): boolean {
-	const injected = injectedObject()
-	const host = injected !== null && typeof injected === 'object' ? (injected as InjectedHost) : null
-	return inTrustedTopFrame() && originAllowed(allowedOriginsFor(host))
-}
-
-/** Uses the shared reqId waiter with an explicitly selected typed route, never the generic legacy fallback. */
-export function sendNativeRecoveryChatCommand(
-	cmd: Loose,
-	sendCommand: ChatCommandSender,
-	expectedEventName: (typeof NATIVE_EVENT_NAMES)[number],
-	timeoutMs: number = SHELL_RECORD_REPLY_TIMEOUT_MS,
-): Promise<ShellRecordAnswer> {
-	if (!nativeChatCommandOriginAllowed()) return Promise.resolve({ kind: 'origin_refused' })
-	return sendViaChat(cmd, timeoutMs, false, sendCommand, expectedEventName)
 }
 
 /**
@@ -294,7 +272,7 @@ function sendOverTransport(cmd: Loose, timeoutMs: number, bareOk: boolean, onSen
 	}
 	if (kind === 'chat') {
 		if (!originAllowed(allowedOriginsFor(null))) return Promise.resolve({ kind: 'origin_refused' })
-		return sendViaChat(cmd, timeoutMs, bareOk, undefined, undefined, onSent)
+		return sendViaChat(cmd, timeoutMs, bareOk, onSent)
 	}
 	return Promise.resolve({ kind: kind === 'not_supported' ? 'not_supported' : 'none' })
 }
