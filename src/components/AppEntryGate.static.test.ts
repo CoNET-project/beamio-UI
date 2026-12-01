@@ -25,6 +25,6 @@ describe('AppEntryGate decides shell entry from walletStatus', () => {
 		expect(src).not.toMatch(/privateKeyArmor|pgpPrivateKeyArmored/)
 		// superseded (spec r2.4 item 42(2)): the start-up no-record entry no longer reads kPresent; the pre-read answer decides
 		expect(src).not.toMatch(/readNativeIdentityPublic\(\)\.then\(\(r\) => \(r\.kind === 'no_key' \? r\.kPresent : undefined\)\)/)
-		expect(src).toContain('const lateAnswer = lateReadRef.current.lateAnswer')
+		expect(src).toContain('const resumedAnswer = resume')
 	})
 })

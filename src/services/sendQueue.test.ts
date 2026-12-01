@@ -67,6 +67,8 @@ function rig(opts: {
 	visible?: () => boolean
 	confirmedRetryMs?: number
 	retryDelaysMs?: number[]
+	onAttemptStart?: (sendId: string) => string | undefined
+	onAttemptEnd?: (sendId: string, traceToken: string) => void
 	now?: () => number
 }) {
 	const disk = opts.disk ?? memoryDisk()
@@ -88,6 +90,8 @@ function rig(opts: {
 		isVisible: opts.visible,
 		confirmedRetryMs: opts.confirmedRetryMs,
 		retryDelaysMs: opts.retryDelaysMs,
+		onAttemptStart: opts.onAttemptStart,
+		onAttemptEnd: opts.onAttemptEnd,
 		now: opts.now,
 	})
 	return { disk, store, q, t, attempts }
@@ -143,6 +147,57 @@ describe('storage: one document per sendId, keyed by the account', () => {
 })
 
 describe('the receipt rule and the state machine', () => {
+	it('passes a trace token from this run start directly to its attempt and closes it even when the attempt throws', async () => {
+		const ended: Array<[string, string]> = []
+		const r = rig({ onAttemptStart: (sendId) => `trace:${sendId}`, onAttemptEnd: (sendId, token) => ended.push([sendId, token]) })
+		await r.q.enqueue(mk('token-send', 'x'))
+		const attempt = jest.fn(async (_item: QueueItem, token?: string): Promise<AttemptResult> => {
+			expect(token).toBe('trace:token-send')
+			return { kind: 'failed' }
+		})
+		await r.q.run('token-send', attempt, { inline: true })
+		expect(attempt).toHaveBeenCalledTimes(1)
+		expect(attempt.mock.calls[0]).toHaveLength(2)
+		expect(ended).toEqual([['token-send', 'trace:token-send']])
+	})
+
+	it('when no trace token is returned, calls the attempt with the original one-argument shape', async () => {
+		const r = rig({ onAttemptStart: () => undefined })
+		await r.q.enqueue(mk('no-token', 'x'))
+		const attempt = jest.fn(async function (this: unknown, _item: QueueItem): Promise<AttemptResult> { return { kind: 'failed' } })
+		await r.q.run('no-token', attempt, { inline: true })
+		expect(attempt).toHaveBeenCalledTimes(1)
+		expect(attempt.mock.calls[0]).toHaveLength(1)
+	})
+
+	it('runs the business attempt once when the diagnostic start hook throws', async () => {
+		const r = rig({ onAttemptStart: () => { throw new Error('diagnostic failure') } })
+		await r.q.enqueue(mk('hook-throws', 'x'))
+		const attempt = jest.fn(async (): Promise<AttemptResult> => ({ kind: 'sent', persisted: true }))
+		await expect(r.q.run('hook-throws', attempt, { inline: true })).resolves.toEqual({ kind: 'sent', persisted: true })
+		expect(attempt).toHaveBeenCalledTimes(1)
+		expect(r.q.has('hook-throws')).toBe(false)
+	})
+
+	it('a real rejected attempt promise closes its token, records unknown, and is never invoked twice by this run', async () => {
+		const ended: Array<[string, string]> = []
+		const r = rig({ onAttemptStart: (sendId) => `trace:${sendId}`, onAttemptEnd: (sendId, token) => ended.push([sendId, token]) })
+		await r.q.enqueue(mk('attempt-throws', 'x'))
+		const attempt = jest.fn(async (): Promise<AttemptResult> => { throw new Error('synthetic attempt failure') })
+		await expect(r.q.run('attempt-throws', attempt, { inline: true })).resolves.toEqual({ kind: 'unknown' })
+		expect(attempt).toHaveBeenCalledTimes(1)
+		expect(ended).toEqual([['attempt-throws', 'trace:attempt-throws']])
+	})
+
+	it('reusing an existing slot does not overwrite it or imply a second storage write', async () => {
+		const r = rig({})
+		await expect(r.q.enqueue(mk('same-slot', 'original'))).resolves.toEqual({ ok: true })
+		await expect(r.q.enqueue(mk('same-slot', 'replacement'))).resolves.toEqual({ ok: true })
+		expect(r.q.snapshot()).toHaveLength(1)
+		expect(r.q.snapshot()[0].text).toBe('original')
+		expect(r.disk.docs.size).toBe(1)
+	})
+
 	it('an item is removed only when the receipt was seen AND the sent state is on disk', async () => {
 		const r = rig({ resume: async () => ({ kind: 'sent', persisted: true }) })
 		await r.q.enqueue(mk('s1', 'x'))

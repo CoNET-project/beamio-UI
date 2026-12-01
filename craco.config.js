@@ -91,6 +91,11 @@ module.exports = {
         },
         configure: (webpackConfig) => {
             webpackConfig.cache = { type: 'filesystem' };
+            // A future-sample QA build starts in a separate, inert setup entry.
+            // The default and every non-QA build keep CRA's original index.tsx entry untouched.
+            if (process.env.REACT_APP_QA_FUTURE_SAMPLE_TRACE === 'true') {
+                webpackConfig.entry = path.resolve(__dirname, 'src/index.futureSampleQA.ts');
+            }
             webpackConfig.plugins = webpackConfig.plugins || [];
             webpackConfig.plugins.push(new BuildProgressPlugin());
             webpackConfig.plugins.push(new WholeChatWorkerPlugin());
@@ -105,6 +110,11 @@ module.exports = {
                 'process.env.REACT_APP_QA_BRIDGE_COUNTER': JSON.stringify(process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true' ? 'true' : 'false'),
                 // QA-only receipt-order hook (utils/qaAckOrder.ts): a build-time constant, so every other build folds the hook, its global name and its text away.
                 'process.env.REACT_APP_QA_ACK_ORDER_HOOK': JSON.stringify(process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' ? 'true' : 'false'),
+                // Browser-only send trace: no legacy state exporter / timer / native debug bridge is activated by this flag.
+                'process.env.REACT_APP_QA_BROWSER_SEND_TRACE': JSON.stringify(process.env.REACT_APP_QA_BROWSER_SEND_TRACE === 'true' ? 'true' : 'false'),
+                // Future-sample QA trace: volatile alias-only events, disabled unless explicitly compiled for QA.
+                'process.env.REACT_APP_QA_FUTURE_SAMPLE_TRACE': JSON.stringify(process.env.REACT_APP_QA_FUTURE_SAMPLE_TRACE === 'true' ? 'true' : 'false'),
+                'process.env.REACT_APP_QA_FUTURE_SAMPLE_ORIGIN': JSON.stringify(process.env.REACT_APP_QA_FUTURE_SAMPLE_ORIGIN || ''),
             }));
             // reproducibility: ethers and openpgp are peer dependencies of the chat SDK. A clean install (npm ci in vendor/conet-chat-sdk, then the app) puts a SECOND copy of each under
             // vendor/conet-chat-sdk/node_modules, and the SDK's imports would then bundle a second ethers and a second openpgp (+0.58 MB in the entry, and two copies whose classes do not

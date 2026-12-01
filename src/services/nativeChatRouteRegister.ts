@@ -127,6 +127,7 @@ function markConcluded(reqId: number): void {
 function request(
 	cmd: Loose,
 	timeoutMs: number,
+	onSent?: () => void,
 ): Promise<{ kind: 'payload'; payload: Loose } | { kind: 'timeout' } | { kind: 'unavailable' }> {
 	if (typeof window === 'undefined') return Promise.resolve({ kind: 'unavailable' })
 	const reqId = cmd.reqId as number
@@ -155,6 +156,7 @@ function request(
 			sent = false
 		}
 		if (!sent) done({ kind: 'unavailable' })
+		else onSent?.()
 	})
 }
 
@@ -360,6 +362,6 @@ export async function nativeChatRouteRegister(
 }
 
 /** The shared request on the chat-module channel, with a fresh reqId (used by the PGP restore action as well). */
-export function requestNativeAck(cmd: Loose, timeoutMs: number, reqId?: number) {
-	return request({ ...cmd, reqId: reqId ?? nextReqId() }, timeoutMs)
+export function requestNativeAck(cmd: Loose, timeoutMs: number, reqId?: number, onSent?: () => void) {
+	return request({ ...cmd, reqId: reqId ?? nextReqId() }, timeoutMs, onSent)
 }

@@ -121,6 +121,13 @@ jest.mock('@/utils/consumerWalletGate', () => ({
 	hasValidMnemonic: (d: { mnemonicPhrase?: unknown } | null | undefined) => Boolean(d && typeof d.mnemonicPhrase === 'string' && d.mnemonicPhrase.trim()),
 	// the page's valid mnemonic derives this EOA (the standard test phrase; the derivation itself is covered in the node tests)
 	validMnemonicEoa: (d: { mnemonicPhrase?: unknown } | null | undefined) => (d && typeof d.mnemonicPhrase === 'string' && d.mnemonicPhrase.trim() ? mockDerived.eoa : ''),
+	// 2026-11-30: the verdict follows the mocked validMnemonicEoa (phrase present and no EOA = confirmed invalid, the earlier rule)
+	mnemonicEoaVerdict: (d: any) => {
+		const p = typeof d?.mnemonicPhrase === 'string' ? d.mnemonicPhrase.trim() : ''
+		const e = (jest.requireMock('@/utils/consumerWalletGate') as { validMnemonicEoa: (x: unknown) => string }).validMnemonicEoa(d)
+		if (e) return { kind: 'eoa', eoa: e }
+		return p ? { kind: 'invalid' } : { kind: 'none' }
+	},
 }))
 // the BIP-39 shape check runs ethers (not in jsdom): the phrase shape is checked here, the checksum is covered in the node tests
 jest.mock('@/services/walletCredential', () => ({

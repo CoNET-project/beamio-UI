@@ -52,20 +52,29 @@ export const armorMatchesRecipient = async (armor: string, recipientPublicArmore
 	}
 }
 
-/** The verdict on one answer of the entry (pure, tested): 'bound' | 'legacy_empty' | 'reject'. */
-export const classifySendAnswer = (answer: string | null, digest: string): 'bound' | 'legacy_empty' | 'reject' => {
-	if (answer === null) return 'reject' // the body could not be read: unknown, never a receipt
+export type SendAnswerDiagnosticKind = 'stored' | 'duplicate' | 'empty_2xx' | 'wrong_digest' | 'business_reject' | 'unreadable' | 'unknown'
+export type SendAnswerClassification = { verdict: 'bound' | 'legacy_empty' | 'reject'; diagnostic: SendAnswerDiagnosticKind }
+
+/** Parses an entry body exactly once and returns the unchanged business verdict plus a bounded diagnostic category. */
+export const classifySendAnswerDetailed = (answer: string | null, digest: string): SendAnswerClassification => {
+	if (answer === null) return { verdict: 'reject', diagnostic: 'unreadable' } // the body could not be read: unknown, never a receipt
 	const body = answer.trim()
-	if (body === '') return 'legacy_empty'
+	if (body === '') return { verdict: 'legacy_empty', diagnostic: 'empty_2xx' }
 	let parsed: { ok?: unknown; h?: unknown; stored?: unknown; duplicate?: unknown } | null = null
 	try {
 		parsed = JSON.parse(body)
 	} catch {
-		return 'reject' // not JSON and not empty: not an answer of the mailbox protocol
+		return { verdict: 'reject', diagnostic: 'unknown' } // not JSON and not empty: not an answer of the mailbox protocol
 	}
-	if (!parsed || typeof parsed !== 'object' || parsed.ok !== true) return 'reject' // ok:false, no ok, or not an object
+	if (!parsed || typeof parsed !== 'object') return { verdict: 'reject', diagnostic: 'unknown' }
+	if (parsed.ok !== true) return { verdict: 'reject', diagnostic: 'business_reject' } // ok:false or no ok
 	// it must say what happened to the message: kept now (`stored`) or still kept (`duplicate`), as the boolean true (the same rule as the shells' answer, nativeSendProtocol.ts)
-	if (parsed.stored !== true && parsed.duplicate !== true) return 'reject'
-	return typeof parsed.h === 'string' && parsed.h.toLowerCase() === digest.toLowerCase() ? 'bound' : 'reject' // a receipt for another message is not ours
+	if (parsed.stored !== true && parsed.duplicate !== true) return { verdict: 'reject', diagnostic: 'business_reject' }
+	if (typeof parsed.h !== 'string') return { verdict: 'reject', diagnostic: 'unknown' }
+	if (parsed.h.toLowerCase() !== digest.toLowerCase()) return { verdict: 'reject', diagnostic: 'wrong_digest' }
+	return { verdict: 'bound', diagnostic: parsed.duplicate === true ? 'duplicate' : 'stored' }
 }
+
+/** The historical business API, preserving its exact verdict surface. */
+export const classifySendAnswer = (answer: string | null, digest: string): 'bound' | 'legacy_empty' | 'reject' => classifySendAnswerDetailed(answer, digest).verdict
 

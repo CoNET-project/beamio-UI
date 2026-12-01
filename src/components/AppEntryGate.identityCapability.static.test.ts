@@ -51,7 +51,7 @@ describe('AppEntryGate and the missing identity capability', () => {
 
 	it('the capability check runs before the pre-read and before the page-wallet path, so a shell without the capability never reaches it', () => {
 		const check = gate.indexOf('if (!identityDeclared) {')
-		const pre = gate.indexOf('const lateAnswer = lateReadRef.current.lateAnswer')
+		const pre = gate.indexOf('const resumedAnswer = resume')
 		const pageWalletPath = gate.indexOf('const storageResult = await checkStorageWithTransientRetry()')
 		expect(check).toBeGreaterThan(0)
 		expect(pre).toBeGreaterThan(check)

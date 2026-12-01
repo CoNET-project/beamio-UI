@@ -146,6 +146,13 @@ jest.mock('@/utils/consumerWalletGate', () => ({
 	hasLocalSigningMaterial: () => race.idb === 'key',
 	hasValidMnemonic: () => race.idb === 'key',
 	validMnemonicEoa: () => (race.idb === 'key' || (race as { writeBack?: boolean }).writeBack === true ? EOA : ''),
+	// 2026-11-30: the verdict follows the mocked validMnemonicEoa (phrase present and no EOA = confirmed invalid, the earlier rule)
+	mnemonicEoaVerdict: (d: any) => {
+		const p = typeof d?.mnemonicPhrase === 'string' ? d.mnemonicPhrase.trim() : ''
+		const e = (jest.requireMock('@/utils/consumerWalletGate') as { validMnemonicEoa: (x: unknown) => string }).validMnemonicEoa(d)
+		if (e) return { kind: 'eoa', eoa: e }
+		return p ? { kind: 'invalid' } : { kind: 'none' }
+	},
 	hasCompletedBeamioAccount: () => race.idb === 'key',
 	pageWalletRecoverNeeded: () => false,
 	hasLocalPlaintextMnemonic: () => false,

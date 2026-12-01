@@ -29,7 +29,8 @@ describe('storageData (immediate mode)', () => {
 
 describe('send() with the queue', () => {
 	it('the input is cleared by the accept step after the queue item landed, not at the top of send(); without a queue nothing is accepted', () => {
-		expect(sendSrc).toMatch(/const begun = await acceptOutgoingText\(\{\s*autosaver: draftAutosaverRef\.current,\s*queueReady: !!sendQueue,\s*currentText: t,\s*clearInput: \(\) => \{/)
+		expect(sendSrc).toMatch(/const begun = await acceptOutgoingText\(\{\s*autosaver: draftAutosaverRef\.current,\s*\.\.\.\(qaClickContext === undefined \? \{\} : \{ traceContext: qaClickContext \}\),\s*queueReady: !!sendQueue,\s*currentText: t,\s*clearInput: \(\) => \{/)
+		expect(chat).toMatch(/const qaClickContext = qaTraceOn \? qaTraceClick\(\) : undefined/)
 		expect(sendSrc).toContain('const rest = inputAfterAccept(inputRef.current?.value ?? t, t)')
 		expect(sendSrc).toMatch(/if \(!begun\.ok\) return\s*const sendId: string = begun\.sendId/)
 		const sendFn = chat.slice(chat.indexOf('acceptOutgoingText({') - 1500, chat.indexOf('acceptOutgoingText({'))
@@ -44,7 +45,11 @@ describe('send() with the queue', () => {
 		expect(chat).toMatch(/return tapFailedBubble\(\{\s*sendId: m\.sendId,\s*attempt: retryAttemptFor\(m\),\s*queue: sendQueueRef\.current,/) // the claim: failedRetry.ts tapFailedBubble
 	})
 	it('the draft autosaver hands the click to the queue as an inline item', () => {
-		expect(chat).toMatch(/enqueue: \(rec\) => queue\.enqueue\(queueItemFromDraft\(rec, peer, Date\.now\(\)\), \{ inline: true \}\)/)
+		expect(chat).toMatch(/enqueue: async \(rec, traceContext\) => \{\s*const intended = queueItemFromDraft\(rec, peer, Date\.now\(\)\)/)
+		expect(chat).toMatch(/const reusedSlot = traceOn \? queue\.has\(rec\.sendId\) : false\s*const result = await queue\.enqueue\(intended, \{ inline: true \}\)\s*if \(!traceOn\) return result/)
+		expect(chat).toMatch(/qaTraceBrowserQueue\('queue_write', rec\.sendId, traceContext, !result\.ok \? 'write_failed' : reusedSlot \? 'reused_slot' : 'write_ok'\)/)
+		expect(chat).toMatch(/void queueStore\.inspect\(rec\.sendId\)\.then\(\(readback\) => \{[\s\S]*?qaTraceBrowserQueue\('queue_readback', rec\.sendId, undefined/)
+		expect(chat).not.toMatch(/await queueStore\.inspect\(rec\.sendId\)/)
 	})
 	it('the queue is released only through the attempt results and settle(): the deliver path settles with the same result', () => {
 		expect(chat).toMatch(/if \(sid\) void sendQueueRef\.current\?\.settle\(sid, result\)/)
@@ -130,7 +135,7 @@ describe('route_unconfirmed is retried, trust holds wait for the user, the statu
 		const body = chat.slice(i, i + 2600)
 		expect(body).toMatch(/: await sendWithFreshRoute\(await trustGateCopy\(current\), text, privateKey/)
 		const d = chat.slice(chat.indexOf('async function deliverTextInner('), chat.indexOf('async function deliverTextInner(') + 1800)
-		expect(d).toMatch(/ok = await sendChatToRecipient\(wire, \{ armor: armorCtx, onReceipt: \(r\) => \{ receipt = r \} \}\)/)
+		expect(d).toMatch(/ok = await sendChatToRecipient\(wire, \{ armor: armorCtx, onReceipt: \(r\) => \{ receipt = r \}, \.\.\.\(traceOn \? \{ qaSendId: sendIdOfThis \?\? undefined, \.\.\.\(qaAttemptToken \? \{ qaAttemptToken \} : \{\}\) \} : \{\}\)/)
 	})
 	it('the 30 s / 2 min / 10 min ladder yields to the queue for a queued message (one claimed retry path, no second unclaimed one), and a held record is cleared once the message went out', () => {
 		expect(chat).toMatch(/if \(queuedSendId && sendQueueRef\.current\?\.has\(queuedSendId\)\) return/)
@@ -150,7 +155,7 @@ describe('the delivery receipt reaches the queue as an event', () => {
 	})
 	it('the conversation marks the message delivered, writes it, and only then settles the item; the open queue listens, and a receipt from while it was closed is applied at load and at resume', () => {
 		expect(chat).toMatch(/const persisted = await senderCopyPersisted\(sendId, await persistOutgoing\(\)\.then\(\(\) => true, \(\) => false\)\)\s*await queue\.settle\(sendId, \{ kind: 'sent', persisted \}\)[\s\S]{0,420}?recordReceiptOutcome\(sendId, peer, persisted \? 'applied' : 'applied_not_durable'\)\s*return persisted/)
-		expect(chat).toMatch(/const offReceipt = onDeliveryReceipt\(\(sendId, from\) => \{ if \(from === peer\) void applyDeliveryReceipt\(sendId\); else recordReceiptOutcome\(sendId, from, 'other_peer'\) \}\)/)
+		expect(chat).toMatch(/const offReceipt = onDeliveryReceipt\(\(sendId, from\) => \{ if \(from === peer\) \{? ?void applyDeliveryReceipt\(sendId\);? ?\}? ?else recordReceiptOutcome\(sendId, from, 'other_peer'\) \}\)/)
 		expect(chat).toMatch(/hasDeliveryReceipt\(it\.sendId, peer\) \|\| \(await receiptStore\.has\(peer, it\.sendId\)\.catch\(\(\) => false\)\)\) await applyDeliveryReceipt\(it\.sendId\)/)
 		expect(chat).toMatch(/const entry = resumeEntryOf\(\{ evidenceInMemory, evidenceOnDisk, chatReady: !!chatActionsRef\.current, messageInList: !!m \}\)\s*if \(entry === 'apply_evidence'\) return \{ kind: 'sent', persisted: await applyDeliveryReceiptRef\.current\(item\.sendId\) \}/)
 	})

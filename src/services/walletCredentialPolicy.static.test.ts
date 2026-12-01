@@ -38,7 +38,7 @@ describe('the new branches are reached only from the shell branch of the gate', 
 	it('the shell branch sits inside init before the browser storage read (the native-shell start never falls through to the browser read)', () => {
 		// The local home (judgeLocalOnly) and the init-level restorePageCopy call were removed on purpose; their pins are deleted.
 		// rule (a), spec r2.4 item 42(5): the explicit no_key guard lengthens init; the window is 16000 characters so the browser read stays inside it.
-		const init = gate.slice(gate.indexOf('const init = async () => {'), gate.indexOf('const init = async () => {') + 16000)
+		const init = gate.slice(gate.indexOf('const init = async (resumeArg?: ResumeArg) => {'), gate.indexOf('const init = async (resumeArg?: ResumeArg) => {') + 24000)
 		const shellBranch = init.indexOf('if (nativeShellRef.current) {')
 		const browserRead = init.indexOf('const storageResult = await checkStorageWithTransientRetry()')
 		expect(shellBranch).toBeGreaterThan(-1)

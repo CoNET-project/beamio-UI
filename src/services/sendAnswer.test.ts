@@ -6,7 +6,7 @@ import fs from 'fs'
 import path from 'path'
 import { ethers } from 'ethers'
 import { createMessage, encrypt, generateKey, readKey } from 'openpgp'
-import { armorDigest, armorMatchesRecipient, asPgpMessageArmor, classifySendAnswer, hashPgpArmorText } from './sendAnswer'
+import { armorDigest, armorMatchesRecipient, asPgpMessageArmor, classifySendAnswer, classifySendAnswerDetailed, hashPgpArmorText } from './sendAnswer'
 import vectors from './postAckHashVectors.json'
 import { decideReceipt } from './sendReceiptPolicy'
 import { createQueueStore, createSendQueue, type QueueDocAdapter, type QueueItem } from './sendQueue'
@@ -58,6 +58,15 @@ describe('the digest h: the shared vectors, and the trim the node applies first'
 })
 
 describe('classifySendAnswer: one answer of the entry', () => {
+	it('returns the original business verdict and a bounded diagnostic category from the same parse', () => {
+		expect(classifySendAnswerDetailed(JSON.stringify({ ok: true, stored: true, h: DIGEST }), DIGEST)).toEqual({ verdict: 'bound', diagnostic: 'stored' })
+		expect(classifySendAnswerDetailed(JSON.stringify({ ok: true, duplicate: true, h: DIGEST }), DIGEST)).toEqual({ verdict: 'bound', diagnostic: 'duplicate' })
+		expect(classifySendAnswerDetailed('', DIGEST)).toEqual({ verdict: 'legacy_empty', diagnostic: 'empty_2xx' })
+		expect(classifySendAnswerDetailed(null, DIGEST)).toEqual({ verdict: 'reject', diagnostic: 'unreadable' })
+		expect(classifySendAnswerDetailed(JSON.stringify({ ok: true, stored: true, h: '0xwrong' }), DIGEST)).toEqual({ verdict: 'reject', diagnostic: 'wrong_digest' })
+		expect(classifySendAnswerDetailed(JSON.stringify({ ok: false }), DIGEST)).toEqual({ verdict: 'reject', diagnostic: 'business_reject' })
+		expect(classifySendAnswerDetailed('{bad-json', DIGEST)).toEqual({ verdict: 'reject', diagnostic: 'unknown' })
+	})
 	it('an empty body is the legacy answer: transport acceptance only', () => {
 		expect(classifySendAnswer('', DIGEST)).toBe('legacy_empty')
 		expect(classifySendAnswer('  \n ', DIGEST)).toBe('legacy_empty')
@@ -121,7 +130,7 @@ describe('decideReceipt: the only way out is a bound receipt (or the recipient\'
 		expect(chat).toMatch(/decision === 'confirmed' \? \{ kind: 'sent', persisted \} : \{ kind: 'awaiting', persisted \}/)
 		// a delivered message is let go only after its delivered mark is durable (markDeliveredDurable), and then only with the sender's copy persisted
 		expect(chat).not.toMatch(/if \(m\.status === 'delivered'\) return \{ kind: 'sent'/) // the row status is no evidence: only the receipt releases (receiptRelease.test.ts)
-		expect(chat).toMatch(/if \(m\.status === 'sent' \|\| m\.status === 'delivered'\) \{[\s\S]*?return deliverText\(m\.id as string, wire, Date\.now\(\)\)/)
+		expect(chat).toMatch(/if \(m\.status === 'sent' \|\| m\.status === 'delivered'\) \{[\s\S]*?return deliverText\(m\.id as string, wire, Date\.now\(\), qaAttemptToken\)/)
 	})
 })
 
@@ -187,12 +196,12 @@ describe('armor reuse: a retry of the same sendId posts the first armor, never a
 		// Preserve the post-await ownership/generation barrier: an old wallet's late body cannot be classified as a receipt.
 		const answerAt = src.indexOf('const answer = await res.text().then((t) => t, () => null)')
 		const answerGuardAt = src.indexOf('if (!pageSendContextIsCurrent(pageSendContext, String(CoNET_Data?.profiles?.[0]?.keyID ?? \'\'))) {', answerAt)
-		const classifyAt = src.indexOf('const verdict = classifySendAnswer(answer, postDigest)', answerAt)
+		const classifyAt = src.indexOf('const classification = classifySendAnswerDetailed(answer, postDigest)', answerAt)
 		const receiptAt = src.indexOf('opts?.onReceipt?.({ kind: verdict, digest: postDigest })', classifyAt)
 		expect(answerAt).toBeGreaterThan(-1)
 		expect(answerGuardAt).toBeGreaterThan(answerAt)
 		expect(classifyAt).toBeGreaterThan(answerGuardAt)
-		expect(receiptAt).toBeGreaterThan(classifyAt)
+		expect(receiptAt).toBeGreaterThan(src.indexOf('const verdict = classification.verdict', classifyAt))
 		expect(src.slice(answerGuardAt, classifyAt)).toContain("qaSendStage('wallet_changed')")
 		expect(src.slice(answerGuardAt, classifyAt)).toContain('return false')
 		const chat = fs.readFileSync(path.join(__dirname, '../pages/chat/chat.tsx'), 'utf8')

@@ -115,7 +115,7 @@ import {
 	isTrustedEmptyWalletBlob,
 	hasUnrecognizedSecret,
 } from '@/utils/consumerWalletGate'
-import { validMnemonicEoa } from '@/utils/consumerWalletGate'
+import { mnemonicEoaVerdict, validMnemonicEoa } from '@/utils/consumerWalletGate'
 import { recoverAllowed, recoverSourceOf } from '@/services/accountJudgement'
 import { reuseKeepsKey } from '@/services/reuseKeepsKey'
 import { isLocallyCreatedAccount, markLocallyCreatedAccount } from '@/services/localAccountCreation'
@@ -1363,7 +1363,7 @@ export const createOrGetWallet = async (secretPhrase: string | null, initAccount
 export type CheckStorageResult =
   | { status: 'loaded'; data: encrypt_keys_object; copyValidated?: true }
   | { status: 'empty' }
-  | { status: 'unavailable'; reason: 'timeout' | 'indexeddb' | 'invalid_document' | 'vault_unreadable' | 'native_record' | 'native_recovery_needed' | 'native_retry' | 'native_reading' | 'native_unreadable' | 'native_locked' | 'eoa_mismatch' | 'app_update_required' | 'old_shell_upgrade_required' | 'native_not_ready_bounded' | 'native_not_ready_final' | 'native_passcode_not_provided' }
+  | { status: 'unavailable'; reason: 'timeout' | 'indexeddb' | 'invalid_document' | 'vault_unreadable' | 'native_record' | 'native_recovery_needed' | 'native_retry' | 'native_reading' | 'native_unreadable' | 'native_locked' | 'eoa_mismatch' | 'app_update_required' | 'old_shell_upgrade_required' | 'native_not_ready_bounded' | 'native_not_ready_final' | 'native_passcode_not_provided' | 'invalid_phrase' }
   /** Encrypted with a passcode and not unlocked yet. Never treated as empty: the gate asks for the passcode. */
   | { status: 'locked' }
 
@@ -1374,17 +1374,25 @@ export type CheckStorageResult =
 // ---------------------------------------------------------------------------
 
 /** Title (base64 blob or JSON text) of a PouchDB document, or null when it is missing. */
-const readDocTitle = async (docId: string): Promise<string | null> => {
+const readDocTitle = async (docId: string): Promise<string | null> => (await readDocTitleWithRev(docId)).title
+
+/** One document with its revision: the revision is what a checked write is bound to (2026-11-30). */
+const readDocTitleWithRev = async (docId: string): Promise<{ title: string | null; rev: string | null }> => {
   await idbBlobCompatReady()
   const database = PouchDB(localDatabaseName, { auto_compaction: true })
   try {
-    const doc: { title?: unknown } = await database.get(docId, { latest: true })
-    return typeof doc.title === 'string' ? doc.title : null
+    const doc: { title?: unknown; _rev?: unknown } = await database.get(docId, { latest: true })
+    return { title: typeof doc.title === 'string' ? doc.title : null, rev: typeof doc._rev === 'string' ? doc._rev : null }
   } catch (ex: any) {
-    if (isPouchMissingDocError(ex)) return null
+    if (isPouchMissingDocError(ex)) return { title: null, rev: null }
     throw ex
   }
 }
+
+/** The document changed (or appeared) after the caller checked it: the checked write is refused and nothing is written. */
+class PageIdbTargetChangedError extends Error {}
+/** r5: the caller no longer owns the write: raised right before the put, so nothing was written */
+class PageIdbSupersededError extends Error {}
 
 const removeDocIfExists = async (docId: string): Promise<void> => {
   await idbBlobCompatReady()
@@ -1397,10 +1405,32 @@ const removeDocIfExists = async (docId: string): Promise<void> => {
   }
 }
 
-/** Durable put with verify, without the Cache API copy (that copy holds only the init blob). */
-const putDocDurable = async (docId: string, title: string): Promise<void> => {
+/**
+ * Durable put with verify, without the Cache API copy (that copy holds only the init blob). With `checked`, the put is bound to the revision the
+ * caller checked (null: checked as absent): one attempt, never retried with a newer revision, which would overwrite a record the check did not see.
+ * A conflict throws PageIdbTargetChangedError and nothing is written. Returns the revision written, when known (2026-11-30).
+ * r5: `canCommit` is asked as the last step before the put itself; a caller that no longer owns the write throws
+ * PageIdbSupersededError and nothing is written. r6: it is also asked before every attempt of an unchecked put, after that attempt's
+ * revision read (a 409 retry is another attempt), so an owner lost during the revision read or between attempts writes nothing.
+ */
+const putDocDurable = async (docId: string, title: string, checked?: { rev: string | null }, canCommit?: () => boolean): Promise<string | undefined> => {
   await idbBlobCompatReady()
   const database = PouchDB(localDatabaseName, { auto_compaction: true })
+  if (checked) {
+    let putRes: { rev?: unknown }
+    if (canCommit && !canCommit()) throw new PageIdbSupersededError(`[putDocDurable] superseded before the write: ${docId}`)
+    try {
+      putRes = await database.put(checked.rev ? { _id: docId, title, _rev: checked.rev } : { _id: docId, title })
+    } catch (ex: any) {
+      const conflict = ex?.status === 409 || ex?.status === '409' || String(ex?.name ?? '').toLowerCase() === 'conflict'
+      if (conflict) throw new PageIdbTargetChangedError(`[putDocDurable] target changed after the check: ${docId}`)
+      throw ex instanceof Error ? ex : new Error(`[putDocDurable] failed for ${docId}`)
+    }
+    const written = await database.get(docId, { latest: true })
+    if (typeof written?.title !== 'string' || written.title !== title) throw new Error(`[putDocDurable] verify mismatch for ${docId}`)
+    if (typeof putRes?.rev === 'string') return putRes.rev
+    return typeof written._rev === 'string' ? written._rev : undefined
+  }
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       let existingRev: string | undefined
@@ -1410,6 +1440,7 @@ const putDocDurable = async (docId: string, title: string): Promise<void> => {
       } catch (getEx: any) {
         if (!isPouchMissingDocError(getEx)) throw getEx
       }
+      if (canCommit && !canCommit()) throw new PageIdbSupersededError(`[putDocDurable] superseded before the write: ${docId}`)
       await database.put(existingRev ? { _id: docId, title, _rev: existingRev } : { _id: docId, title })
       const written = await database.get(docId, { latest: true })
       if (typeof written?.title !== 'string' || written.title !== title) {
@@ -1417,6 +1448,7 @@ const putDocDurable = async (docId: string, title: string): Promise<void> => {
       }
       return
     } catch (ex: any) {
+      if (ex instanceof PageIdbSupersededError) throw ex
       const conflict = ex?.status === 409 || ex?.status === '409' || String(ex?.name ?? '').toLowerCase() === 'conflict'
       if (conflict && attempt < 4) {
         await new Promise((r) => setTimeout(r, 30 + attempt * 40))
@@ -1481,9 +1513,12 @@ const activateAfterRestoreWrite = async (docId: string): Promise<void> => {
   await setActiveRecordDoc(docId)
 }
 /** Names the record the app reads, and tells the other tabs (walletSwitchSignal.ts). */
-const setActiveRecordDoc = async (docId: string): Promise<void> => {
-  await putDocDurable(ACTIVE_RECORD_DOC, activePointerValue(docId))
+const setActiveRecordDoc = async (docId: string, canCommit?: () => boolean): Promise<'announced' | 'not_announced'> => {
+  await putDocDurable(ACTIVE_RECORD_DOC, activePointerValue(docId), undefined, canCommit)
+  // r6: the pointer is committed; an owner lost since does not tell the other tabs about it (the pointer stays as written)
+  if (canCommit && !canCommit()) return 'not_announced'
   announceActiveWalletChanged()
+  return 'announced'
 }
 
 const writeInitObject = async (data: Loose, browserTargetDoc?: string): Promise<void> => {
@@ -1575,21 +1610,26 @@ export const flushShellNativeSync = async (): Promise<void> => {
  * through the trusted bridge; its failure is a pending sync, never a failed save and never a change of the page copy.
  */
 const persistPageIdbCopy = async (written: encrypt_keys_object): Promise<void> => {
-  let raw: string | null
+  let read: { title: string | null; rev: string | null }
   let docId: string
   qaPersistStage('page_idb_read')
   try {
     docId = await docForRecord(written)
-    raw = await readDocTitle(docId)
+    read = await readDocTitleWithRev(docId)
   } catch (err) {
     if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `page_idb read_failed name=${qaErrorName(err)} store=init`)
     throw new Error('page_idb_unknown')
   }
-  const existing = raw ? parseInitRaw(raw) : null
+  const existing = read.title ? parseInitRaw(read.title) : null
   qaPersistStage('page_idb_wrap')
   const record = (await wrapForDisk(pageIdbWalletStores(existing), written as unknown as Loose)) as Loose
   qaPersistStage('page_idb_put')
-  await putDocDurable(docId, encodeInitRaw(record))
+  try {
+    await putDocDurable(docId, encodeInitRaw(record), { rev: read.rev })
+  } catch (err) {
+    if (err instanceof PageIdbTargetChangedError) throw new Error('page_idb_target_changed')
+    throw err
+  }
   await activateAfterRestoreWrite(docId)
   qaPersistStage('page_idb_readback')
   const phrase = typeof (written as Loose).mnemonicPhrase === 'string' ? ((written as Loose).mnemonicPhrase as string).trim() : ''
@@ -1619,6 +1659,8 @@ export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void
     }
     const pageState = await readPageIdbInit(ownDoc)
     if (pageState.status === 'unknown') throw new Error('page_idb_unknown')
+    // an invalid mnemonic in the page record is refused here too (fail-closed): nothing is written over it
+    if (pageState.status === 'invalid') throw new Error('page_idb_unknown')
     qaPersistStage('read_native_probe')
     // the refusal floor holds against both copies: the page IndexedDB (the start copy) and the native copy (a valid account there is never replaced)
     // A native read that fails (any answer other than ok or absent) means the native state is unknown, not that the save failed: the page copy is
@@ -1719,7 +1761,9 @@ const walletStores = (boundDoc?: string): WalletStores => ({
       return { failures: 0, nextAt: 0 }
     }
   },
-  writeMeta: async (m: WalletMeta) => putDocDurable(metaDocIdFor(boundDoc ?? await activeDoc()), JSON.stringify(m)),
+  writeMeta: async (m: WalletMeta) => {
+    await putDocDurable(metaDocIdFor(boundDoc ?? await activeDoc()), JSON.stringify(m))
+  },
   // unit f3: the cooldown record per account (PWA IndexedDB, atomic update, read back)
   attemptsFor: (eoa: string) => passcodeAttemptRecordStore(idbKeyValueDb(), eoa),
 })
@@ -2068,6 +2112,12 @@ const readStorageWithStatus = async (allowMigration = true, options: { probe?: b
         return { status: 'unavailable', reason: 'native_retry' }
       }
       if (page.status === 'absent') return { status: 'empty' }
+      // 2026-11-30: a confirmed invalid mnemonic or a key-only copy is passed to the gate as such (not folded into a retry): the gate asks the trusted
+      // native pre-read, and only a native absence leads to onboarding. Nothing is entered, written or deleted here.
+      if (page.status === 'invalid') {
+        publishNativePwaLog('warn', `[startup] page IndexedDB mnemonic invalid (${page.reason}): no valid mnemonic on the page; the native pre-read decides; nothing written`)
+        return { status: 'unavailable', reason: 'invalid_phrase' }
+      }
       const entered = injectShellSessionKey(stripLegacyChatContainers(page.data))
       await commitStoredRead(options, { cleaned: entered, hadPeerPrivateArmored: false }, storedReadEffects)
       publishNativePwaLog('info', '[startup] page IndexedDB mnemonic valid: entered on the page record; native reads are not needed at start')
@@ -2206,7 +2256,9 @@ const readStorageWithStatus = async (allowMigration = true, options: { probe?: b
 export type PageIdbState =
   | { status: 'valid'; eoa: string; phrase: string; data: Loose }
   | { status: 'absent' }
-  | { status: 'unknown'; reason: 'timeout' | 'read_failed' | 'corrupt_record' | 'locked' | 'vault_unreadable' | 'no_mnemonic_record' | 'unrecognized_secret' }
+  /** 2026-11-30: a page mnemonic that is a string but cannot be derived (BIP-39 checksum or word list). A confirmed invalid local mnemonic: no valid one here, nothing written. */
+  | { status: 'invalid'; reason: 'invalid_phrase' }
+  | { status: 'unknown'; reason: 'timeout' | 'read_failed' | 'corrupt_record' | 'locked' | 'vault_unreadable' | 'no_mnemonic_record' | 'unrecognized_secret' | 'derive_unavailable' }
 
 /**
  * The wallet stores for the page's IndexedDB record only (unit (b)): the existing record is the one read from IndexedDB, never the shell
@@ -2257,18 +2309,36 @@ export const readPageCipherEnvelope = async (): Promise<Record<string, unknown> 
   return field.kind === 'envelope' ? field.envelope : null
 }
 
-export const readPageIdbInit = async (docId?: string): Promise<PageIdbState> => {
-  let raw: string | null
+/** A checked page read: the state, the document revision, and the stored record as it was read (the same read the check saw). */
+type PageIdbTarget = { state: PageIdbState; rev: string | null; stored: Loose | null }
+
+/** One document read under the read deadline. The timer is cleared when the read settles (no open handle after the read; 2026-11-22). */
+const readCappedTitle = async (read: () => Promise<{ title: string | null; rev: string | null }>): Promise<{ title: string | null; rev: string | null } | { error: 'timeout' | 'read_failed' }> => {
   try {
-    // the timer is cleared when the read settles (no open handle after the read; 2026-11-22 startupIdbFirst)
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeoutP = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('idb_timeout')), LEGACY_SHELL_READ_TIMEOUT_MS)
     })
-    raw = await Promise.race([(docId ? readDocTitle(docId) : readActiveDocTitle()), timeoutP]).finally(() => clearTimeout(timer))
+    return await Promise.race([read(), timeoutP]).finally(() => clearTimeout(timer))
   } catch (err) {
-    return { status: 'unknown', reason: err instanceof Error && err.message === 'idb_timeout' ? 'timeout' : 'read_failed' }
+    return { error: err instanceof Error && err.message === 'idb_timeout' ? 'timeout' : 'read_failed' }
   }
+}
+
+export const readPageIdbInit = async (docId?: string): Promise<PageIdbState> => {
+  const read = await readCappedTitle(async () => ({ title: docId ? await readDocTitle(docId) : await readActiveDocTitle(), rev: null }))
+  if ('error' in read) return { status: 'unknown', reason: read.error === 'timeout' ? 'timeout' : 'read_failed' }
+  return classifyPageIdbRaw(read.title)
+}
+
+/** The page's own document read with its revision: the check and the checked write use this one read. */
+const readPageIdbTarget = async (docId: string): Promise<PageIdbTarget> => {
+  const read = await readCappedTitle(() => readDocTitleWithRev(docId))
+  if ('error' in read) return { state: { status: 'unknown', reason: read.error === 'timeout' ? 'timeout' : 'read_failed' }, rev: null, stored: null }
+  return { state: await classifyPageIdbRaw(read.title), rev: read.rev, stored: read.title === null ? null : parseInitRaw(read.title) }
+}
+
+const classifyPageIdbRaw = async (raw: string | null): Promise<PageIdbState> => {
   if (raw === null) return { status: 'absent' }
   const parsed = parseInitRaw(raw)
   if (!parsed) return { status: 'unknown', reason: 'corrupt_record' }
@@ -2295,9 +2365,12 @@ export const readPageIdbInit = async (docId?: string): Promise<PageIdbState> => 
     }
     return { status: 'unknown', reason: 'no_mnemonic_record' }
   }
-  const eoa = validMnemonicEoa(data as encrypt_keys_object)
-  if (!eoa) return { status: 'unknown', reason: 'corrupt_record' }
-  return { status: 'valid', eoa, phrase, data }
+  const verdict = mnemonicEoaVerdict(data as encrypt_keys_object)
+  // 2026-11-30: only a BIP-39 structure failure is a confirmed invalid local mnemonic (passed on as such, never as unknown-by-shape).
+  // A derivation that did not finish for another reason is undecidable: held as unknown, never a no-mnemonic verdict and never written over.
+  if (verdict.kind === 'invalid') return { status: 'invalid', reason: 'invalid_phrase' }
+  if (verdict.kind === 'eoa') return { status: 'valid', eoa: verdict.eoa, phrase, data }
+  return { status: 'unknown', reason: 'derive_unavailable' }
 }
 
 /**
@@ -2306,7 +2379,19 @@ export const readPageIdbInit = async (docId?: string): Promise<PageIdbState> => 
  * from IndexedDB whose derived address equals the account. A shell record read, an address read or a generic record read-back is not evidence.
  * A valid mnemonic of another account in IndexedDB is refused (nothing written); an unknown read before the write is not overwritten.
  */
-export type PageIdbWriteResult = 'verified' | 'refused_other_account' | 'unknown_before' | 'write_failed' | 'readback_absent' | 'readback_unknown' | 'readback_mismatch'
+export type PageIdbWriteResult = 'verified' | 'refused_other_account' | 'unknown_before' | 'write_failed' | 'readback_absent' | 'readback_unknown' | 'readback_mismatch' | 'refused_invalid_existing' | 'target_changed' | 'superseded' | 'committed_superseded' | 'pointer_committed_superseded'
+
+/**
+ * 2026-11-30: the write target itself (the account's own document, read as it is) must not hold a record that the write would replace. A read
+ * that is unknown is refused; an invalid phrase or a key-only copy in the target is refused (fail-closed, as assertPageRecordNotOverwritten does for
+ * the generic writer): nothing is written over it. A valid mnemonic of another account is refused too. Null means the write may proceed.
+ */
+const pageIdbTargetRefusal = (target: PageIdbState, want: string): PageIdbWriteResult | null => {
+  if (target.status === 'unknown') return 'unknown_before'
+  if (target.status === 'invalid') return 'refused_invalid_existing'
+  if (target.status === 'valid' && target.eoa !== want) return 'refused_other_account'
+  return null
+}
 
 /**
  * M6, entry (b) (the shell answered a ciphertext pre-read and the page decrypted it with the passcode just typed): the page's own IndexedDB gets the
@@ -2327,13 +2412,25 @@ export const persistPageIdbPasscodeRecord = async (record: Loose, phrase: string
   } catch {
     return 'unknown_before'
   }
+  const target = await readPageIdbTarget(ownDoc)
+  const targetRefusal = pageIdbTargetRefusal(target.state, want)
+  if (targetRefusal) return targetRefusal
+  let targetChanged = false
   const pageStores: WalletStores = {
     ...walletStores(ownDoc),
     readInit: async () => readRecordDoc(ownDoc),
     probeInit: async () => readRecordDoc(ownDoc),
     writeInit: async (data: Loose) => {
       assertStoredSecretsKept(((await readRecordDoc(ownDoc)) ?? {}) as Loose, data)
-      await putDocDurable(ownDoc, encodeInitRaw(data))
+      try {
+        // bound to the revision that was checked above: a record that appeared or changed since is not replaced
+        // a second write of the same session continues from the revision this one wrote
+        const newRev = await putDocDurable(ownDoc, encodeInitRaw(data), { rev: target.rev })
+        if (newRev) target.rev = newRev
+      } catch (ex) {
+        targetChanged = ex instanceof PageIdbTargetChangedError
+        throw ex
+      }
       // taking over the native account makes its record the one the app reads
       if ((await activeDoc()) !== ownDoc) await setActiveRecordDoc(ownDoc)
     },
@@ -2342,7 +2439,7 @@ export const persistPageIdbPasscodeRecord = async (record: Loose, phrase: string
   try {
     res = await setWalletPasscode(pageStores, passcode, record, firstSyncWithPasscode)
   } catch {
-    return 'write_failed'
+    return targetChanged ? 'target_changed' : 'write_failed'
   }
   if (!res.ok && res.reason === 'sync_pending') handOffPendingSet(res.cipher)
   else if (!res.ok) return 'write_failed'
@@ -2352,30 +2449,50 @@ export const persistPageIdbPasscodeRecord = async (record: Loose, phrase: string
   return String(env.eoa ?? '').toLowerCase() === want ? 'verified' : 'readback_mismatch'
 }
 
-export const persistPageIdbMnemonic = async (record: Loose, phrase: string, eoa: string): Promise<PageIdbWriteResult> => {
+export const persistPageIdbMnemonic = async (record: Loose, phrase: string, eoa: string, opts?: { canCommit?: () => boolean }): Promise<PageIdbWriteResult> => {
+  const canCommit = opts?.canCommit
   const want = eoa.trim().toLowerCase()
   const before = await readPageIdbInit()
   if (before.status === 'unknown') return 'unknown_before'
   if (before.status === 'valid' && before.eoa !== want) return 'refused_other_account'
-  // the existing stored document (IndexedDB, as it is) keeps the stored secrets on the wrap; a read that fails was refused above
-  let existing: Loose | null = null
+  // one checked read of the account's own document: its state decides, its stored secrets keep their place on the wrap, and the write is bound
+  // to its revision. A document that changed after this read is refused by the store (target_changed): never overwritten with a newer record.
+  let target: PageIdbTarget
   let ownDoc: string
   try {
     ownDoc = await docForRecord(record)
-    existing = await readRecordDoc(ownDoc)
+    target = await readPageIdbTarget(ownDoc)
   } catch {
     return 'unknown_before'
   }
+  const targetRefusal = pageIdbTargetRefusal(target.state, want)
+  if (targetRefusal) return targetRefusal
+  let docCommitted = false
   try {
-    const wrapped = (await wrapForDisk(pageIdbWalletStores(existing), record as Loose)) as Loose
-    await putDocDurable(ownDoc, encodeInitRaw(wrapped))
-    if ((await activeDoc()) !== ownDoc) await setActiveRecordDoc(ownDoc)
-  } catch {
-    return 'write_failed'
+    const wrapped = (await wrapForDisk(pageIdbWalletStores(target.stored), record as Loose)) as Loose
+    // r5: the caller's ownership is asked right before the document put (nothing written when it is lost), and again before the active pointer moves:
+    // a record already committed stays as written, but a caller that lost ownership does not make it the record the app reads.
+    // r6: the pointer is a write of its own: ownership is asked after the active record is read, right before every actual put of the pointer
+    // (its revision read and a 409 retry included) and before the broadcast. Not written: `committed_superseded`. Written but not announced:
+    // `pointer_committed_superseded`. Nothing committed is rolled back.
+    await putDocDurable(ownDoc, encodeInitRaw(wrapped), { rev: target.rev }, canCommit)
+    docCommitted = true
+    if (canCommit && !canCommit()) return 'committed_superseded'
+    const active = await activeDoc()
+    if (canCommit && !canCommit()) return 'committed_superseded'
+    if (active !== ownDoc) {
+      const announced = await setActiveRecordDoc(ownDoc, canCommit)
+      if (announced === 'not_announced') return 'pointer_committed_superseded'
+    }
+  } catch (ex) {
+    if (ex instanceof PageIdbSupersededError) return docCommitted ? 'committed_superseded' : 'superseded'
+    return ex instanceof PageIdbTargetChangedError ? 'target_changed' : 'write_failed'
   }
   const back = await readPageIdbInit()
   if (back.status === 'absent') return 'readback_absent'
   if (back.status === 'unknown') return 'readback_unknown'
+  // an invalid phrase or a key-only copy read back is not this account's mnemonic
+  if (back.status !== 'valid') return 'readback_mismatch'
   return back.eoa === want && back.phrase === phrase.trim() ? 'verified' : 'readback_mismatch'
 }
 
@@ -2499,6 +2616,7 @@ export async function checkStorageWithTransientRetry(
     if (
       result.status !== 'unavailable' ||
       result.reason === 'invalid_document' ||
+      result.reason === 'invalid_phrase' ||
       result.reason === 'native_recovery_needed' ||
       result.reason === 'native_not_ready_bounded' ||
       result.reason === 'native_not_ready_final'

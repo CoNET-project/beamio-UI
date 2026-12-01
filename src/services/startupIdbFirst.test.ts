@@ -215,13 +215,29 @@ describe('unit (b): page IndexedDB states, write-back and native-first ordering 
 		expect(corrupt).toEqual({ status: 'unknown', reason: 'corrupt_record' })
 	})
 
-	it('a plaintext record with a valid mnemonic is valid; a record with an undecodable mnemonic is unknown', async () => {
+	// 2026-11-30: an undecodable mnemonic is the confirmed invalid state (status invalid, reason invalid_phrase), not unknown (see the gate's startup route)
+	it('a plaintext record with a valid mnemonic is valid; a record with an undecodable mnemonic is invalid (invalid_phrase)', async () => {
 		seedIdb(b64(plainRecord(PHRASE_A, EOA_A)))
 		const valid = await mod.readPageIdbInit()
 		expect(valid.status).toBe('valid')
 		expect(valid.status === 'valid' && valid.eoa).toBe(EOA_A)
 		seedIdb(b64({ mnemonicPhrase: 'not a real phrase at all', profiles: [{ keyID: EOA_A, privateKeyArmor: `0x${'11'.repeat(32)}` }] }))
-		expect(await mod.readPageIdbInit()).toEqual({ status: 'unknown', reason: 'corrupt_record' })
+		expect(await mod.readPageIdbInit()).toEqual({ status: 'invalid', reason: 'invalid_phrase' })
+	})
+
+	// 2026-11-30: the same stored phrase is valid, but the derivation fails at runtime. That is undecidable: unknown (held), never invalid and
+	// never absent. The verdict is not a BIP-39 answer, so no onboarding follows from it.
+	it('a valid stored phrase whose derivation fails at runtime is unknown (derive_unavailable), never invalid or absent', async () => {
+		seedIdb(b64(plainRecord(PHRASE_A, EOA_A)))
+		const spy = jest.spyOn(E0.Wallet, 'fromPhrase').mockImplementation(() => {
+			throw new TypeError('synthetic derivation fault')
+		})
+		try {
+			expect(await mod.readPageIdbInit()).toEqual({ status: 'unknown', reason: 'derive_unavailable' })
+		} finally {
+			spy.mockRestore()
+		}
+		expect((await mod.readPageIdbInit()).status).toBe('valid')
 	})
 
 	it('a non-empty record with signing material but no mnemonic is unknown (keep data), never absent', async () => {

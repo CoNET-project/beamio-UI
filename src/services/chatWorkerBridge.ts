@@ -22,7 +22,8 @@ import { invalidateStoredTrust } from './receiptRouteTrust'
 import { createRouteTable, applyRouteEligibility, type RouteTable, type RouteEligibility } from './nativeRouteTable'
 import { onShellPublicEoaChange, shellPublicEoaOrEmpty } from './nativeIdentityPublic'
 import { qaSendStage, qaLine, qaErrorName, qaErrorCode } from '@/utils/qaLog'
-import { qaEvent } from '@/utils/qaAckOrder'
+import { QA_BROWSER_SEND_TRACE, qaEvent, qaTraceBrowserMode, qaTraceSend, qaTraceBrowserMailboxAck, qaInvalidateBrowserListener } from '@/utils/qaAckOrder'
+import { QA_FUTURE_SAMPLE_TRACE, qaSampleChatInitStage, qaSampleListenerListening, qaSampleReceiverSdkEvent, qaSampleSdkFactory, qaSampleSelectBrowserListener, qaSampleStopListener, qaSampleWorkerCreated, qaSampleWorkerReady, type QaChatInitAttempt, type QaSampleGeneration } from '@/utils/qaFutureSampleTrace'
 import { qaPlainPurgeEventsOf } from '@/utils/qaPlainCache'
 import { qaTransportFaultGate } from './qaTransportFault'
 import { nativeSendReuseOf, sendViaNative, type NativeSendClient } from './nativeSendProtocol'
@@ -344,11 +345,17 @@ export const captureInboundAckTarget = (): InboundAckTarget => {
 			browser: true,
 			alreadyAcked: () => false,
 			ackMailbox: (armorHashes) => {
-				// diagnostics only: the one place a browser mailbox ACK leaves the page (hash tails; the time is the event's own)
+					// Legacy diagnostics only; the browser-only marker is recorded per actual SDK handoff attempt below.
 				if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') for (const h of armorHashes) qaEvent('ack_post', undefined, `h${String(h).toLowerCase().replace(/[^0-9a-f]/g, '').slice(-8)}`)
 				void ackInboundHashesInBrowser(armorHashes, {
 					eoa,
-					post: (command) => browserClient.postOwnMailboxCommand(command),
+					post: (command) => {
+							// This marks only a filtered inbound delivery ACK that is about to call the browser SDK.
+							// It proves neither listener SSE, HTTP completion nor mailbox acceptance.
+						if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaTraceSend({ stage: 'mailbox_ack_request', channel: 'mailbox_ack', receiptKind: 'not_applicable' })
+							if (QA_BROWSER_SEND_TRACE) qaTraceBrowserMailboxAck()
+						return browserClient.postOwnMailboxCommand(command)
+					},
 					isSent: isMailboxAckSent,
 					noteSent: noteMailboxAckSent,
 				})
@@ -813,31 +820,39 @@ export const onWorkerReady = (cb: () => void): (() => void) => {
  * never installs `onmessage` and voice listen times out. Keep this a classic
  * Worker (no `type: 'module'`).
  */
-function makeGossipWorker(): Worker {
+function makeGossipWorker(listenerGeneration?: number, sampleGeneration?: QaSampleGeneration, qaInitAttempt?: QaChatInitAttempt): Worker {
 	// Shell build: the worker reference sits in a constant-false branch, so webpack emits no worker chunk.
 	if (process.env.REACT_APP_SHELL_BUILD !== 'true') {
 		// Belt-and-suspenders: native shells must never reach here.
 		if (mustUseNativeChatBridge()) {
 			throw new Error('chat-sdk Worker is disabled inside the native WebView shell')
 		}
-		return new Worker(new URL('../workers/chatSdkGossip/entry.ts', import.meta.url), {
+		const worker = new Worker(new URL('../workers/chatSdkGossip/entry.ts', import.meta.url), {
 			// Chunk name is the worker name. A new name bypasses a cached worker
 			// that never finished opening the PGP key and left voice listen with no relay.
 			name: 'beamio-chat-gossip-relay',
 			type: 'classic',
 		})
+		if (listenerGeneration !== undefined) qaTraceBrowserMode('listener_worker_created', 'browser_js', undefined, listenerGeneration)
+		if (QA_FUTURE_SAMPLE_TRACE && sampleGeneration !== undefined) qaSampleWorkerCreated(sampleGeneration, worker)
+		if (QA_FUTURE_SAMPLE_TRACE && qaInitAttempt !== undefined) qaSampleChatInitStage(qaInitAttempt, 'listener_worker', 'worker_created')
+		return worker
 	}
 	// Shell target: the Worker is compiled out. The comparison is a build-time constant, so webpack drops the Worker
 	// and its chunk from the shell artifact (a runtime call to isShellBuildKind() would keep it).
 	if (process.env.REACT_APP_SHELL_BUILD === 'true') {
 		throw new Error('shell build: the TypeScript gossip Worker is not part of the shell target')
 	}
-	return new Worker(new URL('../workers/chatSdkGossip/entry.ts', import.meta.url), {
+	const worker = new Worker(new URL('../workers/chatSdkGossip/entry.ts', import.meta.url), {
 		// Chunk name is the worker name. A new name bypasses a cached worker
 		// that never finished opening the PGP key and left voice listen with no relay.
 		name: 'beamio-chat-gossip-relay',
 		type: 'classic',
 	})
+	if (listenerGeneration !== undefined) qaTraceBrowserMode('listener_worker_created', 'browser_js', undefined, listenerGeneration)
+	if (QA_FUTURE_SAMPLE_TRACE && sampleGeneration !== undefined) qaSampleWorkerCreated(sampleGeneration, worker)
+	if (QA_FUTURE_SAMPLE_TRACE && qaInitAttempt !== undefined) qaSampleChatInitStage(qaInitAttempt, 'listener_worker', 'worker_created')
+	return worker
 }
 
 export interface StartWorkerGossipParams {
@@ -864,10 +879,14 @@ export interface StartWorkerGossipParams {
 	onActivity: () => void
 	/** Optional structured log sink (never logs key material / plaintext / ciphertext). */
 	onLog?: (level: 'info' | 'warn' | 'error', message: string) => void
+	/** QA-only local init-attempt ordinal. It is not a message, account, or SDK request identifier. */
+	qaChatInitAttempt?: QaChatInitAttempt
 }
 
 /** Tear down the active worker listen client (idempotent). */
 export const stopWorkerGossip = (): void => {
+	qaInvalidateBrowserListener()
+	if (QA_FUTURE_SAMPLE_TRACE) qaSampleStopListener()
 	if (activeClient) {
 		try {
 			activeClient.destroy()
@@ -1016,6 +1035,16 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 		!useIosNative &&
 		(preferAndroidNativeChatClient() ||
 			(inNativeShell && !isCashTreesIosShell()))
+	if (QA_FUTURE_SAMPLE_TRACE && p.qaChatInitAttempt !== undefined) {
+		qaSampleChatInitStage(p.qaChatInitAttempt, 'listener_selector', useIosNative || useAndroidNative ? 'native' : inNativeShell ? 'unresolved' : 'browser_js')
+	}
+	let browserGeneration: number | undefined
+	let sampleGeneration: QaSampleGeneration | undefined
+	let sampleWorker: Worker | undefined
+	if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') {
+		const listenerMode = useIosNative || useAndroidNative ? 'out_of_scope' : inNativeShell ? 'blocked' : process.env.REACT_APP_SHELL_BUILD === 'true' ? 'out_of_scope' : 'browser_js'
+		browserGeneration = qaTraceBrowserMode('listener_selector', listenerMode, listenerMode === 'blocked' ? 'selector_unresolved' : undefined)
+	}
 	// Iron rule: shell present ⇒ native client only. Never call createBeamioChatClient.
 	if (inNativeShell && !useIosNative && !useAndroidNative) {
 		throw new Error('native WebView shell detected but no Conet Chat Module path resolved')
@@ -1032,11 +1061,29 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 		if (process.env.REACT_APP_SHELL_BUILD === 'true') {
 			throw new Error('shell build: the TypeScript gossip client is not part of the shell target')
 		} else {
+			if (QA_FUTURE_SAMPLE_TRACE) sampleGeneration = qaSampleSelectBrowserListener()
+			if (QA_FUTURE_SAMPLE_TRACE && p.qaChatInitAttempt !== undefined) qaSampleChatInitStage(p.qaChatInitAttempt, 'listener_factory', 'factory_entered')
 			const browserConfig: BeamioChatConfig = {
 				...config,
 				identity: { ...config.identity, pgpPrivateKeyArmored: p.pgpPrivateKeyArmored ?? '', pgpPassphrase: '' },
 			}
-			client = createBeamioChatClient(browserConfig, { workerFactory: makeGossipWorker })
+			try {
+				// QA-off keeps HEAD's direct factory reference; the wrapper (and its attempt read) exists only for a valid future-sample generation.
+				const workerFactory = QA_FUTURE_SAMPLE_TRACE && sampleGeneration !== undefined ? () => {
+					const worker = makeGossipWorker(browserGeneration, sampleGeneration, p.qaChatInitAttempt)
+					if (QA_FUTURE_SAMPLE_TRACE && sampleGeneration !== undefined) sampleWorker = worker
+					return worker
+				} : browserGeneration !== undefined ? () => makeGossipWorker(browserGeneration) : makeGossipWorker
+				client = createBeamioChatClient(browserConfig, { workerFactory })
+				if (QA_FUTURE_SAMPLE_TRACE && p.qaChatInitAttempt !== undefined) qaSampleChatInitStage(p.qaChatInitAttempt, 'listener_factory', 'factory_returned')
+				if (browserGeneration !== undefined) qaTraceBrowserMode('listener_sdk_factory', 'browser_js', undefined, browserGeneration)
+				if (QA_FUTURE_SAMPLE_TRACE) qaSampleSdkFactory(sampleGeneration, true, client)
+			} catch (error) {
+				if (QA_FUTURE_SAMPLE_TRACE && p.qaChatInitAttempt !== undefined) qaSampleChatInitStage(p.qaChatInitAttempt, 'listener_factory', 'factory_failed')
+				qaInvalidateBrowserListener(browserGeneration)
+				if (QA_FUTURE_SAMPLE_TRACE) { qaSampleSdkFactory(sampleGeneration, false); qaSampleStopListener(sampleGeneration) }
+				throw error
+			}
 		}
 		p.onLog?.('info', 'chat listen: TypeScript gossip Worker (browser)')
 	}
@@ -1059,6 +1106,7 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 			// so the mailbox keeps it (the envelope has no recipient field: chat.ts sendMessage).
 			const current = currentAccountGetter ? currentAccountGetter() : null
 			const forThisAccount = !env.line || inboundLineForAccount(eoaAddress.toLowerCase(), current)
+			if (QA_FUTURE_SAMPLE_TRACE && sampleGeneration !== undefined) qaSampleReceiverSdkEvent(sampleGeneration, !!env.line && forThisAccount)
 			if (env.line && forThisAccount && env.armorHash) {
 				const set = pendingInboundAcks.get(env.line) ?? new Set<string>()
 				set.add(env.armorHash)
@@ -1080,6 +1128,11 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 			// keep the main-thread staleness timer fresh (parity with the old per-frame
 			// noteGossipActivity()).
 			if (st.status === 'listening') p.onActivity()
+			if (browserGeneration !== undefined && !useIosNative && !useAndroidNative && st.status === 'listening') qaTraceBrowserMode('listener_status_listening', 'browser_js', undefined, browserGeneration)
+			if (QA_FUTURE_SAMPLE_TRACE && sampleGeneration !== undefined && !useIosNative && !useAndroidNative && st.status === 'listening') {
+				const accepted = qaSampleListenerListening(sampleGeneration, sampleWorker, client, activeClient === client && !p.rootSignal.aborted)
+				if (p.qaChatInitAttempt !== undefined) qaSampleChatInitStage(p.qaChatInitAttempt, 'listener_listening', accepted ? 'listening' : 'unknown')
+			}
 			p.onLog?.(
 				'info',
 				`${useIosNative || useAndroidNative ? 'native' : 'gossip'} status: ${st.status}${st.detail ? ` (${st.detail})` : ''}`,
@@ -1144,6 +1197,8 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 	)
 
 	const teardown = () => {
+		qaInvalidateBrowserListener(browserGeneration)
+		if (QA_FUTURE_SAMPLE_TRACE) qaSampleStopListener(sampleGeneration)
 		for (const u of unsubs.splice(0)) {
 			try {
 				u()
@@ -1164,14 +1219,21 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 	}
 	p.rootSignal.addEventListener('abort', teardown)
 
+	let workerInitPending = true
 	try {
 		// R79-watchdog: a start that never reaches the worker's ready is bounded and named (the step where it stopped)
 		// (a native client has no worker start to bound: it is awaited as before)
+		if (browserGeneration !== undefined && !useIosNative && !useAndroidNative) qaTraceBrowserMode('listener_sdk_init_call', 'browser_js', undefined, browserGeneration)
 		await (client.startStep !== undefined ? withWorkerReadyWatchdog(client.init(), () => client.startStep ?? '') : client.init())
+		workerInitPending = false
 		initLatch.noteReady()
 		if (p.rootSignal.aborted) {
 			teardown()
 			return false
+		}
+		if (QA_FUTURE_SAMPLE_TRACE && sampleGeneration !== undefined && !useIosNative && !useAndroidNative) {
+			const readyAccepted = qaSampleWorkerReady(sampleGeneration, sampleWorker, client, activeClient === client && !p.rootSignal.aborted)
+			if (p.qaChatInitAttempt !== undefined) qaSampleChatInitStage(p.qaChatInitAttempt, 'listener_ready', readyAccepted ? 'worker_ready' : 'unknown')
 		}
 		// The worker history exists now: local-library calls (unlock, migration) can be answered.
 		if (typeof window !== 'undefined') window.dispatchEvent(new Event('beamio:chat-worker-ready'))
@@ -1211,6 +1273,9 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 		return true
 	} catch (ex) {
 		if (ex instanceof WorkerReadyTimeout) {
+			if (workerInitPending && QA_FUTURE_SAMPLE_TRACE && p.qaChatInitAttempt !== undefined && !useIosNative && !useAndroidNative) {
+				qaSampleChatInitStage(p.qaChatInitAttempt, 'listener_ready', 'worker_not_ready')
+			}
 			// the stall is logged with its class and step only; the client is torn down so no half-started worker stays
 			p.onLog?.('error', `chat worker not ready: class=${WORKER_READY_TIMEOUT} step=${ex.step}`)
 			try {
@@ -1222,6 +1287,8 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 				activeClient = null
 				activeClientEoa = null
 			}
+			qaInvalidateBrowserListener(browserGeneration)
+			if (QA_FUTURE_SAMPLE_TRACE) qaSampleStopListener(sampleGeneration)
 			return false
 		}
 		//the native restore answered a failure code; it is kept for the Chat route and never retried by the page.
@@ -1468,5 +1535,9 @@ export async function initShellIdentityOnly(
  * The automatic first open (plan step c): its own worker for the one command (the gossip client is not started at the key stage). The page
  * passes the encrypt-only sealing key and the public inputs; the worker answers the status and the key ID. The page never gets a key.
  */
-export const runPageFirstOpen = (request: FirstOpenRequest, signAccount: (req: AccountSignRequest) => Promise<string>): Promise<FirstOpenResult> =>
-	runFirstOpenInWorker(makeGossipWorker, request, signAccount)
+export const runPageFirstOpen = (request: FirstOpenRequest, signAccount: (req: AccountSignRequest) => Promise<string>, qaInitAttempt?: QaChatInitAttempt): Promise<FirstOpenResult> =>
+	runFirstOpenInWorker(QA_FUTURE_SAMPLE_TRACE && qaInitAttempt !== undefined ? () => {
+		const worker = makeGossipWorker()
+		qaSampleChatInitStage(qaInitAttempt, 'first_open_worker', 'worker_created')
+		return worker
+	} : makeGossipWorker, request, signAccount)

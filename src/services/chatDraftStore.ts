@@ -155,7 +155,7 @@ export interface DraftAutosaver {
 	/** Writes the latest version at once (blur, hidden, pagehide). Resolves when it has landed or failed. */
 	flushNow(): Promise<CommitResult | null>
 	/** The click on send: the latest draft becomes a queue item and is written at once (no timer). Resolves when it has landed; only then may the input be cleared. */
-	commitPending(): Promise<CommitResult>
+	commitPending(traceContext?: string): Promise<CommitResult>
 	/** The latest draft record in memory (for the tests and the restore). */
 	latest(): DraftRecord | undefined
 	/** Seeds the autosaver with a draft read back after a reload (so versions go on from the stored one). */
@@ -166,7 +166,7 @@ export function createDraftAutosaver(opts: {
 	store: DraftStore
 	peer: string
 	/** writes the clicked message into the send queue (an upsert of its own document); resolves ok only when it has landed */
-	enqueue: (rec: DraftRecord) => Promise<{ ok: true } | { ok: false; error: unknown }>
+	enqueue: (rec: DraftRecord, traceContext?: string) => Promise<{ ok: true } | { ok: false; error: unknown }>
 	makeSendId?: () => string
 	now?: () => number
 	throttleMs?: number
@@ -238,7 +238,7 @@ export function createDraftAutosaver(opts: {
 			}
 			return commitDraft()
 		},
-		async commitPending(): Promise<CommitResult> {
+		async commitPending(traceContext?: string): Promise<CommitResult> {
 			if (timer !== null) {
 				clearTimer(timer)
 				timer = null
@@ -251,7 +251,7 @@ export function createDraftAutosaver(opts: {
 			// the click is written at once as a queue item (sendQueue.ts; its own document per sendId): no timer, and it does not wait for a draft write that may still be in flight
 			let result: CommitResult
 			try {
-				const r = await opts.enqueue(pending)
+				const r = traceContext === undefined ? await opts.enqueue(pending) : await opts.enqueue(pending, traceContext)
 				result = r.ok ? { ok: true, rec: pending } : { ok: false, error: r.error }
 			} catch (error) {
 				result = { ok: false, error }

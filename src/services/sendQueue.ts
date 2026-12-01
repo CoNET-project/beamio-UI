@@ -159,7 +159,7 @@ export interface SendQueueOptions {
 	/** only the items of this conversation are held in memory and resumed here (the page that can send them) */
 	peer: string
 	/** one automatic attempt for an item after a reload / online / timer. Must return the outcome; it must never throw for an ordinary failure. */
-	resume: (item: QueueItem) => Promise<AttemptResult>
+	resume: (item: QueueItem, traceToken?: string) => Promise<AttemptResult>
 	/** the receipt is seen, the sent state is not on disk: write it again. true when it landed. */
 	persistConfirmed: (item: QueueItem) => Promise<boolean>
 	claim?: (sendId: string) => Promise<null | (() => void)>
@@ -175,7 +175,9 @@ export interface SendQueueOptions {
 	now?: () => number
 	onState?: (sendId: string, state: QueueState | 'removed') => void
 	/** an attempt for this item starts (QA event stream; no content) */
-	onAttemptStart?: (sendId: string) => void
+	onAttemptStart?: (sendId: string) => string | undefined
+	/** closes an opaque diagnostic token returned by onAttemptStart; never changes the attempt result */
+	onAttemptEnd?: (sendId: string, traceToken: string) => void
 	/** a kick happened: its trigger and how many attempts it started (QA event stream; no content) */
 	onKick?: (trigger: KickTrigger, started: number) => void
 	/**
@@ -235,7 +237,7 @@ export interface SendQueue {
 	/** Reads the items of this conversation from disk into memory (after a reload). Returns them (oldest first). */
 	load(): Promise<QueueItem[]>
 	/** One attempt for the item (claimed). Returns the result, or 'skipped' when another attempt / tab has it or it is gone. */
-	run(sendId: string, attempt: (item: QueueItem) => Promise<AttemptResult>, opts?: { inline?: boolean }): Promise<AttemptResult | 'skipped'>
+	run(sendId: string, attempt: (item: QueueItem, traceToken?: string) => Promise<AttemptResult>, opts?: { inline?: boolean }): Promise<AttemptResult | 'skipped'>
 	/** Starts an automatic attempt for every item that may be tried now (online, load, visible, timer). */
 	kick(trigger: KickTrigger): void
 	/** records the acceptance answer with the stored item; an item that is gone is never written back */
@@ -421,14 +423,21 @@ export function createSendQueue(opts: SendQueueOptions): SendQueue {
 			}
 			setState(s, 'inflight')
 			s.attempts += 1
-			opts.onAttemptStart?.(sendId)
+			// Diagnostic hooks are optional observers. A failed hook must never strand
+			// an inflight slot or prevent the business attempt from running.
+			let traceToken: string | undefined
+			try { traceToken = opts.onAttemptStart?.(sendId) } catch { /* diagnostics never change queue outcome */ }
 			if (s.awaitingSince !== null) s.awaitAttempts += 1
 			s.lastAttemptAt = nowMs()
 			let result: AttemptResult
 			try {
-				result = await attempt(s.item)
+				result = traceToken === undefined ? await attempt(s.item) : await attempt(s.item, traceToken)
 			} catch {
 				result = { kind: 'unknown' }
+			} finally {
+				if (traceToken !== undefined) {
+					try { opts.onAttemptEnd?.(sendId, traceToken) } catch { /* diagnostics never change queue outcome */ }
+				}
 			}
 			await finish(s, result)
 			return result

@@ -14,13 +14,15 @@ import { noteRequestInFlight, noteRequestSettled } from './chatWriteLock'
 
 export async function beginSend(input: {
 	autosaver: DraftAutosaver
+	/** QA-only opaque click token, passed through to this exact durable queue write. */
+	traceContext?: string
 	/** the text of the input box at the click (the DOM value, so that a composition that has just ended is included) */
 	currentText: string
 	clearInput: () => void
 	onNotSaved: (error: unknown) => void
 }): Promise<{ ok: true; sendId: string; rec: DraftRecord } | { ok: false }> {
 	input.autosaver.onInput(input.currentText)
-	const committed = await input.autosaver.commitPending()
+	const committed = input.traceContext === undefined ? await input.autosaver.commitPending() : await input.autosaver.commitPending(input.traceContext)
 	if (!committed.ok) {
 		input.onNotSaved(committed.error)
 		return { ok: false }
@@ -35,6 +37,8 @@ export async function beginSend(input: {
  */
 export async function acceptOutgoingText(input: {
 	autosaver: DraftAutosaver | null
+	/** QA-only opaque click token; not persisted or used for product decisions. */
+	traceContext?: string
 	queueReady: boolean
 	currentText: string
 	clearInput: () => void
@@ -44,7 +48,7 @@ export async function acceptOutgoingText(input: {
 		input.onNotSaved(new Error('send_queue_not_ready'))
 		return { ok: false }
 	}
-	return beginSend({ autosaver: input.autosaver, currentText: input.currentText, clearInput: input.clearInput, onNotSaved: input.onNotSaved })
+	return beginSend({ autosaver: input.autosaver, ...(input.traceContext === undefined ? {} : { traceContext: input.traceContext }), currentText: input.currentText, clearInput: input.clearInput, onNotSaved: input.onNotSaved })
 }
 
 /** what stays in the input after a message was accepted: what was typed while its write was in flight is never cleared with it. null: leave the input exactly as it is (it was changed in another way) */

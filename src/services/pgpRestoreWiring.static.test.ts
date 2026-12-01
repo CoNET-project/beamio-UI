@@ -19,7 +19,7 @@ describe('wiring', () => {
 
 	it('initBeamioPGPKeys classifies the restore before the new-account branch generates a key', () => {
 		const restore = chat.indexOf("classifyOwnPgp({ read: own.read, localKeyID: '', hasLocalKey: false })")
-		const newAccount = chat.indexOf('firstOpenInWorker(profile, nodes)')
+		const newAccount = chat.indexOf('firstOpenInWorker(profile, nodes')
 		expect(restore).toBeGreaterThan(0)
 		expect(newAccount).toBeGreaterThan(restore)
 	})
@@ -48,14 +48,15 @@ describe('wiring', () => {
 		const plan = chat.indexOf('planOwnChatRoute({')
 		expect(classify).toBeGreaterThan(0)
 		expect(plan).toBeGreaterThan(classify)
-		expect(chat).toMatch(/if \(pgpState\.kind === 'failure'\) \{[\s\S]{0,200}setGossip\(false\)[\s\S]{0,40}return/)
+		expect(chat).toMatch(/if \(pgpState\.kind === 'failure'\) \{[\s\S]{0,200}setGossip\(false\)[\s\S]{0,200}return/)
 	})
 
 	it('a restore failure is not retried automatically (no retry from an empty key read, nor from the start)', () => {
 		expect(chat).toMatch(/if \(!started && getPgpRestoreFailure\(\)\) \{/)
 		// R76-1: a pending browser first-open (no chain record, the user's click awaited) returns without a retry, before the same retry call
-		expect(chat).toMatch(/if \(getPgpRestoreFailure\(\)\) return\n\t+\/\/ Chain key unreadable right now[^\n]*\n\t+scheduleChatRetry\('own chain key unreadable'/)
-		expect(chat).toMatch(/if \(getPgpRestoreFailure\(\)\) return\n\t\tscheduleChatRetry\('error'/)
+		expect(chat).toMatch(/if \(getPgpRestoreFailure\(\)\) \{[\s\S]{0,200}?return\n\t+\}\n\t+\/\/ Chain key unreadable right now[^\n]*\n\t+scheduleChatRetryForInit\('own chain key unreadable'/)
+		expect(chat).toMatch(/if \(getPgpRestoreFailure\(\)\) \{[\s\S]{0,200}?return\n\t+\}\n\t+scheduleChatRetryForInit\('error'/)
+		expect(chat).not.toMatch(/if \(getPgpRestoreFailure\(\)\) \{[^}]*scheduleChatRetry/)
 	})
 
 	it('a failed read clears a failure shown earlier, so the normal retry applies again', () => {

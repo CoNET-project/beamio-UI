@@ -23,6 +23,15 @@ jest.mock('./pwaWalletSyncTransport', () => ({
 	sendPwaWalletSync: (...a: unknown[]) => mockSend(...a),
 	sendPwaWalletSyncCipher: (...a: unknown[]) => mockSendCipher(...a),
 }))
+// Fixture (798f02e routed a native-shell 'import' origin over the typed recovery transport; this file was not updated with it).
+// The adapter forwards that route to the same pwaWalletSync recorder, so the retry / same-seq / scoped-payload assertions stay as written.
+// 'ok' maps to 'accepted'; any other reply maps to 'no_answer'. The typed ack binding is covered by nativeWalletRecovery.test.ts.
+jest.mock('./nativeWalletRecovery', () => ({
+	sendNativeWalletRecovery: async (input: { seq: number; eoa: string; phrase: string }) => {
+		const reply = await mockSend('pwaWalletSync', input.seq, input.phrase, input.eoa)
+		return reply.code === 'ok' ? 'accepted' : 'no_answer'
+	},
+}))
 jest.mock('./nativeWallet', () => ({ notifyNativeWalletReady: jest.fn(), rememberNativeEoa: jest.fn() }))
 jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: jest.fn() }))
 jest.mock('./passcode/mnemonicCipherV3', () => ({ sealMnemonicV3: async () => ({ v: 3 }) }))

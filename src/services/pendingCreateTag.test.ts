@@ -2,7 +2,7 @@
  * The pending record of an interrupted create (0.53.51): { [eoa]: { t, s?, a? } } with non-secret values only; a plain string value is the older
  * format (tag only, s unknown). SYNTHETIC values only.
  */
-import { clearPendingCreateTag, markPendingForwardAccepted, markPendingForwardSent, readPendingCreateRecord, readPendingCreateTag, writePendingCreateTag } from './pendingCreateTag'
+import { clearPendingCreateTag, markPendingForwardAccepted, markPendingForwardSent, readPendingCreateRecord, readPendingCreateRecordChecked, readPendingCreateTag, writePendingCreateTag } from './pendingCreateTag'
 
 const KEY = 'beamio.pendingCreateTag.v2'
 const E1 = '0x' + '1'.repeat(40)
@@ -96,5 +96,81 @@ describe('non-secret only, bounded, clearable', () => {
 		expect(Object.keys(raw())).toEqual([E2])
 		clearPendingCreateTag(E2)
 		expect(localStorage.getItem(KEY)).toBeNull()
+	})
+})
+
+// r12 (2026-12-01): the checked read tells four things apart: a record, no record (nothing stored for this wallet), a storage that cannot be read, and a
+// structure that is damaged (not valid JSON, not an object, or this wallet's own entry is not a record). Only the first two are answers about the record.
+describe('r12 the checked read: record, no record, unreadable, corrupt', () => {
+	const KEY = 'beamio.pendingCreateTag.v2'
+	const W = '0x' + '1'.repeat(40)
+	const O = '0x' + '2'.repeat(40)
+	beforeEach(() => localStorage.clear())
+	it('a record', () => {
+		writePendingCreateTag(W, 'tag')
+		expect(readPendingCreateRecordChecked(W)).toMatchObject({ ok: true, rec: { tag: 'tag' } })
+	})
+	it('no record: nothing stored at all, or nothing for this wallet', () => {
+		expect(readPendingCreateRecordChecked(W)).toEqual({ ok: true, rec: null })
+		writePendingCreateTag(O, 'tag')
+		expect(readPendingCreateRecordChecked(W)).toEqual({ ok: true, rec: null })
+	})
+	it('an unreadable storage is not "no record"', () => {
+		const refuse = jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+			throw new Error('unreadable')
+		})
+		try {
+			expect(readPendingCreateRecordChecked(W)).toMatchObject({ ok: false, reason: 'unreadable' })
+		} finally {
+			refuse.mockRestore()
+		}
+	})
+	it('a damaged structure is not "no record": invalid JSON, a non-object, and this wallet\'s own entry that is not a record', () => {
+		localStorage.setItem(KEY, '{not json')
+		expect(readPendingCreateRecordChecked(W)).toMatchObject({ ok: false, reason: 'corrupt' })
+		localStorage.setItem(KEY, '[1,2]')
+		expect(readPendingCreateRecordChecked(W)).toMatchObject({ ok: false, reason: 'corrupt' })
+		localStorage.setItem(KEY, JSON.stringify({ [W]: 123 }))
+		expect(readPendingCreateRecordChecked(W)).toMatchObject({ ok: false, reason: 'corrupt' })
+		localStorage.setItem(KEY, JSON.stringify({ [W]: { t: '' } }))
+		expect(readPendingCreateRecordChecked(W)).toMatchObject({ ok: false, reason: 'corrupt' })
+		// another wallet's damaged entry is not this wallet's business
+		localStorage.setItem(KEY, JSON.stringify({ [O]: 123 }))
+		expect(readPendingCreateRecordChecked(W)).toEqual({ ok: true, rec: null })
+	})
+})
+
+// r13 (2026-12-01): absence is legitimate (a record with no s or a); a value that is present but invalid is corrupt, and so is an empty stored value. Writers
+// in this format only store a valid s or a (cleanTime), so an invalid present value is damage, not an older shape.
+describe('r13 the checked read: absence is legitimate, an invalid s or a is corrupt, an empty value is corrupt', () => {
+	const bads = ['"abc"', '0', '-5', '1.5', 'null', '""', 'true']
+	for (const bad of bads) {
+		it(`an invalid s ${bad} is corrupt, not a record without s`, () => {
+			localStorage.setItem(KEY, JSON.stringify({ [E1]: { t: 'tag', s: JSON.parse(bad) } }))
+			expect(readPendingCreateRecordChecked(E1)).toMatchObject({ ok: false, reason: 'corrupt' })
+		})
+		it(`an invalid a ${bad} is corrupt, not a record without a`, () => {
+			localStorage.setItem(KEY, JSON.stringify({ [E1]: { t: 'tag', a: JSON.parse(bad) } }))
+			expect(readPendingCreateRecordChecked(E1)).toMatchObject({ ok: false, reason: 'corrupt' })
+		})
+	}
+	it('an empty stored value is corrupt (the writers never store one: they store JSON or remove the key)', () => {
+		localStorage.setItem(KEY, '')
+		expect(readPendingCreateRecordChecked(E1)).toMatchObject({ ok: false, reason: 'corrupt' })
+	})
+	it('an empty legacy string value is corrupt', () => {
+		localStorage.setItem(KEY, JSON.stringify({ [E1]: '' }))
+		expect(readPendingCreateRecordChecked(E1)).toMatchObject({ ok: false, reason: 'corrupt' })
+	})
+	it('absence is legitimate: a record with no s and no a reads as a record', () => {
+		localStorage.setItem(KEY, JSON.stringify({ [E1]: { t: 'tag' } }))
+		const r = readPendingCreateRecordChecked(E1)
+		expect(r).toEqual({ ok: true, rec: { tag: 'tag', legacy: false } })
+	})
+	it('a valid s and a read as they are; a historical string value reads as a legacy record', () => {
+		localStorage.setItem(KEY, JSON.stringify({ [E1]: { t: 'tag', s: 1_800_000_000_000, a: 1_800_000_001_000 } }))
+		expect(readPendingCreateRecordChecked(E1)).toEqual({ ok: true, rec: { tag: 'tag', legacy: false, s: 1_800_000_000_000, a: 1_800_000_001_000 } })
+		localStorage.setItem(KEY, JSON.stringify({ [E1]: 'tag' }))
+		expect(readPendingCreateRecordChecked(E1)).toEqual({ ok: true, rec: { tag: 'tag', legacy: true } })
 	})
 })

@@ -23,8 +23,9 @@ const deleteCalls = (): number => mockDeletes.n + (mockStorageSpies.remove?.mock
 // the scenario's state: page copy (IndexedDB read) and native answers. FIXTURE values only.
 const mockPage: { copy: any } = { copy: { status: 'empty' } }
 // the EOA the page mnemonic derives (real value for the standard phrase is 0x9858...; R2 uses a different one)
-const mockDerived: { eoa: string } = { eoa: '0x9858effd232b4033e47d90003d41ec34ecaeda94' }
-// '' simulates a derivation failure (the real validMnemonicEoa returns '' on any error)
+const mockDerived: { eoa: string; verdict?: 'invalid' } = { eoa: '0x9858effd232b4033e47d90003d41ec34ecaeda94' }
+// eoa '' simulates a derivation that did not finish (undecidable: a runtime fault, not a BIP-39 verdict); verdict 'invalid' simulates ethers'
+// own BIP-39 structure error (a confirmed invalid phrase). Both match what the real mnemonicEoaVerdict returns (node tests).
 const mockNative: { preread: any; walletState: string; hasKey: any; walletStatus: string } = { preread: { kind: 'absent' }, walletState: 'absent', hasKey: false, walletStatus: 'no_key' }
 const App = require('./App').default
 const { DaemonProvider } = require('@/providers/DaemonProvider')
@@ -84,7 +85,15 @@ jest.mock('@/utils/consumerWalletGate', () => ({
 	...jest.requireActual('@/utils/consumerWalletGate'),
 	hasValidMnemonic: (d: { mnemonicPhrase?: unknown } | null | undefined) => Boolean(d && typeof d.mnemonicPhrase === 'string' && d.mnemonicPhrase.trim()),
 	// the page's valid mnemonic derives this EOA (the standard test phrase; the derivation itself is covered in the node tests)
-	validMnemonicEoa: (d: { mnemonicPhrase?: unknown } | null | undefined) => (d && typeof d.mnemonicPhrase === 'string' && d.mnemonicPhrase.trim() ? mockDerived.eoa : ''),
+	mnemonicEoaVerdict: (d: { mnemonicPhrase?: unknown } | null | undefined) => {
+		if (!d || typeof d.mnemonicPhrase !== 'string' || !d.mnemonicPhrase.trim()) return { kind: 'none' }
+		if (mockDerived.verdict === 'invalid') return { kind: 'invalid' }
+		return mockDerived.eoa ? { kind: 'eoa', eoa: mockDerived.eoa } : { kind: 'undecidable' }
+	},
+	validMnemonicEoa: (d: { mnemonicPhrase?: unknown } | null | undefined) => {
+		if (!d || typeof d.mnemonicPhrase !== 'string' || !d.mnemonicPhrase.trim()) return ''
+		return mockDerived.verdict === 'invalid' ? '' : mockDerived.eoa
+	},
 }))
 // the BIP-39 shape check runs ethers (not in jsdom): the phrase shape is checked here, the checksum is covered in the node tests
 jest.mock('@/services/walletCredential', () => ({
@@ -261,6 +270,8 @@ describe('REPRO 2026-11-21: page holds a valid mnemonic, native pre-read is abse
 		expect(deleteCalls()).toBe(0)
 	})
 
+	// PHR-05e (restored 2026-11-30 to the 2026-11-21 'must not'): a stored phrase whose derivation did not finish is undecidable, not a confirmed
+	// invalid phrase. Even with a native absence the start holds: no onboarding, nothing written, the page record kept, no delete.
 	it('PHR-05e / R3 the stored phrase cannot be derived (derivation failure) + native absent: does the start route onboard? (must not)', async () => {
 		mockPage.copy = { status: 'loaded', data: mockRecord }
 		mockDerived.eoa = ''
@@ -272,15 +283,34 @@ describe('REPRO 2026-11-21: page holds a valid mnemonic, native pre-read is abse
 		renderApp()
 		await new Promise((r) => setTimeout(r, 600))
 		const onboarded = mockLogs.some((m) => m.includes('pre-read absent, page confirmed empty: onboarding'))
-		console.log('R3 onboarding entered:', onboarded, ' writes:', mockWrites.n)
-		expect(mockWrites.n).toBe(0)
-		mockDerived.eoa = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
+		console.log('PHR-05e onboarding entered:', onboarded, ' writes:', mockWrites.n)
 		expect(onboarded).toBe(false)
-		// 0.53.44: no save passed the gate during the hold and the page record bytes are unchanged
+		// no save passed the gate during the hold and the page record bytes are unchanged
 		expect(mockWrites.n).toBe(0)
 		expect(mockStored.bytes).toBe(storedBefore)
 		// the page record key is kept (bytes unchanged) and no removal or clear call ran during the hold
 		expect(mockStored.bytes).not.toBe('')
+		expect(deleteCalls()).toBe(0)
+		mockDerived.eoa = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
+	})
+
+	// PHR-05f (2026-11-30): a phrase that fails BIP-39 (confirmed invalid) + native absent: the native pre-read is asked, then onboarding;
+	// nothing is written, deleted or overwritten on the way.
+	it('PHR-05f a confirmed invalid BIP-39 phrase + native absent: the pre-read is asked, then onboarding; nothing written', async () => {
+		mockPage.copy = { status: 'loaded', data: mockRecord }
+		mockDerived.verdict = 'invalid'
+		mockNative.preread = { kind: 'absent' }
+		mockNative.walletState = 'absent'
+		mockNative.hasKey = false
+		mockNative.walletStatus = 'no_key'
+		const storedBefore = mockStored.bytes
+		renderApp()
+		await new Promise((r) => setTimeout(r, 600))
+		const onboarded = mockLogs.some((m) => m.includes('pre-read absent, page confirmed empty: onboarding'))
+		mockDerived.verdict = undefined
+		expect(onboarded).toBe(true)
+		expect(mockWrites.n).toBe(0)
+		expect(mockStored.bytes).toBe(storedBefore)
 		expect(deleteCalls()).toBe(0)
 	})
 

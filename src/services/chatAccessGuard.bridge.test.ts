@@ -25,6 +25,8 @@ jest.mock('./chatWorkerBridge', () => {
 jest.mock('./shellChatCapability', () => ({ shellChatBlockedNow: () => false }))
 
 const mockCreateNativeClient = jest.fn()
+const mockCreateChatSdkClient = jest.fn()
+const mockAlreadyAckedHashes = new Set<string>()
 jest.mock('./nativeConetChatTransport', () => ({
 	createNativeConetChatClient: (...args: unknown[]) => mockCreateNativeClient(...args),
 	initNativeIdentityOnly: async () => undefined,
@@ -55,14 +57,15 @@ jest.mock('@/workers/beamioTag/client', () => {
 
 /** Delivery-receipt bookkeeping is not under test; the module loads the vendored SDK (import.meta), so it is stubbed. */
 jest.mock('../utils/chatDeliveryReceipt', () => ({
-	isMailboxAckSent: () => false,
-	noteMailboxAckSent: () => undefined,
+	isMailboxAckSent: (hash: string) => mockAlreadyAckedHashes.has(hash),
+	noteMailboxAckSent: (hash: string) => { mockAlreadyAckedHashes.add(hash) },
 }))
 
 // jsdom has no TextEncoder/TextDecoder; the beamio module reads them at load.
 Object.assign(globalThis, { TextEncoder: require('util').TextEncoder, TextDecoder: require('util').TextDecoder })
 
 const mockBridgeRequests: string[] = []
+let mockInvokeWorkerFactoryOnInit = false
 const mockRec = <A extends unknown[], R>(name: string, impl: (...a: A) => R) => (...a: A): R => {
 	mockBridgeRequests.push(name)
 	return impl(...a)
@@ -89,7 +92,12 @@ const mockMakeCountingClient = (path: string[] = []): unknown =>
 			return mockMakeCountingClient([...path, String(k)])
 		},
 		apply: (_t, _self, _args) => {
-			mockBridgeRequests.push(path.join('.') || 'client')
+			const method = path.join('.') || 'client'
+			mockBridgeRequests.push(method)
+			if (method === 'init' && mockInvokeWorkerFactoryOnInit) {
+				const options = mockCreateChatSdkClient.mock.calls[mockCreateChatSdkClient.mock.calls.length - 1]?.[1] as { workerFactory?: () => unknown } | undefined
+				options?.workerFactory?.()
+			}
 			return Promise.resolve(undefined)
 		},
 	})
@@ -102,7 +110,7 @@ jest.mock('@conet.project/chat-sdk', () => {
 	const impl: Record<string, unknown> = {
 		negotiateChatDaemon: (answer: { capabilities?: unknown[] } | null) => answer ? ({ status: 'negotiated', capabilities: answer.capabilities ?? [] }) : ({ status: 'legacy', capabilities: [] }),
 		hasCapability: (features: { capabilities?: unknown[] }, capability: unknown) => !!features.capabilities?.includes(capability),
-		createBeamioChatClient: () => mockMakeCountingClient(),
+		createBeamioChatClient: (...args: unknown[]) => { mockCreateChatSdkClient(...args); return mockMakeCountingClient() },
 	}
 	const noop = () => undefined
 	return new Proxy(impl, {
@@ -116,11 +124,11 @@ const ACCT_B = '0x2222222222222222222222222222222222222222'
 const flush = async (ms = 20) => new Promise((r) => setTimeout(r, ms))
 
 /** Starts the real browser listen path with the counting client; resolves when the bridge holds the client. */
-async function startBridge(bridge: typeof import('./chatWorkerBridge'), signAccount: jest.Mock) {
+async function startBridge(bridge: typeof import('./chatWorkerBridge'), signAccount: jest.Mock, eoaAddress = ACCT_A) {
 	const ctl = new AbortController()
 	void bridge.startWorkerGossipListen({
 		ownRouteArmoredPublicKey: 'SYNTHETIC-ROUTE',
-		eoaAddress: ACCT_A,
+		eoaAddress,
 		signAccount,
 		pgpPublicKeyArmored: 'SYNTHETIC-PGP-PUB',
 		pgpPrivateKeyArmored: 'SYNTHETIC-PGP-PRIV',
@@ -141,12 +149,150 @@ beforeEach(() => {
 	jest.spyOn(console, 'info').mockImplementation(() => undefined)
 	jest.spyOn(console, 'log').mockImplementation(() => undefined)
 	mockCreateNativeClient.mockReset()
+	mockCreateChatSdkClient.mockReset()
+	mockInvokeWorkerFactoryOnInit = false
+	mockAlreadyAckedHashes.clear()
+	delete (window as unknown as Record<string, unknown>).__beamioQaBrowserSendTrace
 })
 afterEach(() => {
 	jest.restoreAllMocks()
 })
 
 describe('chat bridge access guard (real chatWorkerBridge, counting client)', () => {
+	test('ordinary browser selects the real JS factory and its Worker factory without invoking a native client', async () => {
+		const prevFlag = process.env.REACT_APP_QA_ACK_ORDER_HOOK
+		process.env.REACT_APP_QA_ACK_ORDER_HOOK = 'true'
+		jest.resetModules()
+		const win = window as unknown as { CashTreesIOS?: unknown; CashTreesAndroid?: unknown }
+		const oldIos = win.CashTreesIOS; const oldAndroid = win.CashTreesAndroid
+		delete win.CashTreesIOS; delete win.CashTreesAndroid
+		const originalWorker = globalThis.Worker
+		const fakeWorker = jest.fn(function FakeWorker(this: unknown) { return this })
+		;(globalThis as unknown as { Worker: unknown }).Worker = fakeWorker
+		try {
+			mockInvokeWorkerFactoryOnInit = true
+			const guard = require('./passcode/chatAccessGuard')
+			const bridge = require('./chatWorkerBridge')
+			guard.unlockChatAccess(ACCT_A)
+			await startBridge(bridge, jest.fn(async () => '0xsig'))
+			expect(mockCreateChatSdkClient).toHaveBeenCalledTimes(1)
+			expect(mockCreateNativeClient).not.toHaveBeenCalled()
+			const [config, options] = mockCreateChatSdkClient.mock.calls[0]
+			expect(config.identity.pgpPrivateKeyArmored).toBe('SYNTHETIC-PGP-PRIV')
+			expect(typeof options.workerFactory).toBe('function')
+			expect(fakeWorker).toHaveBeenCalledTimes(1)
+			expect(fakeWorker.mock.instances[0]).toBeTruthy()
+			expect(bridge.isNativeChatListenOwner()).toBe(false)
+			const trace = require('../utils/qaAckOrder').qaSendTraceList() as Array<{ stage: string; mode?: string }>
+			expect(trace.find((e) => e.stage === 'listener_selector')).toMatchObject({ mode: 'browser_js' })
+			expect(trace.find((e) => e.stage === 'listener_sdk_factory')).toMatchObject({ mode: 'unknown', outcome: 'browser_js' })
+			expect(trace.find((e) => e.stage === 'listener_sdk_init_call')).toMatchObject({ mode: 'unknown', outcome: 'browser_js' })
+			expect(trace.find((e) => e.stage === 'listener_worker_created')).toMatchObject({ mode: 'browser_js', outcome: 'browser_js' })
+		} finally {
+			;(globalThis as unknown as { Worker: unknown }).Worker = originalWorker
+			if (oldIos === undefined) delete win.CashTreesIOS; else win.CashTreesIOS = oldIos
+			if (oldAndroid === undefined) delete win.CashTreesAndroid; else win.CashTreesAndroid = oldAndroid
+			if (prevFlag === undefined) delete process.env.REACT_APP_QA_ACK_ORDER_HOOK; else process.env.REACT_APP_QA_ACK_ORDER_HOOK = prevFlag
+			delete (window as unknown as Record<string, unknown>).__beamioQaAckOrder
+		}
+	})
+
+	test('browser mailbox markers follow ACK filtering and each actual SDK handoff attempt', async () => {
+		const prevBrowser = process.env.REACT_APP_QA_BROWSER_SEND_TRACE
+		const prevLegacy = process.env.REACT_APP_QA_ACK_ORDER_HOOK
+		process.env.REACT_APP_QA_BROWSER_SEND_TRACE = 'true'
+		delete process.env.REACT_APP_QA_ACK_ORDER_HOOK
+		jest.resetModules()
+		const oldPost = mockOverrides.postOwnMailboxCommand
+		const order: string[] = []
+		const postOwnMailboxCommand = jest.fn(async () => { order.push('sdk'); return true })
+		mockOverrides.postOwnMailboxCommand = postOwnMailboxCommand
+		const validHash = `0x${'a'.repeat(64)}`
+		const alreadyAckedHash = `0x${'b'.repeat(64)}`
+		mockAlreadyAckedHashes.add(alreadyAckedHash)
+		try {
+			const guard = require('./passcode/chatAccessGuard')
+			const bridge = require('./chatWorkerBridge')
+			guard.unlockChatAccess(ACCT_A)
+			await startBridge(bridge, jest.fn(async () => '0xsig'))
+			const info = jest.spyOn(console, 'info').mockImplementation((line) => {
+				if (String(line).includes('mailbox_ack_request')) { order.push('marker'); throw new Error('diagnostic sink failed') }
+			})
+			const target = bridge.captureInboundAckTarget()
+			target.ackMailbox([])
+			target.ackMailbox(['not-a-hash'])
+			target.ackMailbox([alreadyAckedHash])
+			target.ackMailbox([validHash, validHash, 'bad'])
+			await flush(30)
+			expect(order).toEqual(['marker', 'sdk'])
+			expect(postOwnMailboxCommand).toHaveBeenCalledTimes(1)
+			const w = window as unknown as { __beamioQaBrowserSendTrace?: { sendTrace(): Array<Record<string, unknown>> } }
+			const markers = w.__beamioQaBrowserSendTrace!.sendTrace().filter((event) => event.stage === 'mailbox_ack_request')
+			expect(markers).toHaveLength(1)
+			expect(markers[0]).toMatchObject({ channel: 'mailbox_ack', stage: 'mailbox_ack_request', receipt_kind: 'not_applicable' })
+			expect(markers[0]).not.toHaveProperty('mode')
+			const exported = JSON.stringify(markers)
+			for (const secret of [validHash, alreadyAckedHash, ACCT_A, 'gossip_delivery_ack']) expect(exported).not.toContain(secret)
+
+			order.length = 0
+			postOwnMailboxCommand.mockImplementationOnce(() => { order.push('sdk'); throw new Error('synthetic SDK throw') })
+			postOwnMailboxCommand.mockImplementationOnce(async () => { order.push('sdk'); return true })
+			target.ackMailbox([`0x${'e'.repeat(64)}`])
+			await flush(1_100)
+			expect(order).toEqual(['marker', 'sdk', 'marker', 'sdk'])
+			expect(postOwnMailboxCommand).toHaveBeenCalledTimes(3)
+			expect(w.__beamioQaBrowserSendTrace!.sendTrace().filter((event) => event.stage === 'mailbox_ack_request')).toHaveLength(3)
+
+			await startBridge(bridge, jest.fn(async () => '0xsig'), '')
+			const noOwnerTarget = bridge.captureInboundAckTarget()
+			noOwnerTarget.ackMailbox([`0x${'c'.repeat(64)}`])
+			await flush(30)
+				expect(postOwnMailboxCommand).toHaveBeenCalledTimes(3)
+			expect(w.__beamioQaBrowserSendTrace!.sendTrace().filter((event) => event.stage === 'mailbox_ack_request')).toHaveLength(3)
+			bridge.stopWorkerGossip()
+		} finally {
+			mockOverrides.postOwnMailboxCommand = oldPost
+			if (prevBrowser === undefined) delete process.env.REACT_APP_QA_BROWSER_SEND_TRACE; else process.env.REACT_APP_QA_BROWSER_SEND_TRACE = prevBrowser
+			if (prevLegacy === undefined) delete process.env.REACT_APP_QA_ACK_ORDER_HOOK; else process.env.REACT_APP_QA_ACK_ORDER_HOOK = prevLegacy
+			delete (window as unknown as Record<string, unknown>).__beamioQaBrowserSendTrace
+		}
+	})
+
+	test('QA-off browser mailbox keeps the original SDK command and installs no browser trace exporter', async () => {
+		const prevBrowser = process.env.REACT_APP_QA_BROWSER_SEND_TRACE
+		const prevLegacy = process.env.REACT_APP_QA_ACK_ORDER_HOOK
+		delete process.env.REACT_APP_QA_BROWSER_SEND_TRACE
+		delete process.env.REACT_APP_QA_ACK_ORDER_HOOK
+		jest.resetModules()
+		const oldPost = mockOverrides.postOwnMailboxCommand
+		const postOwnMailboxCommand = jest.fn(async () => true)
+		mockOverrides.postOwnMailboxCommand = postOwnMailboxCommand
+		const hash = `0x${'d'.repeat(64)}`
+		try {
+			const guard = require('./passcode/chatAccessGuard')
+			const bridge = require('./chatWorkerBridge')
+			guard.unlockChatAccess(ACCT_A)
+			await startBridge(bridge, jest.fn(async () => '0xsig'))
+			const target = bridge.captureInboundAckTarget()
+			target.ackMailbox([hash])
+			await flush(30)
+			expect(postOwnMailboxCommand).toHaveBeenCalledTimes(1)
+			expect(postOwnMailboxCommand).toHaveBeenCalledWith({
+				command: 'gossip_delivery_ack',
+				walletAddress: ACCT_A,
+				armorHash: hash,
+				timestamp: expect.any(Number),
+			})
+			expect((window as unknown as Record<string, unknown>).__beamioQaBrowserSendTrace).toBeUndefined()
+			bridge.stopWorkerGossip()
+		} finally {
+			mockOverrides.postOwnMailboxCommand = oldPost
+			if (prevBrowser === undefined) delete process.env.REACT_APP_QA_BROWSER_SEND_TRACE; else process.env.REACT_APP_QA_BROWSER_SEND_TRACE = prevBrowser
+			if (prevLegacy === undefined) delete process.env.REACT_APP_QA_ACK_ORDER_HOOK; else process.env.REACT_APP_QA_ACK_ORDER_HOOK = prevLegacy
+			delete (window as unknown as Record<string, unknown>).__beamioQaBrowserSendTrace
+		}
+	})
+
 	test('unlocked: history read and local read reach the bridge', async () => {
 		jest.resetModules()
 		const guard = require('./passcode/chatAccessGuard')

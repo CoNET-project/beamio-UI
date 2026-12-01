@@ -24,9 +24,10 @@ import {
 
 // CRA resets jest.fn implementations before each test, so the openpgp stand-in records its calls in plain variables
 const opengpgCalls: { generate: unknown[]; read: unknown[] } = { generate: [], read: [] }
-// The SDK artifact resolves its own vendor-local OpenPGP package. Mock that exact
-// dependency edge rather than the app-root package (which is a different instance).
-jest.mock('../../vendor/conet-chat-sdk/node_modules/openpgp', () => ({
+// The SDK artifact imports the bare 'openpgp' (vendor/conet-chat-sdk/dist/firstOpen.js). The SDK has no vendor-local node_modules, so the
+// bare import resolves up the tree to the one locked app-root package, which is what production (webpack) resolves to as well. Mock that
+// same module by its bare name; the production resolution and the dependency lock stay unchanged.
+jest.mock('openpgp', () => ({
 	generateKey: async (opts: unknown) => {
 		;(globalThis as { __opengpgCalls?: { generate: unknown[]; read: unknown[] } }).__opengpgCalls?.generate.push(opts)
 		return { privateKey: 'SYNTH-PRIV', publicKey: '-----BEGIN PGP PUBLIC KEY BLOCK-----\nS\n-----END PGP PUBLIC KEY BLOCK-----' }

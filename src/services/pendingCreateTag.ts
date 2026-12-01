@@ -53,6 +53,64 @@ function readMap(): Record<string, PendingCreateRecord> {
 	}
 }
 
+/**
+ * r11/r12: the same read with four distinct answers: a record; no record (nothing stored, or nothing for this wallet); a storage that cannot be read
+ * (`unreadable`); and a damaged structure (`corrupt`: not valid JSON, not an object, or THIS wallet's own entry is not a record). readMap folds the last two
+ * into "empty", which is right for its writers and wrong for anyone who must tell "no record" from "could not look". The stored format is unchanged.
+ */
+/** The answer of the checked read (see readPendingCreateRecordChecked). */
+export type PendingReadResult = { ok: true; rec: PendingCreateRecord | null } | { ok: false; reason: 'unreadable' | 'corrupt' }
+
+/**
+ * r13: a key that is present but empty is corrupt (the writers store JSON or remove the key). An `s` or `a` that is present with an invalid value is corrupt
+ * (the writers store only a valid time); an ABSENT `s` or `a` is legitimate (a record whose step 3 was never sent, or not yet accepted).
+ */
+export function readPendingCreateRecordChecked(eoa: string): PendingReadResult {
+	const e = cleanEoa(eoa)
+	if (!e) return { ok: true, rec: null }
+	let raw: string | null
+	try {
+		raw = typeof window === 'undefined' ? null : window.localStorage.getItem(KEY)
+	} catch {
+		return { ok: false, reason: 'unreadable' }
+	}
+	if (raw === null) return { ok: true, rec: null }
+	if (raw === '') return { ok: false, reason: 'corrupt' }
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(raw)
+	} catch {
+		return { ok: false, reason: 'corrupt' }
+	}
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, reason: 'corrupt' }
+	for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+		if (cleanEoa(k) !== e) continue
+		if (typeof v === 'string') {
+			const tag = cleanTag(v)
+			return tag ? { ok: true, rec: { tag, legacy: true } } : { ok: false, reason: 'corrupt' }
+		}
+		if (v && typeof v === 'object' && !Array.isArray(v)) {
+			const o = v as Record<string, unknown>
+			const tag = cleanTag(o.t)
+			if (!tag) return { ok: false, reason: 'corrupt' }
+			const rec: PendingCreateRecord = { tag, legacy: false }
+			if (Object.prototype.hasOwnProperty.call(o, 's')) {
+				const sm = cleanTime(o.s)
+				if (sm === undefined) return { ok: false, reason: 'corrupt' }
+				rec.s = sm
+			}
+			if (Object.prototype.hasOwnProperty.call(o, 'a')) {
+				const am = cleanTime(o.a)
+				if (am === undefined) return { ok: false, reason: 'corrupt' }
+				rec.a = am
+			}
+			return { ok: true, rec }
+		}
+		return { ok: false, reason: 'corrupt' }
+	}
+	return { ok: true, rec: null }
+}
+
 function writeMap(map: Record<string, PendingCreateRecord>): void {
 	try {
 		const keys = Object.keys(map)

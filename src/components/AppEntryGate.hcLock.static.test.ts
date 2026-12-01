@@ -56,7 +56,7 @@ describe('key_only entry (2026-11-20 start route supersedes the 2026-11-18 pre-r
 	})
 
 	it('with identity declared, the pre-read runs before any onboarding or wait: onboarding and the unknown wait come after it, and valid enters', () => {
-		const pre = gate.indexOf('const lateAnswer = lateReadRef.current.lateAnswer')
+		const pre = gate.indexOf('const resumedAnswer = resume')
 		const onboard = gate.indexOf("if (outcome.route === 'onboard') {")
 		const unknownWait = gate.indexOf('startupWait(`native start: ${outcome.reason}`')
 		expect(pre).toBeGreaterThan(0)

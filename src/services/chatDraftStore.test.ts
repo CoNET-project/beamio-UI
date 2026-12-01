@@ -155,10 +155,14 @@ describe('createDraftAutosaver', () => {
 		let ids = 0
 		const events: string[] = []
 		const enqueued: DraftRecord[] = []
+		const traceContexts: Array<string | undefined> = []
+		const enqueueArgCounts: number[] = []
 		const auto = createDraftAutosaver({
 			store,
 			peer: PEER,
-			enqueue: async (rec) => {
+			enqueue: async function (rec, traceContext) {
+				enqueueArgCounts.push(arguments.length)
+				traceContexts.push(traceContext)
 				if (opts.failEnqueue?.()) return { ok: false, error: new Error('persist_failed') }
 				enqueued.push(rec)
 				return { ok: true }
@@ -171,9 +175,16 @@ describe('createDraftAutosaver', () => {
 			onSaved: () => events.push('saved'),
 		})
 		const fire = async () => { for (const h of timers) if (h.live) { h.live = false; h.fn() } ; await new Promise((r) => setImmediate(r)) }
-		return { m, store, auto, timers, fire, events, enqueued }
+		return { m, store, auto, timers, fire, events, enqueued, traceContexts, enqueueArgCounts }
 	}
 	const settle = () => new Promise((res) => setImmediate(res))
+
+	it('without a QA click context, preserves the original one-argument queue callback shape', async () => {
+		const r = rig()
+		r.auto.onInput('ordinary send')
+		expect((await r.auto.commitPending()).ok).toBe(true)
+		expect(r.enqueueArgCounts).toEqual([1])
+	})
 
 	it('the first keystroke of a new draft is written at once (leading edge); later keystrokes are throttled; after a send the next draft is leading again', async () => {
 		const r = rig()
@@ -283,6 +294,21 @@ describe('createDraftAutosaver', () => {
 		fail = false
 		const second = await r.auto.commitPending()
 		expect(second.ok && second.rec.sendId).toBe(id)
+	})
+
+	it('a failed click context is consumed only by its queue write; the next successful click carries its own context', async () => {
+		let fail = true
+		const r = rig({ failEnqueue: () => fail })
+		r.auto.onInput('same pending draft')
+		await r.auto.flushNow()
+		const first = await beginSend({ autosaver: r.auto, traceContext: 'c1', currentText: 'same pending draft', clearInput: () => undefined, onNotSaved: () => undefined })
+		expect(first.ok).toBe(false)
+		fail = false
+		const second = await beginSend({ autosaver: r.auto, traceContext: 'c2', currentText: 'same pending draft', clearInput: () => undefined, onNotSaved: () => undefined })
+		expect(second.ok).toBe(true)
+		expect(r.traceContexts).toEqual(['c1', 'c2'])
+		expect(r.enqueueArgCounts).toEqual([2, 2])
+		expect(r.enqueued).toHaveLength(1)
 	})
 
 	it('the dirty hold: dirty after the first keystroke, saved only once written; the click holds from its start to its landing', async () => {

@@ -75,12 +75,6 @@ const buildCreatedAtLabel = (created_at?: number | string) => {
 	})
 }
 
-type ContactRowProps = {
-	title: string
-	subtitle: string
-	amount: string
-}
-
 type followStatus = {
 	isFollowing: boolean
 	followers: []
@@ -88,29 +82,6 @@ type followStatus = {
 	isFollowedBy: boolean
 	followerCount: number
 	followingCount: number
-}
-
-const ContactRow = ({ title, subtitle, amount }: ContactRowProps) => {
-  const isIn = amount.startsWith("+")
-  const clean = amount.replace("+", "").replace("-", "")
-
-  return (
-    <div className="flex items-center justify-between rounded-2xl bg-slate-50 border border-slate-100 px-3 py-2.5">
-      <div>
-        <div className="text-[13px] font-medium text-slate-900">{title}</div>
-        <div className="text-[10px] text-slate-500">{subtitle}</div>
-      </div>
-      <div
-        className={
-          "text-[12px] font-semibold " +
-          (isIn ? "text-emerald-600" : "text-slate-900")
-        }
-      >
-        {isIn ? "+" : "−"}
-        {clean} USDC
-      </div>
-    </div>
-  )
 }
 
 const defaultNodeText = tu('sent_with_beamio_no_gas_fees')
@@ -790,29 +761,6 @@ export default function BeamioContactProfilePreview({ item, close }: Props) {
 											>{tu('chat')}</AppButton>
 
 											</div>
-											<div className="mt-2">
-											<div className="flex items-center justify-between mb-2">
-												<div className="text-[11px] font-medium tracking-[0.16em] uppercase text-slate-500">
-													Between you
-												</div>
-												<button className="text-[11px] text-sky-600 font-medium">
-													See all
-												</button>
-											</div>
-
-											<div className="space-y-2.5">
-												<ContactRow
-													title="You paid 1.00 USDC"
-													subtitle={`${displayName} · Direct send`}
-													amount="-1.00"
-												/>
-												<ContactRow
-													title="You requested 1.00 USDC"
-													subtitle={`${displayName} · Payment link · Paid`}
-													amount="+1.00"
-												/>
-											</div>
-										</div>
 									
 									</>
 									

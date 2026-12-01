@@ -16,7 +16,11 @@ describe('the entries that open the onboarding for "no account" are confirmed by
 		const at = SRC.indexOf('const confirmNoMnemonicOnNative = async')
 		expect(at).toBeGreaterThan(0)
 		const body = SRC.slice(at, at + 4500)
-		expect(body).toContain('queryNativeMnemonicPreread()')
+		// the confirming read goes through the same cap as the first read (R15): a fresh task, never a stored earlier answer
+expect(body).toContain('readPrereadCapped(reqId)')
+		expect(SRC).toContain('return queryNativeMnemonicPreread()')
+		expect(SRC).toContain('if (lateReadRef.current.startReqId !== reqId || !gateMountedRef.current) return PREREAD_NOT_SENT')
+expect(SRC).toContain('const r = await capNativeRead(task)')
 		expect(body).toContain('validNativeApp(')
 		expect(body).toContain('queryNativeWalletStatus()')
 		// iOS no longer bare-proceeds after key_only-only check; same three-way as Android
@@ -32,7 +36,7 @@ describe('the entries that open the onboarding for "no account" are confirmed by
 		const guard = body.indexOf("if (!isShellContext()) return 'proceed'")
 		expect(guard).toBeGreaterThan(0)
 		// the browser guard comes before the native pre-read
-		expect(guard).toBeLessThan(body.indexOf('queryNativeMnemonicPreread()'))
+		expect(guard).toBeLessThan(body.indexOf('readPrereadCapped(reqId)'))
 		expect(body).toContain("const prereadUnsupported = real.kind === 'unknown' && real.reason === 'unsupported'")
 		expect(body).toContain("if (real.kind !== 'absent' && !prereadUnsupported) {")
 		// every shell (including iOS with a working pre-read) reads walletStatus after absent/unsupported

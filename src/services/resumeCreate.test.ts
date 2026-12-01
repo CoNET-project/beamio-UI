@@ -3,7 +3,7 @@
  * this process apart on the monotonic clock), the older string record, the clock going back, a hung read, and the idle-only event.
  * SYNTHETIC values only; reads and clocks are injected.
  */
-import { clearPendingCreateTag, markPendingForwardAccepted, markPendingForwardSent, readPendingCreateRecord, writePendingCreateTag } from './pendingCreateTag'
+import { clearPendingCreateTag, markPendingForwardAccepted, markPendingForwardSent, readPendingCreateRecord, readPendingCreateRecordChecked, writePendingCreateTag } from './pendingCreateTag'
 import {
 	RESUME_B1_NO_ACK_MS,
 	RESUME_B1_WITH_ACK_MS,
@@ -16,6 +16,9 @@ import {
 	requestResumeRoute,
 	resetResumeCreateForTest,
 	resumeCreateCheck,
+	resumeEvidenceStamp,
+	resumeEvidenceValid,
+	resumeVerdictStamp,
 	type ResumeDeps,
 } from './resumeCreate'
 import type { RegistrationState } from './beamio'
@@ -93,12 +96,12 @@ describe('step 3 never sent (no s): condition A alone', () => {
 	it('registered on either host: the record is cleared and the verdict is registered', async () => {
 		primary = 'unregistered'
 		secondary = 'registered'
-		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'registered' })
+		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'registered', cleared: true })
 		expect(readPendingCreateRecord(E)).toBeNull()
 		writePendingCreateTag(E, TAG)
 		primary = 'registered'
 		secondary = 'unregistered'
-		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'registered' })
+		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'registered', cleared: true })
 		expect(readPendingCreateRecord(E)).toBeNull()
 	})
 })
@@ -110,7 +113,7 @@ describe('older string record (s unknown): A alone, B counts as met', () => {
 	})
 	it('A not met (hosts differ): not routed', async () => {
 		secondary = 'registered'
-		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'registered' })
+		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'registered', cleared: true })
 		localStorage.setItem(KEY, JSON.stringify({ [E]: TAG }))
 		secondary = 'unknown'
 		expect(await resumeCreateCheck(E, deps())).toMatchObject({ kind: 'uncertain' })
@@ -326,5 +329,376 @@ describe('the device wallet must be the record wallet before a resume is routed 
 		secondary = 'unknown'
 		await resumeCreateCheck(E, deps({ nativeEoa: n.fn }))
 		expect(n.calls.n).toBe(0)
+	})
+})
+
+// r7 (2026-11-30): the registry's "registered" answer clears the pending record, and a queued route starts the create page. Both are side effects of a check that
+// may answer after its caller was superseded (a newer read, a decision, an unmount) or after the record was replaced by another operation. They act only
+// for the caller that still owns the check, and only on the record that was read.
+describe('r7 the check and the queued route act only for their owner, on the record that was read', () => {
+	it('registered answers after the caller lost ownership: the verdict is still reported, the pending record is NOT cleared', async () => {
+		writePendingCreateTag(E, TAG)
+		secondary = 'registered'
+		let owner = true
+		const check = resumeCreateCheck(E, deps(), () => owner)
+		owner = false
+		expect(await check).toEqual({ kind: 'registered', cleared: false })
+		expect(readPendingCreateRecord(E)?.tag).toBe(TAG)
+	})
+
+	it('registered answers while another operation replaced the record (a new tag): the new record is kept even for an owner', async () => {
+		writePendingCreateTag(E, TAG)
+		secondary = 'registered'
+		const check = resumeCreateCheck(E, deps({
+			read: (url) => {
+				if (url === 'S') writePendingCreateTag(E, 'newtag') // another create operation starts while the registry is being read
+				return Promise.resolve(url === 'S' ? 'registered' : 'unregistered')
+			},
+		}), () => true)
+		expect(await check).toEqual({ kind: 'registered', cleared: false })
+		expect(readPendingCreateRecord(E)?.tag).toBe('newtag')
+	})
+
+	it('control: the owner, the record unchanged: the registered answer clears it', async () => {
+		writePendingCreateTag(E, TAG)
+		secondary = 'registered'
+		expect(await resumeCreateCheck(E, deps(), () => true)).toEqual({ kind: 'registered', cleared: true })
+		expect(readPendingCreateRecord(E)).toBeNull()
+	})
+
+	it('a queued route whose owner is lost before the idle signal is dropped, not started; an owner\'s queued route starts once', () => {
+		const start = jest.fn()
+		let owner = true
+		const off = registerResumeBusyProbe(() => true)
+		expect(requestResumeRoute(E, TAG, start, () => owner)).toBe('queued')
+		owner = false
+		off()
+		expect(flushQueuedResume(start)).toBe('idle')
+		expect(start).not.toHaveBeenCalled()
+		// control
+		resetResumeCreateForTest()
+		const off2 = registerResumeBusyProbe(() => true)
+		expect(requestResumeRoute(E, TAG, start, () => true)).toBe('queued')
+		off2()
+		expect(flushQueuedResume(start)).toBe('started')
+		expect(start).toHaveBeenCalledTimes(1)
+	})
+
+	it('an immediate route request whose owner is already lost is dropped, not started', () => {
+		const start = jest.fn()
+		expect(requestResumeRoute(E, TAG, start, () => false)).toBe('dropped')
+		expect(start).not.toHaveBeenCalled()
+	})
+})
+
+// r8 (2026-11-30): a resume verdict is for the record that was read. When another operation replaced the pending record while the registry was being read,
+// the old verdict is not a resume (nothing routes for a tag that is no longer pending): it is uncertain, to be checked again on the new record.
+describe('r8 a resume verdict is for the record that was read', () => {
+	it('both hosts unregistered, the record replaced (a new tag) while they were read: uncertain, not resume', async () => {
+		writePendingCreateTag(E, TAG)
+		const verdict = await resumeCreateCheck(E, deps({
+			read: (url) => {
+				if (url === 'S') writePendingCreateTag(E, 'newtag')
+				return Promise.resolve('unregistered')
+			},
+		}))
+		expect(verdict.kind).toBe('uncertain')
+		expect(readPendingCreateRecord(E)?.tag).toBe('newtag')
+	})
+
+	it('control: the record unchanged: resume', async () => {
+		writePendingCreateTag(E, TAG)
+		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'resume', tag: TAG })
+	})
+})
+
+// r9 (2026-11-30): the B2 history (the "unregistered" reads of this process) is evidence about one pending record, not about a wallet. It is kept per record
+// (wallet, tag, step 3 mark), and a check that no longer owns its result, or whose record was replaced while it ran, neither adds to it nor removes from it.
+describe('r9 the B2 read history belongs to the record that was read', () => {
+	const METB1 = RESUME_B1_NO_ACK_MS + MIN
+	const startRecord = (tag: string) => {
+		writePendingCreateTag(E, tag)
+		markPendingForwardSent(E, nowMs - METB1) // B1 is met from the start: only B2 is under test
+	}
+	const round = (over: Partial<ResumeDeps> = {}, canAct?: () => boolean) => resumeCreateCheck(E, deps(over), canAct)
+
+	it('control: the same record, two rounds a gap apart: the first waits, the second routes', async () => {
+		startRecord(TAG)
+		expect(await round()).toMatchObject({ kind: 'uncertain', why: 'second_read_pending' })
+		monoMs += RESUME_B2_READ_GAP_MS
+		expect(await round()).toEqual({ kind: 'resume', tag: TAG })
+	})
+
+	it('one round of evidence for the old record, then another tag replaces it: the new record\'s first round still waits; its second round routes', async () => {
+		startRecord(TAG)
+		expect(await round()).toMatchObject({ kind: 'uncertain', why: 'second_read_pending' })
+		startRecord('newtag') // another create operation for the same wallet
+		monoMs += RESUME_B2_READ_GAP_MS
+		expect(await round()).toMatchObject({ kind: 'uncertain', why: 'second_read_pending' })
+		monoMs += RESUME_B2_READ_GAP_MS
+		expect(await round()).toEqual({ kind: 'resume', tag: 'newtag' })
+	})
+
+	it('a check that lost its owner answers "unregistered": it adds no read to the history (the next owner read is the first, not the second)', async () => {
+		startRecord(TAG)
+		await round({}, () => false)
+		monoMs += RESUME_B2_READ_GAP_MS
+		expect(await round()).toMatchObject({ kind: 'uncertain', why: 'second_read_pending' })
+		monoMs += RESUME_B2_READ_GAP_MS
+		expect(await round()).toEqual({ kind: 'resume', tag: TAG })
+	})
+
+	it('a check that lost its owner answers "unknown" (a reset): it does not erase the history the owner built', async () => {
+		startRecord(TAG)
+		expect(await round()).toMatchObject({ kind: 'uncertain', why: 'second_read_pending' })
+		await round({ read: (url) => Promise.resolve(url === 'S' ? 'unknown' : 'unregistered') }, () => false)
+		monoMs += RESUME_B2_READ_GAP_MS
+		expect(await round()).toEqual({ kind: 'resume', tag: TAG })
+	})
+
+	it('the record is replaced while a round is being read: that round is not evidence for the new record', async () => {
+		startRecord(TAG)
+		const replaced = await round({
+			read: (url) => {
+				if (url === 'S') startRecord('newtag')
+				return Promise.resolve('unregistered')
+			},
+		}, () => true)
+		expect(replaced.kind).toBe('uncertain')
+		monoMs += RESUME_B2_READ_GAP_MS
+		expect(await round()).toMatchObject({ kind: 'uncertain', why: 'second_read_pending' })
+		monoMs += RESUME_B2_READ_GAP_MS
+		expect(await round()).toEqual({ kind: 'resume', tag: 'newtag' })
+	})
+})
+
+// r10 (2026-11-30): the B2 evidence a round relies on is the evidence at the moment it routes. A concurrent round of the same record that resets the history
+// (an "unknown" answer) while the first round waits for the device wallet's own answer takes that evidence away: the first round does not route on it.
+describe('r10 a round does not route on evidence that another round reset while it waited for the device wallet', () => {
+	const METB1 = RESUME_B1_NO_ACK_MS + MIN
+	const startRecord = () => {
+		writePendingCreateTag(E, TAG)
+		markPendingForwardSent(E, nowMs - METB1)
+	}
+	it('round 2 waits for the native answer; round 3 answers unknown (a reset); round 2 does not route when the native answer arrives', async () => {
+		startRecord()
+		expect(await resumeCreateCheck(E, deps())).toMatchObject({ kind: 'uncertain', why: 'second_read_pending' })
+		monoMs += RESUME_B2_READ_GAP_MS
+		let answerNative: (v: { kind: 'address'; eoa: string }) => void = () => undefined
+		const nativeHeld = () => new Promise<{ kind: 'address'; eoa: string }>((r) => {
+			answerNative = r
+		})
+		const round2 = resumeCreateCheck(E, deps({ nativeEoa: nativeHeld }))
+		await new Promise((r) => setTimeout(r, 5)) // the registry reads are done and the device wallet's answer is awaited
+		// the concurrent round of the same record: one host does not answer (unknown): the B2 history is reset
+		const round3 = await resumeCreateCheck(E, deps({ read: (url) => Promise.resolve(url === 'S' ? 'unknown' : 'unregistered') }))
+		expect(round3).toMatchObject({ kind: 'uncertain' })
+		answerNative({ kind: 'address', eoa: E })
+		expect((await round2).kind).toBe('uncertain')
+	})
+
+	it('control: no concurrent reset: the same waiting round routes', async () => {
+		startRecord()
+		await resumeCreateCheck(E, deps())
+		monoMs += RESUME_B2_READ_GAP_MS
+		let answerNative: (v: { kind: 'address'; eoa: string }) => void = () => undefined
+		const round2 = resumeCreateCheck(E, deps({ nativeEoa: () => new Promise((r) => { answerNative = r }) }))
+		await new Promise((r) => setTimeout(r, 5))
+		answerNative({ kind: 'address', eoa: E })
+		expect(await round2).toEqual({ kind: 'resume', tag: TAG })
+	})
+
+	it('a registered answer for a record whose step 3 mark was updated (same tag) keeps the updated record', async () => {
+		writePendingCreateTag(E, TAG)
+		markPendingForwardSent(E, nowMs - 5 * MIN)
+		const verdict = await resumeCreateCheck(E, deps({
+			read: (url) => {
+				if (url === 'S') markPendingForwardSent(E, nowMs - MIN) // the same tag, its step 3 mark updated
+				return Promise.resolve(url === 'S' ? 'registered' : 'unregistered')
+			},
+		}), () => true)
+		expect(verdict).toEqual({ kind: 'registered', cleared: false })
+		expect(readPendingCreateRecord(E)?.tag).toBe(TAG)
+	})
+})
+
+// r11 (2026-12-01): a registered answer touches the record and its B2 history only when it is the answer for the record that is current and it still owns the
+// result; it reports whether THIS call removed the record (read back), so that nothing downstream takes a record that is still there, or that someone else
+// removed, or that could not be read, for "cleared". A later reset of the evidence takes the queued route's evidence away.
+describe('r11 the registered answer acts only on the current record, and says whether it cleared it', () => {
+	const METB1 = RESUME_B1_NO_ACK_MS + MIN
+	const startRecord = () => {
+		writePendingCreateTag(E, TAG)
+		markPendingForwardSent(E, nowMs - METB1)
+	}
+	const registeredRead = (during?: () => void): Partial<ResumeDeps> => ({
+		read: (url) => {
+			if (url === 'S') during?.()
+			return Promise.resolve(url === 'S' ? 'registered' : 'unregistered')
+		},
+	})
+
+	it('control: the owner, the record unchanged: registered clears it, read back, and says so', async () => {
+		startRecord()
+		expect(await resumeCreateCheck(E, deps(registeredRead()), () => true)).toEqual({ kind: 'registered', cleared: true })
+		expect(readPendingCreateRecord(E)).toBeNull()
+	})
+
+	it('a stale registered answer (the same tag and step 3 mark, the ack mark updated meanwhile) changes neither the record nor its B2 history', async () => {
+		startRecord()
+		expect(await resumeCreateCheck(E, deps())).toMatchObject({ kind: 'uncertain', why: 'second_read_pending' })
+		const verdict = await resumeCreateCheck(E, deps(registeredRead(() => markPendingForwardAccepted(E, nowMs - 25 * 60 * MIN))), () => true)
+		// the behaviour first: the record is untouched and its B2 history stands (the next round, a gap later, is the second one and routes)
+		expect(readPendingCreateRecord(E)?.a).toBeDefined()
+		monoMs += RESUME_B2_READ_GAP_MS
+		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'resume', tag: TAG })
+		expect(verdict).toEqual({ kind: 'registered', cleared: false })
+	})
+
+	it('a registered answer from a check that lost its owner changes neither the record nor its B2 history', async () => {
+		startRecord()
+		await resumeCreateCheck(E, deps())
+		const verdict = await resumeCreateCheck(E, deps(registeredRead()), () => false)
+		expect(readPendingCreateRecord(E)?.tag).toBe(TAG)
+		monoMs += RESUME_B2_READ_GAP_MS
+		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'resume', tag: TAG })
+		expect(verdict).toEqual({ kind: 'registered', cleared: false })
+	})
+
+	it('another round removed the record first: this call did not clear it', async () => {
+		startRecord()
+		expect(await resumeCreateCheck(E, deps(registeredRead(() => clearPendingCreateTag(E))), () => true)).toEqual({ kind: 'registered', cleared: false })
+	})
+
+	it('the local removal fails (the storage refuses it) and the record is still there: not cleared', async () => {
+		startRecord()
+		const refuse = jest.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+			throw new Error('storage refuses')
+		})
+		try {
+			expect(await resumeCreateCheck(E, deps(registeredRead()), () => true)).toEqual({ kind: 'registered', cleared: false })
+		} finally {
+			refuse.mockRestore()
+		}
+		expect(readPendingCreateRecord(E)?.tag).toBe(TAG)
+	})
+
+	it('the local read fails (it looks like no record) at the time of the answer: not cleared', async () => {
+		startRecord()
+		let unreadable: jest.SpyInstance | undefined
+		try {
+			// the storage becomes unreadable while the registry is being read (after the check has read the record)
+			const verdict = await resumeCreateCheck(E, deps(registeredRead(() => {
+				unreadable = jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+					throw new Error('storage unreadable')
+				})
+			})), () => true)
+			expect(verdict).toEqual({ kind: 'registered', cleared: false })
+		} finally {
+			unreadable?.mockRestore()
+		}
+		expect(readPendingCreateRecord(E)?.tag).toBe(TAG)
+	})
+
+	it('the evidence stamp of a record changes when another round resets its history; a queued route that kept the old stamp is no longer valid', async () => {
+		startRecord()
+		await resumeCreateCheck(E, deps())
+		monoMs += RESUME_B2_READ_GAP_MS
+		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'resume', tag: TAG })
+		const rec = readPendingCreateRecord(E)!
+		const stamp = resumeEvidenceStamp(E, rec)
+		expect(resumeEvidenceValid(E, rec, stamp)).toBe(true)
+		await resumeCreateCheck(E, deps({ read: (url) => Promise.resolve(url === 'S' ? 'unknown' : 'unregistered') }))
+		expect(resumeEvidenceValid(E, rec, stamp)).toBe(false)
+	})
+})
+
+// r12 (2026-12-01): the first read of the record tells "no record" from "could not look" and from "damaged": only the first is `none`. A resume verdict leaves the
+// service with the B2 stamp it was made on; whoever receives it uses that stamp (it is not sampled again), so a reset that happens between the verdict and its
+// receipt takes the verdict away.
+describe('r12 the first read of the record and the stamp of a resume verdict', () => {
+	const METB1 = RESUME_B1_NO_ACK_MS + MIN
+	it('control: no record at all, or none for this wallet, is none, and nothing is read from the registry', async () => {
+		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'none' })
+		writePendingCreateTag('0x' + '2'.repeat(40), TAG)
+		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'none' })
+		expect(reads).toEqual([])
+	})
+	it('a storage that cannot be read is uncertain (storage_unreadable), not none; the registry is not asked', async () => {
+		writePendingCreateTag(E, TAG)
+		const refuse = jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+			throw new Error('unreadable')
+		})
+		try {
+			expect(await resumeCreateCheck(E, deps())).toMatchObject({ kind: 'uncertain', why: 'storage_unreadable' })
+		} finally {
+			refuse.mockRestore()
+		}
+		expect(reads).toEqual([])
+	})
+	it('a damaged structure is uncertain (record_corrupt), not none', async () => {
+		localStorage.setItem(KEY, '{not json')
+		expect(await resumeCreateCheck(E, deps())).toMatchObject({ kind: 'uncertain', why: 'record_corrupt' })
+		localStorage.setItem(KEY, JSON.stringify({ [E]: 123 }))
+		expect(await resumeCreateCheck(E, deps())).toMatchObject({ kind: 'uncertain', why: 'record_corrupt' })
+		expect(reads).toEqual([])
+	})
+	it('a resume verdict carries the stamp it was made on; a reset that happens after the verdict was made (before it is received) takes it away', async () => {
+		writePendingCreateTag(E, TAG)
+		markPendingForwardSent(E, nowMs - METB1)
+		await resumeCreateCheck(E, deps())
+		monoMs += RESUME_B2_READ_GAP_MS
+		const verdict = await resumeCreateCheck(E, deps())
+		expect(verdict).toEqual({ kind: 'resume', tag: TAG })
+		const stamp = resumeVerdictStamp(verdict)
+		expect(typeof stamp).toBe('number')
+		const rec = readPendingCreateRecord(E)!
+		expect(resumeEvidenceValid(E, rec, stamp!)).toBe(true)
+		await resumeCreateCheck(E, deps({ read: (url) => Promise.resolve(url === 'S' ? 'unknown' : 'unregistered') }))
+		expect(resumeEvidenceValid(E, rec, stamp!)).toBe(false)
+	})
+	it('a verdict that did not come from the service has no stamp', () => {
+		expect(resumeVerdictStamp({ kind: 'resume', tag: TAG })).toBeUndefined()
+	})
+})
+
+// r13 (2026-12-01): the service routes on the stored record only when the record reads as a record. An invalid present s or a is corrupt (never the
+// history-free path of a record without s); the verdict uses the read it is given (the entry's one read), and does not read the storage again.
+describe('r13 the record read is the one the verdict uses; an invalid present s or a is corrupt', () => {
+	for (const bad of ['"abc"', '0', 'null', '""']) {
+		it(`an invalid s ${bad} is corrupt: uncertain, the registry is not asked, nothing routes`, async () => {
+			localStorage.setItem(KEY, JSON.stringify({ [E]: { t: TAG, s: JSON.parse(bad) } }))
+			expect(await resumeCreateCheck(E, deps())).toMatchObject({ kind: 'uncertain', why: 'record_corrupt' })
+			expect(reads).toEqual([])
+		})
+		it(`an invalid a ${bad} is corrupt: it does not fall back to the shorter ack wait`, async () => {
+			localStorage.setItem(KEY, JSON.stringify({ [E]: { t: TAG, s: nowMs - 10 * MIN, a: JSON.parse(bad) } }))
+			expect(await resumeCreateCheck(E, deps())).toMatchObject({ kind: 'uncertain', why: 'record_corrupt' })
+			expect(reads).toEqual([])
+		})
+	}
+	it('control: a record with no s and no a is the step-3-never-sent case: resume on condition A', async () => {
+		localStorage.setItem(KEY, JSON.stringify({ [E]: { t: TAG } }))
+		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'resume', tag: TAG })
+	})
+	it('control: the historical string value is a legacy record: resume on condition A', async () => {
+		localStorage.setItem(KEY, JSON.stringify({ [E]: TAG }))
+		expect(await resumeCreateCheck(E, deps())).toEqual({ kind: 'resume', tag: TAG })
+	})
+	it('the verdict uses the read it is given: an unreadable read is uncertain without reading the storage or asking the registry', async () => {
+		writePendingCreateTag(E, TAG)
+		expect(await resumeCreateCheck(E, deps(), undefined, { ok: false, reason: 'unreadable' })).toMatchObject({ kind: 'uncertain', why: 'storage_unreadable' })
+		expect(reads).toEqual([])
+	})
+	it('the verdict uses the read it is given: a read that says no record is none, even though the storage holds one', async () => {
+		writePendingCreateTag(E, TAG)
+		expect(await resumeCreateCheck(E, deps(), undefined, { ok: true, rec: null })).toEqual({ kind: 'none' })
+		expect(reads).toEqual([])
+	})
+	it('the read the entry made is used for the record identity too (a record that reads as a record is what the check is about)', async () => {
+		writePendingCreateTag(E, TAG)
+		const first = readPendingCreateRecordChecked(E)
+		expect(first).toMatchObject({ ok: true, rec: { tag: TAG } })
+		expect(await resumeCreateCheck(E, deps(), undefined, first)).toEqual({ kind: 'resume', tag: TAG })
 	})
 })

@@ -122,18 +122,40 @@ export function beamioTagFromUrlSearch(): string {
 }
 
 /**
- * 1423 / 1428: the EOA derived from the page's valid mnemonic (Wallet.fromPhrase: BIP-39 English, empty passphrase, m/44'/60'/0'/0/0,
- * index 0), or '' when there is no valid mnemonic. This is the only page-side account evidence for routing.
+ * The page mnemonic verdict (2026-11-30). Three answers are kept apart:
+ * - `none`: the record holds no phrase (nothing to judge);
+ * - `eoa`: a valid BIP-39 phrase (Wallet.fromPhrase: English list, empty passphrase, m/44'/60'/0'/0/0, index 0) and its EOA;
+ * - `invalid`: a CONFIRMED BIP-39 invalid phrase. Only ethers' own structure errors count (length, word at index N, checksum); the
+ *   phrase cannot be a mnemonic of any wallet;
+ * - `undecidable`: the derivation did not finish for another reason (a runtime fault, a realm or BytesLike error). Whether the phrase is valid
+ *   is unknown, so it is neither a verdict of invalid nor of no mnemonic.
+ * The structure check is ethers' own message for the pinned 6.16 package (test: consumerWalletGate.mnemonicVerdict.test.ts, real vectors).
+ */
+export type MnemonicEoaVerdict = { kind: 'none' } | { kind: 'eoa'; eoa: string } | { kind: 'invalid' } | { kind: 'undecidable' }
+
+const BIP39_STRUCTURE_ERROR = /^invalid mnemonic (length|word at index \d+|checksum)\b/
+
+export function mnemonicEoaVerdict(data: encrypt_keys_object | null | undefined): MnemonicEoaVerdict {
+	const phrase = typeof data?.mnemonicPhrase === 'string' ? data.mnemonicPhrase.trim() : ''
+	if (!phrase) return { kind: 'none' }
+	let address: unknown
+	try {
+		address = ethers.Wallet.fromPhrase(phrase).address
+	} catch (ex: unknown) {
+		const e = (ex ?? {}) as { code?: unknown; shortMessage?: unknown }
+		const structural = e.code === 'INVALID_ARGUMENT' && typeof e.shortMessage === 'string' && BIP39_STRUCTURE_ERROR.test(e.shortMessage)
+		return structural ? { kind: 'invalid' } : { kind: 'undecidable' }
+	}
+	return typeof address === 'string' && /^0x[0-9a-fA-F]{40}$/.test(address) ? { kind: 'eoa', eoa: address.toLowerCase() } : { kind: 'undecidable' }
+}
+
+/**
+ * 1423 / 1428: the EOA derived from the page's valid mnemonic, or '' when there is no valid mnemonic (invalid or undecidable alike).
+ * Callers that must tell a confirmed invalid phrase from an undecidable derivation use mnemonicEoaVerdict.
  */
 export function validMnemonicEoa(data: encrypt_keys_object | null | undefined): string {
-	const phrase = typeof data?.mnemonicPhrase === 'string' ? data.mnemonicPhrase.trim() : ''
-	if (!phrase) return ''
-	try {
-		const address = ethers.Wallet.fromPhrase(phrase).address
-		return /^0x[0-9a-fA-F]{40}$/.test(address) ? address.toLowerCase() : ''
-	} catch {
-		return ''
-	}
+	const verdict = mnemonicEoaVerdict(data)
+	return verdict.kind === 'eoa' ? verdict.eoa : ''
 }
 
 /**

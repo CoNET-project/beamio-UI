@@ -270,6 +270,13 @@ jest.mock('@/utils/consumerWalletGate', () => {
 	return {
 		hasCompletedBeamioAccount: () => false,
 		validMnemonicEoa: (d: any) => eoaOf(d),
+		// 2026-11-30: the verdict follows the mocked validMnemonicEoa (phrase present and no EOA = confirmed invalid, the earlier rule)
+		mnemonicEoaVerdict: (d: any) => {
+			const p = typeof d?.mnemonicPhrase === 'string' ? d.mnemonicPhrase.trim() : ''
+			const e = (jest.requireMock('@/utils/consumerWalletGate') as { validMnemonicEoa: (x: unknown) => string }).validMnemonicEoa(d)
+			if (e) return { kind: 'eoa', eoa: e }
+			return p ? { kind: 'invalid' } : { kind: 'none' }
+		},
 		hasValidMnemonic: (d: any) => eoaOf(d) !== '',
 		hasLocalPlaintextMnemonic: () => false,
 		hasLocalSigningMaterial: () => false,
@@ -499,14 +506,18 @@ describe('the onboarding is confirmed by one real native read (SR-10 .. SR-16, S
 		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 	})
 
-	it('SR-21 (Android): the pre-read says absent but walletStatus holds a wallet (the sealed copy): the home on its address, no onboarding', async () => {
+	// 2026-11-30 (superseded): the address of walletStatus alone never opens the home or the write permit, and the onboarding is not entered while
+	// the native side still holds a wallet. The start holds (a retry), with the pre-read asked again.
+	it('SR-21 (Android): the pre-read says absent but walletStatus holds a wallet (the sealed copy): hold, no home on the address, no onboarding', async () => {
 		declare('android')
 		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'absent' }]
 		g.__walletStatus = 'unlocked'
 		g.__walletEoa = EOA_NATIVE
 		renderAt('/home')
-		await waitFor(() => expect(screen.getByText('HOME-PAGE')).toBeTruthy(), { timeout: 8000 })
+		await settle(400)
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(g.__calls.preread).toBeGreaterThanOrEqual(2)
 	})
 })
 

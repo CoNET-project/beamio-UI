@@ -154,6 +154,13 @@ jest.mock('@/utils/consumerWalletGate', () => ({
 	...jest.requireActual('@/utils/consumerWalletGate'),
 	hasValidMnemonic: (d: { mnemonicPhrase?: unknown } | null | undefined) => Boolean(d && typeof d.mnemonicPhrase === 'string' && d.mnemonicPhrase.trim()),
 	validMnemonicEoa: (d: { mnemonicPhrase?: unknown } | null | undefined) => (d && typeof d.mnemonicPhrase === 'string' && d.mnemonicPhrase.trim() ? EOA : ''),
+	// 2026-11-30: the verdict follows the mocked validMnemonicEoa (phrase present and no EOA = confirmed invalid, the earlier rule)
+	mnemonicEoaVerdict: (d: any) => {
+		const p = typeof d?.mnemonicPhrase === 'string' ? d.mnemonicPhrase.trim() : ''
+		const e = (jest.requireMock('@/utils/consumerWalletGate') as { validMnemonicEoa: (x: unknown) => string }).validMnemonicEoa(d)
+		if (e) return { kind: 'eoa', eoa: e }
+		return p ? { kind: 'invalid' } : { kind: 'none' }
+	},
 }))
 // only the writes and the network are stubbed (the writes are counted); the read path is the real one
 jest.mock('@/services/beamio', () => ({

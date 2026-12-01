@@ -35,7 +35,7 @@ describe('shell build keeps the native listen', () => {
 
 	it('the browser worker is referenced only inside the browser-only branch', () => {
 		const src = read('src/services/chatWorkerBridge.ts')
-		const fn = src.indexOf('function makeGossipWorker(): Worker {')
+		const fn = src.indexOf('function makeGossipWorker(')
 		expect(fn).toBeGreaterThan(0)
 		const body = src.slice(fn, fn + 900)
 		expect(body.indexOf(SHELL_GUARD_BROWSER_ONLY)).toBeGreaterThan(0)

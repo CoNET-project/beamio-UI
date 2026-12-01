@@ -222,7 +222,7 @@ describe('wiring in chat.tsx', () => {
 		expect(chat).toMatch(/if \(!allNodes\?\.length\) return[\s\S]{0,260}?nodeWaiterRef\.current\?\.nodesArrived\(\)/)
 		expect(chat).toMatch(/const onOnline = \(\) => \{ nodeWaiterRef\.current\?\.nudge\(\); queue\.kick\('online'\) \}/)
 		expect(chat).toMatch(/if \(document\.visibilityState === 'visible'\) \{ nodeWaiterRef\.current\?\.nudge\(\); queue\.kick\('visible'\) \}/)
-		expect(chat).toMatch(/if \(m\.status === 'sending'\) \{\s*const wireOfSending = heldWireFromMessage\(m\)\s*if \(wireOfSending !== null\) return deliverText\(m\.id as string, wireOfSending, Date\.now\(\)\)/)
+		expect(chat).toMatch(/if \(m\.status === 'sending'\) \{\s*const wireOfSending = heldWireFromMessage\(m\)\s*if \(wireOfSending !== null\) return deliverText\(m\.id as string, wireOfSending, Date\.now\(\)(, qaAttemptToken)?\)/)
 		expect(chat).not.toMatch(/nodeWaitSendsRef/)
 	})
 })

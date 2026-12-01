@@ -220,6 +220,13 @@ jest.mock('@/utils/consumerWalletGate', () => {
 	return {
 		hasCompletedBeamioAccount: () => false,
 		validMnemonicEoa: (d: any) => eoaOf(d),
+		// 2026-11-30: the verdict follows the mocked validMnemonicEoa (phrase present and no EOA = confirmed invalid, the earlier rule)
+		mnemonicEoaVerdict: (d: any) => {
+			const p = typeof d?.mnemonicPhrase === 'string' ? d.mnemonicPhrase.trim() : ''
+			const e = (jest.requireMock('@/utils/consumerWalletGate') as { validMnemonicEoa: (x: unknown) => string }).validMnemonicEoa(d)
+			if (e) return { kind: 'eoa', eoa: e }
+			return p ? { kind: 'invalid' } : { kind: 'none' }
+		},
 		hasValidMnemonic: (d: any) => eoaOf(d) !== '',
 		hasLocalPlaintextMnemonic: () => false,
 		hasLocalSigningMaterial: () => false,
@@ -428,8 +435,11 @@ describe('M1 re-entry: a second start while the resume page is open leaves it al
 	})
 })
 
-describe('M1 stale check: a slower earlier check cannot take the screen back from the resume page', () => {
-	it('two checks in flight; the first routes the resume page, the second answers registered/uncertain: the page stays', async () => {
+// r6 (2026-11-30): both checks below come from adoptions of two reads (the first start and the start a native ready event raises). Only the adoption that
+// still owns the latest read acts on its check's answer (routes, notices, re-checks or enters); the older one, superseded by the newer read, is inert.
+// This replaces the earlier M1 reading, where the older adoption's answer could route the resume page after a newer read had taken over.
+describe('M1 stale check: only the adoption that owns the latest read acts on its check', () => {
+	const twoChecks = async () => {
 		const g = globalThis as Record<string, any>
 		writePendingCreateTag(EOA_NATIVE, TAG)
 		let r1: (v: unknown) => void = () => undefined
@@ -442,12 +452,27 @@ describe('M1 stale check: a slower earlier check cannot take the screen back fro
 			window.dispatchEvent(new Event('beamio:native-wallet-ready'))
 		})
 		await waitFor(() => expect(g.__checkCalls).toBe(2), { timeout: 3000 })
-		await act(async () => r1(RESUME))
+		return { r1: (v: unknown) => r1(v), r2: (v: unknown) => r2(v) }
+	}
+
+	it('two checks in flight; the newer adoption routes the resume page; the older answers registered/uncertain after it: the page stays', async () => {
+		const { r1, r2 } = await twoChecks()
+		await act(async () => r2(RESUME))
 		await waitFor(() => expect(onboardingShown()).toBe(true))
-		await act(async () => r2({ kind: 'uncertain', why: 'read_failed', recheckInMs: 60000 }))
+		await act(async () => r1({ kind: 'uncertain', why: 'read_failed', recheckInMs: 60000 }))
 		await settle(200)
 		expect(onboardingShown()).toBe(true)
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
+	})
+
+	it('two checks in flight; the older adoption (superseded by the newer read) is answered resume first: it routes nothing, the newer adoption\'s answer decides', async () => {
+		const { r1, r2 } = await twoChecks()
+		await act(async () => r1(RESUME))
+		await settle(200)
+		expect(onboardingShown()).toBe(false)
+		await act(async () => r2({ kind: 'uncertain', why: 'read_failed', recheckInMs: 60000 }))
+		await waitFor(() => expect(screen.getByText('SETTINGS-PAGE')).toBeTruthy(), { timeout: 3000 })
+		expect(onboardingShown()).toBe(false)
 	})
 })
 

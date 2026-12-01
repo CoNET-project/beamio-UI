@@ -732,12 +732,13 @@ function prereadFromCode(r: Record<string, unknown>): MnemonicPreread {
  * - Android without the injection: not_supported (unknown, kept, retryable). No fallback to the JS interface (CashTreesAndroid.chatModuleCommand);
  * - iOS and other shells: unchanged, the native ack path (requestNativeAck).
  */
-async function prereadSend(cmd: { type: string; seq: number }, timeoutMs: number): Promise<{ kind: string; payload?: unknown }> {
+async function prereadSend(cmd: { type: string; seq: number }, timeoutMs: number, onSent?: () => void): Promise<{ kind: string; payload?: unknown }> {
 	if (shellRecordTransportKind() === 'window') {
-		return sendShellWalletSyncCommand({ type: cmd.type, reqId: nextReqId(), seq: cmd.seq }, timeoutMs)
+		return sendShellWalletSyncCommand({ type: cmd.type, reqId: nextReqId(), seq: cmd.seq }, timeoutMs, onSent)
 	}
+	// no transport here: nothing is delivered, so nothing is reported as sent
 	if (getCashTreesNativeNfcHost() === 'android') return { kind: 'not_supported' }
-	return requestNativeAck(cmd, timeoutMs)
+	return requestNativeAck(cmd, timeoutMs, undefined, onSent)
 }
 
 /**
@@ -746,7 +747,7 @@ async function prereadSend(cmd: { type: string; seq: number }, timeoutMs: number
  */
 export async function queryNativeMnemonicPreread(
 	nextSeq: () => number = nextShellTxSeq,
-	send: (cmd: { type: string; seq: number }, timeoutMs: number) => Promise<{ kind: string; payload?: unknown }> = prereadSend,
+	send: (cmd: { type: string; seq: number }, timeoutMs: number, onSent?: () => void) => Promise<{ kind: string; payload?: unknown }> = prereadSend,
 ): Promise<MnemonicPreread> {
 	const conclude = beginPrereadRound()
 	try {
@@ -758,11 +759,17 @@ export async function queryNativeMnemonicPreread(
 
 async function queryNativeMnemonicPrereadRound(
 	nextSeq: () => number,
-	send: (cmd: { type: string; seq: number }, timeoutMs: number) => Promise<{ kind: string; payload?: unknown }>,
+	send: (cmd: { type: string; seq: number }, timeoutMs: number, onSent?: () => void) => Promise<{ kind: string; payload?: unknown }>,
 ): Promise<MnemonicPreread> {
 	const cmd = buildNativeMnemonicPrereadCommand(nextSeq())
-	publishNativePwaLog('info', `[preread] sent cmd=${cmd.type} seq=${cmd.seq}`)
-	const answer = await send(cmd, PREREAD_REPLY_WINDOW_MS)
+	// 2026-11-30: 'sent' is logged only when the transport has delivered the request (not when it is queued or refused on the way), once per request
+	let sentLogged = false
+	const markSent = () => {
+		if (sentLogged) return
+		sentLogged = true
+		publishNativePwaLog('info', `[preread] sent cmd=${cmd.type} seq=${cmd.seq}`)
+	}
+	const answer = await send(cmd, PREREAD_REPLY_WINDOW_MS, markSent)
 	// 2026-11-21: a pre-read the shell cannot answer (not_supported) is a definite old shell: the legacy judgement, not a retry.
 	const out = answer.kind === 'not_supported' ? { kind: 'unknown' as const, reason: 'unsupported' as const } : prereadFromAnswer(answer)
 	// the result state only: never the phrase, never an address

@@ -533,7 +533,7 @@ describe('no contact address and no sendId in the id of a receipt document', () 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 describe('resumeSendRef checks the receipt evidence before its early returns', () => {
 	const chat = readFileSync(join(__dirname, '../pages/chat/chat.tsx'), 'utf8')
-	const at = chat.indexOf('resumeSendRef.current = async (item: QueueItem)')
+	const at = chat.indexOf('resumeSendRef.current = async (item: QueueItem')
 	const body = chat.slice(at, chat.indexOf("if (m.status === 'delivered')", at))
 	it('the receipt check (memory, then the disk) comes first; the chat-crypto guard and the "message not in the list" return come after it', () => {
 		const receipt = body.indexOf('receiptStoreRef.current?.has(item.peer, item.sendId)')

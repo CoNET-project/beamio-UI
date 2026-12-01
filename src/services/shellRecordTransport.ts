@@ -143,7 +143,7 @@ function ensureHostListener(host: InjectedHost): void {
 	}
 }
 
-function sendViaHost(host: InjectedHost, cmd: Loose, timeoutMs: number, bareOk = false): Promise<ShellRecordAnswer> {
+function sendViaHost(host: InjectedHost, cmd: Loose, timeoutMs: number, bareOk = false, onSent?: () => void): Promise<ShellRecordAnswer> {
 	const reqId = cmd.reqId
 	if (hostOpen.has(reqId)) return Promise.resolve({ kind: 'unavailable' })
 	return new Promise((resolve) => {
@@ -163,6 +163,8 @@ function sendViaHost(host: InjectedHost, cmd: Loose, timeoutMs: number, bareOk =
 		timer = setTimeout(() => finish({ kind: 'timeout' }), timeoutMs)
 		try {
 			;(host.postMessage as (message: string) => void)(JSON.stringify(cmd))
+			// 2026-11-30: reported only once the host has taken the message (a request that never left is not a sent one)
+			onSent?.()
 		} catch {
 			finish({ kind: 'unavailable' })
 		}
@@ -191,6 +193,7 @@ function sendViaChat(
 	bareOk = false,
 	sendCommand: ChatCommandSender = postChatModuleCommand,
 	expectedEventName?: (typeof NATIVE_EVENT_NAMES)[number],
+	onSent?: () => void,
 ): Promise<ShellRecordAnswer> {
 	const reqId = cmd.reqId
 	if (chatOpen.has(reqId)) return Promise.resolve({ kind: 'unavailable' })
@@ -219,6 +222,7 @@ function sendViaChat(
 			sent = false
 		}
 		if (!sent) finish({ kind: 'unavailable' })
+		else onSent?.()
 	})
 }
 
@@ -264,10 +268,10 @@ export function sendShellRecordCommand(cmd: Loose, timeoutMs: number = SHELL_REC
  * r94 (spec §十一): `pwaWalletSync` and `nativeMnemonicPreread` over the same transports. Every ok reply carries a result (the spec's
  * envelope); the bare-ok allowance is not used. The same origin check and reqId matching apply; nothing falls back.
  */
-export function sendShellWalletSyncCommand(cmd: Loose, timeoutMs: number = SHELL_RECORD_REPLY_TIMEOUT_MS): Promise<ShellRecordAnswer> {
+export function sendShellWalletSyncCommand(cmd: Loose, timeoutMs: number = SHELL_RECORD_REPLY_TIMEOUT_MS, onSent?: () => void): Promise<ShellRecordAnswer> {
 	// review (2026-11-17): pwaWalletSync and nativeMnemonicPreread are for the trusted top frame only (a page-side gate; the shell has its own)
 	if (!inTrustedTopFrame()) return Promise.resolve({ kind: 'unavailable' })
-	return sendOverTransport(cmd, timeoutMs, false)
+	return sendOverTransport(cmd, timeoutMs, false, onSent)
 }
 
 /** The page is the top frame of its window (a child frame, e.g. an embedded page, is not trusted for these commands). */
@@ -279,18 +283,18 @@ function inTrustedTopFrame(): boolean {
 	}
 }
 
-function sendOverTransport(cmd: Loose, timeoutMs: number, bareOk: boolean): Promise<ShellRecordAnswer> {
+function sendOverTransport(cmd: Loose, timeoutMs: number, bareOk: boolean, onSent?: () => void): Promise<ShellRecordAnswer> {
 	const kind = shellRecordTransportKind()
 	if (kind === 'window') {
 		const value = injectedObject()
 		const host = value !== null && typeof value === 'object' ? (value as InjectedHost) : null
 		if (!originAllowed(allowedOriginsFor(host))) return Promise.resolve({ kind: 'origin_refused' })
 		if (host === null || typeof host.postMessage !== 'function') return Promise.resolve({ kind: 'unavailable' })
-		return sendViaHost(host, cmd, timeoutMs, bareOk)
+		return sendViaHost(host, cmd, timeoutMs, bareOk, onSent)
 	}
 	if (kind === 'chat') {
 		if (!originAllowed(allowedOriginsFor(null))) return Promise.resolve({ kind: 'origin_refused' })
-		return sendViaChat(cmd, timeoutMs, bareOk)
+		return sendViaChat(cmd, timeoutMs, bareOk, undefined, undefined, onSent)
 	}
 	return Promise.resolve({ kind: kind === 'not_supported' ? 'not_supported' : 'none' })
 }

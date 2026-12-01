@@ -136,7 +136,8 @@ import { armorContextFor, noteArmorContextUnreadable } from '@/services/sendArmo
 import { createSendQueue, webLocksClaim, type AttemptResult, type QueueItem, type SendQueue } from '@/services/sendQueue'
 import { decideReceipt } from '@/services/sendReceiptPolicy'
 import { heldSettleOf, resumeClassOf, resumeEntryOf, resumeResultOf, mapDeliverFailure, statusAfterPostAnswered } from '@/services/sendResultMapping'
-import { qaEvent, qaHoldAck, qaRegisterProbe } from '@/utils/qaAckOrder'
+import { QA_BROWSER_SEND_TRACE, qaEndSendAttempt, qaEvent, qaHoldAck, qaRegisterProbe, qaQueueReadbackOutcome, qaStartSendAttempt, qaTraceBrowserQueue, qaTraceBrowserSendComplete, qaTraceClick } from '@/utils/qaAckOrder'
+import { QA_FUTURE_SAMPLE_TRACE } from '@/utils/qaFutureSampleTrace'
 import { qaClassifyCopies, qaClassifyCopyNames, qaNoteCopy, qaSendIdOfEntry, qaSetFirstCopySource } from '@/utils/qaCopySource'
 import { mergeOwnRowIntoCurrent, pickCurrentProfiles, tombstonesOf } from '@/services/chatRowMerge'
 import { hasDeliveryReceipt, onDeliveryReceipt, recordReceiptOutcome } from '@/services/deliveryReceiptBus'
@@ -6330,10 +6331,18 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		}
 		return false
 	}
-	async function sendChatToRecipient(text: string, opts?: { viaCachedRoute?: boolean; pinned?: HeldKey; armor?: SendArmorContext; onReceipt?: (r: SendReceipt) => void }): Promise<boolean> {
+	async function sendChatToRecipient(text: string, opts?: { viaCachedRoute?: boolean; pinned?: HeldKey; armor?: SendArmorContext; onReceipt?: (r: SendReceipt) => void; qaSendId?: string; qaAttemptToken?: string; qaSampleSendId?: string }): Promise<boolean> {
 		const current = chatDataRef.current
 		// a queued text message carries its stored armor context (the retry posts the first armor) and hears the entry's receipt
-		const send = (pgp: string, body: string, pk: string, nodes: typeof allNodes) => sendMessage(pgp, body, pk, nodes ?? [], opts?.armor || opts?.onReceipt ? { armor: opts.armor, onReceipt: opts.onReceipt } : undefined)
+		const send = (pgp: string, body: string, pk: string, nodes: typeof allNodes) => {
+			const traceOn = QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true'
+			const hasQaFields = traceOn && !!(opts?.qaSendId || opts?.qaAttemptToken)
+			const qaFields = traceOn ? { ...(opts?.qaSendId ? { qaSendId: opts.qaSendId } : {}), ...(opts?.qaAttemptToken ? { qaAttemptToken: opts.qaAttemptToken } : {}) } : {}
+			if (!QA_FUTURE_SAMPLE_TRACE || !opts?.qaSampleSendId) {
+				return sendMessage(pgp, body, pk, nodes ?? [], opts?.armor || opts?.onReceipt || hasQaFields ? { armor: opts?.armor, onReceipt: opts?.onReceipt, ...qaFields } : undefined)
+			}
+			return sendMessage(pgp, body, pk, nodes ?? [], { ...(opts?.armor || opts?.onReceipt || hasQaFields ? { armor: opts?.armor, onReceipt: opts?.onReceipt, ...qaFields } : {}), qaSampleSendId: opts.qaSampleSendId })
+		}
 		//every send fetches the recipient's key and route first; a network error holds the send.: a key the user has not verified is held
 		// (first_fetch_pending), or another key is held (fingerprint_changed). The user's verification or acceptance sends the key on screen (pinned,
 		// no fetch).
@@ -7985,6 +7994,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		const prev = lastSentGuardRef.current
 		if (prev.text === t && nowGuard - prev.at < 900) return
 		lastSentGuardRef.current = { text: t, at: nowGuard }
+		const qaTraceOn = QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true'
+		const qaClickContext = qaTraceOn ? qaTraceClick() : undefined
 		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('click')
 
 		// the text becomes a queue item (its own document per sendId) and is written at once; the input is cleared, and the send accepted, only after it has landed, and nothing is sent when
@@ -7992,6 +8003,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		const sendQueue = sendQueueRef.current
 		const begun = await acceptOutgoingText({
 			autosaver: draftAutosaverRef.current,
+			...(qaClickContext === undefined ? {} : { traceContext: qaClickContext }),
 			queueReady: !!sendQueue,
 			currentText: t,
 			clearInput: () => {
@@ -8005,6 +8017,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		if (!begun.ok) return
 		const sendId: string = begun.sendId // the queue item's sendId (a plain string)
 		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('accepted', begun.sendId)
+		if (qaTraceOn) qaTraceBrowserQueue('accepted', sendId, qaClickContext, 'queue_accepted')
 
 		const mode = isUrl(t)
 		void mode
@@ -8043,7 +8056,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		const payload = { sendId, from: 'me' as const, text: t, createdAt: now, ...(quoteForSend ? { quote: quoteForSend } : {}) }
 		// the `sending` record must be on disk before anything leaves the device (outgoingSend.ts). A write that failed: no network request at all, the message becomes
 		// failed (persist_failed) with Retry, and the lock is already released.
-		const firstAttempt = async (): Promise<AttemptResult> => {
+		const firstAttempt = async (_queueItem?: QueueItem, qaAttemptToken?: string): Promise<AttemptResult> => {
 			let result: AttemptResult = { kind: 'failed' }
 			const outcome = await sendWithRecord({
 				record: storedSendingRef.current,
@@ -8076,7 +8089,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 					}
 					// 发送后清除引用草稿（只在发送真正开始之后，和原来一样）
 					setReplyTo(null)
-					result = await deliverText(tempId, JSON.stringify(payload), now)
+					result = await deliverText(tempId, JSON.stringify(payload), now, qaAttemptToken)
 				},
 			})
 			return outcome === 'persist_failed' ? { kind: 'failed' } : result
@@ -8094,13 +8107,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	 * stays as it is: a failed bubble is never removed or turned back into input text.
 	 */
 	/** The attempt that sends a failed text message again (null for what cannot be rebuilt as a text wire). The retry button and the automatic resume run this same attempt. */
-	function retryAttemptFor(m: ChatMessage): (() => Promise<AttemptResult>) | null {
+	function retryAttemptFor(m: ChatMessage): ((item?: QueueItem, qaAttemptToken?: string) => Promise<AttemptResult>) | null {
 		const id = m.id as string
 		// a file or voice message is sent again from the payload stored with its queue item (same sendId, same stored armor)
 		const plan = bubbleRetryPlan(m, m.sendId ? sendQueueRef.current?.wireOf(m.sendId) : undefined)
 		if (plan.kind !== 'resend') return null
 		const t0 = Date.now()
-		return async (): Promise<AttemptResult> => {
+		return async (_queueItem?: QueueItem, qaAttemptToken?: string): Promise<AttemptResult> => {
 			let result: AttemptResult = { kind: 'failed' }
 			// the same rule as a first send: the `sending` record is on disk before the request goes out; a failed write sends nothing and leaves the message failed with Retry
 			const outcome = await retryWithRecord({
@@ -8128,7 +8141,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 						await storageData()
 						return
 					}
-					result = await deliverText(id, plan.wire, t0)
+					result = await deliverText(id, plan.wire, t0, qaAttemptToken)
 				},
 			})
 			return outcome === 'persist_failed' ? { kind: 'failed' } : result
@@ -8145,7 +8158,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	}
 
 	/** messages waiting for the entry nodes (shell, the native chat start not finished): nodeWait.ts. Memory only; a kill leaves none and the stored message is retried by the resume. */
-	const deliverTextRef = useRef<(tempId: string, wire: string, t0: number) => Promise<AttemptResult>>(async () => ({ kind: 'failed' }))
+	const deliverTextRef = useRef<(tempId: string, wire: string, t0: number, qaAttemptToken?: string) => Promise<AttemptResult>>(async () => ({ kind: 'failed' }))
 	const nodeWaiterRef = useRef<NodeWaiter | null>(null)
 	if (nodeWaiterRef.current === null) {
 		nodeWaiterRef.current = createNodeWaiter({
@@ -8190,15 +8203,15 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		nodeWaiterRef.current?.nodesArrived()
 	}, [allNodes])
 
-	async function deliverText(tempId: string, wire: string, t0: number): Promise<AttemptResult> {
-		const result = await deliverTextInner(tempId, wire, t0)
+	async function deliverText(tempId: string, wire: string, t0: number, qaAttemptToken?: string): Promise<AttemptResult> {
+		const result = await deliverTextInner(tempId, wire, t0, qaAttemptToken)
 		// the queue item of this message follows the outcome (idempotent: the attempt that called this settles it again with the same result)
 		const sid = (messagesRef.current || []).find(x => x.id === tempId)?.sendId
 		if (sid) void sendQueueRef.current?.settle(sid, result)
 		return result
 	}
 
-	async function deliverTextInner(tempId: string, wire: string, t0: number): Promise<AttemptResult> {
+	async function deliverTextInner(tempId: string, wire: string, t0: number, qaAttemptToken?: string): Promise<AttemptResult> {
 		let ok = false
 		let receipt: SendReceipt | null = null
 		// the armor of this sendId: stored by the first attempt before the request leaves, posted again by every retry (never encrypted a second time)
@@ -8216,10 +8229,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			noteArmorContextUnreadable()
 		}
 		try {
-			if (armorUnreadable) { lastSendCodeRef.current = 'send_failed'; ok = false } else ok = await sendChatToRecipient(wire, { armor: armorCtx, onReceipt: (r) => { receipt = r } })
+			const traceOn = QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true'
+			if (armorUnreadable) { lastSendCodeRef.current = 'send_failed'; ok = false } else ok = await sendChatToRecipient(wire, { armor: armorCtx, onReceipt: (r) => { receipt = r }, ...(traceOn ? { qaSendId: sendIdOfThis ?? undefined, ...(qaAttemptToken ? { qaAttemptToken } : {}) } : {}), ...(QA_FUTURE_SAMPLE_TRACE ? { qaSampleSendId: sendIdOfThis ?? undefined } : {}) })
+			if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaTraceBrowserSendComplete(sendIdOfThis ?? undefined, qaAttemptToken, ok ? 'accepted' : 'failed')
 			if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent(ok ? 'post_answer' : 'post_failed', sendIdOfThis ?? undefined)
 		} catch {
 			ok = false
+			if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaTraceBrowserSendComplete(sendIdOfThis ?? undefined, qaAttemptToken, 'threw')
 		}
 
 		if (!ok) {
@@ -8492,7 +8508,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	 */
 	const [queueProblem, setQueueProblem] = useState<null | 'load_failed' | 'unreadable'>(null)
 	const [queueReadAttempt, setQueueReadAttempt] = useState(0)
-	const resumeSendRef = useRef<(item: QueueItem) => Promise<AttemptResult>>(async () => ({ kind: 'failed' }))
+	const resumeSendRef = useRef<(item: QueueItem, qaAttemptToken?: string) => Promise<AttemptResult>>(async () => ({ kind: 'failed' }))
 	/** The recipient's delivery receipt for a queued sendId: the message turns delivered, is written, and only then does the queue let the item go. Returns whether the delivered state is on disk. */
 	const applyDeliveryReceiptRef = useRef<(sendId: string) => Promise<boolean>>(async () => false)
 	/** the durable receipt evidence of this conversation's queue (receiptEvidence.ts); read from disk on every resume entry, so a second tab and a restart see it */
@@ -8506,7 +8522,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		const next = applyDeliveredMarks(messages, deliveredMarksRef.current)
 		if (next !== messages) setMessages(next)
 	}, [messages, deliveredTick])
-	resumeSendRef.current = async (item: QueueItem): Promise<AttemptResult> => {
+	resumeSendRef.current = async (item: QueueItem, qaAttemptToken?: string): Promise<AttemptResult> => {
 		// the recipient's receipt arrived (while this conversation was closed, or before this tick): positive proof for the sendId, applied and written first
 		// the receipt in memory (this page load) or on disk (an earlier page, another tab, a conversation that was closed): read from the disk on EVERY entry; the document is checked (sendId, contact, key)
 		// BEFORE the two early returns below. The proof needs neither the chat crypto nor a send; releasing the item needs only two things, both inside applyDeliveryReceipt: the message is in the list, and its delivered state persisted.
@@ -8524,7 +8540,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			// same armor is posted again (the mailbox keeps identical armor once), never released on this evidence.
 			const wire = item.wire ?? heldWireFromMessage(m)
 			if (wire === null || !allNodesRef.current?.length) return { kind: 'awaiting', persisted: true }
-			return deliverText(m.id as string, wire, Date.now())
+			return deliverText(m.id as string, wire, Date.now(), qaAttemptToken)
 		}
 		// a trust hold (key not verified / changed) waits for the user; route_unconfirmed is retried here, and every attempt reads the route again through the trust gate
 		// the class of a stored message is decided by one pure function (sendResultMapping.ts resumeClassOf): trust hold -> held (the user decides), a wait for the entry nodes that THIS page started -> held
@@ -8537,11 +8553,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			// was skipped): send it again with the same sendId. A first attempt that is really in flight is `busy` in the queue, so this tick never reaches here for it.
 			if (m.status === 'sending') {
 				const wireOfSending = heldWireFromMessage(m)
-				if (wireOfSending !== null) return deliverText(m.id as string, wireOfSending, Date.now())
+				if (wireOfSending !== null) return deliverText(m.id as string, wireOfSending, Date.now(), qaAttemptToken)
 			}
 			return { kind: 'held' } // cannot be rebuilt as a text wire (a reply): the user decides on the failed bubble
 		}
-		return attempt()
+		return attempt(item, qaAttemptToken)
 	}
 
 	// the draft and the send queue of this conversation. Two kinds of small documents in the account database (not the account record `init`): `chat-draft-v1:<eoa>` (the text being typed,
@@ -8575,7 +8591,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		const queue = createSendQueue({
 			store: queueStore,
 			peer,
-			resume: (item) => resumeSendRef.current(item),
+			resume: (item, traceToken) => resumeSendRef.current(item, traceToken),
 			persistConfirmed: async (item) => {
 				// the receipt was seen, the sent state was not on disk: write the list again (the message is sent already; nothing is sent)
 				const m = (messagesRef.current || []).find(x => x.sendId === item.sendId && x.from === 'me')
@@ -8591,15 +8607,18 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			claim: webLocksClaim(eoa),
 			isOnline: () => typeof navigator === 'undefined' || navigator.onLine !== false,
 			onHold: (h) => setQueueHold(depthKey, h),
-			onAttemptStart: (sid) => { if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('attempt_start', sid) },
+			onAttemptStart: (sid) => { if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('attempt_start', sid); return QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' ? qaStartSendAttempt(sid) : undefined },
+			onAttemptEnd: (_sid, traceToken) => { if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEndSendAttempt(traceToken) },
 			onKick: (trigger, started) => { if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('kick', undefined, trigger) ; void started },
-			onState: (sendId, state) => setAwaitingSendIds((prev) => {
+				onState: (sendId, state) => {
+					return setAwaitingSendIds((prev) => {
 				if ((state === 'awaiting') === prev.has(sendId)) return prev
 				const next = new Set(prev)
 				if (state === 'awaiting') next.add(sendId)
 				else next.delete(sendId)
 				return next
-			}),
+					})
+				},
 		})
 		sendQueueRef.current = queue
 		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') { qaMountAtRef.current = Date.now(); qaSeenRef.current = new Map() }
@@ -8636,12 +8655,32 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		}
 		applyDeliveryReceiptRef.current = applyDeliveryReceipt
 		// only a receipt from THIS conversation's contact counts (the bus carries the sender of the receipt)
-		const offReceipt = onDeliveryReceipt((sendId, from) => { if (from === peer) void applyDeliveryReceipt(sendId); else recordReceiptOutcome(sendId, from, 'other_peer') })
+		const offReceipt = onDeliveryReceipt((sendId, from) => { if (from === peer) { void applyDeliveryReceipt(sendId) } else recordReceiptOutcome(sendId, from, 'other_peer') })
 		const store = stores.draftStore
 		const autosaver = createDraftAutosaver({
 			store,
 			peer,
-			enqueue: (rec) => queue.enqueue(queueItemFromDraft(rec, peer, Date.now()), { inline: true }).then((r) => { if (r.ok && process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('queue_doc_landed', rec.sendId); return r }),
+			enqueue: async (rec, traceContext) => {
+				const intended = queueItemFromDraft(rec, peer, Date.now())
+				const traceOn = QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true'
+				const reusedSlot = traceOn ? queue.has(rec.sendId) : false
+				const result = await queue.enqueue(intended, { inline: true })
+				if (!traceOn) return result
+				qaTraceBrowserQueue('queue_write', rec.sendId, traceContext, !result.ok ? 'write_failed' : reusedSlot ? 'reused_slot' : 'write_ok')
+				if (!result.ok) return result
+				if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('queue_doc_landed', rec.sendId)
+				// Independent PouchDB read transaction through chatDraftDocAdapter.read; this QA-only sidecar never delays acceptance or send. Missing/quick cleanup is UNKNOWN.
+				void queueStore.inspect(rec.sendId).then((readback) => {
+					const item = readback.kind === 'item' ? readback.item : undefined
+					const matched = !!item && item.sendId === intended.sendId && item.peer.toLowerCase() === intended.peer.toLowerCase() && item.createdAt === intended.createdAt && item.queuedAt === intended.queuedAt && item.text === intended.text && JSON.stringify(item.quote ?? null) === JSON.stringify(intended.quote ?? null) && item.wire === intended.wire
+					const result = qaQueueReadbackOutcome(readback.kind, matched)
+					qaTraceBrowserQueue('queue_readback', rec.sendId, undefined, result.outcome, result.reason)
+				}).catch(() => {
+					const result = qaQueueReadbackOutcome('read_error')
+					qaTraceBrowserQueue('queue_readback', rec.sendId, undefined, result.outcome, result.reason)
+				})
+				return result
+			},
 			onDirty: () => noteDraftDirty(peer),
 			onSaved: () => noteDraftSaved(peer),
 		})

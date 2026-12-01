@@ -109,6 +109,13 @@ jest.mock('@/utils/beamioWalletReadyEvent', () => ({ BEAMIO_WALLET_READY_EVENT: 
 jest.mock('@/utils/consumerWalletGate', () => ({
 	hasCompletedBeamioAccount: () => false,
 	validMnemonicEoa: jest.fn(() => ''),
+	// 2026-11-30: the verdict follows the mocked validMnemonicEoa (phrase present and no EOA = confirmed invalid, the earlier rule)
+	mnemonicEoaVerdict: (d: any) => {
+		const p = typeof d?.mnemonicPhrase === 'string' ? d.mnemonicPhrase.trim() : ''
+		const e = (jest.requireMock('@/utils/consumerWalletGate') as { validMnemonicEoa: (x: unknown) => string }).validMnemonicEoa(d)
+		if (e) return { kind: 'eoa', eoa: e }
+		return p ? { kind: 'invalid' } : { kind: 'none' }
+	},
 	hasLocalPlaintextMnemonic: () => false,
 	isTrustedEmptyWalletBlob: () => false,
 	pageWalletRecoverNeeded: () => false,

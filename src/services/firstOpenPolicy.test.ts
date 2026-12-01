@@ -203,7 +203,7 @@ describe('plan (c): the page generates no key; the first open runs in the chat w
 	it('initBeamioPGPKeys has no page-side key generation and hands the first open to the worker', () => {
 		expect(body).not.toContain('generatePgpKey(')
 		expect(body).not.toContain('writePendingChatKey(profile, savedKey)')
-		expect(body).toContain('firstOpenInWorker(profile, nodes)')
+		expect(body).toContain('firstOpenInWorker(profile, nodes')
 		expect(chat.indexOf('const firstOpenInWorker = async')).toBeGreaterThan(0)
 		expect(chat.slice(chat.indexOf('const firstOpenInWorker = async'), chat.indexOf('const firstOpenInWorker = async') + 1500)).toContain('runPageFirstOpen(request')
 	})

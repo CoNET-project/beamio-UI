@@ -40,6 +40,7 @@ describe('no persistence on page-exit events', () => {
 			'pages/Home/CreateUsernamePinScreen.tsx', // re-read on visible
 			'pages/Home/RestoreWalletUnifiedScreen.tsx', // re-read on visible
 			'pages/chat/chat.tsx', // visible resume kicks, and the DRAFT flush (known difference)
+			'qa/futureSampleGate.ts', // QA-only entry (REACT_APP_QA_FUTURE_SAMPLE_TRACE build): pagehide clears memory and DOM only, no storage write
 			'services/nativeRecovery.ts', // wait watcher on visible
 			'services/shellSessionSigner.ts', // drops the in-memory session signer on pagehide
 			'utils/cashTreesAppLifecycle.ts',

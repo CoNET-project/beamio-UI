@@ -157,7 +157,7 @@ describe('G2: a native walletStatus locked answer with a readable mnemonic conti
 		expect(gate).toContain("if (judged.action === 'unlock' && (shellWalletState === 'locked' || shellWalletStatus === 'locked')) {")
 		// superseded (spec r2.4 item 42(2)): the continue EOA of a native answer is the pre-read's valid EOA (adoptPrereadMnemonic)
 		// 改写（产品现状）：no_key 分支下的封存副本检查为 const sealed = await queryNativeMnemonicPreread()；init 的 pre 预读保留
-		expect(gate).toContain('const pre = lateAnswer ? lateAnswer.answer : await readPrereadCapped(reqId)')
+		expect(gate).toContain('read = await readPrereadCapped(reqId)')
 		expect(gate).toContain('const sealed = await queryNativeMnemonicPreread()')
 		// r94 (R-PWA-R94-01): the pre-read valid path is decided by decidePrereadEntry; the phrase is adopted only when no validated copy exists
 		expect(gate).toContain('decidePrereadEntry(sealedCopy, sealed.eoa')

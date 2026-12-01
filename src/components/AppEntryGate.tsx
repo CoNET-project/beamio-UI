@@ -67,8 +67,9 @@ import { EmbeddedPwaUpdateBanner } from '@/components/EmbeddedPwaUpdateBanner'
 import IdentityEntryPrompt from '@/components/IdentityEntryPrompt'
 import ResumeNoticeCard from '@/components/ResumeNoticeCard'
 import { CONET_RPC_SECONDARY, CONET_RPC_URL } from '@/config/chainAddresses'
-import { flushQueuedResume, hasPendingCreateRecord, hasResumeFired, clearResumeFired, hasQueuedResume, markResumeFired, registerResumeBusyProbe, requestResumeRoute, resumeCreateCheck, type ResumeDeps, type ResumeVerdict } from '@/services/resumeCreate'
+import { flushQueuedResume, hasResumeFired, clearResumeFired, hasQueuedResume, markResumeFired, registerResumeBusyProbe, requestResumeRoute, resumeCreateCheck, resumeEvidenceValid, resumeVerdictStamp, type ResumeDeps, type ResumeVerdict } from '@/services/resumeCreate'
 import { pushResumeNotice } from '@/services/resumeNotice'
+import { readPendingCreateRecord, readPendingCreateRecordChecked } from '@/services/pendingCreateTag'
 import BeamioOnboardingModal from '@/pages/Home/LoadingPage'
 import { isCashTreesNativeWebView } from '@/utils/cashTreesNativeNfc'
 import { setSyncPendingHandler } from '@/services/passcode/syncPendingHandoff'
@@ -78,6 +79,7 @@ import {
 	hasLocalPlaintextMnemonic,
 	hasLocalSigningMaterial,
 	hasValidMnemonic,
+	mnemonicEoaVerdict,
 	validMnemonicEoa,
 	isTrustedEmptyWalletBlob,
 	pageWalletRecoverNeeded,
@@ -126,7 +128,7 @@ const BRIDGE_HELLO_MAX_PROBES = 5
  * account. `confirmed_empty`: the page store was read and holds no valid mnemonic. `unknown`: a timeout, a failure or an unreadable store
  * (a passcode-locked store is unknown with `locked`). Unknown is never empty: nothing is deleted, overwritten or shown as an error.
  */
-type PageMnemonicEvidence = { kind: 'valid'; eoa: string; phrase: string; nativeValidated?: boolean } | { kind: 'confirmed_empty'; keyIdMismatch?: boolean } | { kind: 'unknown'; locked?: boolean; reason?: string } | { kind: 'terminal' } | { kind: 'recovery' } | { kind: 'valid_cipher'; eoa: string; cipher: Record<string, unknown> }
+type PageMnemonicEvidence = { kind: 'valid'; eoa: string; phrase: string; nativeValidated?: boolean } | { kind: 'confirmed_empty'; keyIdMismatch?: boolean; invalidPhrase?: boolean } | { kind: 'unknown'; locked?: boolean; reason?: string } | { kind: 'terminal' } | { kind: 'recovery' } | { kind: 'valid_cipher'; eoa: string; cipher: Record<string, unknown> }
 const UNKNOWN_PAGE_MNEMONIC: PageMnemonicEvidence = { kind: 'unknown' }
 /** Diagnostic code of a storage reason on a shell background wait (the codes of START_REASON_CODES; an unlisted reason is read_failed). */
 const SHELL_WAIT_CODE: Record<string, StartReasonCode> = {
@@ -140,6 +142,19 @@ const SHELL_WAIT_CODE: Record<string, StartReasonCode> = {
 const shellWaitCodeOf = (reason?: string): StartReasonCode => (reason !== undefined && SHELL_WAIT_CODE[reason]) || 'read_failed'
 /** The shell pre-read's per-round limit marker (never a read result). */
 const PREREAD_TIMED_OUT = Symbol('preread-timed-out')
+/** r5: the read was withdrawn before its bridge call (its start was superseded in the meantime): nothing was sent */
+const PREREAD_NOT_SENT = Symbol('preread-not-sent')
+/**
+ * r5: the ownership of one native read. Issued only when the request is actually handed to the bridge. The owner is the one that issued it for as long as it
+ * is the latest issued read, no decision was made since, and the gate is mounted. Only the owner may claim its answer (once), schedule a re-run, advance the
+ * start, and commit the page record. `claimed` makes the late answer a single claim.
+ */
+type ReadTicket = { readonly readId: number; readonly reqId: string; readonly epoch: number; claimed: boolean }
+/** r5: what a late-adoption continuation resumes: its own ticket and the answer it claimed (passed explicitly, never through a shared slot) */
+type ResumeArg = { readonly ticket: ReadTicket; readonly pre: MnemonicPreread }
+/** r7/r8: the entry a pending-create re-check belongs to: the accepted account and the generation of that entry */
+type EntryBind = { readonly eoa: string; readonly gen: number }
+const isResumeArg = (v: unknown): v is ResumeArg => typeof v === 'object' && v !== null && 'ticket' in v && 'pre' in v
 
 /** Unit (b) diagnostics: one reqId per start (status codes only: never a phrase, a key or a full bridge answer). */
 let startReqCounter = 0
@@ -213,6 +228,8 @@ export default function AppEntryGate() {
 			startupRetryRef.current = undefined
 		}
 		decisionMadeRef.current = true
+		// r5: every decision is a new epoch; a read issued before it is no longer owned by the start that issued it (retryTerminalOnce resets the flag, not the epoch)
+		decideEpochRef.current += 1
 		noKeyCtl.decide()
 	}
 	const markWalletEstablished = () => {
@@ -288,8 +305,17 @@ export default function AppEntryGate() {
 	}, [storageUnavailable])
 	// 任一终态（进入 App / onboarding / recover）已确定；用于 Splash 兜底时安全降级。
 	const decisionMadeRef = useRef(false)
-	/** ②: an adoption (the write-back and its read-back) that has started is not interrupted by the splash deadline. */
-	const adoptionInFlightRef = useRef(false)
+	/** r5: counts the decisions of this gate (see markDecided). Part of the ownership of a native read. */
+	const decideEpochRef = useRef(0)
+	/** r7: the accepted entry: its account and its generation (a new entry, of any account, is a new generation). A late re-check and a queued route are bound to it. */
+	const entryGenRef = useRef(0)
+	const acceptedEoaRef = useRef<string | null>(null)
+	const noteEntryAccepted = (eoa: string): void => {
+		entryGenRef.current += 1
+		acceptedEoaRef.current = eoa.trim().toLowerCase()
+	}
+	/** ②: an adoption (the write-back and its read-back) that has started is not interrupted by the splash deadline. r5: one entry per adoption, each clears only its own. */
+	const adoptionOpsRef = useRef<Set<object>>(new Set())
 	// 0.53.44 (PART 2): the session write permit starts CLOSED. It opens only at the three entry points (a valid page mnemonic with a consistent
 	// keyID; a native restore read back consistent; a new account created) and closes on every hold. The module state (setPageWritePermit) is
 	// what every page-store save consults (storeSystemData, its timer, flushStoreSystemData): a closed save is discarded there.
@@ -307,7 +333,7 @@ export default function AppEntryGate() {
 	/** the local home is shown on a G1 wallet; the native wallet is read again until G2. */
 	const localModeRef = useRef(false)
 	// the latest init, for the retry screen and its timer (set below, after init)
-	const initRef = useRef<(() => Promise<void>) | null>(null)
+	const initRef = useRef<((resume?: ResumeArg) => Promise<void>) | null>(null)
 	// unit (c), 2026-11-22: false once this gate unmounts. An unmounted gate starts no read, no retry and no wake-up (a late answer of its
 	// earlier read is then not sent into the next page session). Declared before the effects that may start a start round.
 	// another tab changed the active wallet: this tab reloads rather than read that wallet's record into its memory (walletSwitchSignal.ts)
@@ -564,6 +590,7 @@ export default function AppEntryGate() {
 		setWritePermit('native_wallet_present', 'native wallet present and read back consistent: entering on the public identity')
 		markWalletEstablished()
 		enterApp()
+		noteEntryAccepted(eoa)
 		notifyShellEntry('native-wallet')
 	}
 
@@ -627,6 +654,7 @@ export default function AppEntryGate() {
 		publishNativePwaLog('info', '[AppEntryGate] native wallet not initialised (g1_uninitialized): local home; network features wait for init')
 		markWalletEstablished()
 		enterApp()
+		noteEntryAccepted(eoa)
 		notifyShellEntry('native-wallet-local')
 		// 0.53.51 (R2271-DEF-IOS-HOME-1): the first walletStatus/init attempt is made now, not after the first 30 s beat (shell only)
 		if (isShellContext() && !reachedUnlockedRef.current.has(eoa.trim().toLowerCase())) void upgradeLocalHome()
@@ -769,6 +797,9 @@ export default function AppEntryGate() {
 			// maps it to onboarding only when the mnemonic is confirmed missing; that
 			// change is pending (the answer carries no mnemonic-presence signal here), not made in this line. Unknown stays for timeouts and unreadable records.
 			if (read?.status === 'unavailable' && read.reason === 'native_recovery_needed') return { kind: 'recovery' }
+			// 2026-11-30: the storage's confirmed invalid-mnemonic category reaches here as confirmed (no valid mnemonic on the page). It is asked on
+			// the trusted native pre-read by the start below; only a native absence leads to onboarding. Nothing is written, deleted or overwritten here.
+			if (read?.status === 'unavailable' && read.reason === 'invalid_phrase') return { kind: 'confirmed_empty', invalidPhrase: true }
 			if (read?.status === 'unavailable') return { kind: 'unknown', reason: read.reason }
 			if (read?.status !== 'loaded') return UNKNOWN_PAGE_MNEMONIC
 			// r94 (§24.5): a copy validated natively takes the native EOA; the page derives no address from it.
@@ -789,10 +820,14 @@ export default function AppEntryGate() {
 			}
 			// any other shape of the field is never "no mnemonic": unknown (hold, retry), never confirmed_empty and never onboarding
 			if (field.kind === 'other') return UNKNOWN_PAGE_MNEMONIC
-			const eoa = validMnemonicEoa(read.data)
-			// 0.53.43 (the decision): a stored phrase that cannot be decoded or derived is unknown (hold, retry), never confirmed_empty.
-			const storedPhrase = typeof read.data?.mnemonicPhrase === 'string' ? read.data.mnemonicPhrase.trim() : ''
-			if (storedPhrase && !eoa) return UNKNOWN_PAGE_MNEMONIC
+			const verdict = mnemonicEoaVerdict(read.data)
+			// 2026-11-30: a stored phrase that fails BIP-39 (length, word, checksum) is a confirmed invalid local mnemonic, not a read that is still
+			// undetermined. It holds no valid mnemonic, so the trusted native pre-read is asked (the start below); only a native absence reaches the
+			// onboarding, and nothing is written, deleted or overwritten here. A derivation that did not finish is undecidable: held (unknown), never
+			// treated as invalid and never as no mnemonic.
+			if (verdict.kind === 'invalid') return { kind: 'confirmed_empty', invalidPhrase: true }
+			if (verdict.kind === 'undecidable') return UNKNOWN_PAGE_MNEMONIC
+			const eoa = verdict.kind === 'eoa' ? verdict.eoa : ''
 			// E7-1 (2026-11-17): the account credential is a valid mnemonic whose derived EOA equals the record's keyID. A mnemonic for another
 			// address is not this account's credential: no valid mnemonic here (the pre-read path decides), nothing is used.
 			const keyID = typeof read.data?.profiles?.[0]?.keyID === 'string' ? String(read.data.profiles[0].keyID).trim().toLowerCase() : ''
@@ -1193,14 +1228,18 @@ export default function AppEntryGate() {
 		// A page with no native bridge (an ordinary browser) has no native record to confirm against: the page store read is the only
 		// source, and it already said empty. No native command is sent there.
 		if (!isShellContext()) return 'proceed'
-		const real = await queryNativeMnemonicPreread()
+		// the confirming read is capped like the first one (R15): past the cap it is unknown with read_timeout, a wait with no onboarding
+		const read = await readPrereadCapped(reqId)
+		// r3: a newer read was issued while this confirmation was out: it is stale and stops here (no verdict, no wait, no onboarding)
+		if (read === null) return 'handled'
+		const real = read.pre
 		publishNativePwaLog('info', `[startup] reqId=${reqId} onboarding confirmation read=${real.kind}${real.kind === 'unknown' && real.reason ? ` reason=${real.reason}` : ''}`)
 		if (real.kind === 'cipher') {
 			showPrereadCipher(real.cipher, reqId)
 			return 'handled'
 		}
 		if (real.kind === 'valid') {
-			await adoptValidPreread(real, reqId)
+			await adoptValidPreread(real, reqId, () => isOwner(read.ticket))
 			return 'handled'
 		}
 		if (real.kind === 'locked') {
@@ -1223,14 +1262,19 @@ export default function AppEntryGate() {
 		const platform = validNativeApp(hello && typeof hello === 'object' ? (hello as { nativeApp?: unknown }).nativeApp : undefined)?.platform ?? null
 		// iOS with a working pre-read still must branch on walletStatus (same three-way as Android / unsupported shells).
 		const ws = await queryNativeWalletStatus()
+		if (!isOwner(read.ticket)) {
+			logNotOwner(read.ticket, reqId)
+			return 'handled'
+		}
 		publishNativePwaLog('info', `[startup] reqId=${reqId} onboarding confirmation platform=${platform ?? 'undeclared'} walletStatus=${ws.status}${ws.status === 'not_ready' && ws.notReadyReason ? ` notReadyReason=${ws.notReadyReason}` : ''}`)
 		// not_ready (a key and no readable phrase included) is the onboarding; the native key and every stored record stay. A pending passcode waits.
 		if (ws.status === 'not_ready' && ws.notReadyReason !== 'passcode_not_provided') return 'proceed'
 		if (ws.status === 'unlocked' || ws.status === 'phrase_only') {
-			publishNativePwaLog('info', '[AppEntryGate] pre-read absent but walletStatus holds a wallet: the home on its address, not onboarding')
-			applyNativeWallet(ws.eoa)
-			logStartRoute(reqId, 'home')
-			resolveShellChatCapability()
+			// 2026-11-30: the trusted pre-read has just answered absent. An address from walletStatus is not a mnemonic: the home is not opened on it,
+			// no write permit is opened, and the onboarding is not entered either (the native side still holds a wallet). A hold with a retry.
+			publishNativePwaLog('warn', `[AppEntryGate] pre-read absent but walletStatus ${ws.status} has no readable wallet record here: hold (no home on the address, no write permit, no onboarding)`)
+			logStartRoute(reqId, 'none_yet')
+			startupWait(`onboarding confirmation walletStatus ${ws.status} without a readable wallet record: hold`, 'status_not_no_key')
 			return 'handled'
 		}
 		if (ws.status === 'locked') {
@@ -1249,6 +1293,8 @@ export default function AppEntryGate() {
 	/** The entries that open the onboarding because no account was found (not the create-tag or the recovery entries): confirmed by the one real read first. */
 	const openOnboardingConfirmed = async (where: string, opts?: { reqId?: string; alreadyConfirmed?: boolean; onProceed?: () => void }): Promise<void> => {
 		const reqId = opts?.reqId ?? newStartReqId()
+		// r4: an onboarding request with no start of its own is a new start (it supersedes the older reads, as init does)
+		if (opts?.reqId === undefined) beginStart(reqId)
 		publishNativePwaLog('info', `[startup] reqId=${reqId} onboarding requested by ${where}: confirming with one real native read`)
 		if (!opts?.alreadyConfirmed && (await confirmNoMnemonicOnNative(reqId)) === 'handled') return
 		opts?.onProceed?.()
@@ -1266,26 +1312,51 @@ export default function AppEntryGate() {
 	}
 
 	/** A valid native pre-read answer (the start's, or the one real read before an onboarding): written to the page record, then the home; background sync follows. */
-	const adoptValidPreread = async (pre: { eoa: string; phrase: string }, reqId: string): Promise<void> => {
-		publishNativePwaLog('info', '[AppEntryGate] native mnemonic pre-read valid: writing it to the page IndexedDB, then the home')
-		// ②: the adoption (its checks, write-back and read-back) starts here and is not interrupted by the splash deadline.
-		adoptionInFlightRef.current = true
-		// Per B, item 3: the derived address must also agree with any local account record. A different one is verify_failed:
-		// nothing is written, nothing is onboarded, the data is kept.
-		const localEoa = await readPageDerivedAddress().catch(() => null)
-		if (typeof localEoa === 'string' && localEoa.trim() !== '' && localEoa.trim().toLowerCase() !== pre.eoa.trim().toLowerCase()) {
-			adoptionInFlightRef.current = false
-			startupWait('pre-read address differs from the local account record: verify_failed (nothing written)', 'verify_failed')
+	/**
+	 * r5: `owns` says whether this adoption still belongs to the read it came from. It is asked after every asynchronous step and right before each
+	 * write; an adoption that has lost it stops there (nothing written, no permit, no route, no sync). With no `owns` (the adoption of another owner
+	 * that has no read of this gate) nothing is asked and the steps are unchanged.
+	 */
+	const adoptValidPreread = async (pre: { eoa: string; phrase: string }, reqId: string, owns?: () => boolean): Promise<void> => {
+		// r16: a Create already open for this account, its pending record unreadable or damaged, and no page copy: the native answer is not adopted at all.
+		// Before any adoption effect (no hold, no write attempt, no memory refresh) the Create stays exactly as it is; nothing is shown, waited on or changed.
+		// C17: the guard releases the adoption only for a page copy that is itself a valid mnemonic (valid / valid_cipher). Every other answer of the guard's own
+		// page read (confirmed absent, an invalid phrase, unknown, locked, a read that fails or runs out) holds the Create: a read that does not answer is never a release.
+		if (hasResumeFired(pre.eoa) && !readPendingCreateRecordChecked(pre.eoa).ok && !(await readPageMnemonic().then((e) => e.kind === 'valid' || e.kind === 'valid_cipher', () => false))) {
+			publishNativePwaLog('warn', `${startReasonLine('late_result_discarded', reqId)} cause=create_open_record_unreadable: a Create is open for this account, its pending record cannot be read and the page copy is not a valid phrase - nothing held, written, refreshed or shown`)
 			return
 		}
-		// a held signer for another account is cleared before any entry
-		if (shellSessionEoa() && shellSessionEoa() !== pre.eoa.trim().toLowerCase()) releaseShellSessionSignerHold()
-		try {
-			await adoptPrereadMnemonic(pre.phrase, pre.eoa, reqId)
-		} finally {
-			adoptionInFlightRef.current = false
+		publishNativePwaLog('info', '[AppEntryGate] native mnemonic pre-read valid: writing it to the page IndexedDB, then the home')
+		let superseded = false
+		const entryState = { entered: false }
+		const stillOwner = (): boolean => {
+			if (owns === undefined || owns()) return true
+			superseded = true
+			return false
 		}
-		resolveShellChatCapability()
+		// ②: the adoption (its checks, write-back and read-back) starts here and is not interrupted by the splash deadline. r5: it is one entry of its own.
+		const op = {}
+		adoptionOpsRef.current.add(op)
+		try {
+			// Per B, item 3: the derived address must also agree with any local account record. A different one is verify_failed:
+			// nothing is written, nothing is onboarded, the data is kept.
+			const localEoa = await readPageDerivedAddress().catch(() => null)
+			if (!stillOwner()) {
+				publishNativePwaLog('warn', `${startReasonLine('late_result_discarded', reqId)} cause=superseded step=derived_address`)
+				return
+			}
+			if (typeof localEoa === 'string' && localEoa.trim() !== '' && localEoa.trim().toLowerCase() !== pre.eoa.trim().toLowerCase()) {
+				startupWait('pre-read address differs from the local account record: verify_failed (nothing written)', 'verify_failed')
+				return
+			}
+			// a held signer for another account is cleared before any entry
+			if (shellSessionEoa() && shellSessionEoa() !== pre.eoa.trim().toLowerCase()) releaseShellSessionSignerHold()
+			await adoptPrereadMnemonic(pre.phrase, pre.eoa, reqId, undefined, owns === undefined ? undefined : stillOwner, entryState)
+		} finally {
+			adoptionOpsRef.current.delete(op)
+		}
+		// r8: when the adoption handed an entry over, the chat capability is that entry's (it follows the entry's verdict); otherwise it keeps its earlier place here
+		if (!superseded && !entryState.entered) resolveShellChatCapability()
 	}
 
 	/**
@@ -1293,9 +1364,20 @@ export default function AppEntryGate() {
 	 * the existing format, then read back. Only a read-back that derives this account opens the home (on its EOA); the post-home sync follows
 	 * (item 44). A failed hold, write or read-back is a startup wait: nothing is deleted, shown or routed.
 	 */
-	const adoptPrereadMnemonic = async (phrase: string, eoa: string, reqId: string, cipherSync?: { cipher: Record<string, unknown>; passcode: string }): Promise<void> => {
+	const adoptPrereadMnemonic = async (phrase: string, eoa: string, reqId: string, cipherSync?: { cipher: Record<string, unknown>; passcode: string }, owns?: () => boolean, entryState?: { entered: boolean }): Promise<void> => {
+		// r5: an adoption that no longer belongs to its read takes no hold and writes nothing
+		if (owns && !owns()) {
+			publishNativePwaLog('warn', `${startReasonLine('late_result_discarded', reqId)} cause=superseded step=before_hold`)
+			return
+		}
 		const held = holdShellSessionFromPhrase(phrase, eoa)
 		if (held.kind !== 'ok') {
+			// r15: a Create already open for this account is not replaced by a start wait (the splash): it stays as it is, and the next native answer asks again
+			if (hasResumeFired(eoa)) {
+				publishNativePwaLog('warn', `[AppEntryGate] pre-read: the held key is not this account (${held.code}) while a Create is open: nothing shown or changed`)
+				if (entryState) entryState.entered = true
+				return
+			}
 			publishNativePwaLog('warn', `[AppEntryGate] pre-read: the held key is not this account (${held.code}): startup wait`)
 			startupWait('pre-read mnemonic not held', 'pre_read_no_hold')
 			return
@@ -1306,9 +1388,26 @@ export default function AppEntryGate() {
 		// the single cipher+passcode sync is sent by that write. A plaintext pre-read keeps the plaintext page record and the phrase sync.
 		const verdict = cipherSync
 			? await persistPageIdbPasscodeRecord(recoveredPageRecord(publicWalletSeed(eoa), phrase), phrase, eoa, cipherSync.passcode)
-			: await persistPageIdbMnemonic(recoveredPageRecord(publicWalletSeed(eoa), phrase), phrase, eoa)
+			: await persistPageIdbMnemonic(recoveredPageRecord(publicWalletSeed(eoa), phrase), phrase, eoa, owns ? { canCommit: owns } : undefined)
 		publishNativePwaLog('info', `[startup] reqId=${reqId} writeback=${verdict}`)
+		// r5: superseded before the commit: nothing was written. Committed, then superseded: the record is kept as written and recorded as it is; the active
+		// pointer, the write permit, the route and the shell sync (not yet happened) are not done by this adoption. Neither waits or re-runs: it is not the owner.
+		if (verdict === 'superseded' || verdict === 'committed_superseded' || verdict === 'pointer_committed_superseded') {
+			publishNativePwaLog('warn', `${startReasonLine('late_result_discarded', reqId)} cause=superseded step=commit verdict=${verdict}`)
+			return
+		}
+		if (owns && !owns()) {
+			publishNativePwaLog('warn', `${startReasonLine('late_result_discarded', reqId)} cause=superseded step=after_commit verdict=${verdict}: the committed record is kept; no permit, route or sync`)
+			return
+		}
 		if (verdict !== 'verified') {
+			// r15: a Create already open for this account is not replaced by a start wait: the write is not confirmed, so nothing is shown or changed here, and the
+			// next native answer asks again. The data is kept as the write left it (a committed document is not rolled back).
+			if (hasResumeFired(eoa)) {
+				publishNativePwaLog('warn', `[AppEntryGate] pre-read write-back not confirmed (${verdict}) while a Create is open: nothing shown or changed`)
+				if (entryState) entryState.entered = true
+				return
+			}
 			// the spec (write_failed): a real write or read-back failure keeps the data and waits; it is never reported as a missing record.
 			publishNativePwaLog('warn', `[AppEntryGate] pre-read write-back not confirmed (${verdict}): startup wait, the next read asks again`)
 			startupWait('pre-read write-back not confirmed', 'write_failed')
@@ -1316,11 +1415,19 @@ export default function AppEntryGate() {
 		}
 		setCoNET_Data(recoveredPageRecord(publicWalletSeed(eoa), phrase) as never)
 		refreshShellSessionInMemory()
-		setWritePermit('native_restore', 'pre-read write-back read back consistent (page IndexedDB)')
-		applyLocalWallet(eoa)
-		logStartRoute(reqId, 'home')
-		// the plaintext phrase is never sent for a passcode account: its one sync (cipher + passcode) was sent by the page write above
-		if (!cipherSync) syncHeldPhraseToShell(phrase, eoa)
+		// r6/r7: the write permit, the home route record and the shell sync wait for the pending-create verdict (when there is one) and are done only by an
+		// adoption that still owns its read when it arrives; with no pending create they run at once, in the same order as before
+		if (entryState) entryState.entered = true
+		applyLocalWallet(eoa, owns, {
+			before: () => setWritePermit('native_restore', 'pre-read write-back read back consistent (page IndexedDB)'),
+			home: () => {
+				logStartRoute(reqId, 'home')
+				// the plaintext phrase is never sent for a passcode account: its one sync (cipher + passcode) was sent by the page write above
+				if (!cipherSync) syncHeldPhraseToShell(phrase, eoa)
+				// r8: the chat capability is an effect of the home, so it follows the same verdict (set by the adoption of a native pre-read answer)
+				if (entryState) resolveShellChatCapability()
+			},
+		})
 	}
 
 	/**
@@ -1329,38 +1436,96 @@ export default function AppEntryGate() {
 	 */
 	/**
 	 * 2026-11-22 (the decision, item 2): the pre-read of a start round is capped (30 s). A timed-out read is a background wait.
-	 * Its late answer is adopted only when it is the one this start still waits for (same reqId, no decision made yet); a late answer for
-	 * another reqId, or after a decision, is dropped with a log line. A new read supersedes the older expectation.
+	 * Its late answer is adopted only when it is still the current read of the start that issued it, no decision was made and the gate is
+	 * mounted; it is then handed to the one continuation of that start. Any other late answer is dropped with a log line.
+	 * 2026-11-30 (r3): every read has its own request id (readId) and is bound to its start (reqId). Only the latest issued read is current.
+	 * An older read that answers, or runs out of its cap, after a newer read was issued is stale: readPrereadCapped returns null, so its round
+	 * stops at once (no verdict, no retry, no route, no write permit, no record) and the stale read takes no late slot.
 	 */
-	const lateReadRef = useRef<{ expectReqId: string | null; lateAnswer: { reqId: string; answer: MnemonicPreread } | null }>({ expectReqId: null, lateAnswer: null })
-	const readPrereadCapped = async (reqId: string): Promise<MnemonicPreread> => {
+	const lateReadRef = useRef<{
+		issued: number
+		currentId: number
+		/** r4: the start that may issue a read now. A newer start takes over every older start as soon as it begins, before it reads anything */
+		startReqId: string | null
+	}>({ issued: 0, currentId: 0, startReqId: null })
+	/**
+	 * r5: the owner of a read. A newer start that has not issued a read yet does not take a read already sent away from its start (f2/f4: the answer is
+	 * still adopted); a newer issued read, a decision since, or an unmounted gate does.
+	 */
+	const isOwner = (t: ReadTicket): boolean => lateReadRef.current.currentId === t.readId && decideEpochRef.current === t.epoch && gateMountedRef.current
+	/** the log cause of a read that is no longer owned (the decision is named first, as before: a decided start may be superseded too) */
+	const discardCause = (t: ReadTicket): 'decided' | 'reqid_mismatch' | 'unmounted' | null => {
+		if (decideEpochRef.current !== t.epoch) return 'decided'
+		if (lateReadRef.current.currentId !== t.readId) return 'reqid_mismatch'
+		if (!gateMountedRef.current) return 'unmounted'
+		return null
+	}
+	const logNotOwner = (t: ReadTicket, reqId: string): void => {
+		publishNativePwaLog('warn', `${startReasonLine('late_result_discarded', reqId)} cause=${discardCause(t) ?? 'reqid_mismatch'}`)
+	}
+	/** r4: a new start (not a late-adoption continuation) becomes the start that may issue reads; an older start issues none from now on */
+	const beginStart = (reqId: string): void => {
+		lateReadRef.current.startReqId = reqId
+	}
+	const readPrereadCapped = async (reqId: string): Promise<{ ticket: ReadTicket; pre: MnemonicPreread } | null> => {
 		const late = lateReadRef.current
-		late.expectReqId = null
+		// r4: a superseded start issues no read: nothing is sent and nothing is scheduled
+		if (late.startReqId !== reqId) {
+			publishNativePwaLog('warn', `${startReasonLine('late_result_discarded', reqId)} cause=reqid_mismatch`)
+			return null
+		}
+		const issued: { ticket: ReadTicket | null } = { ticket: null }
 		// wrapped so that a sync reader (a test double) and an async one both work, and a throw is an unknown answer
-		const task = Promise.resolve().then(() => queryNativeMnemonicPreread()).catch((): MnemonicPreread => ({ kind: 'unknown' }))
+		// the transport logs the request as sent only once it is delivered ([preread] sent); a read that is not delivered logs no sent line
+		// r5: the start that may read is checked again right before the bridge call (a newer start may have begun since the check above); the read is issued,
+		// and becomes the current read, only here
+		const task: Promise<MnemonicPreread | typeof PREREAD_NOT_SENT> = Promise.resolve()
+			.then((): Promise<MnemonicPreread> | MnemonicPreread | typeof PREREAD_NOT_SENT => {
+				if (lateReadRef.current.startReqId !== reqId || !gateMountedRef.current) return PREREAD_NOT_SENT
+				const readId = ++late.issued
+				late.currentId = readId
+				issued.ticket = { readId, reqId, epoch: decideEpochRef.current, claimed: false }
+				return queryNativeMnemonicPreread()
+			})
+			.catch((): MnemonicPreread => ({ kind: 'unknown' }))
 		const r = await capNativeRead(task)
-		if (r.kind === 'answer') return r.value
+		const ticket = issued.ticket
+		if (ticket === null) {
+			// withdrawn before the bridge call: nothing was sent, nothing is waiting for an answer
+			publishNativePwaLog('warn', `${startReasonLine('late_result_discarded', reqId)} cause=reqid_mismatch`)
+			return null
+		}
+		if (!isOwner(ticket)) {
+			logNotOwner(ticket, reqId)
+			return null
+		}
+		if (r.kind === 'answer') {
+			if (r.value === PREREAD_NOT_SENT) return null
+			return { ticket, pre: r.value }
+		}
 		publishNativePwaLog('warn', startReasonLine('native_read_timeout', reqId))
-		late.expectReqId = reqId
 		void task.then((answer) => {
-			if (late.expectReqId !== reqId) {
-				publishNativePwaLog('warn', `${startReasonLine('late_result_discarded', reqId)} cause=reqid_mismatch`)
-				return
-			}
-			late.expectReqId = null
+			if (answer === PREREAD_NOT_SENT) return
+			// the decision is checked first, so that a late answer after a decision keeps its own cause (a decided start may be superseded too)
 			if (decisionMadeRef.current) {
 				publishNativePwaLog('warn', `${startReasonLine('late_result_discarded', reqId)} cause=decided`)
 				return
 			}
-			late.lateAnswer = { reqId, answer }
+			if (!isOwner(ticket)) {
+				logNotOwner(ticket, reqId)
+				return
+			}
+			// r5: the one claim of this answer; a repeated or concurrent delivery is not a second claim
+			if (ticket.claimed) return
+			ticket.claimed = true
 			publishNativePwaLog('info', startReasonLine('late_result_adopted', reqId))
 			if (startupRetryRef.current !== undefined) {
 				window.clearTimeout(startupRetryRef.current)
 				startupRetryRef.current = undefined
 			}
-			void initRef.current?.()
+			void initRef.current?.({ ticket, pre: answer })
 		})
-		return { kind: 'unknown', reason: 'read_timeout' }
+		return { ticket, pre: { kind: 'unknown', reason: 'read_timeout' } }
 	}
 	/** A status read (passcodeStatus, walletStatus) is capped too; a late answer is dropped (a status is never a decision on its own). */
 	const capStatusRead = async <T,>(reqId: string, task: () => Promise<T>, fallback: T): Promise<T> => {
@@ -1386,10 +1551,14 @@ export default function AppEntryGate() {
 		setPrereadCipher({ cipher, reqId })
 	}
 
-	const init = async () => {
+	const init = async (resumeArg?: ResumeArg) => {
+		// r5: only the continuation of a late adoption resumes its own start, and it carries its own ticket and answer (no shared slot); any other run is a new start
+		const resume = isResumeArg(resumeArg) ? resumeArg : null
 		// unit (c): an unmounted gate starts no round (see gateMountedRef)
 		if (!gateMountedRef.current) return
-		const reqId = newStartReqId()
+		const reqId = resume?.ticket.reqId ?? newStartReqId()
+		// r4: a new start supersedes the older reads before it reads anything; a continuation keeps the start it resumes
+		if (resume === null) beginStart(reqId)
 		// R96: the pre-read answer of this start (unsupported: the native rule does not decide the account; see the judgement below)
 		let prereadUnsupported = false
 		// /.2: the shell judges the account from `walletState`(the only basis). A native build that does not report it yet
@@ -1408,28 +1577,40 @@ export default function AppEntryGate() {
 		let pageEvidence: PageMnemonicEvidence | null = null
 		if (nativeShellRef.current) {
 			const first = await takePageMnemonicRead()
+			// r6: a late-adoption continuation does nothing on its page read (a permit, a route, a wait, a terminal, a re-run) unless it still holds its ticket
+			if (resume !== null && !isOwner(resume.ticket)) {
+				logNotOwner(resume.ticket, reqId)
+				return
+			}
 			pageEvidence = first
 			if (first.kind === 'valid') {
 				publishNativePwaLog('info', `[AppEntryGate] page mnemonic is valid: the home on the page EOA; the native side is not asked (reqId=${reqId} idb=valid preread=not_called)`)
-				setWritePermit('page_valid_mnemonic', 'page mnemonic valid, EOA is the current account')
-				applyLocalWallet(first.eoa)
-				logStartRoute(reqId, 'home')
-				// The home is already entered; native chat capability is resolved only after the PWA account is known.
-				resolveShellChatCapability()
-				// rule 1502: after the home is entered, the trusted shell receives the valid mnemonic for durable sync (never awaited here)
-				if (isCashTreesNativeWebView() && first.phrase) {
-					publishNativePwaLog('info', '[syncSender] src=coldStartPageValid')
-					void sendPhraseOnce({ phrase: first.phrase, eoa: first.eoa })
-				}
+				// r7: a continuation carries its ticket into the (possibly deferred) entry; the permit, the route record, the chat capability and the sync follow the verdict
+				applyLocalWallet(first.eoa, resume !== null ? () => isOwner(resume.ticket) : undefined, {
+					before: () => setWritePermit('page_valid_mnemonic', 'page mnemonic valid, EOA is the current account'),
+					home: () => {
+						logStartRoute(reqId, 'home')
+						// The home is already entered; native chat capability is resolved only after the PWA account is known.
+						resolveShellChatCapability()
+						// rule 1502: after the home is entered, the trusted shell receives the valid mnemonic for durable sync (never awaited here)
+						if (isCashTreesNativeWebView() && first.phrase) {
+							publishNativePwaLog('info', '[syncSender] src=coldStartPageValid')
+							void sendPhraseOnce({ phrase: first.phrase, eoa: first.eoa })
+						}
+					},
+				})
 				return
 			}
 			if (first.kind === 'valid_cipher') {
 				// the home on the record's EOA with no native read (preread and walletStatus are not asked); the cipher goes to the shell as stored
 				publishNativePwaLog('info', `[AppEntryGate] page record is the v3 ciphertext: the home on its EOA; no native read (reqId=${reqId} idb=valid_cipher preread=not_called)`)
-				setWritePermit('page_valid_mnemonic', 'page v3 record valid, EOA is the current account')
-				applyLocalWallet(first.eoa)
-				logStartRoute(reqId, 'home')
-				resolveShellChatCapability()
+				applyLocalWallet(first.eoa, resume !== null ? () => isOwner(resume.ticket) : undefined, {
+					before: () => setWritePermit('page_valid_mnemonic', 'page v3 record valid, EOA is the current account'),
+					home: () => {
+						logStartRoute(reqId, 'home')
+						resolveShellChatCapability()
+					},
+				})
 				// M6: the passcode account syncs once per page session, after the page unlock, as pwaWalletSync{eoa, cipher, passcode, seq} (PasscodeLockScreen,
 				// afterUiUnlock). No sync without the passcode is sent from here: the native record is not touched before the unlock.
 				return
@@ -1446,6 +1627,8 @@ export default function AppEntryGate() {
 				handleStorageUnavailable('native_recovery_needed')
 				return
 			}
+			// Only a confirmed page state (absent, an invalid mnemonic, a key-only copy) makes the native pre-read eligible. A page that has not answered
+			// (timeout, locked, read failure, unknown shape, a conflict) is a wait with no pre-read call.
 			if (first.kind === 'unknown') {
 				publishNativePwaLog('warn', `[startup] reqId=${reqId} idb=unknown preread=not_called`)
 				// a stored record that does not open is a read failure (the stored bytes stay). A read that has not answered stays a wait.
@@ -1457,7 +1640,8 @@ export default function AppEntryGate() {
 				startupWait('page mnemonic unknown (timeout, read failure or unreadable store)', shellWaitCodeOf(first.reason))
 				return
 			}
-			publishNativePwaLog('info', `[startup] reqId=${reqId} idb=absent`)
+			const eligibleFor = first.kind === 'confirmed_empty' && first.invalidPhrase ? 'invalid_phrase' : 'absent'
+			publishNativePwaLog('info', `[startup] reqId=${reqId} idb=${eligibleFor} preread=eligible`)
 		}
 		if (nativeShellRef.current) {
 			// A native read is allowed only after the page has explicitly confirmed that no valid mnemonic exists.
@@ -1468,6 +1652,11 @@ export default function AppEntryGate() {
 				return
 			}
 			identity = await shellIdentityState()
+			// r6: the same, after the identity probe (the identity state, its retry tick and its wait are the continuation's own steps)
+			if (resume !== null && !isOwner(resume.ticket)) {
+				logNotOwner(resume.ticket, reqId)
+				return
+			}
 			identityDeclared = identity === 'declared'
 			setNativeIdentityCapability(identity)
 			identityUnansweredRef.current = identity === 'unanswered'
@@ -1485,9 +1674,26 @@ export default function AppEntryGate() {
 				return
 			}
 			// Unit (b): the pre-read is asked only here, when the page IndexedDB is definitively absent (the gate above). It does not depend on Chat init.
-			const lateAnswer = lateReadRef.current.lateAnswer
-			lateReadRef.current.lateAnswer = null
-			const pre = lateAnswer ? lateAnswer.answer : await readPrereadCapped(reqId)
+			let read: { ticket: ReadTicket; pre: MnemonicPreread } | null
+			if (resume !== null) {
+				// r5: the continuation of a late adoption uses the answer its own claim carries, if it still owns that read after its own earlier steps (a newer
+				// read, a decision or an unmount since stops it here). It touches no shared slot, so it can never clear a newer start's answer.
+				const resumedAnswer = resume
+				if (!isOwner(resumedAnswer.ticket)) {
+					logNotOwner(resumedAnswer.ticket, reqId)
+					return
+				}
+				if (decisionMadeRef.current) {
+					publishNativePwaLog('warn', `${startReasonLine('late_result_discarded', reqId)} cause=decided`)
+					return
+				}
+				read = { ticket: resumedAnswer.ticket, pre: resumedAnswer.pre }
+			} else {
+				read = await readPrereadCapped(reqId)
+			}
+			// r3: a newer read was issued while this read was out (or it is stale on arrival): this round stops here, nothing is scheduled or routed
+			if (read === null) return
+			const pre = read.pre
 			publishNativePwaLog('info', `[startup] reqId=${reqId} preread=${pre.kind}${pre.kind === 'unknown' && pre.reason ? ` reason=${pre.reason}` : ''}${pre.kind === 'unknown' && pre.code ? ` code=${pre.code}` : ''}`)
 			if (pre.kind === 'cipher') {
 				// the spec: a passcode-protected record is unlocked by the PWA page; it is never onboarding and never a native unlock.
@@ -1495,7 +1701,7 @@ export default function AppEntryGate() {
 				return
 			}
 			if (pre.kind === 'valid') {
-				await adoptValidPreread(pre, reqId)
+				await adoptValidPreread(pre, reqId, () => isOwner(read.ticket))
 				return
 			}
 			// Unit (b): unknown (not_ready, envelope errors, a read that did not finish) is never a verdict and never an
@@ -1534,6 +1740,11 @@ export default function AppEntryGate() {
 			// It never returns early on an unknown pre-read. The route is decided by nativeStartRoute (pure, tested).
 			const passcode = await capStatusRead(reqId, queryNativePasscodeStatus, { walletState: 'unknown', hasKey: 'unknown' })
 			const walletStatusAnswer = await capStatusRead(reqId, queryNativeWalletStatus, { status: 'unknown' })
+			// r3: a newer read issued during the status reads makes this round stale: it routes nothing
+			if (!isOwner(read.ticket)) {
+				logNotOwner(read.ticket, reqId)
+				return
+			}
 			const status = walletStatusAnswer.status as NativeWalletStatus
 			// Unit g (rev 2): passcode_not_provided is a pending sync: it does not hold the landing; the pre-read and the key guards decide.
 			const passcodePending = walletStatusAnswer.status === 'not_ready' && walletStatusAnswer.notReadyReason === 'passcode_not_provided'
@@ -1630,7 +1841,8 @@ export default function AppEntryGate() {
 					openOnboardingAfterReadFailure(reqId, `page store ${storageResult.reason}`)
 					return
 				}
-				handleStorageUnavailable(storageResult.reason)
+				// the confirmed invalid-mnemonic category reaches here only on a shell without the pre-read command: it keeps the earlier retry mapping
+				handleStorageUnavailable(storageResult.reason === 'invalid_phrase' ? 'native_retry' : storageResult.reason)
 				return
 			}
 			//3: the account is judged from the IndexedDB read (browser), and in the shell also from walletState. Undetermined is
@@ -1849,7 +2061,8 @@ export default function AppEntryGate() {
 	/** the resume page that is routed now (the wallet and the tag) */
 	const resumeCreateRef = useRef<{ eoa: string; tag: string } | null>(null)
 	/** the wallet whose resume check was uncertain: a check is made again when the page comes back to the foreground */
-	const uncertainResumeEoaRef = useRef<string | null>(null)
+	/** r8: the account of the waiting re-check with the bind it was made with: a foreground return reuses that bind, it never samples the current generation */
+	const uncertainResumeRef = useRef<{ eoa: string; bind: EntryBind } | null>(null)
 	onboardingOpenRef.current = showBeamioOnboardingModal
 	const resumeDeps: ResumeDeps = {
 		now: () => Date.now(),
@@ -1871,54 +2084,188 @@ export default function AppEntryGate() {
 		setResumeCreate({ eoa, tag })
 		goOnboarding(false, true)
 	}
+	/**
+	 * r7: the entry a re-check belongs to: the account the gate accepted and the generation of that entry. null when `eoa` is not the accepted account (nothing to bind to).
+	 * The same binding is asked again when the timer fires, when the check answers, and when a queued route gets its idle signal.
+	 */
+	const captureEntryBind = (eoa: string): EntryBind | null => {
+		const k = eoa.trim().toLowerCase()
+		return acceptedEoaRef.current === k ? { eoa: k, gen: entryGenRef.current } : null
+	}
+	const entryBindCurrent = (b: EntryBind): boolean => gateMountedRef.current && acceptedEoaRef.current === b.eoa && entryGenRef.current === b.gen
+	/**
+	 * r10/r11: a registry answer or a resume verdict is for the record that was read: its tag and its step 3 / ack marks. The record at the start of the check is
+	 * `rec0`. `sameRecord`: it is still there unchanged (what a route needs). A registered answer acts only on the service's own report that THIS check removed the
+	 * record and read the removal back (`cleared`): a record that is gone, still there, or could not be read is not that. Another tag, a changed mark, or a rebuilt
+	 * record is another record.
+	 */
+	type PendingRec = NonNullable<ReturnType<typeof readPendingCreateRecord>>
+	const sameRecord = (eoa: string, rec0: PendingRec | null): boolean => {
+		// r13: the checked read; a record that cannot be read or is damaged is not known to be the one that was read
+		const now = readPendingCreateRecordChecked(eoa)
+		return !!rec0 && now.ok && !!now.rec && now.rec.tag === rec0.tag && now.rec.s === rec0.s && now.rec.a === rec0.a
+	}
+	/**
+	 * r12: the B2 stamp a resume verdict was made on is the one the service delivered with it (never sampled here). A verdict from the service whose stamp is no
+	 * longer current (another round reset the history between the verdict and now) has lost its evidence. A verdict that did not come from the service has no
+	 * stamp and nothing to check (test doubles only).
+	 */
+	const evidenceLost = (eoa: string, v: ResumeVerdict, rec0: PendingRec | null): boolean => {
+		if (v.kind !== 'resume') return false
+		const stamp = resumeVerdictStamp(v)
+		return stamp !== undefined && !(rec0 && resumeEvidenceValid(eoa, rec0, stamp))
+	}
 	/** A check after the home is shown (the entry was uncertain): the same verdicts, routed through the idle-only event. */
-	const handleLateResumeVerdict = (eoa: string, v: ResumeVerdict) => {
-		if (v.kind !== 'uncertain') uncertainResumeEoaRef.current = null
+	const handleLateResumeVerdict = (eoa: string, v: ResumeVerdict, bind: EntryBind, rec0: PendingRec | null) => {
+		if (!entryBindCurrent(bind)) {
+			publishNativePwaLog('warn', '[AppEntryGate] pending-create re-check answered after its entry was replaced: nothing routed, noticed or re-checked')
+			return
+		}
+		// r10: an answer for a record that is no longer the current one (another tag, a changed mark, a rebuilt record) acts on nothing: no notice, no route, and
+		// the waiting re-check stays, now for the current record
+		if (v.kind !== 'none' && (v.kind === 'registered' ? v.cleared !== true : !sameRecord(eoa, rec0) || evidenceLost(eoa, v, rec0))) {
+			publishNativePwaLog('warn', '[AppEntryGate] pending-create re-check: the record changed while it was read: nothing acted on, checked again')
+			scheduleResumeRecheck(eoa, 30_000, bind)
+			return
+		}
+		if (v.kind !== 'uncertain') uncertainResumeRef.current = null
 		if (v.kind === 'resume') {
-			requestResumeRoute(eoa, v.tag, goResumeCreate)
+			// the route is asked again at the idle signal: for the same entry, the same record, and the B2 evidence it was made on (a reset of that history afterwards
+			// by another round takes it away); a record or evidence that changed meanwhile is checked again
+			const routeStillCurrent = (): boolean => {
+				if (!entryBindCurrent(bind)) return false
+				// r13: the idle signal reads the record with the checked read. A read that cannot be made is not "gone": the route stays unstarted and this entry's
+				// re-check is kept, so the record is checked again once the storage reads again
+				const now = readPendingCreateRecordChecked(eoa)
+				if (!now.ok) {
+					publishNativePwaLog('warn', `[AppEntryGate] pending-create route at the idle signal: the record cannot be read (${now.reason}): not routed, kept for a re-check`)
+					scheduleResumeRecheck(eoa, 30_000, bind)
+					return false
+				}
+				if (rec0 && sameRecord(eoa, rec0) && !evidenceLost(eoa, v, rec0)) return true
+				if (now.rec) scheduleResumeRecheck(eoa, 30_000, bind)
+				return false
+			}
+			requestResumeRoute(eoa, v.tag, goResumeCreate, routeStillCurrent)
 		} else if (v.kind === 'registered') {
 			pushResumeNotice('code_not_shown', eoa)
 		} else if (v.kind === 'uncertain') {
-			scheduleResumeRecheck(eoa, v.recheckInMs)
+			scheduleResumeRecheck(eoa, v.recheckInMs, bind)
 		}
 	}
-	const scheduleResumeRecheck = (eoa: string, delayMs: number) => {
-		uncertainResumeEoaRef.current = eoa
+	/**
+	 * r8: `bindIn` is the bind the waiting re-check was made with (a retry or a foreground return passes it on); only the first scheduling after an entry
+	 * samples the accepted entry. A bind that is no longer current schedules nothing.
+	 */
+	const scheduleResumeRecheck = (eoa: string, delayMs: number, bindIn?: EntryBind) => {
+		const bind = bindIn ?? captureEntryBind(eoa)
+		if (!bind || !entryBindCurrent(bind)) {
+			publishNativePwaLog('warn', '[AppEntryGate] pending-create re-check not scheduled: its entry is not the accepted one')
+			if (bind && uncertainResumeRef.current?.bind === bind) uncertainResumeRef.current = null
+			return
+		}
+		uncertainResumeRef.current = { eoa, bind }
 		if (resumeRecheckTimerRef.current !== undefined) window.clearTimeout(resumeRecheckTimerRef.current)
 		resumeRecheckTimerRef.current = window.setTimeout(() => {
 			resumeRecheckTimerRef.current = undefined
-			void resumeCreateCheck(eoa, resumeDeps).then((v) => handleLateResumeVerdict(eoa, v), () => scheduleResumeRecheck(eoa, 60_000))
+			if (!entryBindCurrent(bind)) {
+				publishNativePwaLog('warn', '[AppEntryGate] pending-create re-check timer fired after its entry was replaced: not run')
+				return
+			}
+			// r12: a storage that cannot be read (or a damaged one) is not "no record": the re-check keeps waiting and is made again
+			const r0 = readPendingCreateRecordChecked(eoa)
+			if (!r0.ok) {
+				publishNativePwaLog('warn', `[AppEntryGate] pending-create re-check: the record cannot be read (${r0.reason}): kept waiting, checked again`)
+				scheduleResumeRecheck(eoa, 30_000, bind)
+				return
+			}
+			const rec0 = r0.rec
+			void resumeCreateCheck(eoa, resumeDeps, () => entryBindCurrent(bind), r0).then(
+				(v) => handleLateResumeVerdict(eoa, v, bind, rec0),
+				() => {
+					if (entryBindCurrent(bind)) scheduleResumeRecheck(eoa, 60_000, bind)
+				},
+			)
 		}, delayMs)
 	}
+	/**
+	 * r7/r8: what an entry does around the home it opens. `before` (the write permit) runs for every verdict that acts; `home` (the route record, the chat
+	 * capability, the shell sync) only for the verdicts that open the home, never for a resume to the create page. Both wait for the pending-create verdict
+	 * and are run only by an entry that still owns its read (or, for an entry with no read ticket, that is still the entry it started as).
+	 */
+	type EntryHooks = { before?: () => void; home?: () => void }
+	/** r8: the guard of an entry that has no read ticket (an ordinary start, a sealed copy, an unlock): the gate is mounted and no decision was made since it began */
+	const entryGuard = (): (() => boolean) => {
+		const epoch = decideEpochRef.current
+		return () => gateMountedRef.current && decideEpochRef.current === epoch
+	}
 	/** returns true when the resume check owns this entry (it calls `proceed` itself); false: the caller runs its original code at once */
-	const resumeEntry = (eoa: string, proceed: () => void): boolean => {
+	const resumeEntry = (eoa: string, proceed: () => void, ownsIn?: () => boolean, hooks?: EntryHooks): boolean => {
 		if (!isShellContext()) return false
-		if (!hasPendingCreateRecord(eoa)) return false
+		// r13: the entry makes ONE checked read of the record; the verdict and the record identity are about that read (it is handed to the service, not read again)
+		const first = readPendingCreateRecordChecked(eoa)
+		if (first.ok && first.rec === null) return false
 		// the start runs more than once (retries, a native ready event): with the resume page already routed for this wallet nothing is checked
-		// again and nothing is routed: the page stays as it is (no remount, no home, no lost input)
+		// again and nothing is routed: the page stays as it is (no remount, no home, no lost input).
+		// r14: this comes BEFORE the unreadable branch: a record that cannot be read is no reason to take the Create away from an open resume page
 		if (hasResumeFired(eoa)) return true
-		void resumeCreateCheck(eoa, resumeDeps).then(
-			(v) => {
+		if (!first.ok) {
+			// the record cannot be read (or is damaged) and no Create is open: the entry opens (it cannot know), and a re-check is kept waiting for the storage to read again
+			publishNativePwaLog('warn', `[AppEntryGate] pending-create record at the entry cannot be read (${first.reason}): the entry opens, a re-check is kept`)
+			hooks?.before?.()
+			proceed()
+			hooks?.home?.()
+			scheduleResumeRecheck(eoa, 30_000)
+			return true
+		}
+		const owns = ownsIn ?? entryGuard()
+		const rec0 = first.rec
+		void resumeCreateCheck(eoa, resumeDeps, owns, first).then(
+			(v0) => {
+				// r6: when the check answers, an entry that no longer belongs to its read neither routes, nor notices, nor re-checks, nor enters
+				if (!owns()) {
+					publishNativePwaLog('warn', `[AppEntryGate] pending-create check answered after the entry lost its read: nothing routed, noticed or entered`)
+					return
+				}
 				if (hasResumeFired(eoa)) return // another entry routed it while this check ran
+				// r8: a resume verdict for a tag that is no longer the pending record routes nothing and marks nothing fired: the home opens and the new record is checked again
+				// r10: the same for every answer: a verdict for a record that is no longer the current one (another tag, a changed mark, a rebuilt record) acts on nothing
+				const recordChanged = v0.kind === 'none' ? false : v0.kind === 'registered' ? v0.cleared !== true : !sameRecord(eoa, rec0) || evidenceLost(eoa, v0, rec0)
+				const v: ResumeVerdict = recordChanged ? { kind: 'uncertain', why: 'record_changed', recheckInMs: 30_000 } : v0
+				hooks?.before?.()
 				if (v.kind === 'resume') {
 					goResumeCreate(eoa, v.tag)
 					return
 				}
 				if (v.kind === 'registered') pushResumeNotice('code_not_shown', eoa)
-				if (v.kind === 'uncertain') scheduleResumeRecheck(eoa, v.recheckInMs)
 				proceed()
+				hooks?.home?.()
+				// r7: the re-check is bound to the entry just accepted (after it, not before: the entry is what it binds to)
+				if (v.kind === 'uncertain') scheduleResumeRecheck(eoa, v.recheckInMs)
 			},
-			() => proceed(),
+			() => {
+				if (!owns()) {
+					publishNativePwaLog('warn', `[AppEntryGate] pending-create check failed after the entry lost its read: nothing entered`)
+					return
+				}
+				hooks?.before?.()
+				proceed()
+				hooks?.home?.()
+			},
 		)
 		return true
 	}
-	const applyNativeWallet = (eoa: string) => {
-		if (resumeEntry(eoa, () => applyNativeWalletCore(eoa))) return
+	const applyNativeWallet = (eoa: string, owns?: () => boolean, hooks?: EntryHooks) => {
+		if (resumeEntry(eoa, () => applyNativeWalletCore(eoa), owns, hooks)) return
+		hooks?.before?.()
 		applyNativeWalletCore(eoa)
+		hooks?.home?.()
 	}
-	const applyLocalWallet = (eoa: string) => {
-		if (resumeEntry(eoa, () => applyLocalWalletCore(eoa))) return
+	const applyLocalWallet = (eoa: string, owns?: () => boolean, hooks?: EntryHooks) => {
+		if (resumeEntry(eoa, () => applyLocalWalletCore(eoa), owns, hooks)) return
+		hooks?.before?.()
 		applyLocalWalletCore(eoa)
+		hooks?.home?.()
 	}
 	// The busy signals and the idle triggers of the late resume route (D4): never while a call, the settings, the unlock screen, a native flow or the create
 	// page itself is on; a request that has to wait is started on the next idle signal (foreground, route change, the 30 s visible poll).
@@ -1941,7 +2288,8 @@ export default function AppEntryGate() {
 		const onVisible = () => {
 			if (document.visibilityState !== 'visible') return
 			flush()
-			if (uncertainResumeEoaRef.current) scheduleResumeRecheck(uncertainResumeEoaRef.current, 1_000)
+			const waiting = uncertainResumeRef.current
+			if (waiting) scheduleResumeRecheck(waiting.eoa, 1_000, waiting.bind)
 		}
 		const poll = window.setInterval(() => {
 			if (document.visibilityState === 'visible') flush()
@@ -1998,7 +2346,7 @@ export default function AppEntryGate() {
 		publishNativePwaLog('info', msg)
 
 		const splashTimer = window.setTimeout(() => {
-			if (adoptionInFlightRef.current) {
+			if (adoptionOpsRef.current.size > 0) {
 				// ②: an adoption in progress is not interrupted at the deadline; no storage-unavailable judgement. It ends on its read-back (home) or its own failure.
 				publishNativePwaLog('info', `[AppEntryGate] splash deadline ${SPLASH_FORCE_DISMISS_MS}ms during an adoption: the write-back is not interrupted`)
 				return
