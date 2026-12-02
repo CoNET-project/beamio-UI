@@ -81,6 +81,8 @@ export interface ShellChatStartDeps {
 	firstIdentityStatusDeclared?: () => Promise<boolean>
 	/** 0.53.52: starts the no-event watchdog when "setting up" is shown; it lands on the failed notice if no event follows. */
 	armFirstIdentityWatchdog?: () => void
+	/** 0.53.75: is the no-event watchdog armed already? The start runs again while "setting up" is shown; a re-entry must not restart the time. */
+	firstIdentityWatchdogArmed?: () => boolean
 	/** the chat identity is pending (not a first identity, not confirmed): its own notice, not the app-update notice. */
 	showIdentityPending: () => void
 	/**
@@ -321,7 +323,9 @@ async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string):
 			deps.setFirstIdentity(false)
 			if (declared) {
 				deps.setFirstIdentitySetup!(true)
-				deps.armFirstIdentityWatchdog?.()
+				// 0.53.75: this branch runs again while "setting up" is shown (about every 30 s). A re-entry must not restart the no-event time, so it arms
+				// only an idle watchdog. Events restart it on their own path (firstIdentityReaction).
+				if (!deps.firstIdentityWatchdogArmed?.()) deps.armFirstIdentityWatchdog?.()
 				deps.log('info', 'shell chat: first identity confirmed; the SDK sets it up (identity.first.status.v1 declared); the page waits (no create entry, no command)')
 				return 'pgp_first_identity'
 			}

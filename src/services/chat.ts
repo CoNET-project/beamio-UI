@@ -794,7 +794,9 @@ const shellChatStartDeps = (ctx: {
 	showChatUnavailable: () => setShellChatUiState('chat_unavailable', 'start_chat_unavailable'),
 	showIdentityPending: () => setShellChatUiState('identity_pending', 'start_identity_pending'),
 	// see ShellChatStartDeps.markChatUiReady. Only a resolved native-chat capability puts the state back; a shell without the capability stays unavailable.
+	// 0.53.75: the identity is ready, so the no-event watchdog of "setting up" is cleared here (no time is left to run out later).
 	markChatUiReady: async () => {
+		clearFirstIdentityWatchdog()
 		if (getShellChatUiState() === 'native_chat') return
 		if ((await ensureShellChatState()) === 'native_chat') setShellChatUiState('native_chat', 'identity_ready')
 	},
@@ -805,6 +807,7 @@ const shellChatStartDeps = (ctx: {
 		return !!probe.answered && probe.capabilities.includes(FIRST_IDENTITY_STATUS_CAPABILITY)
 	},
 	armFirstIdentityWatchdog: () => armFirstIdentityWatchdog(FIRST_IDENTITY_NO_EVENT_TIMEOUT_MS),
+	firstIdentityWatchdogArmed: () => firstIdentityWatchdog.armed(),
 	getNodes: async () => (await getCoNETNodesOrThrow()) as unknown as Array<{ domain: string; armoredPublicKey?: string }>,
 	setAllNodes: (n) => {
 		// The native chat module chooses its own voice relay from this list, as the browser path does.
