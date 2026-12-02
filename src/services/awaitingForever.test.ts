@@ -96,12 +96,13 @@ describe('an item that never gets a receipt', () => {
 	})
 })
 
-describe('the bubble shows the wait and the retry entry (chat.tsx, static)', () => {
+describe('the bubble shows the send status (chat.tsx, static)', () => {
 	const chat = readFileSync(join(__dirname, '../pages/chat/chat.tsx'), 'utf8')
-	it('an awaiting bubble says "awaiting confirmation" (never "Sent" or "Delivered") and has a Retry button that kicks the queue manually', () => {
-		expect(chat).toMatch(/\{m\.status === "sent" && <span className="text-slate-400">\{m\.sendId && awaitingSendIds\.has\(m\.sendId\) \? tu\('chat\.status\.awaiting_ack'\) : 'Sent'\}<\/span>\}/)
-		expect(chat).toMatch(/\{m\.status === "sent" && m\.sendId && awaitingSendIds\.has\(m\.sendId\) && \(\s*<button\s+type="button"\s+data-testid="awaiting-retry"\s+onClick=\{\(\) => sendQueueRef\.current\?\.kick\('manual'\)\}/)
-		expect(chat).toMatch(/tu\('chat\.held\.action\.retry'\)/)
+	// changed 2026-12-02 (sendStatus rule, core principle 24): "Awaiting confirmation" and its Retry button are cancelled; an accepted send shows Sent and is not re-posted
+	it('an accepted send shows Sent; there is no awaiting bubble and no awaiting Retry button', () => {
+		expect(chat).toMatch(/\{m\.status === "sent" && <span className="text-slate-400">Sent<\/span>\}/)
+		expect(chat).not.toMatch(/awaiting-retry/)
+		expect(chat).not.toMatch(/awaitingSendIds/)
 	})
 	it('nothing in the queue removes an awaiting item by time (when the queue removes a document is checked by behaviour in sendQueueRemoval.test.ts)', () => {
 		const q = readFileSync(join(__dirname, 'sendQueue.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')

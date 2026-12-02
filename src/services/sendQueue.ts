@@ -18,11 +18,11 @@
  *   held the send is held for the user because of a TRUST decision (fingerprint_changed, first_fetch_pending: the contact's key is not verified or changed): never retried automatically.
  *               route_unconfirmed (the route could not be read: network) is NOT held: it is a retryable failure, every automatic attempt reads the route again through the trust gate (sendResultMapping.ts)
  *
- * What lets an item leave (sendReceiptPolicy.ts, sendAnswer.ts): positive proof for THIS sendId only: a bound receipt (the mailbox answers {"ok":true,"stored"|"duplicate":true,"h":<keccak256 of the
- * inner armor, trimmed and cut after the END marker>} and h equals the digest the client stored for the item), or the recipient's delivery receipt for the sendId. An HTTP 2xx with an empty body is NOT
- * proof (it does not say the message was stored); neither are a body that could not be read, ok:false, store_failed, no_route, another digest or a body that is not ours. Without proof the item stays
- * (awaiting) and the stored inner armor is posted again with back-off; it is never encrypted a second time. The entry cannot read the sendId, so a receipt is bound to the item by the digest of the armor
- * that the item stores, not by a field with the sendId.
+ * What lets an item leave (sendReceiptPolicy.ts, sendAnswer.ts; sendStatus rule of 2026-12-02): an ACCEPTED post: the entry answered with a bound receipt (the mailbox answers {"ok":true,"stored"|"duplicate":true,
+ * "h":<keccak256 of the inner armor, trimmed and cut after the END marker>} and h equals the digest the client stored for the item), or with an HTTP 2xx and an empty body (legacy_empty). Either way the
+ * item is settled as sent and is NOT posted again. Also a delivery receipt for the sendId. A body that could not be read, ok:false, store_failed, no_route, another digest or a body that is not ours is a failed
+ * attempt: the stored inner armor is posted again with back-off (never encrypted a second time). The entry cannot read the sendId, so a receipt is bound to the item by the digest of the armor that the item stores.
+ * The `awaiting` state below is kept for compatibility: the chat page no longer produces or shows it.
  *
  * Reload hold: while the queue holds an item the page's own reloads are suspended (chatWriteLock.setQueueDepth); the last removal releases them once.
  * Single flight: one attempt per sendId (memory), across tabs a Web Lock per sendId (claim), and the document is read again after the claim (a tab that lost the race finds it removed). That is the
@@ -579,7 +579,12 @@ export function createSendQueue(opts: SendQueueOptions): SendQueue {
 		async load() {
 			const items = (await opts.store.list()).filter((i) => i.peer.toLowerCase() === opts.peer.toLowerCase())
 			for (const item of items) {
-				if (!slots.has(item.sendId)) slots.set(item.sendId, { item, state: 'queued', persisted: true, busy: false, attempts: 0, awaitingSince: null, confirmedSince: null, lastAttemptAt: 0, awaitAttempts: 0, firmSince: nowMs() })
+				if (slots.has(item.sendId)) continue
+				const slot: Slot = { item, state: 'queued', persisted: true, busy: false, attempts: 0, awaitingSince: null, confirmedSince: null, lastAttemptAt: 0, awaitAttempts: 0, firmSince: nowMs() }
+				slots.set(item.sendId, slot)
+				// upgrade (sendStatus rule): an item whose POST the entry accepted with an empty 200 is settled as sent, never posted again. An older build left such items awaiting; the
+				// state is not stored, so the recorded answer is the only evidence. `confirmed` writes the sent state and removes the document (persistConfirmed), without a new POST.
+				if (item.receipt === 'legacy_empty') setState(slot, 'confirmed')
 			}
 			depth()
 			return items

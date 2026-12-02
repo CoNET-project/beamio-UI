@@ -1,18 +1,17 @@
 /**
- * what an entry answer lets the send queue do with an item. There is NO switch that relaxes this: the only way out of the queue is a positive proof for the SAME sendId.
+ * what an entry answer lets the send queue do with an item (sendStatus rule, beamio-conet-chat-protocol.mdc core principle 24, decided 2026-12-02).
  *
- * An HTTP 200 with an EMPTY body does not say whether the message was stored, so it never lets an item leave the queue by itself:
- *   - bound receipt `{"ok":true,"stored":true|"duplicate":true,"h":"0x<keccak256 of the inner armor>"}`, one of the two exactly the boolean true -> confirmed.
- *     Whichever of the two proofs arrives first and passes its checks releases THIS item; the other one arriving later is a harmless repeat. Reading is never waited for.
- *   - the recipient's delivery receipt for this sendId (beamio_chat_delivery_receipt_v1; the message turns "delivered") -> confirmed (chat.tsx resume)
- *   - an empty 200 (or no classification, e.g. the shells' native sender) -> awaiting: the item stays, shown as "awaiting confirmation"; the stored
- *     armor is posted again with back-off (the mailbox keeps identical armor once) until one of the two proofs arrives
- *   - read failure, ok:false, another digest, a body that is not ours -> a failed attempt (sendAnswer.ts), retried
+ * The entry ACCEPTED the message when it answered with one of the two acceptance answers (sendAnswer.ts):
+ *   - bound receipt `{"ok":true,"stored":true|"duplicate":true,"h":"0x<keccak256 of the inner armor>"}` -> confirmed: the message is shown as Sent and the item leaves the queue;
+ *   - an empty 200 (legacy_empty) -> confirmed as well: the entry accepted the post, so the message is shown as Sent and is NOT posted again. The awaiting state and its Retry are gone.
+ *   - the recipient's delivery receipt for this sendId (the message turns "delivered") -> confirmed (releaseDecision.ts, chat.tsx resume)
+ * No answer at all (null: nothing was classified) is not an acceptance and stays awaiting. A read failure, ok:false, another digest, a body that is not ours -> a failed attempt (sendAnswer.ts), retried.
+ * Receipt verification itself is unchanged: how the answer is classified is still sendAnswer.ts.
  */
 import type { SendReceipt } from './sendAnswer'
 
 export type ReceiptDecision = 'confirmed' | 'awaiting'
 
 export function decideReceipt(receipt: SendReceipt | null): ReceiptDecision {
-	return receipt && receipt.kind === 'bound' ? 'confirmed' : 'awaiting'
+	return receipt && (receipt.kind === 'bound' || receipt.kind === 'legacy_empty') ? 'confirmed' : 'awaiting'
 }

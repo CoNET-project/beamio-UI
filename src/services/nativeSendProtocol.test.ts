@@ -208,13 +208,14 @@ describe('vector 2: the answer is lost, the page is killed, the same sendId is s
 	})
 })
 
-describe('vector 3: an empty 200 is accepted but never a confirmation', () => {
-	it('ok true, receipt legacy_empty, and the queue decision is awaiting (not released)', async () => {
+// changed 2026-12-02 (sendStatus rule, core principle 24): an empty 200 is an ACCEPTED post: shown as Sent and not posted again; it is still not a bound proof
+describe('vector 3: an empty 200 is accepted (Sent), never a bound receipt', () => {
+	it('ok true, receipt legacy_empty, and the queue decision is confirmed (accepted, not re-posted)', async () => {
 		const n = fakeNative([{ entry: 'empty_200' }])
 		const r = await send(n, armorStore())
 		expect(r.ok).toBe(true)
 		expect(r.receipts[0].kind).toBe('legacy_empty')
-		expect(decideReceipt(r.receipts[0])).toBe('awaiting')
+		expect(decideReceipt(r.receipts[0])).toBe('confirmed')
 	})
 })
 
@@ -345,13 +346,13 @@ describe('the verdict on an answer (IFACE 3.2)', () => {
 })
 
 describe('the old shell: no capability, no payload sendId, or no queue: the old path, and its sent:true is unconfirmed', () => {
-	it('capability off: sendMessage is used, no sendPrepare, no armor; success is reported as legacy_empty (never bound)', async () => {
+	it('capability off: sendMessage is used, no sendPrepare, no armor; success is reported as legacy_empty (never bound), and that accepted answer is confirmed', async () => {
 		const n = fakeNative()
 		const r = await send(n, armorStore(), { reuse: false })
 		expect(r.ok).toBe(true)
 		expect(n.calls).toMatchObject({ legacy: 1, prepare: 0, send: 0 })
 		expect(r.receipts).toEqual([{ kind: 'legacy_empty', digest: '' }])
-		expect(decideReceipt(r.receipts[0])).toBe('awaiting')
+		expect(decideReceipt(r.receipts[0])).toBe('confirmed')
 	})
 	it('an old shell that fails: ok false and no receipt', async () => {
 		const n = fakeNative()

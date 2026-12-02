@@ -61,8 +61,8 @@ async function send(w: ReturnType<typeof world>, queue: ReturnType<ReturnType<ty
 const bound = (id: string, field = 'stored') => `{"ok":true,"${field}":true,"h":"${DIGEST(id)}"}`
 
 describe('with the real queue: what takes an item out, and what the gate then says', () => {
+	// changed 2026-12-02 (sendStatus rule): an empty 2xx is an accepted post; it leaves the queue at once (see the next test)
 	it.each([
-		['an empty 2xx answer', ''],
 		['a receipt of another message', bound('b')],
 		['ok and the digest, without stored or duplicate', `{"ok":true,"h":"${DIGEST('a')}"}`],
 		['a refusal', '{"ok":false}'],
@@ -74,9 +74,17 @@ describe('with the real queue: what takes an item out, and what the gate then sa
 		expect([(await w.stores.queueStore.list()).map((i) => i.sendId), await w.state()]).toEqual([['a'], { state: 'pending', unsent: 1, unarchived: 0 }])
 		again.dispose()
 	})
+	it('an empty 2xx answer is accepted (sendStatus rule, 2026-12-02): the item leaves at once and the gate is clear, also after a restart', async () => {
+		const w = world(); const q = w.page()
+		await send(w, q, 'a', '')
+		q.dispose()
+		const again = w.page(); await again.load()
+		expect([(await w.stores.queueStore.list()).map((i) => i.sendId), await w.state()]).toEqual([[], { state: 'clear' }])
+		again.dispose()
+	})
 	it.each(['stored', 'duplicate'])('a bound receipt (%s) takes out THIS item only: another unsent item still closes the gate; the delivery receipt coming later changes nothing', async (field) => {
 		const w = world(); const q = w.page()
-		await send(w, q, 'b', '')
+		await send(w, q, 'b', '{"ok":false}')
 		await send(w, q, 'a', bound('a', field))
 		expect([(await w.stores.queueStore.list()).map((i) => i.sendId), await w.state()]).toEqual([['b'], { state: 'pending', unsent: 1, unarchived: 0 }])
 		await q.settle('a', { kind: 'sent', persisted: true }) // the recipient's receipt for 'a' arrives afterwards
@@ -86,7 +94,7 @@ describe('with the real queue: what takes an item out, and what the gate then sa
 	})
 	it("the recipient's receipt first, also only after a restart, releases that item only; a repeat is harmless; the late answer of the POST brings nothing back", async () => {
 		const w = world(); const q = w.page()
-		await send(w, q, 'a', ''); await send(w, q, 'b', '')
+		await send(w, q, 'a', '{"ok":false}'); await send(w, q, 'b', '{"ok":false}')
 		q.dispose()
 		const again = w.page(); await again.load()
 		await again.settle('a', { kind: 'sent', persisted: true })
@@ -99,7 +107,7 @@ describe('with the real queue: what takes an item out, and what the gate then sa
 	})
 	it('sending and archiving may finish in either order; one of them alone keeps the gate closed', async () => {
 		const w = world(); const q = w.page()
-		await send(w, q, 'a', '')
+		await send(w, q, 'a', '{"ok":false}')
 		expect(leaveBlocked(await w.state(0))).toBe(true) // archived first
 		await q.settle('a', { kind: 'sent', persisted: true })
 		expect(leaveBlocked(await w.state(1))).toBe(true) // sent first

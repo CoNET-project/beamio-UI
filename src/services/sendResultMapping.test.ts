@@ -89,13 +89,15 @@ describe('heldSettleOf, what the queue does after a HELD retry (table)', () => {
 		expect((await run({ ok: false, code: null, receipt: null, persisted: true, copy: true })).result).toEqual({ kind: 'failed' })
 		for (const code of ['fingerprint_changed', 'first_fetch_pending']) expect((await run({ ok: false, code, receipt: null, persisted: true, copy: true })).result).toEqual({ kind: 'held' })
 	})
-	it('an ok WITHOUT a bound receipt (the empty 200, or no classification at all) is awaiting and never sent; the copy is not even asked for', async () => {
-		for (const receipt of [empty, null]) {
-			for (const persisted of [true, false]) {
-				const r = await run({ ok: true, receipt, persisted, copy: true })
-				expect(r.result).toEqual({ kind: 'awaiting', persisted })
-				expect(r.asked).toEqual([])
-			}
+	// changed 2026-12-02 (sendStatus rule, core principle 24): an empty 200 is an ACCEPTED post, shown as Sent and never posted again; only an ok with no classified answer at all stays awaiting
+	it('an ok with an empty 200 (accepted) is sent, and an ok with no classified answer at all is awaiting; the copy is asked for only on the accepted path', async () => {
+		for (const persisted of [true, false]) {
+			const accepted = await run({ ok: true, receipt: empty, persisted, copy: true })
+			expect(accepted.result).toEqual({ kind: 'sent', persisted: true }) // persisted is the copy's answer (ackCopy), here true
+			expect(accepted.asked).toEqual([persisted])
+			const unclassified = await run({ ok: true, receipt: null, persisted, copy: true })
+			expect(unclassified.result).toEqual({ kind: 'awaiting', persisted })
+			expect(unclassified.asked).toEqual([])
 		}
 	})
 	it('a bound receipt with the copy safe: sent and persisted (the item leaves)', async () => {

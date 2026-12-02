@@ -325,8 +325,9 @@ describe('display: the two kinds of soft item are told apart; the hold is the sa
 		expect(reload).not.toHaveBeenCalled()
 		expect(requestUserReload(reload)).toBe(true)
 	})
-	it('the bubble: a confirmed item is not in the awaiting set (chat.tsx fills it from the queue state `awaiting` only), so its bubble never says "awaiting confirmation"', () => {
+	// changed 2026-12-02 (sendStatus rule): the bubble no longer has an awaiting set; an accepted send is shown as Sent and the awaiting text is not used in the bubble
+	it('the bubble: no awaiting set is kept on the page, so no bubble says "awaiting confirmation"', () => {
 		const chat = fs.readFileSync(path.join(__dirname, '../pages/chat/chat.tsx'), 'utf8')
-		expect(chat).toMatch(/if \(state === 'awaiting'\) next\.add\(sendId\)\s*else next\.delete\(sendId\)/)
+		expect(chat).not.toMatch(/setAwaitingSendIds|awaitingSendIds/)
 	})
 })

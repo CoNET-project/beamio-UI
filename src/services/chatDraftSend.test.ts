@@ -231,13 +231,15 @@ class Page {
 			p.messages.push(...(unlisted as unknown as Msg[]))
 			await p.persistOutgoing(unlisted[0].id).catch(() => undefined)
 		}
-		for (const it of items) if (hasDeliveryReceipt(it.sendId, PEER)) await p.applyReceiptNow(it.sendId) // a receipt that came while this conversation was closed
+		// a receipt that came while this conversation was closed (sendStatus rule, 2026-12-02: an accepted send has left the queue, so the own sent messages are looked at too)
+		const receiptIds = new Set<string>([...items.map((i) => i.sendId), ...p.messages.filter((m) => m.status === 'sent' && !!m.sendId).map((m) => m.sendId as string)])
+		for (const sid of receiptIds) if (hasDeliveryReceipt(sid, PEER)) await p.applyReceiptNow(sid)
 		p.queue.kick('load')
 		return p
 	}
 	/** chat.tsx applyDeliveryReceipt */
 	async applyReceiptNow(sendId: string): Promise<boolean> {
-		if (!this.queue.has(sendId)) return false
+		// sendStatus rule (2026-12-02): an accepted send leaves the queue at once; the receipt still applies to the own message (no queue guard)
 		const m = this.messages.find((x) => x.sendId === sendId)
 		if (!m) return false
 		if (m.status !== 'delivered') { m.status = 'delivered'; m.sendError = undefined }
@@ -609,40 +611,34 @@ describe('same conversation, two messages, receipts out of order, then a restart
 	})
 })
 
-describe('the entry answer: only a positive proof for the same sendId lets an item leave', () => {
-	it("an empty 200 never releases the item: it stays awaiting confirmation, the SAME armor is posted again with back-off (the mailbox keeps one copy), the reload stays held; the recipient's delivery receipt releases it", async () => {
+// changed 2026-12-02 (sendStatus rule, core principle 24): an accepted post (bound receipt or empty 200) leaves the queue; the delivery receipt later makes the message delivered
+describe('the entry answer: an accepted post leaves the queue, and the delivery receipt marks it delivered', () => {
+	it("an accepted empty 200 is Sent at once and is never posted again (sendStatus rule): the item leaves, and the recipient's later delivery receipt makes it delivered", async () => {
 		const w = new World()
 		w.recipientReceipts = false // the recipient is offline: no delivery receipt yet
-		w.heartbeatMs = 0 // this test is about the back-off alone
+		w.heartbeatMs = 0 // this test is about the retries alone
 		const p = await Page.open(w, 'browser')
-		p.type('needs a receipt')
+		p.type('accepted by the entry')
 		await w.advance(1000)
-		let reloads = 0
 		void p.click()
 		await w.advance(3000)
-		requestControlledReload(() => { reloads += 1 })
 		const sid = p.messages[0].sendId
-		expect(p.queue.stateOf(sid)).toBe('awaiting')
-		expect(p.queue.size()).toBe(1)
-		expect(reloads).toBe(0)
+		expect(p.messages[0].status).toBe('sent')
+		expect(p.queue.stateOf(sid)).toBeUndefined()
+		expect(p.queue.size()).toBe(0)
 		await w.advance(200000) // the back-off steps and the triggers
 		p.queue.kick('online')
 		await w.advance(5000)
-		expect(w.requests.length).toBeGreaterThan(1) // posted again ...
-		expect(w.requests.length).toBeLessThanOrEqual(10) // ... with back-off, not in a loop
-		expect(new Set(w.requests.map((x) => x.armor)).size).toBe(1) // ... always the same armor, never encrypted again
-		expect(w.storedCopies()).toBe(1)
-		expect(p.queue.size()).toBe(1) // still not released: empty 200s are not proof
-		expect(reloads).toBe(0)
-		w.receipts.add(sid) // the recipient comes online: its delivery receipt arrives
-		p.queue.kick('visible')
-		await w.advance(5000)
-		expect(p.queue.size()).toBe(0)
-		expect(reloads).toBe(1)
+		expect(w.requests).toHaveLength(1) // not posted again
+		expect(p.messages[0].status).toBe('sent')
+		emitDeliveryReceipt(sid, PEER)
+		await w.advance(100)
 		expect(p.messages[0].status).toBe('delivered')
+		expect(w.requests).toHaveLength(1)
 	})
 
-	it('the same after a restart: an unconfirmed item is re-posted with the original armor, never released by "sent" alone', async () => {
+	// changed 2026-12-02 (sendStatus rule): an accepted send (empty 200) has left the queue; a restart does not post it again, and the receipt after the restart still makes it delivered
+	it('the same after a restart: an accepted message is not posted again, and the receipt after the restart makes it delivered', async () => {
 		const w = new World()
 		w.recipientReceipts = false
 		const p = await Page.open(w, 'shell')
@@ -650,17 +646,17 @@ describe('the entry answer: only a positive proof for the same sendId lets an it
 		await w.advance(1000)
 		void p.click()
 		await w.advance(3000)
-		const armor = w.requests[0].armor
+		const sid = p.messages[0].sendId
 		w.kill()
 		const q = await Page.open(w, 'shell')
 		await w.advance(5000)
-		expect(q.queue.size()).toBe(1)
-		expect(w.requests.length).toBeGreaterThanOrEqual(2)
-		expect(w.requests.every((x) => x.armor === armor && x.sendId === q.messages[0].sendId)).toBe(true)
-		w.receipts.add(q.messages[0].sendId)
-		q.queue.kick('online')
-		await w.advance(5000)
 		expect(q.queue.size()).toBe(0)
+		expect(w.requests).toHaveLength(1)
+		expect(q.messages[0].status).toBe('sent')
+		emitDeliveryReceipt(sid, PEER)
+		await w.advance(100)
+		expect(q.messages[0].status).toBe('delivered')
+		expect(w.requests).toHaveLength(1)
 	})
 
 	it('a bound receipt (the node change) releases the item at once', async () => {
@@ -1016,16 +1012,16 @@ describe('the delivery receipt can arrive before the answer of the POST', () => 
 })
 
 describe('the delivery receipt as an event (deliveryReceiptBus.ts): the item leaves when the receipt arrives, not at the next retry tick', () => {
-	it('an item awaiting confirmation is released at once by the recipient\'s receipt: the message is delivered and written, then the item leaves (well before the 3 s tick)', async () => {
+	it('a message accepted by an empty 200 turns delivered at once when the receipt arrives (well before the 3 s tick), and is written before anything else', async () => {
 		const w = new World()
 		w.recipientReceipts = false // the recipient answers later
 		const p = await Page.open(w, 'browser')
 		p.type('receipt later')
 		await w.advance(1000)
 		void p.click()
-		await w.advance(1500) // answered with an empty 200: awaiting
+		await w.advance(1500) // answered with an empty 200: accepted, Sent
 		const sid = p.messages[0].sendId
-		expect(p.queue.stateOf(sid)).toBe('awaiting')
+		expect(p.messages[0].status).toBe('sent')
 		const t0 = w.now
 		emitDeliveryReceipt(sid, PEER)
 		await w.advance(100)
@@ -1051,7 +1047,8 @@ describe('the delivery receipt as an event (deliveryReceiptBus.ts): the item lea
 		expect(w.requests).toHaveLength(1)
 	})
 
-	it('a receipt for a sendId that is not in this queue changes nothing', async () => {
+	// changed 2026-12-02 (sendStatus rule): an accepted send has left the queue, so the guard is the message list, not the queue
+	it('a receipt for a sendId that is not in the message list changes nothing', async () => {
 		const w = new World()
 		w.recipientReceipts = false
 		const p = await Page.open(w, 'browser')
@@ -1061,8 +1058,8 @@ describe('the delivery receipt as an event (deliveryReceiptBus.ts): the item lea
 		await w.advance(1500)
 		emitDeliveryReceipt('someone-elses-sendId', PEER)
 		await w.advance(200)
-		expect(p.queue.size()).toBe(1)
-		expect(p.messages[0].status).toBe('sent')
+		expect(p.queue.size()).toBe(0)
+		expect(p.messages.map((m) => [m.sendId === 'someone-elses-sendId', m.status])).toEqual([[false, 'sent']])
 	})
 
 	it('a receipt that came while the conversation was closed is found when it is opened: the item is released without posting again', async () => {
@@ -1140,8 +1137,8 @@ describe('two messages, receipts out of order (second first), SIGKILL at every m
 	})
 })
 
-describe('write amplification: a re-POST of an awaiting message does not rewrite the account record', () => {
-	it('after the first sent state is written, the retries (back-off, online, visible) post again but write the account record no more', async () => {
+describe('write amplification: an accepted message is not posted again, so the account record is not rewritten by retries', () => {
+	it('after the first sent state is written, the retries (back-off, online, visible) post nothing and write the account record no more', async () => {
 		const w = new World()
 		w.recipientReceipts = false
 		const p = await Page.open(w, 'browser')
@@ -1155,7 +1152,7 @@ describe('write amplification: a re-POST of an awaiting message does not rewrite
 		p.queue.kick('online')
 		p.queue.kick('visible')
 		await w.advance(5000)
-		expect(w.requests.length).toBeGreaterThan(postsAfterFirst) // it did post again ...
+		expect(w.requests.length).toBe(postsAfterFirst) // accepted (Sent): not posted again (sendStatus rule, 2026-12-02)
 		expect(w.putCounts.get(ACCOUNT_DOC) ?? 0).toBe(writesAfterFirst) // ... and the account record was not written again
 	})
 })

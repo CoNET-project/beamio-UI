@@ -135,6 +135,7 @@ import { acceptOutgoingText, inputAfterAccept, readConversationQueue, messagesFo
 import { armorContextFor, noteArmorContextUnreadable } from '@/services/sendArmorContext'
 import { createSendQueue, webLocksClaim, type AttemptResult, type QueueItem, type SendQueue } from '@/services/sendQueue'
 import { decideReceipt } from '@/services/sendReceiptPolicy'
+import { createSendFailureBanner } from '@/services/sendFailureBanner'
 import { heldSettleOf, resumeClassOf, resumeEntryOf, resumeResultOf, mapDeliverFailure, statusAfterPostAnswered } from '@/services/sendResultMapping'
 import { QA_BROWSER_SEND_TRACE, qaEndSendAttempt, qaEvent, qaHoldAck, qaRegisterProbe, qaQueueReadbackOutcome, qaStartSendAttempt, qaTraceBrowserQueue, qaTraceBrowserSendComplete, qaTraceClick } from '@/utils/qaAckOrder'
 import { QA_FUTURE_SAMPLE_TRACE } from '@/utils/qaFutureSampleTrace'
@@ -2497,8 +2498,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	const libraryModeRef = useRef<boolean | null>(null)
 	/** what the last library-mode decision was made from (QA export): the purged flag and the library's own state (null: unreadable) */
 	const libraryEvidenceRef = useRef<{ flag: boolean; state: string | null } | null>(null)
-	/** the sendIds the entry accepted by transport only (an empty 200): shown as awaiting confirmation until a bound receipt or the recipient's delivery receipt arrives. */
-	const [awaitingSendIds, setAwaitingSendIds] = useState<ReadonlySet<string>>(() => new Set())
 	// sendIds that show the "backup pending" notice
 	const [backupPendingIds, setBackupPendingIds] = useState<ReadonlySet<string>>(() => new Set())
 	// displayed inbound messages whose library write is not confirmed (inboundDurable.ts): their status line says "not saved" until the page saved them (it clears itself)
@@ -2522,6 +2521,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	const cameraChunksRef = useRef<Blob[]>([])
 	const cameraPreviewRef = useRef<HTMLVideoElement | null>(null)
 	const [chatError, setChatError] = useState<string | null>(null)
+	// the banner a failed send raised (sendStatus rule): a later successful send clears exactly that banner
+	const sendFailureBannerRef = useRef(createSendFailureBanner())
 	// the migration retry notice (approved copy) shows only in the retryable state of the shell's background run.
 	const [pgpMigrationRetry, setPgpMigrationRetry] = useState(() => getPgpMigrationState() === 'retryable')
 	const [pgpMigrationRetryDismissed, setPgpMigrationRetryDismissed] = useState(false)
@@ -6480,7 +6481,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		const heldPersisted = await persistOutgoing().then(() => true, () => false)
 		if (heldBefore?.sendId) {
 			const heldSendId = heldBefore.sendId
-			// the decision is one pure function (sendResultMapping.ts heldSettleOf, table-tested): a failure maps as before; an ok WITHOUT a bound receipt stays awaiting; a bound receipt releases only with the sender's copy safe
+			// the decision is one pure function (sendResultMapping.ts heldSettleOf, table-tested): a failure maps as before; an accepted answer (bound receipt or empty 200) is sent; it releases only with the sender's copy safe
 			void heldSettleOf({ ok, code, receipt: heldReceipt, persisted: heldPersisted, ackCopy: (p) => senderCopyPersisted(heldSendId, p) }).then((result) => sendQueueRef.current?.settle(heldSendId, result))
 		} // route_unconfirmed is retryable (failed), only the trust holds stay held (sendResultMapping.ts)
 		if (ok) {
@@ -8208,6 +8209,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		// the queue item of this message follows the outcome (idempotent: the attempt that called this settles it again with the same result)
 		const sid = (messagesRef.current || []).find(x => x.id === tempId)?.sendId
 		if (sid) void sendQueueRef.current?.settle(sid, result)
+		// an accepted send (sendStatus rule): the failure banner of an earlier failed send is cleared, and only that banner
+		if (result.kind === 'sent') setChatError(cur => sendFailureBannerRef.current.clearIfOurs(cur))
 		return result
 	}
 
@@ -8255,7 +8258,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 
 			chatData.messages = next
 			await persistOutgoingAfterSend()
-			if (!lastSendCodeRef.current || lastSendCodeRef.current === 'send_failed') setChatError('Message failed to reach CoNET entry nodes. Please try again.')
+			if (!lastSendCodeRef.current || lastSendCodeRef.current === 'send_failed') setChatError(sendFailureBannerRef.current.raise('Message failed to reach CoNET entry nodes. Please try again.'))
 			// route_unconfirmed is a retryable failure (the queue tries again, re-reading the route); only the trust holds wait for the user
 			return mapDeliverFailure(failCode)
 		}
@@ -8534,10 +8537,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		const entry = resumeEntryOf({ evidenceInMemory, evidenceOnDisk, chatReady: !!chatActionsRef.current, messageInList: !!m })
 		if (entry === 'apply_evidence') return { kind: 'sent', persisted: await applyDeliveryReceiptRef.current(item.sendId) }
 		if (entry === 'chat_not_ready' || entry === 'message_not_in_list' || !m) return { kind: 'failed' } // the next trigger tries again
-		// the row's status is not evidence (a row can come from a merged or restored copy): without the receipt itself the item is asked again, like a sent one
+		// the row is already sent or delivered and this item carries an accepted answer on record (a bound receipt or an empty 200; sendStatus rule): the entry accepted that post, so the item is
+		// settled and never posted again; its sent state is written by persistConfirmed. Without a recorded answer the row status is no evidence and the same armor is posted again below.
+		if ((m.status === 'sent' || m.status === 'delivered') && item.receipt !== undefined) return { kind: 'sent', persisted: false }
 		if (m.status === 'sent' || m.status === 'delivered') {
-			// "sent" only means the entry answered with an empty 200: not proof (it does not say the message was stored). An item that survives without a delivery receipt or a bound receipt is unconfirmed: the
-			// same armor is posted again (the mailbox keeps identical armor once), never released on this evidence.
 			const wire = item.wire ?? heldWireFromMessage(m)
 			if (wire === null || !allNodesRef.current?.length) return { kind: 'awaiting', persisted: true }
 			return deliverText(m.id as string, wire, Date.now(), qaAttemptToken)
@@ -8610,15 +8613,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			onAttemptStart: (sid) => { if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('attempt_start', sid); return QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' ? qaStartSendAttempt(sid) : undefined },
 			onAttemptEnd: (_sid, traceToken) => { if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEndSendAttempt(traceToken) },
 			onKick: (trigger, started) => { if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('kick', undefined, trigger) ; void started },
-				onState: (sendId, state) => {
-					return setAwaitingSendIds((prev) => {
-				if ((state === 'awaiting') === prev.has(sendId)) return prev
-				const next = new Set(prev)
-				if (state === 'awaiting') next.add(sendId)
-				else next.delete(sendId)
-				return next
-					})
-				},
 		})
 		sendQueueRef.current = queue
 		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') { qaMountAtRef.current = Date.now(); qaSeenRef.current = new Map() }
@@ -8635,7 +8629,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		}
 		const applyDeliveryReceipt = async (sendId: string): Promise<boolean> => {
 			if (cancelled) return false
-			if (!queue.has(sendId)) { recordReceiptOutcome(sendId, peer, 'no_queue_item'); return false }
+			// sendStatus rule (2026-12-02): an accepted send leaves the queue at once, so the receipt is applied to THE OWN message of this sendId whether or not the queue still holds its item
 			const m = (messagesRef.current || []).find(x => x.sendId === sendId && x.from === 'me')
 			if (!m) { recordReceiptOutcome(sendId, peer, 'no_message'); return false } // the message is not in the list (yet): nothing to mark; the restore / next tick finds the receipt in the bus
 			if (m.status !== 'delivered') {
@@ -8650,6 +8644,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			await queue.settle(sendId, { kind: 'sent', persisted })
 			// release order (receiptEvidence.ts): the queue document is gone first (settle), only then the receipt document; a kill in between leaves at most one orphan receipt document, never an item without its proof
 			if (persisted && !queue.has(sendId)) await receiptStore.remove(peer, sendId).catch(() => undefined)
+			// the message is delivered and durable: the failure banner of an earlier failed send (sendStatus rule) is cleared, and only that banner
+			if (persisted) setChatError(cur => sendFailureBannerRef.current.clearIfOurs(cur))
 			recordReceiptOutcome(sendId, peer, persisted ? 'applied' : 'applied_not_durable')
 			return persisted
 		}
@@ -8726,7 +8722,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				}
 			}
 			if (cancelled) return
-			for (const it of items) if (hasDeliveryReceipt(it.sendId, peer) || (await receiptStore.has(peer, it.sendId).catch(() => false))) await applyDeliveryReceipt(it.sendId) // a receipt that came while this conversation was closed, or in an earlier page (on disk)
+			// a receipt that came while this conversation was closed, or in an earlier page (on disk). An accepted send has left the queue (sendStatus rule, 2026-12-02), so the own sent messages are looked at too
+			const receiptCandidates = new Set<string>([...items.map(it => it.sendId), ...(messagesRef.current || []).filter(x => x.from === 'me' && x.status === 'sent' && !!x.sendId).map(x => x.sendId as string)])
+			for (const sid of receiptCandidates) if (hasDeliveryReceipt(sid, peer) || (await receiptStore.has(peer, sid).catch(() => false))) await applyDeliveryReceipt(sid)
 			if (cancelled) return
 			queue.kick('load')
 		})()
@@ -10159,17 +10157,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 												{isMe && (
 												<span className="text-[11px]">
 													{m.status === "sending" && <span className="text-slate-400">Sending…</span>}
-													{m.status === "sent" && <span className="text-slate-400">{m.sendId && awaitingSendIds.has(m.sendId) ? tu('chat.status.awaiting_ack') : 'Sent'}</span>}
-													{m.status === "sent" && m.sendId && awaitingSendIds.has(m.sendId) && (
-													<button
-														type="button"
-														data-testid="awaiting-retry"
-														onClick={() => sendQueueRef.current?.kick('manual')}
-														className="ml-1 text-slate-500 underline underline-offset-2"
-													>
-														{tu('chat.held.action.retry')}
-													</button>
-													)}
+													{m.status === "sent" && <span className="text-slate-400">Sent</span>}
 													{m.status === "delivered" && <span className="text-[#1652f0]">Delivered</span>}
 													{(m.status === "sent" || m.status === "delivered") && m.sendId && backupPendingIds.has(m.sendId) && <span className="ml-1 text-amber-700">{tu(LIBRARY_BACKUP_NOTICE_COPY_KEY)}</span>}
 													{m.status === "failed" && (
@@ -10307,7 +10295,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 						{chatError && (
 							<div role="alert" className="mb-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[13px] text-rose-700">
 								{chatError}
-								<button type="button" className="ml-2 underline" onClick={() => setChatError(null)}>Dismiss</button>
+								<button type="button" className="ml-2 underline" onClick={() => { sendFailureBannerRef.current.dismiss(); setChatError(null) }}>Dismiss</button>
 							</div>
 						)}
 						{voiceError && !voiceRelayOpenFailed && (

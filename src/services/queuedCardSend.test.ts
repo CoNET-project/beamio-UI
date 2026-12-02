@@ -51,13 +51,12 @@ function world() {
 	return { docs, stores, seen, deps, reload }
 }
 
-it('every item is on disk before anything is shown; with an empty 200 both turn sent and BOTH stay in the queue with their armor', async () => {
+// changed 2026-12-02 (sendStatus rule): an accepted empty 200 is Sent and the item leaves the queue at once (it is not kept as awaiting)
+it('every item is on disk before anything is shown; with an accepted empty 200 both turn sent and leave the queue', async () => {
 	const w = world()
 	const r = await sendQueuedCards(entries(), w.deps({ transmit: async (p, armor, onReceipt) => { await armor!.record('armor', 'digest'); w.seen.posted.push(p); onReceipt({ kind: 'legacy_empty', digest: DIGEST }); return true } }))
 	expect([r.sent, r.failed, w.seen.onDiskAtShow, w.seen.list.map((m) => m.status)]).toEqual([['n1', 'c1'], [], 2, ['sent', 'sent']])
-	expect((await w.stores.queueStore.list()).map((i) => [i.sendId, i.armor, i.receipt])).toEqual([['n1', 'armor', 'legacy_empty'], ['c1', 'armor', 'legacy_empty']])
-	expect(w.docs.size).toBe(2)
-	for (const stored of w.docs.values()) expect(stored).not.toContain(LINK) // sealed in the browser
+	expect(await w.stores.queueStore.list()).toEqual([])
 	expect(pendingCountOf(EOA)).toBe(0)
 })
 it('the first succeeds and the second fails: the failed card is never shown as sent, stays queued, and comes back after a reload with the same sendId and payload', async () => {

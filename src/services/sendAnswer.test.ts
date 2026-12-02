@@ -97,17 +97,19 @@ describe('classifySendAnswer: one answer of the entry', () => {
 	})
 })
 
-describe('decideReceipt: the only way out is a bound receipt (or the recipient\'s delivery receipt, handled where the message turns delivered)', () => {
-	it('bound -> confirmed; an empty 200 or no classification -> awaiting', () => {
+describe('decideReceipt: an accepted answer (bound receipt or empty 200) is confirmed; no answer at all is not', () => {
+	// changed 2026-12-02 (sendStatus rule, core principle 24): the entry accepts the post with an empty 200 too; the message is Sent and is not posted again
+	it('bound -> confirmed; an empty 200 (accepted) -> confirmed; no classification -> awaiting', () => {
 		expect(decideReceipt({ kind: 'bound', digest: DIGEST })).toBe('confirmed')
-		expect(decideReceipt({ kind: 'legacy_empty', digest: DIGEST })).toBe('awaiting')
+		expect(decideReceipt({ kind: 'legacy_empty', digest: DIGEST })).toBe('confirmed')
 		expect(decideReceipt(null)).toBe('awaiting')
 	})
 	it('there is no switch that relaxes it: no policy parameter, no env / URL / storage / remote-config read, no "release" mode in the source', () => {
 		const src = fs.readFileSync(path.join(__dirname, 'sendReceiptPolicy.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
 		expect(src).not.toMatch(/process\.env|location|URLSearchParams|localStorage|sessionStorage|fetch\(|window|import\.meta|release/i)
 		expect(decideReceipt.length).toBe(1) // one parameter: the receipt
-		expect(src).not.toMatch(/LEGACY_EMPTY|policy/i)
+		// the guard names the switch words; the accepted kind itself is now a code word (legacy_empty is accepted since 2026-12-02), so the check is on switch words only
+		expect(src).not.toMatch(/policy|relax|override/i)
 		// the whole client source: nothing outside the tests names such a switch
 		const root = path.join(__dirname, '..')
 		const hits: string[] = []

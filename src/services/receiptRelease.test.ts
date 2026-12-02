@@ -27,13 +27,12 @@ function world() {
 	const queue = createSendQueue({ store: stores.queueStore, peer: PEER, resume: async () => ({ kind: 'failed' }), persistConfirmed: async () => true, heartbeatMs: 0, retryDelaysMs: [] })
 	return { stores, queue }
 }
-/** an item whose POST has already gone out once: armor stored, an empty 200 recorded, and then a later attempt failed */
+/** an item whose POST has already gone out once: armor stored, and the attempt failed (no acceptance on record; changed 2026-12-02, an accepted empty 200 now leaves the queue at once) */
 async function attempted(w: ReturnType<typeof world>, sendId: string, wire?: string) {
 	await w.queue.enqueue({ v: 1, sendId, peer: PEER, text: wire ? '' : 'synthetic text', ...(wire ? { wire } : {}), createdAt: 1, queuedAt: 1 }, { inline: true })
 	await w.queue.run(sendId, async () => {
 		await (await w.queue.armorContext(sendId))!.record(`armor-of-${sendId}`, 'digest')
-		await w.queue.recordReceipt(sendId, 'legacy_empty')
-		return { kind: 'awaiting', persisted: true }
+		return { kind: 'failed' }
 	}, { inline: true })
 	await w.queue.run(sendId, async () => ({ kind: 'failed' }))
 }
@@ -64,10 +63,12 @@ describe('a tap on a failed bubble whose POST has already gone out keeps the ite
 })
 
 describe('the status of a row releases nothing', () => {
-	it('an answer without a bound receipt releases only with the receipt itself, from this contact, for this sendId', async () => {
+	// changed 2026-12-02 (sendStatus rule): an accepted empty 200 releases at once; with no answer at all, only the delivery receipt itself releases (from this contact, for this sendId)
+	it('an accepted empty 200 releases at once; with no answer, a delivery receipt releases only from this contact, for this sendId', async () => {
 		const w = world()
 		const empty = { kind: 'legacy_empty' as const, digest: 'd' }
-		const decide = (sendId: string) => releaseDecisionOf({ sendId, peer: PEER, receipt: empty, evidence: w.stores.receiptStore })
+		expect(await releaseDecisionOf({ sendId: 'r0', peer: PEER, receipt: empty, evidence: w.stores.receiptStore })).toBe('confirmed')
+		const decide = (sendId: string) => releaseDecisionOf({ sendId, peer: PEER, receipt: null, evidence: w.stores.receiptStore })
 		expect(await decide('r1')).toBe('awaiting')
 		emitDeliveryReceipt('r1', STRANGER)
 		await w.stores.receiptStore.put(STRANGER, 'r1')

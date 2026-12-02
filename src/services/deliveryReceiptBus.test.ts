@@ -60,10 +60,11 @@ describe('the QA receipt trace (hook variant only)', () => {
 		expect(bus.receiptTrace().length).toBe(40)
 		delete process.env.REACT_APP_QA_ACK_ORDER_HOOK
 	})
-	it('chat.tsx records what the conversation did with each receipt: not this contact, no queue item, no message in the list, applied (durable or not)', () => {
+	it('chat.tsx records what the conversation did with each receipt: not this contact, no message in the list, applied (durable or not)', () => {
 		// eslint-disable-next-line @typescript-eslint/no-var-requires
 		const chat = require('fs').readFileSync(require('path').join(__dirname, '../pages/chat/chat.tsx'), 'utf8') as string
-		expect(chat).toMatch(/if \(!queue\.has\(sendId\)\) \{ recordReceiptOutcome\(sendId, peer, 'no_queue_item'\); return false \}/)
+		// changed 2026-12-02 (sendStatus rule): an accepted send leaves the queue at once, so a receipt is no longer refused for want of a queue item; the own message is the guard
+		expect(chat).not.toMatch(/'no_queue_item'/)
 		expect(chat).toMatch(/if \(!m\) \{ recordReceiptOutcome\(sendId, peer, 'no_message'\); return false \}/)
 		expect(chat).toMatch(/else recordReceiptOutcome\(sendId, from, 'other_peer'\)/)
 		expect(chat).toMatch(/recordReceiptOutcome\(sendId, peer, persisted \? 'applied' : 'applied_not_durable'\)/)

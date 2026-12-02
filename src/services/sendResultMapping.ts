@@ -47,9 +47,9 @@ export const resumeResultOf = (c: Exclude<ResumeClass, 'retry'>): AttemptResult 
  * what the queue does with the item after a HELD retry (retryHeldSend: the route ladder and the Retry / send-anyway buttons). One pure function, table-tested, so the release rule has behavioural
  * evidence and not only a static check:
  *  - the send failed: the failure mapping (a trust hold stays held for the user; route_unconfirmed and the rest are retryable `failed`);
- *  - the entry answered ok WITHOUT a bound receipt (an empty 200): `awaiting`, never released: it is not proof;
- *  - ok with a bound receipt for this sendId: `sent`, and `persisted` is whether the sender's copy is safe where the next load reads it (`ackCopy`: the record write outside library mode, the library ACK in it);
- *    the item leaves only when that is true, otherwise it stays `confirmed` and only the persistence is retried.
+ *  - ok with an accepted answer (a bound receipt, or an empty 200 = legacy_empty; sendStatus rule 2026-12-02): `sent`, and `persisted` is whether the sender's copy is safe where the next load reads it (`ackCopy`: the record write outside library mode, the library ACK in it);
+ *    the item leaves only when that is true, otherwise it stays `confirmed` and only the persistence is retried;
+ *  - ok with no classified answer at all (null): `awaiting`, never released: it is not proof of acceptance.
  * `ackCopy` is asked only for a bound receipt (an awaiting item must not start a library ACK it does not need yet).
  */
 export async function heldSettleOf(input: { ok: boolean; code?: string | null; receipt: SendReceipt | null; persisted: boolean; ackCopy: (persisted: boolean) => Promise<boolean> }): Promise<AttemptResult> {

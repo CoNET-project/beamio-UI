@@ -219,7 +219,8 @@ describe('reading: the document must agree with its key and contact; its existen
 		const chat = readFileSync(join(__dirname, '../pages/chat/chat.tsx'), 'utf8')
 		expect(chat).toMatch(/const evidenceOnDisk = evidenceInMemory \? false : \(await receiptStoreRef\.current\?\.has\(item\.peer, item\.sendId\)\.catch\(\(\) => false\)\) === true/)
 		expect(chat).toMatch(/if \(entry === 'apply_evidence'\) return \{ kind: 'sent', persisted: await applyDeliveryReceiptRef\.current\(item\.sendId\) \}/)
-		expect(chat).toMatch(/hasDeliveryReceipt\(it\.sendId, peer\) \|\| \(await receiptStore\.has\(peer, it\.sendId\)\.catch\(\(\) => false\)\)\) await applyDeliveryReceipt\(it\.sendId\)/)
+		// changed 2026-12-02 (sendStatus rule): the lookup covers the queue items and the own sent messages (an accepted send has left the queue)
+		expect(chat).toMatch(/for \(const sid of receiptCandidates\) if \(hasDeliveryReceipt\(sid, peer\) \|\| \(await receiptStore\.has\(peer, sid\)\.catch\(\(\) => false\)\)\) await applyDeliveryReceipt\(sid\)/)
 		expect(chat).toMatch(/await queue\.settle\(sendId, \{ kind: 'sent', persisted \}\)[\s\S]{0,400}?if \(persisted && !queue\.has\(sendId\)\) await receiptStore\.remove\(peer, sendId\)/)
 	})
 	it('the release removes the receipt document only after the queue document: a kill in between leaves one orphan, never an item without its proof', async () => {
