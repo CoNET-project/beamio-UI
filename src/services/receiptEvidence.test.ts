@@ -354,12 +354,18 @@ describe('unreadable is not absent', () => {
 		expect(await persistOk({ receipts: [{ sendId: 's1', from: PEER }], queueDoc: (s) => writer.inspect(s), store: right })).toBe(true)
 		expect(await right.has(PEER, 's1')).toBe(true)
 	})
-	it('codec mismatch in the other direction (written without a key, read with one) also fails the step; a genuinely absent document does not', async () => {
+	it('codec mismatch in the other direction: a keyless (base64) queue record read with the key is an item (0.53.75 read-only fallback); a sealed record read without its key still fails the step; a genuinely absent document does not', async () => {
 		const d = disk()
 		await createQueueStore({ eoa: EOA, doc: d.adapter, codec: queueCodecFor('') }).put(item('s1'))
 		const reader = createQueueStore({ eoa: EOA, doc: d.adapter, codec: queueCodecFor(ARMOR) })
 		const store = createReceiptStore({ eoa: EOA, doc: d.adapter, codec: queueCodecFor(ARMOR), tags: docTaggerFor(ARMOR, EOA) })
-		expect(await persistOk({ receipts: [{ sendId: 's1', from: PEER }], queueDoc: (s) => reader.inspect(s), store })).toBe(false)
+		// 0.53.75: the base64 record opens through the fallback, so it is a queue document like any other and its receipt is stored
+		expect(await persistOk({ receipts: [{ sendId: 's1', from: PEER }], queueDoc: (s) => reader.inspect(s), store })).toBe(true)
+		// a sealed record is never opened without its key: the step fails for it
+		await createQueueStore({ eoa: EOA, doc: d.adapter, codec: queueCodecFor(ARMOR) }).put(item('s2'))
+		const keyless = createQueueStore({ eoa: EOA, doc: d.adapter, codec: queueCodecFor('') })
+		const keylessStore = createReceiptStore({ eoa: EOA, doc: d.adapter, codec: queueCodecFor(''), tags: docTaggerFor('', EOA) })
+		expect(await persistOk({ receipts: [{ sendId: 's2', from: PEER }], queueDoc: (s) => keyless.inspect(s), store: keylessStore })).toBe(false)
 		expect(await persistOk({ receipts: [{ sendId: 'never-queued', from: PEER }], queueDoc: (s) => reader.inspect(s), store })).toBe(true)
 	})
 	it('in the batch an unreadable queue document holds ITS line only: no marker, no release, no ACK for it; the other lines of the batch are committed and ACKed', async () => {

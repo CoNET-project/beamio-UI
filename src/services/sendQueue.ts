@@ -28,7 +28,7 @@
  * Single flight: one attempt per sendId (memory), across tabs a Web Lock per sendId (claim), and the document is read again after the claim (a tab that lost the race finds it removed). That is the
  * sender side not sending twice; the recipient's de-duplication by sendId stays as the backstop and is not what this relies on.
  */
-import type { DraftCodec, DraftDocAdapter } from './chatDraftStore'
+import { base64JsonCodec, type DraftCodec, type DraftDocAdapter } from './chatDraftStore'
 import type { DraftQuote } from './chatDraftState'
 
 export interface QueueItem {
@@ -92,9 +92,8 @@ const valid = (x: unknown): x is QueueItem => {
 
 export function createQueueStore(input: { eoa: string; doc: QueueDocAdapter; codec: DraftCodec }): QueueStore {
 	const prefix = queueDocPrefix(input.eoa)
-	const decode = async (stored: string | null): Promise<QueueItem | null> => {
-		if (stored === null) return null
-		const plain = await input.codec.decode(stored)
+	const decodeWith = async (codec: DraftCodec, stored: string): Promise<QueueItem | null> => {
+		const plain = await codec.decode(stored)
 		if (plain === null) return null
 		try {
 			const parsed = JSON.parse(plain) as { item?: unknown }
@@ -102,6 +101,15 @@ export function createQueueStore(input: { eoa: string; doc: QueueDocAdapter; cod
 		} catch {
 			return null
 		}
+	}
+	// 0.53.75 read-only fallback: a record written with the keyless codec (base64 JSON, before the page had its key armor, or by a shell) is still read by a keyed page.
+	// Only the READ falls back; nothing is rewritten here (the next put of the item uses the current codec). A sealed (AES-GCM) record is never opened without its key.
+	const fallback: DraftCodec | null = input.codec.kind === 'aes-gcm' ? base64JsonCodec() : null
+	const decode = async (stored: string | null): Promise<QueueItem | null> => {
+		if (stored === null) return null
+		const item = await decodeWith(input.codec, stored)
+		if (item || !fallback) return item
+		return decodeWith(fallback, stored)
 	}
 	return {
 		put: async (item) => {

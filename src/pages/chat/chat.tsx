@@ -10290,9 +10290,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 							</div>
 						)}
 						{queueProblem && (
-							<div role="alert" data-testid="send-queue-problem" className="mb-2 flex items-center gap-3 rounded-lg bg-amber-500/15 px-3 py-2 text-xs text-amber-200">
+							<div role="alert" data-testid="send-queue-problem" className="mb-2 flex items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
 								<span className="flex-1">{tu('chat.send.queue_unreadable')}</span>
-								<button type="button" className="shrink-0 font-semibold underline" onClick={() => { setQueueProblem(null); setQueueReadAttempt((n) => n + 1) }}>{tu('chat.send.queue_retry')}</button>
+								{/* a read that failed is transient: retry. An unreadable record is not re-read by a retry (it is kept on disk; the page reads again when its key arrives) */}
+								{queueProblem === 'load_failed' && (
+									<button type="button" className="shrink-0 font-semibold underline" onClick={() => { setQueueProblem(null); setQueueReadAttempt((n) => n + 1) }}>{tu('chat.send.queue_retry')}</button>
+								)}
 							</div>
 						)}
 						{chatError && (
