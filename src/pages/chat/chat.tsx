@@ -323,10 +323,6 @@ const SEND_ACTION_WAIT_MS = 45_000
 /** The message status of a send that was not made: the three held states, otherwise failed. */
 const statusOfUnsentCode = (code?: string): ChatMessage["status"] =>
   code === "route_unconfirmed" || code === "fingerprint_changed" || code === "first_fetch_pending" ? code : "failed"
-/** The visible copy of a refresh or lookup result that is not sent (the three results stay apart; locale keys, ⑤). */
-function recipientRefreshErrorText(code: string): string {
-	return chatHeldBannerText(code)
-}
 function recipientKeyErrorText(code: string): string {
 	return chatHeldBannerText(code)
 }
@@ -6115,7 +6111,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		const run = async () => {
 			const r = await refreshPeerRoute()
 			if (cancelled) return
-			if (!r.ok) setChatError(recipientRefreshErrorText(r.code))
+			// a failed periodic refresh is silent (project decision 2026-12-02): it is retried on the next period and clears itself when a refresh succeeds; the code only goes to the console
+			if (!r.ok) console.warn(`[chat] periodic route refresh not read: ${r.code}`)
 			else if (r.fingerprintChanged) setChatError(chatHeldBannerText("fingerprint_changed"))
 		}
 		void run()

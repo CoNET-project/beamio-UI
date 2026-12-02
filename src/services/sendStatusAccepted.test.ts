@@ -163,7 +163,24 @@ describe('chat.tsx: send errors are not a bottom banner (static)', () => {
 	// the banner is kept only for the notices that have no message bubble (B list in the report). Pinned count: a new banner call on a send path must be a decision, not an accident.
 	it('the banner (role="alert") is kept only for the kinds with no bubble: contact refresh, key save, recipient lookup, cancel / receipt with no bubble, not-saved hooks, the Dismiss control', () => {
 		const lines = chat.split('\n').filter((l) => /setChatError\(/.test(l) && !/const \[chatError/.test(l))
-		expect(lines).toHaveLength(12)
+		expect(lines).toHaveLength(11) // 2026-12-02: the periodic refresh failure is silent (was 12)
 		for (const l of lines) expect(l).not.toMatch(/Message failed to reach|could not be saved on this device, so it was not sent/)
+	})
+})
+
+// project decision 2026-12-02 (QA round 2, e-5): a failed PERIODIC route/key refresh in the chat page is silent; it is retried next period and never leaves a banner
+describe('chat.tsx: periodic refresh failure is silent (static)', () => {
+	const chat = readFileSync(join(__dirname, '../pages/chat/chat.tsx'), 'utf8')
+	const refreshBlock = chat.slice(chat.indexOf('const r = await refreshPeerRoute()'), chat.indexOf('void run()', chat.indexOf('const r = await refreshPeerRoute()')))
+	it('the refresh failure branch does not set the banner', () => {
+		const failBranch = refreshBlock.match(/if \(!r\.ok\)[^\n]*/)?.[0] ?? ''
+		expect(failBranch).not.toMatch(/setChatError/)
+		expect(failBranch).toMatch(/console\.warn/)
+	})
+	it('the fingerprint-changed branch still shows its banner (security notice)', () => {
+		expect(refreshBlock).toMatch(/else if \(r\.fingerprintChanged\) setChatError\(chatHeldBannerText\("fingerprint_changed"\)\)/)
+	})
+	it('the refresh error copy helper is gone (no unused banner text path)', () => {
+		expect(chat).not.toMatch(/recipientRefreshErrorText/)
 	})
 })
