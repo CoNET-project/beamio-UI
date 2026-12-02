@@ -9,7 +9,7 @@
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { base64JsonCodec } from './chatDraftStore'
-import { createSendFailureBanner } from './sendFailureBanner'
+import { failureCodeOf, withBubbleNote, withoutBubbleNote } from './bubbleNotes'
 import { decideReceipt } from './sendReceiptPolicy'
 import { heldSettleOf, statusAfterPostAnswered } from './sendResultMapping'
 import { createQueueStore, createSendQueue, type QueueDocAdapter, type QueueItem } from './sendQueue'
@@ -76,38 +76,32 @@ describe('chat.sendStatus.acceptedEmpty200ShowsSent', () => {
 	})
 })
 
-describe('chat.sendStatus.failedThenRetrySuccessClearsBanner', () => {
-	const FAIL = 'Message failed to reach CoNET entry nodes. Please try again.'
+// changed 2026-12-02 (project decision): a send error is shown under its own message bubble, never as a banner at the bottom of the chat
+describe('chat.sendStatus.failureShowsOnTheBubbleAndRetrySuccessClearsIt', () => {
+	const FAIL_DETAIL = 'Not delivered. Tap the message to retry.'
 	const NOT_SAVED = 'This message could not be saved on this device.'
 
-	it('a failure raises its banner; a successful send clears exactly that banner', () => {
-		const b = createSendFailureBanner()
-		const shown = b.raise(FAIL)
-		expect(shown).toBe(FAIL)
-		expect(b.clearIfOurs(FAIL)).toBeNull()
+	it('a refused send is a failed message: its failure code is send_failed when the attempt gave none, so the bubble shows the failure text', () => {
+		expect(failureCodeOf(undefined)).toBe('send_failed')
+		expect(failureCodeOf(null)).toBe('send_failed')
+		expect(failureCodeOf('')).toBe('send_failed')
+		expect(failureCodeOf('route_unconfirmed')).toBe('route_unconfirmed') // a held code is kept as it is
+		expect(FAIL_DETAIL).toMatch(/Tap the message to retry/)
 	})
 
-	it('an unrelated banner (chat.send.not_saved) is never cleared by a successful send', () => {
-		const b = createSendFailureBanner()
-		b.raise(FAIL)
-		expect(b.clearIfOurs(NOT_SAVED)).toBe(NOT_SAVED)
-		expect(b.clearIfOurs(null)).toBeNull()
+	it('a notice belongs to its own message: it sets and replaces only that message, and a sent message loses it', () => {
+		const a = withBubbleNote({}, 'tmp_a', NOT_SAVED)
+		const both = withBubbleNote(a, 'tmp_b', 'other')
+		expect(both).toEqual({ tmp_a: NOT_SAVED, tmp_b: 'other' })
+		expect(withoutBubbleNote(both, 'tmp_a')).toEqual({ tmp_b: 'other' })
+		expect(withoutBubbleNote(both, 'missing')).toBe(both)
+		expect(withBubbleNote(a, 'tmp_a', NOT_SAVED)).toBe(a)
 	})
 
-	it('a manual Dismiss followed by a successful retry leaves no error and does not throw', () => {
-		const b = createSendFailureBanner()
-		b.raise(FAIL)
-		b.dismiss()
-		expect(b.clearIfOurs(null)).toBeNull()
-		expect(b.clearIfOurs(NOT_SAVED)).toBe(NOT_SAVED)
-	})
-
-	it('clearing is idempotent: calling it again with the same banner changes nothing', () => {
-		const b = createSendFailureBanner()
-		b.raise(FAIL)
-		expect(b.clearIfOurs(FAIL)).toBeNull()
-		expect(b.clearIfOurs(FAIL)).toBeNull()
-		expect(b.clearIfOurs(NOT_SAVED)).toBe(NOT_SAVED)
+	it('a retry that succeeds leaves no notice on the bubble; the other bubbles keep theirs', () => {
+		const notes = withBubbleNote(withBubbleNote({}, 'tmp_a', NOT_SAVED), 'tmp_b', 'Not saved and not sent.')
+		const afterSend = withoutBubbleNote(notes, 'tmp_a')
+		expect(afterSend).toEqual({ tmp_b: 'Not saved and not sent.' })
 	})
 })
 
@@ -151,12 +145,25 @@ describe('an item left by the older build as awaiting is settled on upgrade, nev
 	})
 })
 
-describe('chat.tsx no longer shows the awaiting state (static)', () => {
+describe('chat.tsx: send errors are not a bottom banner (static)', () => {
 	const chat = readFileSync(join(__dirname, '../pages/chat/chat.tsx'), 'utf8')
-	it('no awaiting-confirmation set, no awaiting Retry button, the failure banner goes through the banner tracker', () => {
-		expect(chat).not.toMatch(/awaitingSendIds/)
-		expect(chat).not.toMatch(/awaiting-retry/)
-		expect(chat).not.toMatch(/chat\.status\.awaiting_ack/)
-		expect(chat).toMatch(/sendFailureBannerRef/)
+	it('the failure of a refused send is a failed bubble (no banner raise, no sendFailureBanner tracker)', () => {
+		expect(chat).not.toMatch(/sendFailureBanner/)
+		expect(chat).not.toMatch(/Message failed to reach CoNET entry nodes/)
+		expect(chat).toMatch(/sendError: failureCodeOf\(lastSendCodeRef\.current\)/)
+	})
+	it('the notice of a message is shown under its bubble, and a sent message clears it', () => {
+		expect(chat).toMatch(/bubbleNotes\[m\.id as string\]/)
+		expect(chat).toMatch(/if \(result\.kind === 'sent'\) clearBubbleNote\(tempId\)/)
+	})
+	it('the held route bubble keeps its Retry and Send-anyway actions (the long banner sentence is not repeated at the bottom)', () => {
+		expect(chat).toMatch(/\{m\.status === "route_unconfirmed" && m\.id && \(/)
+		expect(chat).toMatch(/retryHeldSend\(m\.id as string, 'cached'\)/)
+	})
+	// the banner is kept only for the notices that have no message bubble (B list in the report). Pinned count: a new banner call on a send path must be a decision, not an accident.
+	it('the banner (role="alert") is kept only for the kinds with no bubble: contact refresh, key save, recipient lookup, cancel / receipt with no bubble, not-saved hooks, the Dismiss control', () => {
+		const lines = chat.split('\n').filter((l) => /setChatError\(/.test(l) && !/const \[chatError/.test(l))
+		expect(lines).toHaveLength(12)
+		for (const l of lines) expect(l).not.toMatch(/Message failed to reach|could not be saved on this device, so it was not sent/)
 	})
 })

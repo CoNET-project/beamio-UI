@@ -27,7 +27,7 @@ describe('the outgoing message is written at once', () => {
 	})
 	it('deliverText writes the sent and the failed state at once, in order (no debounced write is left in it)', () => {
 		const body = fn('async function deliverText', 'deliverTextRef.current = deliverText')
-		expect(body.match(/await persistOutgoingAfterSend\(\)/g)).toHaveLength(2)
+		expect(body.match(/await persistOutgoingAfterSend\(tempId\)/g)).toHaveLength(2) // changed 2026-12-02: the notice goes under the message bubble
 		expect(body).not.toMatch(/await storageData\(\)/)
 	})
 	it('the writes are chained so the sent write never lands before the sending write', () => {

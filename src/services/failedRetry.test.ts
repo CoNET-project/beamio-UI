@@ -84,7 +84,7 @@ describe('wiring in chat.tsx (static)', () => {
 	it('a tap on a bubble that cannot be resent only says so: nothing is removed, no text goes to the input box, no queue item is dropped', () => {
 		const tap = body.slice(body.indexOf('async function retryFailedSend('), body.length)
 		expect(tap).toContain('return tapFailedBubble({')
-		expect(tap).toContain("tellKept: () => setChatError(")
+		expect(tap).toContain("tellKept: () => noteOnBubble(") // changed 2026-12-02: the notice goes under the bubble, not the banner
 		for (const part of ['setText(', 'removeMessageById(', 'setMessages(', 'noteMessageDropped(', '.drop(']) expect(tap).not.toContain(part)
 	})
 	it('without nodes a shell waits like a first send; a browser marks it failed again and stores that', () => {

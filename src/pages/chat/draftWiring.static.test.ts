@@ -138,7 +138,7 @@ describe('route_unconfirmed is retried, trust holds wait for the user, the statu
 		const body = chat.slice(i, i + 2600)
 		expect(body).toMatch(/: await sendWithFreshRoute\(await trustGateCopy\(current\), text, privateKey/)
 		const d = chat.slice(chat.indexOf('async function deliverTextInner('), chat.indexOf('async function deliverTextInner(') + 1800)
-		expect(d).toMatch(/ok = await sendChatToRecipient\(wire, \{ armor: armorCtx, onReceipt: \(r\) => \{ receipt = r \}, \.\.\.\(traceOn \? \{ qaSendId: sendIdOfThis \?\? undefined, \.\.\.\(qaAttemptToken \? \{ qaAttemptToken \} : \{\}\) \} : \{\}\)/)
+		expect(d).toMatch(/ok = await sendChatToRecipient\(wire, \{ armor: armorCtx, onNotDelivered: \(\) => undefined, onReceipt: \(r\) => \{ receipt = r \}, \.\.\.\(traceOn \? \{ qaSendId: sendIdOfThis \?\? undefined, \.\.\.\(qaAttemptToken \? \{ qaAttemptToken \} : \{\}\) \} : \{\}\)/)
 	})
 	it('the 30 s / 2 min / 10 min ladder yields to the queue for a queued message (one claimed retry path, no second unclaimed one), and a held record is cleared once the message went out', () => {
 		expect(chat).toMatch(/if \(queuedSendId && sendQueueRef\.current\?\.has\(queuedSendId\)\) return/)
@@ -201,7 +201,7 @@ describe('no writer puts its snapshot over the record (read-modify-write wiring)
 describe('write amplification', () => {
 	it('a sent / delivered state this page has written is not written again by a re-POST (the account record is not rewritten on every back-off tick)', () => {
 		expect(chat).toMatch(/const alreadyWritten = !!sidForWrite && sentStateWrittenRef\.current\.has\(sidForWrite\) && !statusChangedByAnswer/)
-		expect(chat).toMatch(/const persisted = alreadyWritten \? true : await persistOutgoingAfterSend\(\)/)
+		expect(chat).toMatch(/const persisted = alreadyWritten \? true : await persistOutgoingAfterSend\(tempId\)/)
 	})
 })
 
@@ -311,7 +311,7 @@ describe('the held-retry settle and the resume class go through the pure mapping
 		expect(chat).toMatch(/void heldSettleOf\(\{ ok, code, receipt: heldReceipt, persisted: heldPersisted, ackCopy: \(p\) => senderCopyPersisted\(heldSendId, p\) \}\)\.then\(\(result\) => sendQueueRef\.current\?\.settle\(heldSendId, result\)\)/)
 		expect(chat).not.toMatch(/ok \? \{ kind: 'sent', persisted: heldPersisted \}/)
 		// and it reuses the stored armor and reads the receipt like every other send of this sendId
-		expect(chat).toMatch(/sendChatToRecipient\(held\.text, \{ viaCachedRoute: effective === 'cached', pinned, armor: heldArmor, onReceipt: \(r\) => \{ heldReceipt = r \} \}\)/)
+		expect(chat).toMatch(/sendChatToRecipient\(held\.text, \{ viaCachedRoute: effective === 'cached', pinned, armor: heldArmor, onReceipt: \(r\) => \{ heldReceipt = r \}, onNotDelivered: \(\) => undefined \}\)/)
 		expect(chat).not.toMatch(/\? \{ kind: 'held' \} : \{ kind: 'failed' \}\)/)
 	})
 	it('resume decides through resumeClassOf with the page\'s own node wait; only trust_hold and live_node_wait hold', () => {

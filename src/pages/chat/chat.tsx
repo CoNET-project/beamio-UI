@@ -135,7 +135,7 @@ import { acceptOutgoingText, inputAfterAccept, readConversationQueue, messagesFo
 import { armorContextFor, noteArmorContextUnreadable } from '@/services/sendArmorContext'
 import { createSendQueue, webLocksClaim, type AttemptResult, type QueueItem, type SendQueue } from '@/services/sendQueue'
 import { decideReceipt } from '@/services/sendReceiptPolicy'
-import { createSendFailureBanner } from '@/services/sendFailureBanner'
+import { failureCodeOf, withBubbleNote, withoutBubbleNote, type BubbleNotes } from '@/services/bubbleNotes'
 import { heldSettleOf, resumeClassOf, resumeEntryOf, resumeResultOf, mapDeliverFailure, statusAfterPostAnswered } from '@/services/sendResultMapping'
 import { QA_BROWSER_SEND_TRACE, qaEndSendAttempt, qaEvent, qaHoldAck, qaRegisterProbe, qaQueueReadbackOutcome, qaStartSendAttempt, qaTraceBrowserQueue, qaTraceBrowserSendComplete, qaTraceClick } from '@/utils/qaAckOrder'
 import { QA_FUTURE_SAMPLE_TRACE } from '@/utils/qaFutureSampleTrace'
@@ -2521,8 +2521,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	const cameraChunksRef = useRef<Blob[]>([])
 	const cameraPreviewRef = useRef<HTMLVideoElement | null>(null)
 	const [chatError, setChatError] = useState<string | null>(null)
-	// the banner a failed send raised (sendStatus rule): a later successful send clears exactly that banner
-	const sendFailureBannerRef = useRef(createSendFailureBanner())
+	// send notices belong to their message bubble (not to the banner at the bottom): message id -> notice, shown under that bubble until the message is sent
+	const [bubbleNotes, setBubbleNotes] = useState<BubbleNotes>({})
+	const noteOnBubble = (id: string, text: string) => setBubbleNotes(prev => withBubbleNote(prev, id, text))
+	const clearBubbleNote = (id: string) => setBubbleNotes(prev => withoutBubbleNote(prev, id))
 	// the migration retry notice (approved copy) shows only in the retryable state of the shell's background run.
 	const [pgpMigrationRetry, setPgpMigrationRetry] = useState(() => getPgpMigrationState() === 'retryable')
 	const [pgpMigrationRetryDismissed, setPgpMigrationRetryDismissed] = useState(false)
@@ -6332,7 +6334,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		}
 		return false
 	}
-	async function sendChatToRecipient(text: string, opts?: { viaCachedRoute?: boolean; pinned?: HeldKey; armor?: SendArmorContext; onReceipt?: (r: SendReceipt) => void; qaSendId?: string; qaAttemptToken?: string; qaSampleSendId?: string }): Promise<boolean> {
+	async function sendChatToRecipient(text: string, opts?: { viaCachedRoute?: boolean; pinned?: HeldKey; armor?: SendArmorContext; onReceipt?: (r: SendReceipt) => void; onNotDelivered?: (code: string) => void; qaSendId?: string; qaAttemptToken?: string; qaSampleSendId?: string }): Promise<boolean> {
 		const current = chatDataRef.current
 		// a queued text message carries its stored armor context (the retry posts the first armor) and hears the entry's receipt
 		const send = (pgp: string, body: string, pk: string, nodes: typeof allNodes) => {
@@ -6370,7 +6372,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		}
 		lastSendCodeRef.current = result.code
 		console.warn(`[chat] send not delivered: ${result.code}`)
-		if (result.code !== 'send_failed') setChatError(chatHeldBannerText(result.code))
+		// the caller owns the notice: a message bubble shows it under the message; a caller with no bubble passes its own handler
+		if (result.code !== 'send_failed') (opts?.onNotDelivered ? opts.onNotDelivered(result.code) : setChatError(chatHeldBannerText(result.code)))
 		return false
 	}
 
@@ -6439,7 +6442,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			recordVerifyTrace('held-rebuild', { rebuilt: !!rebuilt })
 			if (!rebuilt) {
 				// Not in memory and not a text that can be rebuilt: the user sends again (visible, not silent).
-				setChatError(tu('chat.held.lost'))
+				noteOnBubble(tempId, tu('chat.held.lost'))
 				return
 			}
 			held = rebuilt
@@ -6462,7 +6465,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		try { heldArmor = (await armorContextFor({ rowSendId: heldSid, wire: held.text, queue: heldQueue })).ctx } catch { heldArmorUnreadable = true; noteArmorContextUnreadable() }
 		let heldReceipt: SendReceipt | null = null
 		if (heldArmorUnreadable) lastSendCodeRef.current = 'send_failed'
-		const ok = heldArmorUnreadable ? false : await sendChatToRecipient(held.text, { viaCachedRoute: effective === 'cached', pinned, armor: heldArmor, onReceipt: (r) => { heldReceipt = r } })
+		const ok = heldArmorUnreadable ? false : await sendChatToRecipient(held.text, { viaCachedRoute: effective === 'cached', pinned, armor: heldArmor, onReceipt: (r) => { heldReceipt = r }, onNotDelivered: () => undefined })
 		const code = lastSendCodeRef.current
 		const heldKey = lastSendHeldRef.current
 		// the kind of answer is stored with the item as on every other send path (diagnostic: it releases nothing)
@@ -7571,7 +7574,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		}
 		let ok = false
 		try {
-			ok = await sendChatToRecipient(JSON.stringify(payload))
+			ok = await sendChatToRecipient(JSON.stringify(payload), { onNotDelivered: () => undefined })
 		} catch {
 			ok = false
 		}
@@ -7605,7 +7608,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			}
 			// a held cancel stays on the chat as a message with the held status and its retry, not a banner only.
 			const cancelWire = JSON.stringify(payload)
-			const ok = await sendChatToRecipient(cancelWire)
+			const ok = await sendChatToRecipient(cancelWire, { onNotDelivered: (code) => { if (!isHeldRouteCode(code)) setChatError(chatHeldBannerText(code)) } }) // a held cancel is a message bubble; any other refusal has no bubble
 			const cancelStatus = settleSendStatus(String(payload.id), cancelWire, ok)
 			if (ok || isHeldRouteCode(lastSendCodeRef.current)) {
 				const held: ChatMessage = { ...payload, status: cancelStatus, sendError: ok ? undefined : lastSendCodeRef.current, sendFingerprint: lastSendHeldRef.current?.fingerprint }
@@ -7702,7 +7705,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				const paidWire = JSON.stringify(payload)
 				let paidOk = false
 				try {
-					paidOk = await sendChatToRecipient(paidWire)
+					paidOk = await sendChatToRecipient(paidWire, { onNotDelivered: (code) => { if (!isHeldRouteCode(code)) setChatError(chatHeldBannerText(code)) } }) // a held receipt is a message bubble; any other refusal has no bubble
 				} catch (_) {}
 				const paidStatus = settleSendStatus(tempId, paidWire, paidOk)
 				const withPaid = (messagesRef.current || []).map(m => (m.id === tempId ? { ...m, status: paidStatus, sendError: paidOk ? undefined : lastSendCodeRef.current, sendFingerprint: lastSendHeldRef.current?.fingerprint } : m))
@@ -8079,7 +8082,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 							return
 						}
 						const next: ChatMessage[] = (messagesRef.current || []).map(m =>
-						m.id === tempId ? { ...m, status: "failed" as const, sendError: lastSendCodeRef.current } : m
+						m.id === tempId ? { ...m, status: "failed" as const, sendError: failureCodeOf(lastSendCodeRef.current) } : m
 						)
 						messagesRef.current = next
 						setMessages(next)
@@ -8135,7 +8138,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 							result = { kind: 'waiting' }
 							return
 						}
-						const failed: ChatMessage[] = (messagesRef.current || []).map(x => (x.id === id ? { ...x, status: 'failed' as const, sendError: lastSendCodeRef.current } : x))
+						const failed: ChatMessage[] = (messagesRef.current || []).map(x => (x.id === id ? { ...x, status: 'failed' as const, sendError: failureCodeOf(lastSendCodeRef.current) } : x))
 						messagesRef.current = failed
 						setMessages(failed)
 						chatData.messages = failed
@@ -8154,7 +8157,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			sendId: m.sendId,
 			attempt: retryAttemptFor(m),
 			queue: sendQueueRef.current,
-			tellKept: () => setChatError(tu(m.fileMessage || m.voiceMessage ? 'chat.send.queue_unreadable' : 'chat.send.cannot_resend')),
+			tellKept: () => noteOnBubble(m.id as string, tu(m.fileMessage || m.voiceMessage ? 'chat.send.queue_unreadable' : 'chat.send.cannot_resend')),
 		})
 	}
 
@@ -8209,8 +8212,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		// the queue item of this message follows the outcome (idempotent: the attempt that called this settles it again with the same result)
 		const sid = (messagesRef.current || []).find(x => x.id === tempId)?.sendId
 		if (sid) void sendQueueRef.current?.settle(sid, result)
-		// an accepted send (sendStatus rule): the failure banner of an earlier failed send is cleared, and only that banner
-		if (result.kind === 'sent') setChatError(cur => sendFailureBannerRef.current.clearIfOurs(cur))
+		// an accepted send (sendStatus rule): the notice under this bubble is cleared
+		if (result.kind === 'sent') clearBubbleNote(tempId)
 		return result
 	}
 
@@ -8233,7 +8236,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		}
 		try {
 			const traceOn = QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true'
-			if (armorUnreadable) { lastSendCodeRef.current = 'send_failed'; ok = false } else ok = await sendChatToRecipient(wire, { armor: armorCtx, onReceipt: (r) => { receipt = r }, ...(traceOn ? { qaSendId: sendIdOfThis ?? undefined, ...(qaAttemptToken ? { qaAttemptToken } : {}) } : {}), ...(QA_FUTURE_SAMPLE_TRACE ? { qaSampleSendId: sendIdOfThis ?? undefined } : {}) })
+			if (armorUnreadable) { lastSendCodeRef.current = 'send_failed'; ok = false } else ok = await sendChatToRecipient(wire, { armor: armorCtx, onNotDelivered: () => undefined, onReceipt: (r) => { receipt = r }, ...(traceOn ? { qaSendId: sendIdOfThis ?? undefined, ...(qaAttemptToken ? { qaAttemptToken } : {}) } : {}), ...(QA_FUTURE_SAMPLE_TRACE ? { qaSampleSendId: sendIdOfThis ?? undefined } : {}) })
 			if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaTraceBrowserSendComplete(sendIdOfThis ?? undefined, qaAttemptToken, ok ? 'accepted' : 'failed')
 			if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent(ok ? 'post_answer' : 'post_failed', sendIdOfThis ?? undefined)
 		} catch {
@@ -8250,15 +8253,14 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			}
 			if (held) heldSendsRef.current.set(tempId, { text: wire, attempt: 0, pinned: lastSendHeldRef.current })
 			const next: ChatMessage[] = (messagesRef.current || []).map(m =>
-			m.id === tempId ? { ...m, status: statusOfUnsentCode(failCode), sendError: lastSendCodeRef.current, sendFingerprint: lastSendHeldRef.current?.fingerprint } : m
+			m.id === tempId ? { ...m, status: statusOfUnsentCode(failCode), sendError: failureCodeOf(lastSendCodeRef.current), sendFingerprint: lastSendHeldRef.current?.fingerprint } : m
 			)
 			if (failCode === 'route_unconfirmed') scheduleHeldSend(tempId)
 			messagesRef.current = next
 			setMessages(next)
 
 			chatData.messages = next
-			await persistOutgoingAfterSend()
-			if (!lastSendCodeRef.current || lastSendCodeRef.current === 'send_failed') setChatError(sendFailureBannerRef.current.raise('Message failed to reach CoNET entry nodes. Please try again.'))
+			await persistOutgoingAfterSend(tempId)
 			// route_unconfirmed is a retryable failure (the queue tries again, re-reading the route); only the trust holds wait for the user
 			return mapDeliverFailure(failCode)
 		}
@@ -8277,7 +8279,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			const prevStatusBeforeAnswer = (messagesRef.current || []).find(m => m.id === tempId)?.status
 			const statusChangedByAnswer = prevStatusBeforeAnswer !== 'sent' && prevStatusBeforeAnswer !== 'delivered'
 			const next: ChatMessage[] = (messagesRef.current || []).map(m =>
-			m.id === tempId ? { ...m, status: statusAfterPostAnswered(m.status) } : m
+			m.id === tempId ? { ...m, status: statusAfterPostAnswered(m.status), sendError: undefined } : m
 			)
 			messagesRef.current = next
 			setMessages(next)
@@ -8289,7 +8291,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			// The write happens when the state is new or the earlier write did not land.
 			const sidForWrite = (messagesRef.current || []).find(m => m.id === tempId)?.sendId
 			const alreadyWritten = !!sidForWrite && sentStateWrittenRef.current.has(sidForWrite) && !statusChangedByAnswer
-			const persisted = alreadyWritten ? true : await persistOutgoingAfterSend()
+			const persisted = alreadyWritten ? true : await persistOutgoingAfterSend(tempId)
 			if (sidForWrite) { if (persisted) sentStateWrittenRef.current.add(sidForWrite); else sentStateWrittenRef.current.delete(sidForWrite) }
 			// the entry's answer decides whether the queue lets go of the item (sendReceiptPolicy.ts): a bound receipt does; an empty 200 never does
 			const proofSid = (messagesRef.current || []).find(m => m.id === tempId)?.sendId
@@ -8645,7 +8647,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			// release order (receiptEvidence.ts): the queue document is gone first (settle), only then the receipt document; a kill in between leaves at most one orphan receipt document, never an item without its proof
 			if (persisted && !queue.has(sendId)) await receiptStore.remove(peer, sendId).catch(() => undefined)
 			// the message is delivered and durable: the failure banner of an earlier failed send (sendStatus rule) is cleared, and only that banner
-			if (persisted) setChatError(cur => sendFailureBannerRef.current.clearIfOurs(cur))
+			clearBubbleNote(m.id as string) // delivered: the notice under its bubble goes
 			recordReceiptOutcome(sendId, peer, persisted ? 'applied' : 'applied_not_durable')
 			return persisted
 		}
@@ -8815,12 +8817,15 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		senderCopyDurable({ recordPersisted, libraryHolds: await libraryHoldsNow(), alreadyAcked: libraryAckedRef.current.has(sendId), ackLibrary: () => ackSenderCopyToLibrary(sendId) })
 
 	/** A write after the send already left (the sent / failed state): it cannot undo the send. A failure is shown, and the stored copy keeps `sending`, which the next load turns into failed + Retry (same sendId, the receiver de-duplicates). */
-	const persistOutgoingAfterSend = async (): Promise<boolean> => {
+	const persistOutgoingAfterSend = async (tempId?: string): Promise<boolean> => {
 		try {
 			await persistOutgoing()
 			return true
 		} catch {
-			setChatError('This message could not be saved on this device. It stays in the list and can be sent again.')
+			// the message is in the list: its notice is under its bubble; without a message the banner is the only place
+			const text = 'This message could not be saved on this device. It stays in the list and can be sent again.'
+			if (tempId) noteOnBubble(tempId, text)
+			else setChatError(text)
 			return false
 		}
 	}
@@ -8830,7 +8835,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		messagesRef.current = next
 		setMessages(next)
 		chatData.messages = next
-		setChatError('This message could not be saved on this device, so it was not sent. Tap to retry.')
+		// the bubble shows the persist_failed text (sendFailedDetailText); no banner
 	}
 
 	function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -10202,6 +10207,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 														</span>
 													)}
 																										{m.status === "sent" && m.sentViaUnconfirmedRoute && <span className="ml-1 text-[11px] text-amber-700">(unconfirmed route)</span>}
+													{m.id && bubbleNotes[m.id as string] && <span className="ml-1 text-[11px] text-rose-600">{bubbleNotes[m.id as string]}</span>}
 												</span>
 												)}
 											</div>
@@ -10295,7 +10301,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 						{chatError && (
 							<div role="alert" className="mb-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[13px] text-rose-700">
 								{chatError}
-								<button type="button" className="ml-2 underline" onClick={() => { sendFailureBannerRef.current.dismiss(); setChatError(null) }}>Dismiss</button>
+								<button type="button" className="ml-2 underline" onClick={() => setChatError(null)}>Dismiss</button>
 							</div>
 						)}
 						{voiceError && !voiceRelayOpenFailed && (

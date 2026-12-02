@@ -44,6 +44,7 @@ describe('chat.tsx wiring: the held retry and the ordinary send both take the ar
 	})
 	it('ordinary send and retry: the same', () => {
 		expect(chat).toContain('const got = await armorContextFor({ rowSendId: (messagesRef.current || []).find(x => x.id === tempId)?.sendId, wire, queue: sendQueueRef.current })')
-		expect(chat).toContain('else ok = await sendChatToRecipient(wire, { armor: armorCtx, onReceipt:')
+		// changed 2026-12-02: a refusal is shown under the bubble, not as a banner
+		expect(chat).toContain('else ok = await sendChatToRecipient(wire, { armor: armorCtx, onNotDelivered: () => undefined, onReceipt:')
 	})
 })

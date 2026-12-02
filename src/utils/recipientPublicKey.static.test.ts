@@ -46,9 +46,10 @@ describe('the send entry points show their error with a fixed code', () => {
 
 	it('chat.tsx: the send goes through the refresh-aware send and shows the key or refresh error', () => {
 		contains('pages/chat/chat.tsx', 'sendWithFreshRoute(await trustGateCopy(current), text, privateKey')
-		contains('pages/chat/chat.tsx', 'setChatError(chatHeldBannerText(result.code))')
+		// changed 2026-12-02: a held / refused answer is shown under its message bubble; the banner stays only for a caller with no bubble
+		contains('pages/chat/chat.tsx', 'opts?.onNotDelivered ? opts.onNotDelivered(result.code) : setChatError(chatHeldBannerText(result.code))')
 		contains('pages/chat/chat.tsx', 'chatHeldBannerText(result.code)')
-		contains('pages/chat/chat.tsx', 'sendError: lastSendCodeRef.current')
+		contains('pages/chat/chat.tsx', 'sendError: failureCodeOf(lastSendCodeRef.current)')
 	})
 
 	it('chat.tsx: the recipient key refresh does not need a page private key', () => {
