@@ -187,12 +187,12 @@ export function ShellChatGate({ children }: { children: ReactNode }) {
 	if (closed) return <ShellIdentityClosedNotice />
 	if (retriesStopped) return <ShellRetryExhaustedNotice />
 	if (state === 'chat_unavailable' && !warmupPreview) return <ShellChatUnavailableNotice />
-	if (state === 'identity_pending') return <ShellIdentityPendingNotice />
-	if (identityPending) return <ShellIdentityRetryNotice />
-	if (pgpTemporary) return <ShellPgpTemporaryNotice />
+	if (state === 'identity_pending' && !warmupPreview) return <ShellIdentityPendingNotice />
+	if (identityPending && !warmupPreview) return <ShellIdentityRetryNotice />
+	if (pgpTemporary && !warmupPreview) return <ShellPgpTemporaryNotice />
 	if (pgp) return <PgpRestoreFailedNotice code={pgp} />
-	if (setup === 'setting_up') return <FirstIdentitySettingUpNotice />
+	if (setup === 'setting_up' && !warmupPreview) return <FirstIdentitySettingUpNotice />
 	if (setup === 'failed') return <FirstIdentityFailedNotice />
-	if (firstIdentity) return <PgpFirstIdentityNotice />
+	if (firstIdentity && !warmupPreview) return <PgpFirstIdentityNotice />
 	return <>{children}</>
 }

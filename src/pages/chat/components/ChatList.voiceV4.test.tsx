@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useEffect } from 'react'
 import { getAddress, Wallet } from 'ethers'
 import { MemoryRouter } from 'react-router-dom'
@@ -14,7 +14,12 @@ import ChatList, { BrowserIncomingChatCall } from './ChatList'
 import ChatHome from '../index'
 import { ShellChatGate } from '@/components/ShellChatUnavailableNotice'
 import { setShellChatUiState } from '@/services/shellChatUiState'
-import { grantShellChatWarmupPreview, clearShellChatWarmupPreview } from '@/services/shellChatWarmupPreview'
+import { grantShellChatWarmupPreview, grantShellChatWarmupPreviewForOwner, clearShellChatWarmupPreview } from '@/services/shellChatWarmupPreview'
+import { parseIdentityPublicResult } from '@/services/nativeIdentityPublic'
+import { resetShellChatStartLoopGuard, startShellChatFromNativeIdentity } from '@/services/shellChatStart'
+import { setFirstIdentitySetup } from '@/services/shellFirstIdentitySetup'
+import { setShellIdentityPending } from '@/services/shellIdentitySource'
+import { readNativeHistoryForWarmup, type NativeChatBridge } from '@/services/nativeConetChatTransport'
 import { resetHomeBridgeHandoffForTests, getHomeHandoffGeneration, beginHomeHandoffOperation, setPendingHomeMnemonicHandoff } from '@/services/homeBridgeHandoff'
 
 const mockSetProfiles = jest.fn()
@@ -48,7 +53,7 @@ jest.mock('@/providers/DaemonProvider', () => ({
 jest.mock('@/providers/BeamioTagDatabaseProvider', () => ({ useBeamioTagDatabase: () => mockTagDb }))
 jest.mock('@/services/beamioTagWorkerBridge', () => ({}))
 jest.mock('@/services/historyListStatus', () => ({ getHistoryListStatus: () => 'loading', requestHistoryRetry: jest.fn(), subscribeHistoryListStatus: () => () => undefined }))
-jest.mock('@/services/nativeIdentityPublic', () => ({ shellPublicEoaOrEmpty: () => mockProfile.keyID }))
+jest.mock('@/services/nativeIdentityPublic', () => ({ ...jest.requireActual('@/services/nativeIdentityPublic'), shellPublicEoaOrEmpty: () => mockProfile.keyID }))
 jest.mock('@/services/chat', () => ({
 	dedupeChatsByAddress: (chats: chatData[]) => chats,
 	emptySearchResultForAddress: (address: string) => ({ address }),
@@ -179,6 +184,8 @@ test('Home preserves the existing no-pair action handoff', async () => {
 test('warmup preview mounts the real Chat route and loading ChatList before its native read answers', async () => {
 	resetHomeBridgeHandoffForTests()
 	setShellChatUiState('chat_unavailable', 'warmup_preview_test')
+	setFirstIdentitySetup('idle')
+	setShellIdentityPending(false)
 	const owner = mockProfile.keyID.toLowerCase()
 	const handoff = beginHomeHandoffOperation()
 	setPendingHomeMnemonicHandoff({ eoa: owner, phrase: 'synthetic one two three four five six seven eight nine ten eleven', tag: 'preview' }, handoff)
@@ -208,8 +215,82 @@ test('warmup preview mounts the real Chat route and loading ChatList before its 
 		expect(screen.getByTestId('chat-list-loading')).toBeInTheDocument()
 	} finally {
 		clearShellChatWarmupPreview()
+		setFirstIdentitySetup('idle')
+		setShellIdentityPending(false)
 		mockProfile.chats = []
 		setShellChatUiState('browser_chat', 'warmup_preview_test_cleanup')
+		resetHomeBridgeHandoffForTests()
+	}
+})
+
+test('actual identity parser and shell init accept matching already_exists despite stale setting_up, then mount /chat and issue history RPCs', async () => {
+	resetHomeBridgeHandoffForTests()
+	resetShellChatStartLoopGuard()
+	clearShellChatWarmupPreview()
+	const owner = mockProfile.keyID.toLowerCase()
+	const generation = getHomeHandoffGeneration()
+	const parsed = parseIdentityPublicResult({ eoa: owner, accountKey: `${owner}:default`, pgpReady: false })
+	expect(parsed).toMatchObject({ kind: 'ok', eoa: owner, pgpReady: false })
+	setShellChatUiState('browser_chat', 'entry_test')
+	setFirstIdentitySetup('setting_up')
+	setShellIdentityPending(true)
+	const retry = jest.fn()
+	let previousWindow: unknown
+	let originalCustomEvent: typeof CustomEvent
+	const onAlreadyExists = (nativeEoa: string) => grantShellChatWarmupPreviewForOwner(nativeEoa, owner, mockProfile.keyID, generation)
+	const deps = {
+		readIdentity: async () => parsed,
+		getNodes: async () => [],
+		setAllNodes: jest.fn(), setGossip: jest.fn(), setIdentityPending: jest.fn(), setFirstIdentity: jest.fn(),
+		mailboxDomainsFor: () => new Set<string>(), pickEntries: async () => [],
+		onListenPlanned: jest.fn(), onController: jest.fn(), startListen: async () => false,
+		onLine: jest.fn(), onActivity: jest.fn(), log: jest.fn(), retry,
+		readPersistedEoa: () => owner,
+		evaluatePgp: async () => ({ kind: 'evaluated' as const, state: 'ok' as const, failureCode: null, offerEntry: false }),
+		restorePgp: async () => ({ ok: false as const, code: 'already_exists', failure: null }),
+		onAlreadyExists,
+		showPgpFailure: jest.fn(), showChatUnavailable: () => setShellChatUiState('chat_unavailable', 'already_exists_terminal'),
+		showIdentityPending: jest.fn(),
+	}
+	try {
+		// First start consumes the exact terminal code, captures the profile owner, and grants only its same-generation lease.
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_restored')
+		// The next normal identityPublic read is the observed G2 shape: account exists, but no PGP key/route fields are returned.
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('chat_unavailable')
+		let sent: Array<Record<string, unknown>> = []
+		const bridge: NativeChatBridge = {
+			label: 'synthetic shell bridge', eventName: 'cashtreesios',
+			postCommand: (command) => { sent.push(command) }, signResponse: () => undefined,
+		}
+		const target = new EventTarget()
+		previousWindow = (globalThis as any).window
+		;(globalThis as any).window = Object.assign(target, { setTimeout, clearTimeout })
+		originalCustomEvent = globalThis.CustomEvent
+		class TestCustomEvent extends Event { detail: unknown; constructor(type: string, init?: { detail?: unknown }) { super(type); this.detail = init?.detail } }
+		;(globalThis as any).CustomEvent = TestCustomEvent
+		const respond = (reqId: number, result: unknown) => (globalThis as any).window.dispatchEvent(new TestCustomEvent('cashtreesios', { detail: { action: 'chatModuleEvent', event: { type: 'ack', reqId, ok: true, result } } }))
+		function RenderRoute() {
+			useEffect(() => {
+				void readNativeHistoryForWarmup(bridge, () => true)
+			}, [])
+			return <ShellChatGate><MemoryRouter initialEntries={['/chat']}><ChatHome /></MemoryRouter></ShellChatGate>
+		}
+		render(<RenderRoute />)
+		expect(screen.getByTestId('chat-list-loading')).toBeInTheDocument()
+		await waitFor(() => expect(sent.map((item) => item.type)).toEqual(['historyLoad']))
+		respond(Number(sent[0].reqId), null)
+		await waitFor(() => expect(sent.map((item) => item.type)).toEqual(['historyLoad', 'historyRead']))
+		respond(Number(sent[1].reqId), [])
+		expect(screen.queryByText(/Setting up/i)).toBeNull()
+		expect(mockRenderThread).not.toHaveBeenCalled()
+	} finally {
+		;(globalThis as any).window = previousWindow
+		;(globalThis as any).CustomEvent = originalCustomEvent
+		clearShellChatWarmupPreview()
+		resetShellChatStartLoopGuard()
+		setFirstIdentitySetup('idle')
+		setShellIdentityPending(false)
+		setShellChatUiState('browser_chat', 'entry_test_cleanup')
 		resetHomeBridgeHandoffForTests()
 	}
 })

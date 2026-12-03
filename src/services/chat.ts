@@ -60,7 +60,7 @@ import { resolveSigningPrivateKeyArmor } from '@/utils/resolveSigningPrivateKeyA
 import { readPersistedShellEoa, setShellFirstIdentity, setShellIdentityPending } from './shellIdentitySource'
 import { identityClosedSource, setIdentityClosed } from './shellIdentityClosed'
 import { captureHomeHandoffInitContext, clearReadyHandoffForActiveAccount, getHomeHandoffGeneration, getHomeHandoffView, homeHandoffFailureCameFromImport, reportHomeHandoffInitResult, type HomeHandoffInitContext } from './homeBridgeHandoff'
-import { grantShellChatWarmupPreview, shellChatWarmupPreviewMatches } from './shellChatWarmupPreview'
+import { grantShellChatWarmupPreviewForOwner, shellChatWarmupOwnerFromProfile, shellChatWarmupPreviewMatches } from './shellChatWarmupPreview'
 import { capturePageSendContext, homeHandoffAllowsEgress, pageSendContextIsCurrent } from './homeHandoffEgressGuard'
 import { createShellRetryCap, registerShellRetryNow, setShellRetryExhausted, SHELL_CHAT_RETRY_LIMIT } from './shellChatRetryCap'
 import { SHELL_G1_INIT_ENABLED, startShellChatFromNativeIdentity, type ShellChatStartDeps } from './shellChatStart'
@@ -800,10 +800,7 @@ const shellChatStartDeps = (ctx: {
 	showPgpFailure: (code) => setPgpRestoreFailure(code, null),
 	showChatUnavailable: () => setShellChatUiState('chat_unavailable', 'start_chat_unavailable'),
 	onAlreadyExists: (eoa) => {
-		const owner = String(eoa || '').trim().toLowerCase()
-		const profileOwner = String(CoNET_Data?.profiles?.[0]?.keyID || '').trim().toLowerCase()
-		if (!owner || owner !== ctx.pageAccount.trim().toLowerCase() || owner !== profileOwner) return
-		grantShellChatWarmupPreview(owner, ctx.warmupGeneration)
+		grantShellChatWarmupPreviewForOwner(eoa, ctx.pageAccount, CoNET_Data?.profiles?.[0]?.keyID, ctx.warmupGeneration)
 	},
 	showIdentityPending: () => setShellChatUiState('identity_pending', 'start_identity_pending'),
 	// see ShellChatStartDeps.markChatUiReady. Only a resolved native-chat capability puts the state back; a shell without the capability stays unavailable.
@@ -951,7 +948,9 @@ export const initChat = async (setProfiles: (val: profile[]) => void, setAllNode
 
 const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: (val: nodeInfo[]) => void, setGossip: (val: boolean) => void, gossip: boolean, newMessage: (val: string) => void, qaInitAttempt?: QaChatInitAttempt): Promise<void> => {
 	// a live client bound to ANOTHER account is stopped and the start goes on; a gossip flag does not keep it.
-	const pageAccount = (accountEoaFor(resolveSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0])) || '').toLowerCase()
+	const pageAccount = isShellContext()
+		? shellChatWarmupOwnerFromProfile(CoNET_Data?.profiles?.[0]?.keyID)
+		: (accountEoaFor(resolveSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0])) || '').toLowerCase()
 	const decision = gossipStartDecision({ gossip, bound: boundAccountOfActiveClient(), account: pageAccount, shell: isShellContext() })
 	if (decision === 'skip') {
 		if (QA_FUTURE_SAMPLE_TRACE) qaSampleFinishChatInit(qaInitAttempt, 'skipped', 'chat_init_attempt')

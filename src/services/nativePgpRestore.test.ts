@@ -41,7 +41,7 @@ let sent: Sent[] = []
 /** The reply for one command: an ack, then zero or more result events carrying the same reqId. */
 type Reply = {
 	ack: Record<string, unknown>
-	events?: Array<{ type: string; code: string }>
+	events?: Array<{ type: string; code: string; state?: string }>
 }
 let replyFor: (cmd: Sent) => Reply | null = () => null
 
@@ -60,7 +60,7 @@ function installShell(caps: string[]): void {
 			const r = replyFor(cmd)
 			if (!r) return
 			send({ ...r.ack, reqId: cmd.reqId })
-			for (const e of r.events ?? []) send({ type: e.type, reqId: cmd.reqId, code: e.code })
+			for (const e of r.events ?? []) send({ type: e.type, reqId: cmd.reqId, code: e.code, ...(e.state ? { state: e.state } : {}) })
 		},
 	}
 }
@@ -164,6 +164,16 @@ describe('restore (pgpRestore): waits for pgpRestoreResult', () => {
 		await expect(restoreNativePgp(ACCOUNT)).resolves.toEqual({ ok: true })
 		const cmd = sentOf(NATIVE_PGP_RESTORE_COMMAND)[0]
 		expect(Object.keys(cmd).sort()).toEqual(['accountKey', 'reqId', 'type'])
+	})
+
+	it('a terminal already_exists remains a refusal when its event also carries state ok', async () => {
+		installShell([NATIVE_KEYS_CAPABILITY])
+		replyFor = () => ({
+			ack: { type: 'ack', ok: true, result: { accepted: true } },
+			events: [{ type: 'pgpRestoreResult', code: 'already_exists', state: 'ok' }],
+		})
+		await expect(restoreNativePgp(ACCOUNT)).resolves.toEqual({ ok: false, code: 'already_exists', failure: null })
+		expect(sentOf(NATIVE_PGP_RESTORE_COMMAND)).toHaveLength(1)
 	})
 
 	it('a fingerprint mismatch maps to its page code; a decrypt failure maps to undecryptable', async () => {
