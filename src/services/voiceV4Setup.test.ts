@@ -48,11 +48,11 @@ function material(deadlineMs: number) {
 	return { cfg, caller, callee, stranger }
 }
 
-function fetchAdapter(post: (signal: AbortSignal) => Promise<Response>) {
+function fetchAdapter(post: (signal: AbortSignal, url: RequestInfo | URL, init: RequestInit) => Promise<Response>) {
 	const streams = new Map<string, (frame: unknown) => void>()
 	globalThis.fetch = jest.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
 		const signal = init!.signal!
-		if ((init!.headers as Record<string, string>).Accept !== 'text/event-stream') return post(signal)
+		if ((init!.headers as Record<string, string>).Accept !== 'text/event-stream') return post(signal, _url, init!)
 		const { packet } = JSON.parse(String(init!.body)) as { packet: string }
 		const { sessionId } = JSON.parse(packet) as { sessionId: string }
 		const body = new ReadableStream<Uint8Array>({
@@ -171,4 +171,93 @@ test('an SSE stream that never supplies ready closes with the original setup dea
 	expect(Date.now() - cfg.setupDeadline).toBeLessThan(300)
 	expect(listening).toHaveLength(2)
 	expect(listening.every(signal => signal.aborted)).toBe(true)
+})
+
+test('a stalled video round keeps its original entry roster while audio refreshes it', async () => {
+	const { cfg, caller } = material(4200)
+	const c = { ...nodes[0], domain: 'entryc' }
+	const d = { ...nodes[0], domain: 'entryd' }
+	const random = jest.spyOn(Math, 'random').mockReturnValue(0.99)
+	const videoEntries: string[] = []
+	const unauthorizedBody = jest.fn(async () => '{"ok":true}')
+	const unauthorized = { ok: false, status: 401, redirected: false, text: unauthorizedBody } as Response
+	const miss = { ok: true, status: 200, redirected: false, text: async () =>
+		'{"ok":false,"error":"target_voice_session_not_found"}' } as Response
+	let release!: (response: Response) => void
+	const hungVideo = new Promise<Response>(resolve => { release = resolve })
+	fetchAdapter(async (_signal, url, init) => {
+		const packet = JSON.parse(String(init.body)).packet as string
+		const locator = Buffer.from(packet, 'base64').subarray(4, 20).toString('hex')
+		if (locator !== cfg.remote.video.sid) return miss
+		const entry = new URL(String(url)).hostname.split('.')[0]
+		videoEntries.push(entry)
+		if (videoEntries.length === 1) return hungVideo
+		return entry === 'entrya' ? unauthorized : miss
+	})
+	const refreshed = jest.fn(async () => ({ blockNumber: 2, blockHash: '0x' + 'b'.repeat(64), nodes: [...nodes, d] }))
+	const session = new VoiceV4Session(cfg, [...nodes, c], caller.address, text => caller.signMessage(text), jest.fn(), undefined, refreshed)
+	const starting = session.start()
+	try {
+		for (let i = 0; i < 300 && !refreshed.mock.calls.length; i++) await wait(5)
+		expect(refreshed).toHaveBeenCalled()
+		expect(videoEntries).toEqual(['entryb'])
+		// Let the refresh continuation publish the new roster while video is held.
+		await wait(30)
+		release(unauthorized)
+		for (let i = 0; i < 80 && videoEntries.length < 3; i++) await wait(5)
+		expect(videoEntries.slice(0, 3)).toEqual(['entryb', 'entryc', 'entrya'])
+		expect(unauthorizedBody).not.toHaveBeenCalled()
+	} finally {
+		random.mockRestore()
+		await session.stop(false)
+		await starting
+	}
+})
+
+test('a canonical replacement aborts the entire routing epoch and cannot roll back to either old hash or height', async () => {
+	const { cfg, caller } = material(2500)
+	const c = { ...nodes[0], domain:'entryc' }
+	const d = { ...nodes[0], domain:'entryd' }
+	const hash = (value: string) => '0x' + value.repeat(64)
+	const read = jest.fn()
+		.mockResolvedValueOnce({blockNumber:7, blockHash:hash('a'), nodes:[...nodes, c]})
+		.mockResolvedValueOnce({blockNumber:7, blockHash:hash('b'), nodes:[...nodes, d]})
+		.mockResolvedValueOnce({blockNumber:7, blockHash:hash('a'), nodes:[...nodes, c]})
+		.mockResolvedValueOnce({blockNumber:6, blockHash:hash('c'), nodes:[]})
+	const session = new VoiceV4Session(cfg, [...nodes, c], caller.address, text => caller.signMessage(text), jest.fn(), undefined, read)
+	const internal = session as unknown as {
+		routeSnapshot:{ entries:readonly NodeInfo[]; blockNumber:number; blockHash:string; revoked:AbortSignal }
+		refresh(scope:{ signal:AbortSignal; deadline:number; current:() => boolean }):Promise<void>
+		sendTo(which:'voice', literal:Uint8Array, scope:unknown, probe:boolean):Promise<string>
+	}
+	const callerBudget = new AbortController()
+	const scope = { signal:callerBudget.signal, deadline:cfg.setupDeadline, current:() => !callerBudget.signal.aborted }
+	let lateReply!: (response: Response) => void
+	let postSignal!: AbortSignal
+	const lateBody = jest.fn(async () => '{"ok":true}')
+	const fetch = jest.fn((_url: RequestInfo | URL, init?: RequestInit) => {
+		postSignal = init!.signal!
+		return new Promise<Response>(resolve => { lateReply = resolve })
+	})
+	globalThis.fetch = fetch
+	try {
+		await internal.refresh(scope)
+		const former = internal.routeSnapshot
+		const sending = internal.sendTo('voice', new Uint8Array(12), scope, true)
+		for (let i = 0; i < 50 && !postSignal; i++) await wait(5)
+		expect(postSignal.aborted).toBe(false)
+		await internal.refresh(scope)
+		expect(former.revoked.aborted).toBe(true)
+		expect(await sending).toBe('unavailable')
+		expect(postSignal.aborted).toBe(true)
+		lateReply({ ok:true, redirected:false, text:lateBody } as Response)
+		expect(lateBody).not.toHaveBeenCalled()
+		expect(fetch).toHaveBeenCalledTimes(1)
+		const replacement = internal.routeSnapshot
+		expect(replacement.blockHash).toBe(hash('b'))
+		expect(replacement.entries.map(node => node.domain)).toEqual(['entrya','entryb','entryd'])
+		await internal.refresh(scope)
+		await internal.refresh(scope)
+		expect(internal.routeSnapshot).toBe(replacement)
+	} finally { callerBudget.abort(); await session.stop(false) }
 })

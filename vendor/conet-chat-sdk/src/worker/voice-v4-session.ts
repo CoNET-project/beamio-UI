@@ -54,10 +54,13 @@ function within<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
   })
 }
 
-function budget(parent: AbortSignal, deadline: number, controller = new AbortController()) {
+function budget(parent: AbortSignal, deadline: number, controller = new AbortController(), revoked?: AbortSignal) {
   const abort = () => controller.abort()
-  if (parent.aborted || Date.now() >= deadline) abort()
-  else parent.addEventListener('abort', abort, { once: true })
+  if (parent.aborted || revoked?.aborted || Date.now() >= deadline) abort()
+  else {
+    parent.addEventListener('abort', abort, { once: true })
+    revoked?.addEventListener('abort', abort, { once: true })
+  }
   const timer = setTimeout(abort, Math.max(0, deadline - Date.now()))
   return {
     signal: controller.signal,
@@ -66,11 +69,22 @@ function budget(parent: AbortSignal, deadline: number, controller = new AbortCon
     release: () => {
       clearTimeout(timer)
       parent.removeEventListener('abort', abort)
+      revoked?.removeEventListener('abort', abort)
     },
     abort,
   }
 }
 type Budget = ReturnType<typeof budget>
+type RouteSnapshot = Readonly<{
+  entries: readonly NodeInfo[]
+  blockNumber: number
+  blockHash: string
+  revoked: AbortSignal
+}>
+
+function freezeEntries(entries: readonly NodeInfo[]): readonly NodeInfo[] {
+  return Object.freeze(entries.map(entry => Object.freeze({ ...entry })))
+}
 
 function delay(ms: number, scope: Budget): Promise<void> {
   if (!scope.current()) return Promise.resolve()
@@ -93,8 +107,9 @@ export class VoiceV4Session {
   private readonly lifetime = new AbortController()
   private readonly deadline: number
   private readonly excludedDomains: Set<string>
-  private entries: NodeInfo[]
-  private blockNumber = -1
+  private routeEpoch = new AbortController()
+  private routeSnapshot: RouteSnapshot
+  private readonly retiredBlockHashes = new Set<string>()
   private refreshRequest: Promise<void> | null = null
   private starting: Promise<boolean> | null = null
   private stopped = false
@@ -121,7 +136,7 @@ export class VoiceV4Session {
     this.uiKey = base64ToBytes(cfg.uiKey)
     this.deadline = cfg.setupDeadline
     if (this.uiKey.length !== 32) throw new Error('bad_v4_ui_key')
-    const relays = pickVoiceV4Nodes(nodes, ...cfg.avoidRoutes)
+    const relays = freezeEntries(pickVoiceV4Nodes(nodes, ...cfg.avoidRoutes))
     if (relays.length < 2) throw new Error('no_v4_relay_or_entry')
     this.excludedDomains = new Set([...mailboxDomainsFor(nodes, ...cfg.avoidRoutes)].map(n => n.toLowerCase()))
     const pick = (wire: VoiceV4RuntimeChannel): Own => {
@@ -137,7 +152,9 @@ export class VoiceV4Session {
       return { sid:c.sid, key, wk, relay:null, seq:0, controlSeq:0 }
     }
     this.remote = { voice:remote(cfg.remote.voice), video:remote(cfg.remote.video) }
-    this.entries = relays
+    this.routeSnapshot = Object.freeze({
+      entries:relays, blockNumber:-1, blockHash:'', revoked:this.routeEpoch.signal,
+    })
   }
 
   start(): Promise<boolean> {
@@ -222,13 +239,13 @@ export class VoiceV4Session {
     return result
   }
 
-  private eligible(node: NodeInfo): boolean {
-    return this.entries.some(candidate => candidate.domain.toLowerCase() === node.domain.toLowerCase() &&
+  private eligible(snapshot: RouteSnapshot, node: NodeInfo): boolean {
+    return snapshot.entries.some(candidate => candidate.domain.toLowerCase() === node.domain.toLowerCase() &&
       normalizeArmoredKey(candidate.armoredPublicKey) === normalizeArmoredKey(node.armoredPublicKey))
   }
 
-  private candidates(exclude: string): NodeInfo[] {
-    return this.shuffle(this.entries.filter(n => n.domain.toLowerCase() !== exclude.toLowerCase()))
+  private candidates(snapshot: RouteSnapshot, exclude: string): NodeInfo[] {
+    return this.shuffle(snapshot.entries.filter(n => n.domain.toLowerCase() !== exclude.toLowerCase()))
   }
 
   private async refresh(scope: Budget): Promise<void> {
@@ -239,8 +256,12 @@ export class VoiceV4Session {
       try {
         const snapshot = await within(scope.signal, () => read(scope.signal, scope.deadline))
         if (!scope.current() || !snapshot || !Number.isSafeInteger(snapshot.blockNumber) ||
-            snapshot.blockNumber <= this.blockNumber || !/^0x[0-9a-f]{64}$/i.test(snapshot.blockHash) ||
+            snapshot.blockNumber < 0 || !/^0x[0-9a-f]{64}$/i.test(snapshot.blockHash) ||
             !Array.isArray(snapshot.nodes)) return
+        const blockHash = snapshot.blockHash.toLowerCase()
+        const previous = this.routeSnapshot
+        if (snapshot.blockNumber < previous.blockNumber || this.retiredBlockHashes.has(blockHash) ||
+            (snapshot.blockNumber === previous.blockNumber && blockHash === previous.blockHash)) return
         const avoid = new Set(this.excludedDomains)
         for (const armor of this.cfg.avoidRoutes) {
           try {
@@ -251,8 +272,19 @@ export class VoiceV4Session {
         }
         if (!scope.current()) return
         const entries = pickVoiceV4Nodes(snapshot.nodes, ...this.cfg.avoidRoutes)
-        this.entries = entries.filter(node => !avoid.has(node.domain.toLowerCase()))
-        this.blockNumber = snapshot.blockNumber
+        const eligible = freezeEntries(entries.filter(node => !avoid.has(node.domain.toLowerCase())))
+        // A new height supplies the next round. A verified fork replacement at the
+        // same height revokes every in-flight round from the previous routing epoch.
+        const replaced = snapshot.blockNumber === previous.blockNumber
+        const obsolete = this.routeEpoch
+        if (replaced) {
+          this.retiredBlockHashes.add(previous.blockHash)
+          this.routeEpoch = new AbortController()
+        }
+        this.routeSnapshot = Object.freeze({
+          entries:eligible, blockNumber:snapshot.blockNumber, blockHash, revoked:this.routeEpoch.signal,
+        })
+        if (replaced) obsolete.abort()
       } catch { /* An unavailable or expired read leaves the last verified candidates as-is. */ }
     })()
     this.refreshRequest = request
@@ -260,22 +292,22 @@ export class VoiceV4Session {
     finally { if (this.refreshRequest === request) this.refreshRequest = null }
   }
 
-  private async post(inner: string, relay: NodeInfo, scope: Budget): Promise<Delivery> {
-    for (const entry of this.candidates(relay.domain)) {
+  private async post(inner: string, relay: NodeInfo, scope: Budget, snapshot: RouteSnapshot): Promise<Delivery> {
+    for (const entry of this.candidates(snapshot, relay.domain)) {
       if (!scope.current()) break
       const url = conetNodeUrl(entry.domain)
       if (!url) continue
       const attempt = budget(scope.signal, Math.min(scope.deadline, Date.now() + transportTimeout))
       try {
         const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
-        if (!attempt.current() || !this.eligible(entry) || !this.eligible(relay)) continue
+        if (!attempt.current() || !this.eligible(snapshot, entry) || !this.eligible(snapshot, relay)) continue
         const response = await within(attempt.signal, () => fetch(url, {
           method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(buildPostBody(armor)),
           referrerPolicy:'no-referrer', redirect:'error', signal:attempt.signal,
         }))
         if (!attempt.current() || !response.ok || response.redirected) continue
         const text = await within(attempt.signal, () => response.text())
-        if (!attempt.current() || !this.eligible(relay)) continue
+        if (!attempt.current() || !this.eligible(snapshot, relay)) continue
         const body = JSON.parse(text) as { ok?: unknown; error?: unknown } | null
         if (body?.ok === true) return 'accepted'
         if (body?.ok === false && typeof body.error === 'string') {
@@ -292,30 +324,42 @@ export class VoiceV4Session {
   }
 
   private async open(which: Kind, scope: Budget): Promise<boolean> {
-    const channel = this.own[which]
     let retry = 0
     while (scope.current()) {
-      const signedRelays = this.active ? [channel.relay] : this.shuffle(channel.signedRelays)
-      for (const relay of signedRelays) {
-        const command = channel.wire.listens[relay.domain]
-        if (!scope.current()) return false
-        if (command?.sessionId !== channel.wire.sid || Math.abs(Date.now() - command.timestamp * 1000) > 60_000) continue
-        if (!this.eligible(relay)) continue
-        let inner: string
-        try { inner = await within(scope.signal, () => encryptOpaqueVoiceCommand(command, relay.armoredPublicKey)) }
-        catch { continue }
-        for (const entry of this.candidates(relay.domain)) {
-          if (!scope.current()) return false
-          if (await this.openEntry(which, relay, entry, inner, scope)) return true
-        }
-      }
+      const snapshot = this.routeSnapshot
+      const round = budget(scope.signal, scope.deadline, undefined, snapshot.revoked)
+      try {
+        if (await this.openRound(which, round, snapshot)) return true
+      } finally { round.release() }
+      if (snapshot.revoked.aborted) continue
       await delay(Math.min(8000, 1000 * 2 ** retry++), scope)
       await this.refresh(scope)
     }
     return false
   }
 
-  private async openEntry(which: Kind, relay: NodeInfo, entry: NodeInfo, inner: string, scope: Budget): Promise<boolean> {
+  private async openRound(which: Kind, scope: Budget, snapshot: RouteSnapshot): Promise<boolean> {
+    const channel = this.own[which]
+    const signedRelays = this.active ? [channel.relay] : this.shuffle(channel.signedRelays)
+    for (const relay of signedRelays) {
+      const command = channel.wire.listens[relay.domain]
+      if (!scope.current()) return false
+      if (command?.sessionId !== channel.wire.sid || Math.abs(Date.now() - command.timestamp * 1000) > 60_000) continue
+      if (!this.eligible(snapshot, relay)) continue
+      let inner: string
+      try { inner = await within(scope.signal, () => encryptOpaqueVoiceCommand(command, relay.armoredPublicKey)) }
+      catch { continue }
+      for (const entry of this.candidates(snapshot, relay.domain)) {
+        if (!scope.current()) return false
+        if (await this.openEntry(which, relay, entry, inner, scope, snapshot)) return true
+      }
+    }
+    return false
+  }
+
+  private async openEntry(
+    which: Kind, relay: NodeInfo, entry: NodeInfo, inner: string, scope: Budget, snapshot: RouteSnapshot,
+  ): Promise<boolean> {
     const url = conetNodeUrl(entry.domain)
     if (!url) return false
     const channel = this.own[which]
@@ -327,7 +371,7 @@ export class VoiceV4Session {
     let ready = false
     try {
       const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
-      if (!attempt.current() || !this.eligible(entry) || !this.eligible(relay)) return false
+      if (!attempt.current() || !this.eligible(snapshot, entry) || !this.eligible(snapshot, relay)) return false
       const response = await within(attempt.signal, () => fetch(url, {
         method:'POST', headers:{'Content-Type':'application/json', Accept:'text/event-stream'},
         body:JSON.stringify(buildPostBody(armor)), signal:attempt.signal, cache:'no-store',
@@ -408,15 +452,25 @@ export class VoiceV4Session {
   }
 
   private async sendTo(which: Kind, literal: Uint8Array, scope: Budget, probe = false): Promise<Delivery> {
+    const snapshot = this.routeSnapshot
+    const round = budget(scope.signal, scope.deadline, undefined, snapshot.revoked)
+    try { return await this.sendRound(which, literal, round, snapshot, probe) }
+    finally { round.release() }
+  }
+
+  private async sendRound(
+    which: Kind, literal: Uint8Array, scope: Budget, snapshot: RouteSnapshot, probe: boolean,
+  ): Promise<Delivery> {
     const target = this.remote[which]
-    const candidates = target.relay && !probe && this.eligible(target.relay) ? [target.relay] : this.candidates('')
+    const candidates = target.relay && !probe && this.eligible(snapshot, target.relay)
+      ? [target.relay] : this.candidates(snapshot, '')
     let outcome: Delivery = 'unavailable'
     for (const relay of candidates) {
       if (!scope.current()) return 'unavailable'
       let result: Delivery
       try {
         const inner = await within(scope.signal, () => encryptVoiceChunkLiteral(literal, relay.armoredPublicKey))
-        result = await this.post(inner, relay, scope)
+        result = await this.post(inner, relay, scope, snapshot)
       } catch { continue }
       if (!scope.current()) return 'unavailable'
       if (result === 'accepted') {

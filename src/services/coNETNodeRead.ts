@@ -2,6 +2,7 @@
  * The CoNET node list read from the chain (the Guardian registry). Two readers use it: the chat start keeps the last good list when a read
  * fails, and the identity-only init reads fresh only : a cached list is never sent to the init.
  */
+import { isAddress } from 'ethers'
 import { readKey } from 'openpgp'
 import { GuardianNodesMainnet, conetDepinProvider } from '@/utils/constants'
 import { conetNodeUrl } from '../../vendor/conet-chat-sdk/dist/nodes.js'
@@ -25,10 +26,17 @@ export async function readVoiceV4NodeSnapshot(deadline: number, signal: AbortSig
 				if (!current() || !block?.hash || !registryBlockHash.test(block.hash) ||
 					!Number.isSafeInteger(block.number) || block.number < 0) return null
 
+				const to = GuardianNodesMainnet.target
+				if (typeof to !== 'string' || !isAddress(to)) return null
+				const blockTag = { blockHash: block.hash, requireCanonical: true }
+				const abi = GuardianNodesMainnet.interface
 				const nodes = new Map<string, nodeInfo>()
 				for (let start = 0; current(); start += VOICE_NODE_PAGE_SIZE) {
-					const page = await GuardianNodesMainnet.getAllNodes(start, VOICE_NODE_PAGE_SIZE, { blockTag: block.number })
-					if (!current() || !Array.isArray(page) || page.length > VOICE_NODE_PAGE_SIZE) return null
+					const data = abi.encodeFunctionData('getAllNodes', [start, VOICE_NODE_PAGE_SIZE])
+					const result: unknown = await conetDepinProvider.send('eth_call', [{ to, data }, blockTag])
+					if (!current() || typeof result !== 'string' || !/^0x(?:[0-9a-f]{2})+$/i.test(result)) return null
+					const [page] = abi.decodeFunctionResult('getAllNodes', result)
+					if (!Array.isArray(page) || page.length > VOICE_NODE_PAGE_SIZE) return null
 					for (const row of page) {
 						const [id, encodedKey, domain, ipAddress, region] = row
 						if (typeof id !== 'bigint' || !Number.isSafeInteger(Number(id)) || id < 0n ||

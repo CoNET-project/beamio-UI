@@ -5,7 +5,19 @@ import type { NodeInfo } from '../../vendor/conet-chat-sdk/dist/types.js'
 import { GuardianNodesMainnet, conetDepinProvider } from '@/utils/constants'
 import { loadCoNETNodesOutcome, readVoiceV4NodeSnapshot } from './coNETNodeRead'
 
-jest.mock('@/utils/constants', () => ({GuardianNodesMainnet: {getAllNodes: jest.fn()}, conetDepinProvider: {getBlock: jest.fn()}}))
+jest.mock('@/utils/constants', () => {
+	const { Interface } = jest.requireActual('ethers')
+	return {
+		GuardianNodesMainnet: {
+			getAllNodes: jest.fn(),
+			target: '0xBC6b53065b5647261396d002bDBA0d3396E0722f',
+			interface: new Interface([
+				'function getAllNodes(uint256 start,uint256 length) view returns ((uint256 id,string PGP,string PGPKey,string ip_addr,string regionName)[] allNodes)',
+			]),
+		},
+		conetDepinProvider: { getBlock: jest.fn(), send: jest.fn() },
+	}
+})
 
 const invalid = [
 	'outside.example/collect?', 'entry?next=outside.example', 'entry#suffix', 'entry@outside.example',
@@ -70,35 +82,73 @@ test('registry reads preserve valid records, distinguish an empty roster, and re
 	expect(await loadCoNETNodesOutcome()).toEqual({ok: false})
 })
 
-test('Voice treats a pinned empty roster separately from an unavailable or reorged registry', async () => {
-	const blocks = jest.mocked(conetDepinProvider.getBlock)
-	const getNodes = jest.mocked(GuardianNodesMainnet.getAllNodes)
-	const block = { number: 42, hash: '0x' + 'a'.repeat(64) } as never
-	const signal = new AbortController().signal
-	blocks.mockReset().mockResolvedValue(block)
-	getNodes.mockReset().mockResolvedValue([])
-	expect(await readVoiceV4NodeSnapshot(Date.now() + 500, signal))
-		.toEqual({ blockNumber: 42, blockHash: '0x' + 'a'.repeat(64), nodes: [] })
-	expect(getNodes).toHaveBeenCalledWith(0, 400, { blockTag: 42 })
-	expect(blocks.mock.calls.map(([tag]) => tag)).toEqual(['latest', 42])
+const encodePage = (rows: unknown[]) => GuardianNodesMainnet.interface.encodeFunctionResult('getAllNodes', [rows])
 
-	blocks.mockResolvedValueOnce(block).mockResolvedValueOnce({ number: 42, hash: '0x' + 'b'.repeat(64) } as never)
-	expect(await readVoiceV4NodeSnapshot(Date.now() + 500, signal)).toBeNull()
-	getNodes.mockRejectedValueOnce(new Error('rpc unavailable'))
-	expect(await readVoiceV4NodeSnapshot(Date.now() + 500, signal)).toBeNull()
+test('Voice pins every page to the same canonical hash and preserves a valid empty roster', async () => {
+	const blocks = jest.mocked(conetDepinProvider.getBlock)
+	const rpc = jest.mocked(conetDepinProvider.send)
+	const numeric = jest.mocked(GuardianNodesMainnet.getAllNodes)
+	const hash = '0x' + 'a'.repeat(64)
+	const block = { number: 42, hash } as never
+	const signal = new AbortController().signal
+	const unregisteredRows = Array.from({length:400}, (_, i) => [BigInt(i + 1), '', '', '192.0.2.1', 'test'])
+	blocks.mockReset().mockResolvedValue(block)
+	rpc.mockReset().mockResolvedValueOnce(encodePage(unregisteredRows)).mockResolvedValueOnce(encodePage([]))
+	numeric.mockClear()
+	expect(await readVoiceV4NodeSnapshot(Date.now() + 500, signal)).toEqual({ blockNumber: 42, blockHash: hash, nodes: [] })
+	for (const [index, from] of [0, 400].entries()) {
+		const [method, params] = rpc.mock.calls[index]
+		expect(method).toBe('eth_call')
+		expect(params).toEqual([{
+			to: GuardianNodesMainnet.target,
+			data: GuardianNodesMainnet.interface.encodeFunctionData('getAllNodes', [from, 400]),
+		}, { blockHash:hash, requireCanonical:true }])
+	}
+	expect(numeric).not.toHaveBeenCalled()
+	expect(blocks.mock.calls.map(([tag]) => tag)).toEqual(['latest', 42])
+})
+
+test.each([
+	['unsupported object tag', -32602], ['unknown hash', -32001], ['non-canonical hash', -32000],
+])('Voice returns UNKNOWN on %s without a block-number fallback or partial page', async (_name, code) => {
+	const blocks = jest.mocked(conetDepinProvider.getBlock)
+	const rpc = jest.mocked(conetDepinProvider.send)
+	const numeric = jest.mocked(GuardianNodesMainnet.getAllNodes)
+	const hash = '0x' + 'a'.repeat(64)
+	const block = { number: 42, hash } as never
+	const unregisteredRows = Array.from({length:400}, (_, i) => [BigInt(i + 1), '', '', '192.0.2.1', 'test'])
+	blocks.mockReset().mockResolvedValue(block)
+	rpc.mockReset().mockResolvedValueOnce(encodePage(unregisteredRows))
+		.mockRejectedValueOnce(Object.assign(new Error('rpc failure'), {code}))
+	numeric.mockClear()
+	expect(await readVoiceV4NodeSnapshot(Date.now() + 500, new AbortController().signal)).toBeNull()
+	expect(rpc).toHaveBeenCalledTimes(2)
+	expect(rpc.mock.calls.map(([,params]) => (params as unknown[])[1])).toEqual([
+		{ blockHash:hash, requireCanonical:true }, { blockHash:hash, requireCanonical:true },
+	])
+	expect(numeric).not.toHaveBeenCalled()
+})
+
+test('Voice returns UNKNOWN if the completed canonical roster is superseded before final verification', async () => {
+	const blocks = jest.mocked(conetDepinProvider.getBlock)
+	const rpc = jest.mocked(conetDepinProvider.send)
+	blocks.mockReset().mockResolvedValueOnce({ number:42, hash:'0x' + 'a'.repeat(64) } as never)
+		.mockResolvedValueOnce({ number:42, hash:'0x' + 'b'.repeat(64) } as never)
+	rpc.mockReset().mockResolvedValueOnce(encodePage([]))
+	expect(await readVoiceV4NodeSnapshot(Date.now() + 500, new AbortController().signal)).toBeNull()
 })
 
 test('Voice does not accept a registry result after its caller budget expires', async () => {
 	const blocks = jest.mocked(conetDepinProvider.getBlock)
-	const getNodes = jest.mocked(GuardianNodesMainnet.getAllNodes)
+	const rpc = jest.mocked(conetDepinProvider.send)
 	let resolveBlock!: (value: Awaited<ReturnType<typeof conetDepinProvider.getBlock>>) => void
 	blocks.mockReset().mockImplementation(() => new Promise(resolve => { resolveBlock = resolve }))
-	getNodes.mockClear()
+	rpc.mockClear()
 	const pending = readVoiceV4NodeSnapshot(Date.now() + 15, new AbortController().signal)
 	expect(await pending).toBeNull()
 	resolveBlock({ number: 42, hash: '0x' + 'a'.repeat(64) } as never)
 	await Promise.resolve()
-	expect(getNodes).not.toHaveBeenCalled()
+	expect(rpc).not.toHaveBeenCalled()
 })
 
 test('Voice adopts a fresh block containing the matching encryption route and rejects a mailbox key under an alias', async () => {
@@ -109,15 +159,15 @@ test('Voice adopts a fresh block containing the matching encryption route and re
 	const domain = (await key.getEncryptionKey()).getKeyID().toHex().toUpperCase()
 	const encoded = Buffer.from(publicKey).toString('base64')
 	const blocks = jest.mocked(conetDepinProvider.getBlock)
-	const getNodes = jest.mocked(GuardianNodesMainnet.getAllNodes)
+	const rpc = jest.mocked(conetDepinProvider.send)
 	const block = { number: 43, hash: '0x' + 'c'.repeat(64) } as never
 	blocks.mockReset().mockResolvedValue(block)
-	getNodes.mockReset().mockResolvedValueOnce([[1n, encoded, domain, '192.0.2.1', 'test']])
+	rpc.mockReset().mockResolvedValueOnce(encodePage([[1n, encoded, domain, '192.0.2.1', 'test']]))
 	const signal = new AbortController().signal
 	expect(await readVoiceV4NodeSnapshot(Date.now() + 1500, signal)).toEqual({
 		blockNumber: 43, blockHash: '0x' + 'c'.repeat(64),
 		nodes: [{ domain, armoredPublicKey: publicKey, ip_addr: '192.0.2.1', nftNumber: 1, region: 'test' }],
 	})
-	getNodes.mockResolvedValueOnce([[1n, encoded, 'UNVERIFIED-ALIAS', '192.0.2.1', 'test']])
+	rpc.mockResolvedValueOnce(encodePage([[1n, encoded, 'UNVERIFIED-ALIAS', '192.0.2.1', 'test']]))
 	expect(await readVoiceV4NodeSnapshot(Date.now() + 1500, signal)).toBeNull()
 })
