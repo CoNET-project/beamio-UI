@@ -13,15 +13,20 @@ import {
 } from "lucide-react"
 import { useDaemonContext } from "@/providers/DaemonProvider"
 import { useBeamioTagDatabase } from "@/providers/BeamioTagDatabaseProvider"
-import { dedupeChatsByAddress, refreshChatRoutes } from '@/services/chat' 
+import { dedupeChatsByAddress, emptySearchResultForAddress, refreshChatRoutes } from '@/services/chat'
 import {storeSystemData} from '@/services/beamio'
 import { BeamioAddressCapsule } from '@/components/BeamioAddressCapsule'
 import { localCallerAvatarDataUri } from '@/utils/callerAvatar'
-import { claimedVoiceCallerAddress, claimedVoiceCallerTag, formatLookedUpBeamioTag, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
+import {
+	claimedVoiceCallerAddress, claimedVoiceCallerTag, findPhoneCallByIds, formatLookedUpBeamioTag,
+	INCOMING_VOICE_OFFER_AVAILABLE, isVoiceCallOfferActive, isVoiceCallTerminal, rememberedRingingV4Offers,
+	storedVoiceSignal, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey, voiceCallOfferRingingUntil,
+	type VoiceCallSignal,
+} from '@/utils/voiceCallSession'
+import { normalizeAddressKey } from '@/utils/beamioAddressProfileRegistry'
 import { tu } from '@/locale/beamioLocale'
 import { chatShareLinkListPreview } from '@/utils/chatShareLinkPreview'
 import { chatGenericLinkListPreview } from '@/utils/chatGenericLinkPreview'
-import { findPhoneCallByIds, isVoiceCallOfferActive, isVoiceCallTerminal, storedVoiceSignal } from '@/utils/voiceCallSession'
 import { isCashTreesNativeWebView } from '@/utils/cashTreesNativeNfc'
 import { DeliveryHealthBanner } from '@/components/DeliveryHealthBanner'
 import { getHistoryListStatus, requestHistoryRetry, subscribeHistoryListStatus } from '@/services/historyListStatus'
@@ -30,8 +35,14 @@ import { qaLine } from '@/utils/qaLog'
 // 注意：不再接受 `list` prop。ChatList 内部直接从 useDaemonContext().profiles[0].chats
 // 读取并通过 useMemo 派生 items，避免与 profile.chats 出现两个数据源不一致的风险
 // （历史 bug：index.tsx 错传 `list={profiles[0]?.chat}` typo 导致死代码）。
+export type ChatListOpenOptions = {
+	autoVoiceCallAction: 'accept' | 'reject'
+	voiceOffer?: Pick<VoiceCallSignal, 'callId' | 'sessionId'>
+}
+
 type ChatListProps = {
-  onOpen?: (item: chatData, options?: { autoVoiceCallAction?: 'accept' | 'reject' }) => void
+  onOpen?: (item: chatData, options?: ChatListOpenOptions) => void
+  onDeclineV4?: (offer: VoiceCallSignal) => void
   onEdit?: () => void
   onMenu?: () => void
   title?: string
@@ -226,14 +237,199 @@ function Avatar({
 }
 
 
+
+type BrowserIncomingChatCallProps = Pick<ChatListProps, 'onOpen' | 'onDeclineV4'> & {
+	items?: chatData[]
+	currentPeer?: string
+}
+
+/** The list card also covers a call to a peer whose thread is not currently open. */
+export function BrowserIncomingChatCall({ items, currentPeer, onOpen, onDeclineV4 }: BrowserIncomingChatCallProps) {
+	const { profiles } = useDaemonContext()
+	const { resolvePeerSearchResult, ensureProfilesForAddresses, searchRemoteAndIngest } = useBeamioTagDatabase()
+	const eoa = profiles?.[0]?.keyID || ''
+	const browser = !isCashTreesNativeWebView()
+	const [browserCallMuted, setBrowserCallMuted] = useState(false)
+	const [, setOfferRevision] = useState(0)
+	useEffect(() => {
+		if (!browser) return
+		const refresh = () => setOfferRevision(revision => revision + 1)
+		window.addEventListener(INCOMING_VOICE_OFFER_AVAILABLE, refresh)
+		refresh()
+		return () => window.removeEventListener(INCOMING_VOICE_OFFER_AVAILABLE, refresh)
+	}, [browser])
+
+	const threadOffer = browser && currentPeer ? rememberedRingingV4Offers(eoa, currentPeer)[0] : undefined
+	const v4Offer = browser && !threadOffer ? rememberedRingingV4Offers(eoa)[0] : undefined
+	const timedOffer = threadOffer || v4Offer
+	const ringUntil = timedOffer ? voiceCallOfferRingingUntil(timedOffer) : 0
+	useEffect(() => {
+		if (!ringUntil) return
+		const timer = window.setTimeout(() => setOfferRevision(revision => revision + 1), Math.max(0, ringUntil - Date.now()))
+		return () => window.clearTimeout(timer)
+	}, [ringUntil])
+
+	const browserIncomingCall = (() => {
+		if (!browser || threadOffer) return null
+		if (v4Offer) {
+			const chats = items ?? profiles?.[0]?.chats
+			const item = Array.isArray(chats) ? chats.find(chat => chat?.address && normalizeAddressKey(chat.address) === v4Offer.from) : undefined
+			return { item, address: v4Offer.from, signal: v4Offer }
+		}
+		if (currentPeer || !items) return null
+		for (const item of items) {
+			const last = item.messages?.[item.messages.length - 1]
+			const signal = last?.from === 'them' && last.text ? storedVoiceSignal(last) : null
+			const phoneCall = signal
+				? (profiles?.[0]?.phoneCalls || []).find((row: PhoneCallRecord) =>
+					row.callId === signal.callId || row.sessionId === signal.sessionId)
+				: null
+			const phoneCallTerminal = ['declined', 'busy', 'cancelled', 'ended', 'missed', 'timed_out', 'failed', 'unreachable']
+				.includes(String(phoneCall?.status || ''))
+			if (
+				signal?.type === 'voice_call_offer_v1' && signal.proto !== 4 &&
+				!isVoiceCallTerminal(signal) &&
+				!phoneCallTerminal &&
+				isVoiceCallOfferActive(signal)
+			) {
+				return { item, address: item.address, signal }
+			}
+		}
+		return null
+	})()
+
+	// Incoming card, same as the global incoming window: the caller's tag comes from
+	// the tag database, a stranger's from the API; the avatar is drawn locally from it.
+	const incomingCallerAddress = String(browserIncomingCall?.address || '').trim().toLowerCase()
+	const [incomingTagLookupDone, setIncomingTagLookupDone] = useState('')
+	const incomingCallerTag = incomingCallerAddress
+		? formatLookedUpBeamioTag(resolvePeerSearchResult(incomingCallerAddress)?.username)
+			|| formatLookedUpBeamioTag(browserIncomingCall?.item?.beamio?.username)
+		: ''
+	useEffect(() => {
+		if (!incomingCallerAddress || incomingCallerTag || incomingTagLookupDone === incomingCallerAddress) return
+		let cancelled = false
+		void (async () => {
+			try {
+				await ensureProfilesForAddresses([incomingCallerAddress])
+				if (!formatLookedUpBeamioTag(resolvePeerSearchResult(incomingCallerAddress)?.username)) {
+					await searchRemoteAndIngest(incomingCallerAddress)
+				}
+			} catch {
+				// No tag: the card shows the address capsule only.
+			} finally {
+				if (!cancelled) setIncomingTagLookupDone(incomingCallerAddress)
+			}
+		})()
+		return () => {
+			cancelled = true
+		}
+	}, [ensureProfilesForAddresses, incomingCallerAddress, incomingCallerTag, incomingTagLookupDone, resolvePeerSearchResult, searchRemoteAndIngest])
+	const incomingIdentityWarning = browserIncomingCall
+		&& voiceCallClaimMismatchesKey(
+			browserIncomingCall.signal,
+			incomingCallerAddress,
+			incomingCallerTag,
+			incomingTagLookupDone === incomingCallerAddress,
+		)
+
+	if (!browserIncomingCall) return null
+	const openWithAction = (autoVoiceCallAction: ChatListOpenOptions['autoVoiceCallAction']) => {
+		const { signal, address, item } = browserIncomingCall
+		if (signal.proto !== 4) {
+			if (item) onOpen?.(item, { autoVoiceCallAction })
+			return
+		}
+		if (!rememberedRingingV4Offers(eoa, address).includes(signal)) return
+		if (autoVoiceCallAction === 'reject') {
+			onDeclineV4?.(signal)
+			return
+		}
+		// The caller might be new. Opening a ring never adds a conversation or unread item.
+		const peerChat: chatData = item ?? {
+			address,
+			beamio: resolvePeerSearchResult(address) || emptySearchResultForAddress(address),
+			messages: [],
+			chatData: { publicArmored: '', routersArmoreds: '', online: false, routePgpKeyID: '' },
+			pin: false, hide: false, muted: false, tag: 'grey', unreadCount: 0,
+		}
+		onOpen?.(peerChat, {
+			autoVoiceCallAction,
+			voiceOffer: { callId: signal.callId, sessionId: signal.sessionId },
+		})
+	}
+	return (
+		<div className="pointer-events-none fixed inset-x-4 top-[max(5rem,calc(env(safe-area-inset-top)+4.5rem))] z-[130] mx-auto max-w-lg">
+		  <div className="pointer-events-auto rounded-3xl border border-[#dce2f7] bg-white/95 p-4 shadow-[0_18px_50px_rgba(15,23,42,0.22)] backdrop-blur-xl">
+		    <div className="flex items-center gap-3">
+		      {/* Drawn locally from the verified tag; a call never fetches an avatar. */}
+		      <img
+		        src={localCallerAvatarDataUri(incomingCallerTag) || `${process.env.PUBLIC_URL}/beamio-call-mark.png`}
+		        alt=""
+		        className="h-12 w-12 shrink-0 rounded-full bg-[#e9edff] object-cover ring-2 ring-white"
+		      />
+		      <div className="min-w-0 flex-1">
+		        <p className="truncate text-sm font-bold text-slate-900">{incomingCallerTag || 'Incoming voice call'}</p>
+		        {incomingCallerAddress ? (
+		          <div className="mt-1">
+		            <BeamioAddressCapsule address={browserIncomingCall.address} />
+		          </div>
+		        ) : null}
+		        {incomingIdentityWarning ? (
+		          <div className="mt-2">
+		            <p className="truncate text-sm font-semibold text-red-600">{claimedVoiceCallerTag(browserIncomingCall.signal) || 'Unknown tag'}</p>
+		            {claimedVoiceCallerAddress(browserIncomingCall.signal) ? (
+		              <div className="mt-1">
+		                <BeamioAddressCapsule
+		                  address={claimedVoiceCallerAddress(browserIncomingCall.signal)}
+		                  className="border-red-200 bg-red-50 text-red-700"
+		                  iconClassName="text-red-400"
+		                />
+		              </div>
+		            ) : null}
+		            <p className="mt-1 text-xs font-semibold text-red-600">{VOICE_CALL_IDENTITY_WARNING}</p>
+		          </div>
+		        ) : null}
+		      </div>
+		      <button
+		        type="button"
+		        onClick={() => setBrowserCallMuted((value) => !value)}
+		        className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600"
+		        aria-pressed={browserCallMuted}
+		      >
+		        {browserCallMuted ? 'Unmute' : 'Mute'}
+		      </button>
+		    </div>
+		    <div className="mt-3 grid grid-cols-2 gap-2">
+		      <button
+		        type="button"
+		        onClick={() => openWithAction('reject')}
+		        className="rounded-full bg-slate-100 px-4 py-2.5 text-sm font-semibold text-slate-700"
+		      >
+		        Decline
+		      </button>
+		      <button
+		        type="button"
+		        onClick={() => openWithAction('accept')}
+		        className="rounded-full bg-[#1562f0] px-4 py-2.5 text-sm font-semibold text-white"
+		      >
+		        Accept
+		      </button>
+		    </div>
+		  </div>
+		</div>
+	)
+}
+
 export default function ChatList({
 	title = "",
 	onOpen,
+	onDeclineV4,
 }: ChatListProps) {
 	const { profiles, setProfiles } = useDaemonContext()
 	// a shell's list is "loading" until its full history read has settled; only a settled read with no rows is the empty state
 	const historyStatus = useSyncExternalStore(subscribeHistoryListStatus, getHistoryListStatus, getHistoryListStatus)
-	const { resolvePeerSearchResult, ensureProfilesForAddresses, searchRemoteAndIngest, profileMap } = useBeamioTagDatabase()
+	const { resolvePeerSearchResult, ensureProfilesForAddresses, profileMap } = useBeamioTagDatabase()
 	// QA only: the rows the list shows against the rows of the stored record (a list row that is not in the stored record is lost on a restart).
 	// Logged when either count changes (the stored count is read at that moment, so a later change is seen too).
 	const listRowCount = Array.isArray(profiles?.[0]?.chats) ? profiles[0].chats.length : 0
@@ -243,7 +439,6 @@ export default function ChatList({
 	}, [listRowCount, storedRowCount])
 	const routeRefreshAtRef = useRef(0)
 	const tagEnrichAtRef = useRef(0)
-	const [browserCallMuted, setBrowserCallMuted] = useState(false)
 	const touchGestureRef = useRef<{
 		address: string
 		x: number
@@ -372,63 +567,6 @@ export default function ChatList({
 		return sorted
 	}, [profiles])
 
-	const browserIncomingCall = useMemo(() => {
-		if (isCashTreesNativeWebView()) return null
-		for (const item of items) {
-			const last = item.messages?.[item.messages.length - 1]
-			const signal = last?.from === 'them' && last.text ? storedVoiceSignal(last) : null
-			const phoneCall = signal
-				? (profiles?.[0]?.phoneCalls || []).find((row: PhoneCallRecord) =>
-					row.callId === signal.callId || row.sessionId === signal.sessionId)
-				: null
-			const phoneCallTerminal = ['declined', 'busy', 'cancelled', 'ended', 'missed', 'timed_out', 'failed', 'unreachable']
-				.includes(String(phoneCall?.status || ''))
-			if (
-				signal?.type === 'voice_call_offer_v1' &&
-				!isVoiceCallTerminal(signal) &&
-				!phoneCallTerminal &&
-				isVoiceCallOfferActive(signal)
-			) {
-				return { item, signal }
-			}
-		}
-		return null
-	}, [items])
-
-	// Incoming card, same as the global incoming window: the caller's tag comes from
-	// the tag database, a stranger's from the API; the avatar is drawn locally from it.
-	const incomingCallerAddress = String(browserIncomingCall?.item.address || '').trim().toLowerCase()
-	const [incomingTagLookupDone, setIncomingTagLookupDone] = useState('')
-	const incomingCallerTag = incomingCallerAddress
-		? formatLookedUpBeamioTag(resolvePeerSearchResult(incomingCallerAddress)?.username)
-			|| formatLookedUpBeamioTag(browserIncomingCall?.item.beamio?.username)
-		: ''
-	useEffect(() => {
-		if (!incomingCallerAddress || incomingCallerTag || incomingTagLookupDone === incomingCallerAddress) return
-		let cancelled = false
-		void (async () => {
-			try {
-				await ensureProfilesForAddresses([incomingCallerAddress])
-				if (!formatLookedUpBeamioTag(resolvePeerSearchResult(incomingCallerAddress)?.username)) {
-					await searchRemoteAndIngest(incomingCallerAddress)
-				}
-			} catch {
-				// No tag: the card shows the address capsule only.
-			} finally {
-				if (!cancelled) setIncomingTagLookupDone(incomingCallerAddress)
-			}
-		})()
-		return () => {
-			cancelled = true
-		}
-	}, [ensureProfilesForAddresses, incomingCallerAddress, incomingCallerTag, incomingTagLookupDone, resolvePeerSearchResult, searchRemoteAndIngest])
-	const incomingIdentityWarning = browserIncomingCall
-		&& voiceCallClaimMismatchesKey(
-			browserIncomingCall.signal,
-			incomingCallerAddress,
-			incomingCallerTag,
-			incomingTagLookupDone === incomingCallerAddress,
-		)
 
 	// After recover / history restore, chats often only have EOA stubs — hydrate @beamioTag from Tag DB + remote.
 	useEffect(() => {
@@ -537,67 +675,7 @@ export default function ChatList({
 
   return (
     <div className="min-h-full min-w-0 bg-[#F1F8ED]">
-      {browserIncomingCall ? (
-        <div className="pointer-events-none fixed inset-x-4 top-[max(5rem,calc(env(safe-area-inset-top)+4.5rem))] z-[130] mx-auto max-w-lg">
-          <div className="pointer-events-auto rounded-3xl border border-[#dce2f7] bg-white/95 p-4 shadow-[0_18px_50px_rgba(15,23,42,0.22)] backdrop-blur-xl">
-            <div className="flex items-center gap-3">
-              {/* Drawn locally from the verified tag; a call never fetches an avatar. */}
-              <img
-                src={localCallerAvatarDataUri(incomingCallerTag) || `${process.env.PUBLIC_URL}/beamio-call-mark.png`}
-                alt=""
-                className="h-12 w-12 shrink-0 rounded-full bg-[#e9edff] object-cover ring-2 ring-white"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-bold text-slate-900">{incomingCallerTag || 'Incoming voice call'}</p>
-                {incomingCallerAddress ? (
-                  <div className="mt-1">
-                    <BeamioAddressCapsule address={browserIncomingCall.item.address} />
-                  </div>
-                ) : null}
-                {incomingIdentityWarning ? (
-                  <div className="mt-2">
-                    <p className="truncate text-sm font-semibold text-red-600">{claimedVoiceCallerTag(browserIncomingCall.signal) || 'Unknown tag'}</p>
-                    {claimedVoiceCallerAddress(browserIncomingCall.signal) ? (
-                      <div className="mt-1">
-                        <BeamioAddressCapsule
-                          address={claimedVoiceCallerAddress(browserIncomingCall.signal)}
-                          className="border-red-200 bg-red-50 text-red-700"
-                          iconClassName="text-red-400"
-                        />
-                      </div>
-                    ) : null}
-                    <p className="mt-1 text-xs font-semibold text-red-600">{VOICE_CALL_IDENTITY_WARNING}</p>
-                  </div>
-                ) : null}
-              </div>
-              <button
-                type="button"
-                onClick={() => setBrowserCallMuted((value) => !value)}
-                className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600"
-                aria-pressed={browserCallMuted}
-              >
-                {browserCallMuted ? 'Unmute' : 'Mute'}
-              </button>
-            </div>
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => onOpen?.(browserIncomingCall.item, { autoVoiceCallAction: 'reject' })}
-                className="rounded-full bg-slate-100 px-4 py-2.5 text-sm font-semibold text-slate-700"
-              >
-                Decline
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpen?.(browserIncomingCall.item, { autoVoiceCallAction: 'accept' })}
-                className="rounded-full bg-[#1562f0] px-4 py-2.5 text-sm font-semibold text-white"
-              >
-                Accept
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <BrowserIncomingChatCall items={items} onOpen={onOpen} onDeclineV4={onDeclineV4} />
       {/* 顶部栏（贴近 iOS 列表页风格；父级已提供 刘海+3.5rem 留白，此处不再重复 safe-area） */}
       <div
         className="sticky top-0 z-20 bg-[#F1F8ED]/90 backdrop-blur-xl"

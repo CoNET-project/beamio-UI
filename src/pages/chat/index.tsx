@@ -1,7 +1,7 @@
 import { deviceCachedBeamioTagFor, homeDisplayLabel } from "@/utils/accountNameGuard"
 import { useDaemonContext } from "@/providers/DaemonProvider"
 import {
-	initMessage, dedupeChatsByAddress
+	createInboundChatSession, initMessage, dedupeChatsByAddress
 } from '@/services/chat'
 
 import { useEffect, useRef, useState } from "react"
@@ -9,19 +9,22 @@ import { useLocation, useNavigate } from "react-router-dom"
 import { useScrollCapsuleOpacity } from "@/hooks/useScrollCapsuleOpacity"
 import Chat from './chat'
 
-import ChatList from './components/ChatList'
+import ChatList, { BrowserIncomingChatCall, type ChatListOpenOptions } from './components/ChatList'
+import { rememberedRingingV4Offers, sameCallId, type VoiceCallSignal } from '@/utils/voiceCallSession'
+import { normalizeAddressKey } from '@/utils/beamioAddressProfileRegistry'
 import { useBeamioTagDatabase } from '@/providers/BeamioTagDatabaseProvider'
 
 type ChatRouteLocationState = {
 	chatBackToDiscoverMerchantCard?: string
 	discoverDetailReturnTo?: string
 	autoVoiceCallAction?: 'accept' | 'reject'
+	autoVoiceCallOffer?: ChatListOpenOptions['voiceOffer']
 } | null
 
 /** Longest wait for a background Decline before the hidden thread is dropped anyway. */
 const BACKGROUND_REJECT_MAX_MS = 20_000
 
-const Home = () => {
+const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void }) => {
 	const navigate = useNavigate()
 	const location = useLocation()
 	const {
@@ -34,6 +37,7 @@ const Home = () => {
 	const { resolveTagPlain, avatarImgUrl } = useBeamioTagDatabase()
 	const [chatData, setChatData] = useState<chatData> ()
 	const [autoVoiceCallAction, setAutoVoiceCallAction] = useState<'accept' | 'reject' | null>(null)
+	const [autoVoiceCallOffer, setAutoVoiceCallOffer] = useState<ChatListOpenOptions['voiceOffer']>()
 	const [voiceCallActive, setVoiceCallActive] = useState(false)
 	// Decline from the list's incoming card: the thread mounts hidden only to send
 	// the reject, so the caller's conversation never opens.
@@ -94,11 +98,28 @@ const Home = () => {
 			return
 		}
 
-		const chatData1 = await initMessage(profile, item11)
-		if (!chatData1) return
+		const { autoVoiceCallAction, autoVoiceCallOffer, ...restOfState } =
+			(location.state as ChatRouteLocationState) ?? {}
+		let thread: chatData | null
+		if (autoVoiceCallOffer) {
+			// The portal action is a one-time handoff, including when its offer has already ended.
+			navigate(location.pathname, { replace: true, state: restOfState })
+			const selectedOfferIsRinging = () => rememberedRingingV4Offers(profile.keyID, item11.address).some(offer =>
+				sameCallId(offer.callId, autoVoiceCallOffer.callId) && sameCallId(offer.sessionId, autoVoiceCallOffer.sessionId))
+			if (!selectedOfferIsRinging()) return
+			const peer = normalizeAddressKey(item11.address)
+			const chats = Array.isArray(profile.chats) ? profile.chats : []
+			thread = chats.find(chat => chat?.address && normalizeAddressKey(chat.address) === peer)
+				?? await createInboundChatSession(item11.address, profile.privateKeyArmor, item11, { skipKeyFetch: true })
+			if (!selectedOfferIsRinging()) return
+		} else {
+			thread = await initMessage(profile, item11)
+		}
+		if (!thread) return
 
-		setAutoVoiceCallAction((location.state as ChatRouteLocationState)?.autoVoiceCallAction ?? null)
-		setChatData({...chatData1})
+		setAutoVoiceCallAction(autoVoiceCallAction ?? null)
+		setAutoVoiceCallOffer(autoVoiceCallOffer)
+		setChatData({ ...thread })
 		setShowFooter(false)
 	}
 
@@ -107,6 +128,7 @@ const Home = () => {
 		if (!backgroundReject) return
 		setBackgroundReject(false)
 		setAutoVoiceCallAction(null)
+		setAutoVoiceCallOffer(undefined)
 		setChatData(undefined)
 		setShowFooter(true)
 	}
@@ -120,6 +142,28 @@ const Home = () => {
 		return () => window.clearTimeout(timer)
 	}, [backgroundReject])
 
+	const openChat = (item: chatData, options?: ChatListOpenOptions) => {
+		if (voiceCallActive) {
+			setThreadHidden(false)
+			setShowFooter(false)
+			return
+		}
+		// User picked another thread from the list — drop Discover return target.
+		const state = location.state as ChatRouteLocationState
+		if (state?.chatBackToDiscoverMerchantCard) {
+			navigate(location.pathname, { replace: true, state: {} })
+		}
+		setAutoVoiceCallAction(options?.autoVoiceCallAction ?? null)
+		setAutoVoiceCallOffer(options?.voiceOffer)
+		setChatData(item)
+		setThreadHidden(false)
+		if (options?.autoVoiceCallAction === 'reject') {
+			setBackgroundReject(true)
+			return
+		}
+		setBackgroundReject(false)
+		setShowFooter(false)
+	}
 
   return (
 		<div className="w-full h-full min-h-0 h-screen bg-[#F1F8ED] overflow-hidden relative flex flex-col pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
@@ -160,36 +204,21 @@ const Home = () => {
 					/>
 					<ChatList
 						title="" // 你如果不要 tu('messages') 大标题就留空
-						onOpen={(item, options) => {
-							if (voiceCallActive) {
-								setThreadHidden(false)
-								setShowFooter(false)
-								return
-							}
-							// User picked another thread from the list — drop Discover return target.
-							const state = location.state as ChatRouteLocationState
-							if (state?.chatBackToDiscoverMerchantCard) {
-								navigate(location.pathname, { replace: true, state: {} })
-							}
-							setAutoVoiceCallAction(options?.autoVoiceCallAction ?? null)
-							setChatData(item)
-							setThreadHidden(false)
-							if (options?.autoVoiceCallAction === 'reject') {
-								setBackgroundReject(true)
-								return
-							}
-							setBackgroundReject(false)
-							setShowFooter(false)
-						}}
+						onOpen={openChat}
+						onDeclineV4={onDeclineV4}
 					/>
 				</div>
 			</>
 		)}
 
+		{chatData && !threadHidden && !backgroundReject && (
+			<BrowserIncomingChatCall currentPeer={chatData.address} onOpen={openChat} onDeclineV4={onDeclineV4} />
+		)}
 		{/* ✅ 选中后：Chat 全屏浮层 */}
 		{chatData && (
 			<div className={threadHidden || backgroundReject ? 'hidden' : 'contents'} aria-hidden={threadHidden || backgroundReject}>
 			<Chat
+				key={chatData.address.toLowerCase()}
 				onBack={() => {
 					if (voiceCallActive) {
 						setThreadHidden(true)
@@ -198,6 +227,7 @@ const Home = () => {
 					}
 					const state = location.state as ChatRouteLocationState
 					setAutoVoiceCallAction(null)
+					setAutoVoiceCallOffer(undefined)
 					const backCard = state?.chatBackToDiscoverMerchantCard?.trim() ?? ''
 					const returnTo = state?.discoverDetailReturnTo?.trim()
 					setChatData(undefined)
@@ -226,7 +256,11 @@ const Home = () => {
 				allNodes={allNodes}
 				privateKey={privateKey}
 				autoVoiceCallAction={autoVoiceCallAction}
-				onAutoVoiceCallActionHandled={() => setAutoVoiceCallAction(null)}
+				autoVoiceCallOffer={autoVoiceCallOffer}
+				onAutoVoiceCallActionHandled={() => {
+					setAutoVoiceCallAction(null)
+					setAutoVoiceCallOffer(undefined)
+				}}
 				onAutoVoiceRejectDone={onBackgroundRejectDone}
 			/>
 			</div>

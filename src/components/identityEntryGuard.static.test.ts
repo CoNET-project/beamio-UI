@@ -39,7 +39,7 @@ describe('identity entries: the chat page is always behind ShellChatGate', () =>
 		for (const route of ['/Chat', '/chat']) {
 			expect(gatedRoutes).toContain(`<Route path="${route}" element={isCashTreesNativeWebView() ? <ShellChatGate><Chat /></ShellChatGate> : <BrowserChatOutlet />} />`)
 		}
-		expect(app).toContain('<BrowserChatHost content={<ShellChatGate><Chat key={browserVoiceEoa.toLowerCase()} /></ShellChatGate>}>')
+		expect(app).toContain('<BrowserChatHost content={<ShellChatGate><Chat key={browserVoiceEoa.toLowerCase()} onDeclineV4={declineBrowserIncomingVoiceOffer} /></ShellChatGate>}>')
 	})
 
 	it('ends browser voice before pausing gossip on pagehide', () => {

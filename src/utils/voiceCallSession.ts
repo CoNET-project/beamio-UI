@@ -14,6 +14,7 @@ import { publishNativePwaLog } from './cashTreesNativePwaLog'
 import { ringAskMode } from './incomingRangTracking'
 import { voiceOfferAdmissibilityRefusal, voiceOfferDedup, voiceOfferWithinLateWindow } from './voiceOfferDedup'
 import { isShellContext } from '@/services/shellContext'
+import { normalizeAddressKey } from './beamioAddressProfileRegistry'
 
 export { parseVoiceCallSignal, type VoiceCallSignal } from './voiceCallSignal'
 
@@ -278,8 +279,10 @@ export function markVoiceCallTerminal(callId: string, sessionId: string): void {
 	const key = voiceCallHandleKey(callId, sessionId)
 	if (!key) return
 	loadTerminalVoiceCallHandles()
+	const settled = !terminalVoiceCallHandles.has(key) && exactIncomingVoiceOffer(callId, sessionId)
 	terminalVoiceCallHandles.add(key)
 	if (typeof window === 'undefined') return
+	if (settled) notifyIncomingVoiceOfferChanged()
 	try {
 		window.localStorage.setItem(
 			TERMINAL_VOICE_CALL_STORAGE_KEY,
@@ -299,9 +302,24 @@ export function isVoiceCallTerminal(signal: { callId?: unknown; sessionId?: unkn
 
 export const INCOMING_VOICE_OFFER_AVAILABLE = 'beamio-incoming-voice-offer-available'
 
-export function rememberedRingingV4Offers(eoa: string): VoiceCallSignal[] {
-	return [...new Set(incomingVoiceOffersByHandle.values())].filter(offer =>
-		offer.proto === 4 && sameCallId(offer.to, eoa) && isVoiceCallOfferRinging(offer))
+function notifyIncomingVoiceOfferChanged(): void {
+	if (typeof window !== 'undefined') {
+		queueMicrotask(() => window.dispatchEvent(new Event(INCOMING_VOICE_OFFER_AVAILABLE)))
+	}
+}
+
+export function rememberedRingingV4Offers(eoa: string, peerEoa?: string): VoiceCallSignal[] {
+	const recipient = normalizeAddressKey(eoa)
+	const peer = peerEoa === undefined ? null : normalizeAddressKey(peerEoa)
+	if (!recipient || (peerEoa !== undefined && !peer)) return []
+	return [...new Set(incomingVoiceOffersByHandle.values())]
+		.filter(offer => offer.proto === 4
+			&& normalizeAddressKey(offer.to) === recipient
+			&& (peer === null || normalizeAddressKey(offer.from) === peer)
+			&& exactIncomingVoiceOffer(offer.callId, offer.sessionId) === offer
+			&& voiceOfferDedup.isAdmitted(offer.callId, offer.sessionId)
+			&& isVoiceCallOfferRinging(offer))
+		.sort((a, b) => normalizeVoiceTimestampMs(b.createdAt) - normalizeVoiceTimestampMs(a.createdAt))
 }
 
 /** Keep the decrypted offer so a later native Decline can reject the caller. */
@@ -310,9 +328,7 @@ export function rememberIncomingVoiceOffer(signal: VoiceCallSignal | null | unde
 	const previous = exactIncomingVoiceOffer(signal.callId, signal.sessionId)
 	if (signal.callId) incomingVoiceOffersByHandle.set(signal.callId, signal)
 	if (signal.sessionId) incomingVoiceOffersByHandle.set(signal.sessionId, signal)
-	if (!previous && typeof window !== 'undefined') {
-		queueMicrotask(() => window.dispatchEvent(new Event(INCOMING_VOICE_OFFER_AVAILABLE)))
-	}
+	if (!previous) notifyIncomingVoiceOfferChanged()
 }
 
 export function lookupIncomingVoiceOffer(callId: string, sessionId: string): VoiceCallSignal | null {
@@ -334,9 +350,7 @@ export function forgetIncomingVoiceOffer(callId: string, sessionId: string): voi
 	if (!signal) return
 	incomingVoiceOffersByHandle.delete(signal.callId)
 	incomingVoiceOffersByHandle.delete(signal.sessionId)
-	if (typeof window !== 'undefined') {
-		queueMicrotask(() => window.dispatchEvent(new Event(INCOMING_VOICE_OFFER_AVAILABLE)))
-	}
+	notifyIncomingVoiceOfferChanged()
 }
 
 const nativeIncomingVoiceRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -442,12 +456,20 @@ export function isVoiceCallOfferRinging(signal: {
 	callId?: unknown
 	sessionId?: unknown
 } | null | undefined): boolean {
-	if (!isVoiceCallOfferActive(signal)) return false
-	// Only createdAt is the issue time (v20 §22 / v21 §23): timestamp is not a verification input.
-	const createdMs = normalizeVoiceTimestampMs(signal?.createdAt)
-	// No issue time: not an admissible offer (v20 §22). Never ringing without it.
-	if (!createdMs) return false
-	return Date.now() - createdMs <= INCOMING_CALL_RING_TIMEOUT_MS + 15_000
+	return !isVoiceCallTerminal(signal) && Date.now() < voiceCallOfferRingingUntil(signal)
+}
+
+export function voiceCallOfferRingingUntil(offer: {
+	expiresAt?: unknown
+	createdAt?: unknown
+} | null | undefined): number {
+	// Only createdAt is the issue time (v20 §22 / v21 §23). Without it the offer cannot ring.
+	const createdMs = normalizeVoiceTimestampMs(offer?.createdAt)
+	if (!createdMs) return 0
+	return Math.min(
+		normalizeVoiceTimestampMs(offer?.expiresAt),
+		createdMs + INCOMING_CALL_RING_TIMEOUT_MS + 15_000 + 1,
+	)
 }
 
 export function claimIncomingVoiceCallReport(callId: string, sessionId: string): boolean {

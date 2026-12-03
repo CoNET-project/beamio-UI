@@ -181,7 +181,6 @@ import {
 } from '@/utils/chatGenericLinkPreview'
 import { ingestAaMultisigFromChat } from '@/utils/aaMultisigIngest'
 import { noteNativeCallAnswered as noteCallAnsweredHere } from '@/utils/voiceCallSession'
-import { voiceOfferDedup } from '@/utils/voiceOfferDedup'
 import { clearConnectedCallIfMatches, sendNativeV4HangupIntent, setConnectedCall } from '@/utils/nativeCallHangup'
 import { getAaMultisigTaskAny } from '@/utils/aaMultisigLocalStore'
 import {
@@ -224,6 +223,7 @@ import {
 	recoverVoiceCallOfferSigner,
 	lookupIncomingVoiceOffer,
 	rememberedRingingV4Offers,
+	voiceCallOfferRingingUntil,
 	INCOMING_VOICE_OFFER_AVAILABLE,
 	INCOMING_CALL_RING_TIMEOUT_MS,
 	VOICE_PEER_WAKE_TIMEOUT_MS,
@@ -1826,6 +1826,7 @@ type ChatProps = {
 	chatData: chatData
 	privateKey: string
 	autoVoiceCallAction?: 'accept' | 'reject' | null
+	autoVoiceCallOffer?: Pick<VoiceCallSignal, 'callId' | 'sessionId'>
 	onAutoVoiceCallActionHandled?: () => void
 	/** An auto "reject" has been sent (or there was nothing to reject). */
 	onAutoVoiceRejectDone?: () => void
@@ -2012,7 +2013,7 @@ const discardCallSetup = (call: BrowserVoiceCall | null) => {
 	if (call) finishBrowserVoiceCall(call, {cause: 'setup_failed', notifyPeer: false})
 }
 
-function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, onVoiceCallActive, onShowThread, threadHidden = false }: ChatProps) {
+function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, autoVoiceCallOffer, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, onVoiceCallActive, onShowThread, threadHidden = false }: ChatProps) {
 	const navigate = useNavigate()
 	const chatRouteVisible = useLocation().pathname.toLowerCase() === '/chat'
 	const [text, setText] = useState("")
@@ -3926,13 +3927,15 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	// App admits offers globally. The conversation reads only the in-memory offer and
 	// verified callback inbox; message history cannot ring or open a call.
 	useEffect(() => {
+		let ringTimer: number | undefined
 		const refresh = () => {
+			window.clearTimeout(ringTimer)
 			const eoa = profiles?.[0]?.keyID || ''
 			if (!eoa) return
-			const incoming = rememberedRingingV4Offers(eoa)
-				.filter(offer => sameCallId(offer.from, toAddress) && voiceOfferDedup.isAdmitted(offer.callId, offer.sessionId))
-				.sort((a, b) => normalizeVoiceTimestampMs(b.timestamp) - normalizeVoiceTimestampMs(a.timestamp))[0]
+			const incoming = rememberedRingingV4Offers(eoa, toAddress)[0]
 			if (incoming) {
+				const until = voiceCallOfferRingingUntil(incoming)
+				ringTimer = window.setTimeout(refresh, Math.max(0, until - Date.now()))
 				const liveSessions = new Set([
 					voiceCallOfferRef.current?.sessionId || '',
 					voiceCallPeerSessionRef.current || '',
@@ -3943,7 +3946,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				const address = recoverVoiceCallOfferSigner(incoming) || ''
 				const tag = formatLookedUpBeamioTag(address ? resolvePeerSearchResult(address)?.username : '')
 				const mismatch = voiceCallClaimMismatchesKey(incoming, address || null, tag)
-				setIncomingVoiceOffer(previous => sameCallId(previous?.sessionId, incoming.sessionId) ? previous : incoming)
+				setIncomingVoiceOffer(previous =>
+					sameCallId(previous?.callId, incoming.callId) && sameCallId(previous?.sessionId, incoming.sessionId)
+						? previous : incoming)
 				setIncomingCaller({
 					address, tag,
 					claimedTag: mismatch ? claimedVoiceCallerTag(incoming) : '',
@@ -3951,8 +3956,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 					identityWarning: mismatch ? VOICE_CALL_IDENTITY_WARNING : '',
 				})
 			} else {
-				setIncomingVoiceOffer(previous => previous?.proto === 4 &&
-					!lookupIncomingVoiceOffer(previous.callId, previous.sessionId) ? null : previous)
+				setIncomingVoiceOffer(previous => previous?.proto === 4 ? null : previous)
 			}
 			const offer = voiceCallOfferRef.current
 			const controller = voiceControllerRef.current
@@ -3989,6 +3993,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		window.addEventListener(VOICE_V4_SIGNAL_AVAILABLE, refresh)
 		refresh()
 		return () => {
+			window.clearTimeout(ringTimer)
 			window.removeEventListener(INCOMING_VOICE_OFFER_AVAILABLE, refresh)
 			window.removeEventListener(VOICE_V4_SIGNAL_AVAILABLE, refresh)
 		}
@@ -4844,8 +4849,19 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	const remoteRejectHandledRef = useRef<string | null>(null)
 	const remoteEndHandledRef = useRef<string | null>(null)
 	useEffect(() => {
-		const offer = incomingVoiceOffer
-		if (!autoVoiceCallAction || !offer?.sessionId) return
+		if (!autoVoiceCallAction) return
+		const offer = autoVoiceCallOffer
+			? rememberedRingingV4Offers(profiles?.[0]?.keyID || '', toAddress).find(candidate =>
+				sameCallId(candidate.callId, autoVoiceCallOffer.callId)
+				&& sameCallId(candidate.sessionId, autoVoiceCallOffer.sessionId))
+			: incomingVoiceOffer
+		if (!offer?.sessionId) {
+			if (autoVoiceCallOffer) {
+				onAutoVoiceCallActionHandled?.()
+				if (autoVoiceCallAction === 'reject') onAutoVoiceRejectDone?.()
+			}
+			return
+		}
 		const ended =
 			locallyEndedVoiceSessionsRef.current.has(String(offer.sessionId)) ||
 			(offer.callId ? locallyEndedVoiceSessionsRef.current.has(String(offer.callId)) : false)
@@ -4854,18 +4870,18 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			if (autoVoiceCallAction === 'reject') onAutoVoiceRejectDone?.()
 			return
 		}
-		const key = `${offer.sessionId}:${autoVoiceCallAction}`
+		const key = JSON.stringify([offer.callId, offer.sessionId, autoVoiceCallAction])
 		if (autoVoiceCallActionHandledRef.current === key) return
 		autoVoiceCallActionHandledRef.current = key
 		onAutoVoiceCallActionHandled?.()
 		if (autoVoiceCallAction === 'accept') {
-			void acceptVoiceCall()
+			void acceptVoiceCall(offer as VoiceCallSignal)
 		} else {
 			// Decline from the call list card or the global window: the thread stays
 			// hidden; tell the parent once the reject is out so it can close it.
-			void rejectVoiceCall().finally(() => onAutoVoiceRejectDone?.())
+			void rejectVoiceCall(offer as VoiceCallSignal).finally(() => onAutoVoiceRejectDone?.())
 		}
-	}, [acceptVoiceCall, autoVoiceCallAction, incomingVoiceOffer, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, rejectVoiceCall])
+	}, [acceptVoiceCall, autoVoiceCallAction, autoVoiceCallOffer, incomingVoiceOffer, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, profiles, rejectVoiceCall, toAddress])
 
 	useEffect(() => {
 		if (voiceCallState !== 'outgoing') return

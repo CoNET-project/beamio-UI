@@ -192,7 +192,7 @@ import { callAllowed } from '@/services/callCapability'
 import { mapServerError } from '@/locale/mapServerError'
 import { installPwaLifecycleRecovery } from '@/utils/pwaLifecycleRecovery'
 import { clearConnectedCallIfMatches, installNativeCallHangupWatcher, handleShellNativeCallHangup } from '@/utils/nativeCallHangup'
-import { verifiedVoiceSignalFromLine, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
+import { INCOMING_VOICE_OFFER_AVAILABLE, voiceCallOfferRingingUntil, verifiedVoiceSignalFromLine, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberedRingingV4Offers, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
 
 /** bounds on the start path's side calls. A stalled call falls back and the start goes on (the UI is already shown). */
 const BOOT_PROVISION_TIMEOUT_MS = 8_000
@@ -372,6 +372,22 @@ function AppShell() {
     identityWarning: string
   } | null>(null)
   const [globalIncomingVoiceMuted, setGlobalIncomingVoiceMuted] = useState(false)
+  const globalOffer = globalIncomingVoiceCall?.signal
+  const incomingVoiceEoa = profiles?.[0]?.keyID || ''
+  useEffect(() => {
+    if (globalOffer?.proto !== 4 || isCashTreesNativeWebView()) return
+    const clearIfInactive = () => {
+      if (rememberedRingingV4Offers(incomingVoiceEoa, globalOffer.from).includes(globalOffer)) return
+      setGlobalIncomingVoiceCall(current => current?.signal === globalOffer ? null : current)
+    }
+    window.addEventListener(INCOMING_VOICE_OFFER_AVAILABLE, clearIfInactive)
+    const timer = window.setTimeout(clearIfInactive, Math.max(0, voiceCallOfferRingingUntil(globalOffer) - Date.now()))
+    clearIfInactive()
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener(INCOMING_VOICE_OFFER_AVAILABLE, clearIfInactive)
+    }
+  }, [globalOffer, incomingVoiceEoa])
   const [browserNotificationPermission, setBrowserNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported',
   )
@@ -1339,6 +1355,64 @@ function AppShell() {
 	}, [profiles])
 	allNodesForVoiceDeclineRef.current = allNodes
 	setProfilesForVoiceRef.current = setProfiles
+
+	// Reject from any browser surface without switching the open conversation.
+	const declineBrowserIncomingVoiceOffer = useCallback(async (offer: VoiceCallSignal, fallbackAddress = '') => {
+		if (!offer.callId || !offer.sessionId) return
+		const caller = String(offer.from || fallbackAddress).trim()
+		setGlobalIncomingVoiceCall(current => sameCallId(current?.signal?.callId, offer.callId)
+			&& sameCallId(current?.signal?.sessionId, offer.sessionId) ? null : current)
+		const dataProfiles = CoNET_Data?.profiles
+		const currentProfiles = Array.isArray(dataProfiles) && dataProfiles.length
+			? dataProfiles
+			: profilesForVoiceDeclineRef.current
+		const p0 = currentProfiles?.[0]
+		if (offer.proto === 4 && !rememberedRingingV4Offers(p0?.keyID || '', caller).includes(offer)) return
+		markVoiceCallTerminal(offer.callId, offer.sessionId)
+		forgetIncomingVoiceOffer(offer.callId, offer.sessionId)
+		if (p0) {
+			const rows: PhoneCallRecord[] = Array.isArray(p0.phoneCalls) ? p0.phoneCalls : []
+			const existing = findPhoneCallByIds(rows, offer)
+			const merged = mergePhoneCallRecord(existing, {
+				callId: offer.callId,
+				sessionId: offer.sessionId,
+				peerAddress: existing?.peerAddress || caller,
+				direction: 'incoming',
+				status: 'declined',
+				createdAt: existing?.createdAt || Number(offer.createdAt) || Date.now(),
+				endedAt: Date.now(),
+			})
+			if (merged) {
+				const next = currentProfiles.slice()
+				next[0] = {
+					...p0,
+					phoneCalls: replacePhoneCallInRows(rows, merged)
+						.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+						.slice(0, 200),
+				}
+				profilesForVoiceDeclineRef.current = next
+				setProfilesForVoiceRef.current(next)
+				if (CoNET_Data) CoNET_Data.profiles = next
+				void storeSystemData()
+			}
+		}
+		const privateKey = resolveSigningPrivateKeyArmor(p0)
+		if (!privateKey || !ethers.isAddress(caller)) return
+		const chats = (p0?.chats || []) as Array<{
+			address?: string
+			chatData?: { publicArmored?: string; routersArmoreds?: string }
+		}>
+		const { peerPgp, peerRoute } = await resolvePeerVoiceMaterialAsync(chats, caller, privateKey)
+		await declineIncomingVoiceOffer({
+			privateKey,
+			localCallId: new ethers.Wallet(privateKey).address,
+			peerEoa: caller,
+			peerPgp,
+			peerRoute,
+			allNodes: allNodesForVoiceDeclineRef.current || [],
+		}, offer)
+	}, [])
+
 	useEffect(() => {
 		let observedEoa=shellPublicEoaOrEmpty().toLowerCase()
 		let unlockInputOperable=false
@@ -3717,7 +3791,7 @@ function AppShell() {
 	}, [charts, profiles])
 
   return (
-		<BrowserChatHost content={<ShellChatGate><Chat key={browserVoiceEoa.toLowerCase()} /></ShellChatGate>}>
+		<BrowserChatHost content={<ShellChatGate><Chat key={browserVoiceEoa.toLowerCase()} onDeclineV4={declineBrowserIncomingVoiceOffer} /></ShellChatGate>}>
 		<div
 			className="overscroll-none flex min-h-[100dvh] flex-col"
 			style={{ backgroundColor: '#000414' }}
@@ -3778,7 +3852,7 @@ function AppShell() {
 			)}
 			<EoaUsdcStripeReturnHost />
 
-			{globalIncomingVoiceCall && !location.pathname.startsWith('/chat') && !isCashTreesNativeWebView()
+			{globalIncomingVoiceCall && !/^\/chat(?:\/|$)/i.test(location.pathname) && !isCashTreesNativeWebView()
 				? createPortal(
 					(() => {
 						const peer = resolvePeerSearchResult(globalIncomingVoiceCall.from)
@@ -3794,67 +3868,18 @@ function AppShell() {
 						}
 						const contact = peer || fallback
 						const tag = globalIncomingVoiceCall.displayTag || formatLookedUpBeamioTag(contact.username)
-						const openChatWithAction = (action: 'accept' | 'reject') => {
-							setGlobalIncomingVoiceCall(null)
-							setChatHomeItem(contact)
-							navigate('/chat', { state: { autoVoiceCallAction: action } })
-						}
-						// Decline here: record it and send the reject without opening the
-						// caller's conversation (same steps as the shells' Decline above).
-						const declineHere = async () => {
+						const acceptIncomingFromHome = () => {
 							const offer = globalIncomingVoiceCall.signal
-							const caller = String(offer?.from || globalIncomingVoiceCall.from || '').trim()
-							setGlobalIncomingVoiceCall(null)
-							if (!offer?.callId || !offer.sessionId) return
-							markVoiceCallTerminal(offer.callId, offer.sessionId)
-							forgetIncomingVoiceOffer(offer.callId, offer.sessionId)
-							const dataProfiles = CoNET_Data?.profiles
-							const currentProfiles = Array.isArray(dataProfiles) && dataProfiles.length
-								? dataProfiles
-								: profilesForVoiceDeclineRef.current
-							const p0 = currentProfiles?.[0]
-							if (p0) {
-								const rows: PhoneCallRecord[] = Array.isArray(p0.phoneCalls) ? p0.phoneCalls : []
-								const existing = findPhoneCallByIds(rows, offer)
-								const merged = mergePhoneCallRecord(existing, {
-									callId: offer.callId,
-									sessionId: offer.sessionId,
-									peerAddress: existing?.peerAddress || caller,
-									direction: 'incoming',
-									status: 'declined',
-									createdAt: existing?.createdAt || Number(offer.createdAt) || Date.now(),
-									endedAt: Date.now(),
-								})
-								if (merged) {
-									const next = currentProfiles.slice()
-									next[0] = {
-										...p0,
-										phoneCalls: replacePhoneCallInRows(rows, merged)
-											.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
-											.slice(0, 200),
-									}
-									profilesForVoiceDeclineRef.current = next
-									setProfilesForVoiceRef.current(next)
-									if (CoNET_Data) CoNET_Data.profiles = next
-									void storeSystemData()
-								}
-							}
-							const privateKey = resolveSigningPrivateKeyArmor(p0)
-							if (!privateKey || !ethers.isAddress(caller)) return
-							const chats = (p0?.chats || []) as Array<{
-								address?: string
-								chatData?: { publicArmored?: string; routersArmoreds?: string }
-							}>
-							const { peerPgp, peerRoute } = await resolvePeerVoiceMaterialAsync(chats, caller, privateKey)
-							await declineIncomingVoiceOffer({
-								privateKey,
-								localCallId: new ethers.Wallet(privateKey).address,
-								peerEoa: caller,
-								peerPgp,
-								peerRoute,
-								allNodes: allNodesForVoiceDeclineRef.current || [],
-							}, offer)
+							const v4Offer = offer?.proto === 4 ? offer : null
+							if (v4Offer && !rememberedRingingV4Offers(incomingVoiceEoa, v4Offer.from).includes(v4Offer)) return
+							setGlobalIncomingVoiceCall(current => current?.signal === offer ? null : current)
+							setChatHomeItem(v4Offer ? { ...contact, address: v4Offer.from } : contact)
+							navigate('/chat', { state: {
+								autoVoiceCallAction: 'accept',
+								...(v4Offer ? { autoVoiceCallOffer: { callId: v4Offer.callId, sessionId: v4Offer.sessionId } } : {}),
+							} })
 						}
+
 						return (
 							<div className="fixed inset-0 z-[250]">
 								<div className="absolute inset-0 bg-[#808080]/50" aria-hidden />
@@ -3905,7 +3930,10 @@ function AppShell() {
 									<div className="mt-3 grid grid-cols-2 gap-2">
 										<button
 											type="button"
-											onClick={() => { void declineHere() }}
+											onClick={() => {
+												const offer = globalIncomingVoiceCall.signal
+												if (offer) void declineBrowserIncomingVoiceOffer(offer, globalIncomingVoiceCall.from)
+											}}
 											className="rounded-full bg-slate-100 px-4 py-2.5 text-sm font-semibold text-slate-700"
 										>
 											Decline
@@ -3914,7 +3942,7 @@ function AppShell() {
 											<button
 												type="button"
 												disabled={callCapState === 'loading'}
-												onClick={() => openChatWithAction('accept')}
+												onClick={acceptIncomingFromHome}
 												className="rounded-full bg-[#1562f0] px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-wait disabled:opacity-60"
 											>
 												{callCapState === 'loading' ? tu('call.checking') : 'Accept'}
