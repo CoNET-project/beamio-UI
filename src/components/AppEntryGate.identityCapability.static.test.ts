@@ -45,7 +45,8 @@ describe('AppEntryGate and the missing identity capability', () => {
 
 	it('the chat routes keep their own guard (ShellChatGate) and identity-independent routes are not wrapped in it', () => {
 		const app = fs.readFileSync(path.join(__dirname, '..', 'App.tsx'), 'utf8')
-		expect(app).toContain('<Route path="/Chat" element={<ShellChatGate><Chat /></ShellChatGate>} />')
+		expect(app).toContain('<Route path="/Chat" element={isCashTreesNativeWebView() ? <ShellChatGate><Chat /></ShellChatGate> : <BrowserChatOutlet />} />')
+		expect(app).toContain('<BrowserChatHost content={<ShellChatGate><Chat key={browserVoiceEoa.toLowerCase()} /></ShellChatGate>}>')
 		expect(app).toContain('<Route path="/settings" element={<MyWallet />} />')
 	})
 

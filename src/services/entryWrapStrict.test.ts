@@ -71,13 +71,12 @@ const emit = {
 
 /** Core with `nodes` set and every POST recorded (domain and parsed body). */
 const coreWith = (nodes: unknown[]) => {
-	const posts: Array<{ domain: string; data: string }> = []
+	const posts: Array<{ url: string; data: string; redirect?: RequestRedirect }> = []
 	const realFetch = globalThis.fetch
 	globalThis.fetch = (async (url: string, init?: RequestInit) => {
-		const domain = String(url).replace(/^https?:\/\//, '').split('.')[0]
 		if (init?.method === 'POST') {
 			const body = JSON.parse(String(init.body)) as { data: string }
-			posts.push({ domain, data: body.data })
+			posts.push({ url: String(url), data: body.data, redirect: init.redirect })
 		}
 		return { ok: true, status: 200, text: async () => '{"ok":true}' } as unknown as Response
 	}) as typeof fetch
@@ -137,12 +136,13 @@ describe('wrapArmorToEntryRoute (strict)', () => {
 })
 
 describe('GossipCore.postToEntries never posts the inner armor unwrapped', () => {
-	it('skips an entry with no PGP key and wraps the one that has a key', async () => {
+	it('skips an invalid origin and an entry without a key, and wraps to the eligible host', async () => {
 		const entry = await newKey('entry-b')
 		const recipient = await newKey('recipient')
 		const inner = await innerTo(recipient.publicArmored, 'hello')
 		const { core, posts, restore } = coreWith([
 			{ domain: 'NOKEY', armoredPublicKey: '', ip_addr: '10.0.0.1', region: 'x', nftNumber: 0 },
+			{ domain: 'outside.example/collect?', armoredPublicKey: entry.publicArmored, ip_addr: '192.0.2.1', region: 'test', nftNumber: 0 },
 			{ domain: 'ENTRYB', armoredPublicKey: entry.publicArmored, ip_addr: '10.0.0.2', region: 'x', nftNumber: 1 },
 		])
 		try {
@@ -150,7 +150,9 @@ describe('GossipCore.postToEntries never posts the inner armor unwrapped', () =>
 		} finally {
 			restore()
 		}
-		expect(posts.map((p) => p.domain)).toEqual(['ENTRYB'])
+		expect(posts.map(({ url, redirect }) => ({ url, redirect }))).toEqual([
+			{ url: 'https://entryb.conet.network/post', redirect: 'error' },
+		])
 		expect(posts[0].data).not.toBe(inner)
 		expect(await decryptWith(posts[0].data, entry.privateArmored)).toBe(inner)
 	})

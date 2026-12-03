@@ -58,9 +58,13 @@ import {
 	clearConnectedCallIfMatches,
 	getConnectedCall,
 	handleRegisteredNativeCallHangup,
+	handleShellNativeCallHangup,
 	installNativeCallHangupWatcher,
+	sendNativeV4HangupIntent,
 	setConnectedCall,
 } from './nativeCallHangup'
+import { nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
+import type { V4Offer } from '@/services/voiceV4Schema'
 
 describe('registered call and the App-level watcher (chat page not mounted)', () => {
 	afterEach(() => setConnectedCall(null))
@@ -116,5 +120,67 @@ describe('registration ends with the connected call (peer ended first)', () => {
 		clearConnectedCallIfMatches('c-x', 's-x')
 		expect(handleRegisteredNativeCallHangup(hangup({ callId: 'c-5', sessionId: 's-5' }))).toBe('ended')
 		expect(endCount).toBe(1)
+	})
+})
+
+describe.each(['ios', 'android'] as const)('V4 %s system hangup', platform => {
+	const offer: V4Offer = require('../../test/voiceV4Authority.cjs').load('vectors/wire/offer-accept.json').offer
+	const ids = {callId: offer.callId, sessionId: offer.sessionId}
+	const identity = {...ids, eoa: offer.from, generation: 'd'.repeat(32)}
+	const host = window as unknown as Record<string, unknown>
+	let wire: Record<string, unknown>[]
+	let remove: (() => void) | null
+	const emit = (over: Record<string, unknown> = {}) => window.dispatchEvent(new CustomEvent(
+		platform === 'ios' ? 'cashtreesios' : 'cashtreesandroid',
+		{detail: {action: 'chatModuleEvent', event: hangup({...ids, ...over})}},
+	))
+
+	beforeEach(() => {
+		jest.useFakeTimers()
+		wire = []
+		if (platform === 'ios') host.CashTreesIOS = {voiceV4Hangup: (payload: Record<string, unknown>) => wire.push(payload)}
+		else host.BeamioShell = {postMessage: (json: string) => {
+			const payload = JSON.parse(json)
+			wire.push({action: payload.action, ...payload.args})
+		}}
+		nativeVoiceV4Bridge.noteReady({eoa: identity.eoa, ready: true}, identity.eoa)
+		expect(nativeVoiceV4Bridge.bind(offer, identity.eoa, identity.generation)).toBe(true)
+		nativeVoiceV4Bridge.noteVerifiedAccept(identity.callId, identity.sessionId, identity.eoa, identity.generation)
+		expect(nativeVoiceV4Bridge.notePhase({...identity, phase: 'active'})).toBe(true)
+		remove = installNativeCallHangupWatcher(payload => handleShellNativeCallHangup(payload, identity.eoa))
+	})
+	afterEach(() => {
+		remove?.()
+		setConnectedCall(null)
+		nativeVoiceV4Bridge.clearReady()
+		delete host.CashTreesIOS
+		delete host.BeamioShell
+		jest.runOnlyPendingTimers()
+		jest.useRealTimers()
+	})
+
+	test('closes the page before the bound intent and ignores UI and system repeats', () => {
+		const close = jest.fn(() => expect(wire).toEqual([]))
+		setConnectedCall({...ids, end: close})
+		emit({sessionId: 'e'.repeat(32)})
+		emit({generation: 'e'.repeat(32)})
+		expect(wire).toEqual([])
+		expect(close).not.toHaveBeenCalled()
+		emit()
+		emit()
+		expect(sendNativeV4HangupIntent(ids.callId, ids.sessionId, identity.eoa)).toBe(false)
+		expect(close).toHaveBeenCalledTimes(1)
+		expect(wire).toEqual([{action: 'voiceV4Hangup', ...identity}])
+	})
+
+	test('works without a registered page and does not echo an authenticated remote end', () => {
+		nativeVoiceV4Bridge.noteTerminal({...identity, cause: 'authenticated_peer_end'})
+		emit()
+		expect(wire).toEqual([])
+	})
+
+	test('sends from the active call ledger even with no registered page', () => {
+		emit()
+		expect(wire).toEqual([{action: 'voiceV4Hangup', ...identity}])
 	})
 })

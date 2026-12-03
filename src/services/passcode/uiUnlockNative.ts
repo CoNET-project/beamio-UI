@@ -20,6 +20,7 @@
 import { buildPasscodeCommand, passcodeCapabilityDeclared } from './passcodeCommands'
 import { buildNativeIdentityCheck, decideNativeIdentityCheck } from './nativeIdentityCheck'
 import { shellPasscodeReqIdFor } from '../reqIdSpaces'
+import type { NativeVoiceV4Bridge } from '../nativeVoiceV4Bridge'
 
 export type NativeAfterUnlock = 'continue' | 'mismatch' | 'hold'
 
@@ -28,6 +29,7 @@ export type UiUnlockNativeDeps = {
 	probe: () => Promise<{ answered: boolean; capabilities: readonly string[] }>
 	/** Sends one command and returns the reply payload (the shell's ack), or null when there is no reply. */
 	send: (cmd: Record<string, unknown>) => Promise<unknown>
+	voice?: NativeVoiceV4Bridge
 	/** M6: the page's v3 envelope of this account, exactly as stored (null when the page record holds none). Optional (tests). */
 	readCipher?: () => Promise<Record<string, unknown> | null>
 	/**
@@ -73,9 +75,22 @@ export function normalizeNativeReply(payload: unknown): { ok?: unknown; match?: 
 	}
 }
 
-async function passcodeUnlockPath(eoa: string, passcode: string, deps: UiUnlockNativeDeps): Promise<NativeAfterUnlock> {
+type AnswerContext = NonNullable<ReturnType<NativeVoiceV4Bridge['answerUnlockContext']>>
+
+/** The app can already be open when the host delivers a verified incoming answer intent. */
+export async function confirmV4AnswerUnlock(eoa: string, voice: NativeVoiceV4Bridge, send: UiUnlockNativeDeps['send']): Promise<boolean> {
+	if (voice.answerUnlockConfirmed(eoa)) return true
+	const context = voice.answerUnlockContext(eoa)
+	if (!context) return false
+	const built = buildNativeIdentityCheck(eoa, nextReqId())
+	return built.ok && await voice.requestAnswerUnlock(context, built.command, send) === 'unlocked'
+}
+
+async function passcodeUnlockPath(eoa: string, passcode: string, deps: UiUnlockNativeDeps, context?: AnswerContext): Promise<NativeAfterUnlock> {
 	const built = buildPasscodeCommand('passcodeUnlock', { reqId: nextReqId(), eoa, passcode })
 	if (!built.ok) return 'hold'
+	if (context && deps.voice)
+		return await deps.voice.requestAnswerUnlock(context, built.command, deps.send) === 'unlocked' ? 'continue' : 'hold'
 	const reply = normalizeNativeReply(await deps.send(built.command))
 	return reply.ok === true ? 'continue' : 'hold'
 }
@@ -86,26 +101,43 @@ export async function afterUiUnlock(
 ): Promise<NativeAfterUnlock> {
 	// Browser: there is no native wallet to check.
 	if (!args.shell) return 'continue'
+	const context = args.eoa ? deps.voice?.answerUnlockContext(args.eoa) ?? undefined : undefined
+	const syncCipher = async (eoa: string): Promise<boolean> => {
+		if (!deps.readCipher || !deps.syncCipher) return false
+		const cipher = await deps.readCipher().catch(() => null)
+		if (!cipher || typeof cipher.eoa !== 'string' || cipher.eoa.toLowerCase() !== eoa.toLowerCase()) return false
+		await deps.syncCipher(cipher, eoa, args.passcode).catch(() => undefined)
+		return true
+	}
 	// M6 (passcode-preserving unlock sync): the account is passcode-protected (the page record holds the v3 envelope of this account). After the
 	// page unlock the page sends one pwaWalletSync{eoa, cipher, passcode, seq} and never the decrypted phrase. The unlock waits for that one
 	// request (its answer or its timeout) and then always continues: a synced answer (ok, including an account switch) or a refusal, a read fault, a
 	// timeout or no answer is recorded as a pending sync by the sync itself; nothing is deleted or onboarded, and there is no fallback to a plaintext phrase. This path needs no capability.
-	if (args.eoa && deps.readCipher && deps.syncCipher) {
-		const cipher = await deps.readCipher().catch(() => null)
-		if (cipher && typeof cipher.eoa === 'string' && cipher.eoa.toLowerCase() === args.eoa.toLowerCase()) {
-			await deps.syncCipher(cipher, args.eoa, args.passcode).catch(() => undefined)
-			return 'continue'
-		}
-	}
+	if (!context && args.eoa && await syncCipher(args.eoa)) return 'continue'
 	const probe = await deps.probe()
 	// Shell that could not be asked: fail closed.
 	if (!probe.answered) return 'hold'
 	// Shell without the passcode capability: the current behaviour (to be confirmed).
-	if (!passcodeCapabilityDeclared([...probe.capabilities])) return 'continue'
+	if (!passcodeCapabilityDeclared(probe.capabilities)) return context ? 'hold' : 'continue'
 	if (!args.eoa) return 'hold'
 	const status = buildPasscodeCommand('passcodeStatus', { reqId: nextReqId(), eoa: args.eoa })
 	if (!status.ok) return 'hold'
 	const unlocked = nativeUnlockedFromStatusReply(await deps.send(status.command))
+	if (context && deps.voice) {
+		let outcome: NativeAfterUnlock
+		if (unlocked) {
+			const built = buildNativeIdentityCheck(args.eoa, nextReqId())
+			if (!built.ok) return 'hold'
+			const result = await deps.voice.requestAnswerUnlock(context, built.command, deps.send)
+			if (result === 'mismatch') return 'mismatch'
+			outcome = result === 'locked' ? await passcodeUnlockPath(args.eoa, args.passcode, deps, context)
+				: result === 'unlocked' ? 'continue' : 'hold'
+		} else {
+			outcome = await passcodeUnlockPath(args.eoa, args.passcode, deps, context)
+		}
+		if (outcome === 'continue') await syncCipher(args.eoa)
+		return outcome
+	}
 	if (!unlocked) return passcodeUnlockPath(args.eoa, args.passcode, deps)
 	const built = buildNativeIdentityCheck(args.eoa, nextReqId())
 	if (!built.ok) return 'hold'

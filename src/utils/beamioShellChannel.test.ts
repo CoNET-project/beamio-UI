@@ -121,6 +121,16 @@ describe('a request', () => {
 		await expect(requestBeamioShell('scanQr', { requestId: 'x' })).resolves.toEqual({ ok: false, error: 'bad_args' })
 	})
 
+	it('a V4 command ignores a stale ACK with the same reqId but another generation', async () => {
+		const {host,sent}=fakeShell(() => null)
+		installBeamioShellReceiver()
+		const generation='a'.repeat(32)
+		const waiting=requestBeamioShell('voiceV4AcceptReceived',{generation},1000,undefined,generation)
+		host.onmessage?.({data:JSON.stringify({type:'ack',reqId:sent[0].reqId,generation:'b'.repeat(32),ok:true,result:{phase:'verified_accept'}})})
+		host.onmessage?.({data:JSON.stringify({type:'ack',reqId:sent[0].reqId,generation,ok:true,result:{phase:'verified_accept'}})})
+		await expect(waiting).resolves.toEqual({ok:true,generation,result:{phase:'verified_accept'}})
+	})
+
 	it('with no answer it resolves timeout', async () => {
 		jest.useFakeTimers()
 		fakeShell(() => null)
@@ -128,6 +138,18 @@ describe('a request', () => {
 		const pending = requestBeamioShell('scanQr', { requestId: 'x' }, 1000)
 		jest.advanceTimersByTime(1000)
 		await expect(pending).resolves.toEqual({ ok: false, error: SHELL_TIMEOUT })
+	})
+
+	it('a late Prepare ack after timeout is reported only to cleanup, never resolves success', async () => {
+		jest.useFakeTimers()
+		const { host, sent } = fakeShell(() => null)
+		installBeamioShellReceiver()
+		const late = jest.fn()
+		const waiting = requestBeamioShell('voiceEphemeralPrepare', {role:'caller',sid:'1'.repeat(32),needPgp:true}, 1000, late)
+		jest.advanceTimersByTime(1000)
+		await expect(waiting).resolves.toEqual({ok:false,error:SHELL_TIMEOUT})
+		host.onmessage?.({data:JSON.stringify({type:'ack',action:'voiceEphemeralPrepare',reqId:sent[0].reqId,ok:true,result:{ok:true,channel:{sid:'1'.repeat(32)}}})})
+		expect(late).toHaveBeenCalledWith(expect.objectContaining({ok:true}))
 	})
 
 	it('a message that is not a string, or is not an ack, or has an unknown reqId is dropped', () => {

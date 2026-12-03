@@ -12,6 +12,7 @@ import { Wallet } from 'ethers'
 import { makeVoiceCallSignal, parseVoiceCallSignal, signVoiceCallOffer, storedVoiceSignal, verifiedVoiceOfferFromLine, verifiedVoiceSignalFromLine } from './voiceCallSession'
 
 const TO = '0x000000000000000000000000000000000000dEaD'
+const { offer: V4_OFFER } = require('../../test/voiceV4Authority.cjs').load('vectors/wire/offer-accept.json')
 
 async function innerOffer(w: { address: string; privateKey: string }, callId = 'env-call-1', sessionId = 'env-session-1'): Promise<string> {
 	const base = makeVoiceCallSignal({
@@ -29,10 +30,9 @@ async function envelope(signer: { address: string; signMessage: (m: string) => P
 
 describe('verifiedVoiceOfferFromLine (v55 §62)', () => {
 	test('a signed envelope whose outer signer equals envelope.from and inner from is accepted', async () => {
-		const w = Wallet.createRandom()
-		const text = await innerOffer(w)
-		const out = verifiedVoiceOfferFromLine(await envelope(w, text))
-		expect(out?.callId).toBe('env-call-1')
+		const w = new Wallet('0x' + '11'.repeat(32))
+		const out = verifiedVoiceOfferFromLine(await envelope(w, JSON.stringify(V4_OFFER)))
+		expect(out?.callId).toBe(V4_OFFER.callId)
 	})
 	test('an envelope without from is refused (envelope.from is required, v54 §61.2)', async () => {
 		const w = Wallet.createRandom()
@@ -88,14 +88,12 @@ describe('verifiedVoiceOfferFromLine (v55 §62)', () => {
 })
 
 describe('verifiedVoiceSignalFromLine: non-offer signals need the same outer envelope (v54 §61)', () => {
-	const endText = (w: { address: string }, callId = 'end-call-1', sessionId = 'end-session-1', from?: string) =>
-		JSON.stringify(makeVoiceCallSignal({
-			type: 'voice_end_v1', callId, sessionId, from: from ?? w.address, to: TO,
-		}))
-	test('a voice_end_v1 inside a verified envelope is accepted', async () => {
+	const endText = (w: { address: string }, callId = 'a'.repeat(32), sessionId = 'b'.repeat(32), from?: string) =>
+		JSON.stringify({type:'voice_end_v1',proto:4,callId,sessionId,from:(from ?? w.address).toLowerCase(),to:TO.toLowerCase(),createdAt:Date.now(),expiresAt:Date.now()+60_000,timestamp:Date.now()})
+	test('a plaintext voice_end_v1 inside a verified envelope is refused', async () => {
 		const w = Wallet.createRandom()
 		const out = verifiedVoiceSignalFromLine(await envelope(w, endText(w)))
-		expect(out?.type).toBe('voice_end_v1')
+		expect(out).toBeNull()
 	})
 	test('a bare voice_end_v1 (no envelope) is refused', async () => {
 		const w = Wallet.createRandom()

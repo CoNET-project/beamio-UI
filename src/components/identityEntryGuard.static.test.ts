@@ -30,18 +30,27 @@ describe('identity entries: the chat page is always behind ShellChatGate', () =>
 		.sort()
 
 	it('the files that open the chat page are the known set', () => {
-		expect(importers).toEqual(['App.tsx', 'components/Home/BeamioContactProfilePreview.tsx'].sort())
+		expect(importers).toEqual(['App.tsx'])
 	})
 
-	it('App.tsx wraps both chat routes in ShellChatGate', () => {
+	it('routes both chat entries through AppEntryGate and the platform-specific chat host', () => {
 		const app = fs.readFileSync(path.join(SRC, 'App.tsx'), 'utf8')
-		expect(app).toContain('<Route path="/Chat" element={<ShellChatGate><Chat /></ShellChatGate>} />')
-		expect(app).toContain('<Route path="/chat" element={<ShellChatGate><Chat /></ShellChatGate>} />')
+		const gatedRoutes = app.slice(app.indexOf('<Route element={<AppEntryGate />}>'))
+		for (const route of ['/Chat', '/chat']) {
+			expect(gatedRoutes).toContain(`<Route path="${route}" element={isCashTreesNativeWebView() ? <ShellChatGate><Chat /></ShellChatGate> : <BrowserChatOutlet />} />`)
+		}
+		expect(app).toContain('<BrowserChatHost content={<ShellChatGate><Chat key={browserVoiceEoa.toLowerCase()} /></ShellChatGate>}>')
 	})
 
-	it('the inline chat in the contact preview is wrapped in ShellChatGate', () => {
+	it('ends browser voice before pausing gossip on pagehide', () => {
+		const app = fs.readFileSync(path.join(SRC, 'App.tsx'), 'utf8')
+		expect(app).toMatch(/const onPageHide = \(\) => \{\s+closeBrowserVoiceCall\('page_reload'\)[\s\S]*?pauseGossipListenOnBackground\(setGossip\)/)
+		expect(app).toContain("window.addEventListener('pagehide', onPageHide)")
+		expect(app).toMatch(/useLayoutEffect\(\(\) => \{\s+switchVoiceV4RecipientAccount[^\n]*\n\s+switchBrowserVoiceAccount\(browserVoiceEoa\)\s+\}, \[browserVoiceEoa\]\)/)
+	})
+
+	it('the contact preview opens the same chat route', () => {
 		const preview = fs.readFileSync(path.join(SRC, 'components', 'Home', 'BeamioContactProfilePreview.tsx'), 'utf8')
-		expect(preview).toContain("import { ShellChatGate } from '@/components/ShellChatUnavailableNotice'")
-		expect(preview).toMatch(/<ShellChatGate>\s*<ChatHome \/>\s*<\/ShellChatGate>/)
+		expect(preview).toMatch(/setChatHomeItem\(item\)\s+navigate\('\/chat'\)/)
 	})
 })

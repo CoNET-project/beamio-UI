@@ -47,7 +47,7 @@ describe('ackInbound and the server ACK', () => {
 		expect(table).not.toContain('Own mailbox B: `gossip_delivery_ack`')
 	})
 
-	it('chatWorkerBridge: the ACK target is captured at store time; native ackInbound needs the capability and a stored row', () => {
+	it('chatWorkerBridge: the ACK target is captured at store time; native ackInbound keeps the capability and the captured account', () => {
 		const capture = block(bridge, 'export const captureInboundAckTarget')
 		expect(capture).toContain("daemonAllows('inbound.deferAck')")
 		expect(capture).toContain('const native = client && isNativeConetChatClient(client) && daemonAllows')
@@ -74,16 +74,22 @@ describe('ackInbound and the server ACK', () => {
 		expect(app).not.toContain('ackInboundDisplayed')
 	})
 
-	it('App.tsx: the replay path splits lines with a row in this session from the rest; only the rows are ACKed natively', () => {
+	it('App.tsx: the replay path confirms stored rows and already dispatched V4 signals separately', () => {
 		expect(app).toContain('(key && storedRowKeysRef.current.has(key) ? replayRows : replayDrops).push(raw)')
 		// a replayed line is verified again (fields and signature) before it can be ACKed, whatever its key.
 		expect(app).toContain('const replayed = classifyInboundLine(raw)')
 		expect(app).toContain("if (replayed.kind !== 'signed') continue")
 		expect(app).toContain('const replaySigner = inboundSignerOf(replayed.message as unknown as message)')
 		expect(app).toContain('if (!replaySigner) continue')
-		// in the browser a replayed line is ACKed only with a dedupe marker (inboundReplay.ts); the native shell keeps the old split
+		const verifyAt = app.indexOf('if (!replaySigner) continue')
+		const voiceAt = app.indexOf('if (hashes.some(hash => consumedVoiceHashesRef.current.has(hash)))')
+		const rowAt = app.indexOf('(key && storedRowKeysRef.current.has(key) ? replayRows : replayDrops).push(raw)')
+		expect(voiceAt).toBeGreaterThan(verifyAt)
+		expect(rowAt).toBeGreaterThan(voiceAt)
+		expect(app.slice(voiceAt, rowAt)).toMatch(/replayVoice\.push\(raw\)\s*continue/)
+		// The ordinary replay plan still requires the chat row or its durable marker.
 		expect(app).toContain('const replayPlan = planReplayAcks({ browser: ackTarget.browser, rows: replayRows, drops: replayDrops, hasMarker: isInboundLineMarked })')
-		expect(app).toContain('settleInboundBatch({ rowLines: replayPlan.rowLines, dropLines: replayPlan.dropLines }, {')
+		expect(app).toContain('settleInboundBatch({ rowLines: replayPlan.rowLines, dropLines: replayPlan.dropLines, voiceLines: replayVoice }, {')
 		expect(app).toContain('storedRowKeysRef.current.add(rowKey)')
 		// -1: a row is recorded through the helper, after its write (the helper runs the mirror, then the write, then records).
 		expect(app).toContain('recordInboundLine(inboundLists, raw, isNew, {')

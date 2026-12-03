@@ -1,15 +1,24 @@
 import { callerDisplay, parseIncomingUnlockRequest, remainingAt, shouldSendShown } from './incomingUnlockRequest'
+const r3=require('../../test/voiceV4Authority.cjs').load('vectors/lifecycle/route-unlock.json')
 
 const EOA = '0x' + '11'.repeat(20)
-const good = { callId: 'call-ABC_123', eoa: EOA, remainingMs: 10000, phase: 'load' }
+const good = { callId: 'c'.repeat(32), sessionId:'a'.repeat(32), generation:'b'.repeat(32), eoa: EOA, remainingMs: 10000, phase: 'load' }
 
 describe('incoming unlock request parsing (v114 §133.1)', () => {
+	test('r3 external phase is exactly load or input', () => {
+		expect(r3.unlockPhase).toEqual(['load','input'])
+		for(const phase of r3.unlockPhase) expect(parseIncomingUnlockRequest({...good,phase},EOA)?.phase).toBe(phase)
+		expect(parseIncomingUnlockRequest({...good,phase:'awaiting_unlock'},EOA)).toBeNull()
+	})
 	test('a complete request is accepted', () => {
 		expect(parseIncomingUnlockRequest(good, EOA)).toEqual(good)
 	})
 
 	test.each([
 		['missing remainingMs', { ...good, remainingMs: undefined }],
+		['missing sessionId', { ...good, sessionId: undefined }],
+		['missing generation', { ...good, generation: undefined }],
+		['bad generation', { ...good, generation: 'A'.repeat(32) }],
 		['missing phase', { ...good, phase: undefined }],
 		['remainingMs zero', { ...good, remainingMs: 0 }],
 		['remainingMs negative', { ...good, remainingMs: -5 }],
@@ -46,12 +55,15 @@ describe('countdown (v114 §133.2)', () => {
 
 describe('the Shown rule (v114 §133.2 and §133.4)', () => {
 	test('phase load sends Shown once', () => {
-		expect(shouldSendShown({ phase: 'load' }, false)).toBe(true)
-		expect(shouldSendShown({ phase: 'load' }, true)).toBe(false)
+		expect(shouldSendShown({ phase: 'load',remainingMs:1000 }, false,true,true)).toBe(true)
+		expect(shouldSendShown({ phase: 'load',remainingMs:1000 }, true,true,true)).toBe(false)
+		expect(shouldSendShown({ phase: 'load',remainingMs:1000 }, false,false,true)).toBe(false)
+		expect(shouldSendShown({ phase: 'load',remainingMs:1000 }, false,true,false)).toBe(false)
+		expect(shouldSendShown({ phase: 'load',remainingMs:0 }, false,true,true)).toBe(false)
 	})
 
 	test('phase input never sends Shown', () => {
-		expect(shouldSendShown({ phase: 'input' }, false)).toBe(false)
+		expect(shouldSendShown({ phase: 'input',remainingMs:1000 }, false,true,true)).toBe(false)
 	})
 })
 

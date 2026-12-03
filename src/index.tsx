@@ -24,6 +24,7 @@ import { applyPendingConsumerDeepLinkIfNeeded } from './utils/pendingConsumerDee
 import { installBeamioChatReceiver } from './utils/androidChatChannel'
 import { installBeamioShellReceiver } from './utils/beamioShellChannel'
 import { installInboundGenerationWatcher } from './services/inboundGeneration'
+import { installNativeVoiceV4ReadyListener } from './services/nativeVoiceV4Bridge'
 import { ensureRangTracking } from './utils/incomingRangTracking'
 import { reportWebSocketProbe } from './utils/webSocketProbeReport'
 import { publishNativePwaLog } from './utils/cashTreesNativePwaLog'
@@ -49,6 +50,7 @@ installBeamioChatReceiver()
 installBeamioShellReceiver()
 //1: the native inbound generation (init success and every advance) is kept from the start.
 installInboundGenerationWatcher()
+installNativeVoiceV4ReadyListener()
 // the first sight of window.BeamioShell records when ring tracking starts; older calls are not asked.
 ensureRangTracking()
 applyPendingConsumerDeepLinkIfNeeded()

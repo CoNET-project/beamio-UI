@@ -60,8 +60,8 @@ const TAG = 'synthtag01'
 const PWD = 'Abcdefg1'
 const CREATED = { qrCode: 'data:image/png;base64,AAAA', recoverCode: 'SYNTH-CODE', temp: { profiles: [{ keyID: '0x1111111111111111111111111111111111111111' }] } }
 
-const fill = async (close: jest.Mock) => {
-	render(<CreateUsernamePinScreen close={close} />)
+const fill = async (close: jest.Mock, reuseExistingKey = false) => {
+	render(<CreateUsernamePinScreen close={close} reuseExistingKey={reuseExistingKey} />)
 	const tag = document.getElementById('create-beamio-tag-input') as HTMLInputElement
 	fireEvent.change(tag, { target: { value: TAG } })
 	// 0.53.50: the shell create page collects the password too
@@ -129,6 +129,35 @@ describe('browser branch: every failed attempt shows its error', () => {
 		press()
 		expect(await screen.findByText('create_account_mnemonic_missing')).toBeTruthy()
 		expect(screen.queryByText('network_error_try_again')).toBeNull()
+	})
+
+	it('a registered mnemonic wallet shows its error without a second-create action', async () => {
+		beamio.createRecover.mockRejectedValueOnce(new beamio.LocalCreateError('existing_wallet_registered')).mockResolvedValueOnce(CREATED)
+		const close = jest.fn()
+		const press = await fill(close)
+		press()
+		expect(await screen.findByText('create_account_existing_wallet_notice')).toBeTruthy()
+		expect(screen.queryByRole('button', { name: 'create_account_new_wallet_action' })).toBeNull()
+		expect(close).not.toHaveBeenCalled()
+	})
+
+	it('the forced existing-key page cannot offer a separate account', async () => {
+		beamio.createRecover.mockRejectedValueOnce(new beamio.LocalCreateError('existing_wallet_registered')).mockResolvedValueOnce(CREATED)
+		const close = jest.fn()
+		const press = await fill(close, true)
+		press()
+		expect(await screen.findByText('create_account_existing_wallet_notice')).toBeTruthy()
+		expect(beamio.createRecover).toHaveBeenNthCalledWith(1, TAG, PWD, { mustReuseKey: true })
+		expect(screen.queryByRole('button', { name: 'create_account_new_wallet_action' })).toBeNull()
+		expect(close).not.toHaveBeenCalled()
+	})
+
+	it('an unknown local-wallet read never offers the new-account action', async () => {
+		beamio.createRecover.mockRejectedValueOnce(new beamio.LocalCreateError('local_wallet_unconfirmed'))
+		const press = await fill(jest.fn())
+		press()
+		expect(await screen.findByText('create_account_local_error')).toBeTruthy()
+		expect(screen.queryByRole('button', { name: 'create_account_new_wallet_action' })).toBeNull()
 	})
 
 	it('0.53.48.1: a registered account whose local save failed still closes with the recovery code and tells the user to save it', async () => {

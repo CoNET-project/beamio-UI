@@ -1,10 +1,9 @@
 import { acceptV4SchemaOk, offerV4SchemaOk, payV4SchemaOk, rejectReasonOk } from './voiceV4Schema'
 
-const AUTH = { from: '0x' + '11'.repeat(20), validUntil: 1800000900000, sig: '0x' + 'ab'.repeat(65) }
-const CH = { sid: 'a'.repeat(32), key: 'k=', wk: 'w=', temp: '0x' + '22'.repeat(20), tempPgpFpr: 'c'.repeat(40), tempPgpArmor: '-----BEGIN PGP PUBLIC KEY BLOCK-----', auth: AUTH }
-const OFFER = { type: 'voice_call_offer_v1', proto: 4, callId: 'call-1', sessionId: 'sess-1', from: '0x' + '11'.repeat(20), to: '0x' + '33'.repeat(20), codec: 'audio/pcm;rate=16000', createdAt: 1, expiresAt: 2, timestamp: 1, cv: CH, cV: CH, sig: '0x' + 'cd'.repeat(65) }
-const PAY = { role: 'cv', temp: '0x' + '22'.repeat(20), notAfter: 1800003600, maxBytes: 0, maxSeconds: 0, sig: '0x' + 'ef'.repeat(65) }
-const ACCEPT = { type: 'voice_call_accept_v1', proto: 4, callId: 'call-1', sessionId: 'sess-1', from: '0x' + '33'.repeat(20), to: '0x' + '11'.repeat(20), createdAt: 1, expiresAt: 2, ev: CH, eV: CH, cv_pay: PAY, cV_pay: { ...PAY, role: 'cV' }, ev_pay: { ...PAY, role: 'ev' }, eV_pay: { ...PAY, role: 'eV' }, sig: '0x' + 'cd'.repeat(65) }
+const { offer: OFFER, accept: ACCEPT } = require('../../test/voiceV4Authority.cjs').load('vectors/wire/offer-accept.json')
+const AUTH = OFFER.cv.auth
+const CH = OFFER.cv
+const PAY = ACCEPT.cv_pay
 
 describe('v4 key schema (v122 §141)', () => {
 	test('a well-formed offer v4 and accept v4 pass', () => {

@@ -1,0 +1,107 @@
+/** Protected pre-connection callbacks and the current browser call. */
+import type { V4Channel } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
+import { knownVoiceV4Recipients, loadVoiceV4Recipients, matchingVoiceV4Recipients, rememberVoiceV4Recipients, voiceV4RecipientIds } from './voiceV4RecipientKeys'
+import { acceptV4SchemaOk, controlV4SchemaOk, type V4Accept, type V4Control, type V4Offer } from './voiceV4Schema'
+import { verifyAcceptV4 } from './voiceV4Verification'
+import { createBrowserVoiceEphemeralV4 } from './voiceEphemeralV4'
+import { nativeVoiceV4Bridge } from './nativeVoiceV4Bridge'
+import { requestNativeVoiceBridge } from './nativeVoiceV4Handoff'
+type Store=ReturnType<typeof createBrowserVoiceEphemeralV4>
+type Current={offer:V4Offer;own:[V4Channel,V4Channel];store:Store;local:string;peer:string;generation:number;accept?:V4Accept}
+let current:Current|null=null
+let generation=0
+export async function retainOutgoingV4(offer:V4Offer,store:Store,now=Date.now()):Promise<boolean>{
+  return retain({offer,own:[offer.cv,offer.cV],store,local:offer.from,peer:offer.to,generation:++generation}, now)
+}
+export async function retainIncomingV4(offer:V4Offer,accept:V4Accept,store:Store):Promise<boolean>{
+  return retain({offer,own:[accept.ev,accept.eV],store,local:accept.from,peer:offer.from,generation:++generation}, Date.now())
+}
+async function retain(call: Current, now: number): Promise<boolean> {
+  current = call
+  const remembered = await rememberVoiceV4Recipients(call.local, call.own, call.offer.expiresAt, now)
+  if (current !== call) return false
+  if (!remembered) current = null
+  return remembered
+}
+export function forgetOutgoingV4(callId:string):void{
+  if(current?.offer.callId===callId){current=null;generation++}
+}
+export const VOICE_V4_SIGNAL_AVAILABLE = 'beamio-voice-v4-signal-available'
+
+export function publishBrowserV4Accept(accept: V4Accept): void {
+  if (!current || current.offer.callId !== accept.callId || current.offer.sessionId !== accept.sessionId ||
+      current.local !== accept.to || current.peer !== accept.from) return
+  current.accept = accept
+  window.dispatchEvent(new Event(VOICE_V4_SIGNAL_AVAILABLE))
+}
+
+export function pendingBrowserV4Accept(callId?: string, sessionId?: string): V4Accept | undefined {
+  if (current?.offer.callId === callId && current?.offer.sessionId === sessionId) return current?.accept
+}
+
+type ProtectedV4Disposition = {kind:'chat' | 'retired' | 'rejected'} | {kind:'signal'; signal:V4Accept | V4Control}
+
+/** Match temporary PKESK metadata before trying any live call's private key. */
+export async function classifyProtectedV4(
+  armor: unknown, outerSigner: string | null, localAccount: string, now=Date.now(),
+): Promise<ProtectedV4Disposition> {
+  if (typeof armor !== 'string' || !armor.trimStart().startsWith('-----BEGIN PGP MESSAGE-----')) return {kind:'chat'}
+  let knownAtStart: ReadonlyMap<string, number> | undefined
+  try {
+    knownAtStart = await loadVoiceV4Recipients(localAccount, now)
+  } catch {
+    // A failed read cannot prove that a real OpenPGP body is ordinary chat.
+    return {kind:(await voiceV4RecipientIds(armor)).length ? 'rejected' : 'chat'}
+  }
+  if (!knownAtStart?.size) return {kind:'chat'}
+  const ids = await voiceV4RecipientIds(armor)
+  if (!ids.some(id => knownAtStart.has(id))) return {kind:'chat'}
+  const knownDisposition = (): ProtectedV4Disposition => {
+    const known = knownVoiceV4Recipients(localAccount, now)
+    // A retired generation is acknowledged only within its original account scope.
+    return known === knownAtStart && ids.some(id => known.has(id)) ? {kind:'retired'} : {kind:'rejected'}
+  }
+  const incoming = knownDisposition()
+  if (incoming.kind === 'rejected') return incoming
+  if (!outerSigner) return {kind:'rejected'}
+
+  const snapshot = current
+  const native = !snapshot ? nativeVoiceV4Bridge.callerBinding() : null
+  const owner = snapshot?.local ?? native?.eoa
+  const offer = snapshot?.offer ?? native?.offer
+  if (!offer || owner !== localAccount || now > offer.expiresAt) return incoming
+  const own = snapshot?.own ?? [offer.cv, offer.cV]
+  const matching = await matchingVoiceV4Recipients(own, ids)
+  const stillCurrent = () => snapshot
+    ? current === snapshot && snapshot.generation === generation
+    : !!native && nativeVoiceV4Bridge.currentOffer(native.callId,native.sessionId,native.eoa,native.generation) === offer
+  if (!stillCurrent() || matching.length === 0) return knownDisposition()
+  if (matching.length !== 1 || outerSigner !== (snapshot?.peer ?? offer.to)) return {kind:'rejected'}
+
+  let text: string | undefined
+  if (snapshot) {
+    const {sid} = matching[0]
+    if (!snapshot.store.has(sid)) return knownDisposition()
+    const result = await snapshot.store.decryptInner({sid,armor}).catch(() => null)
+    if (!stillCurrent() || !snapshot.store.has(sid)) return knownDisposition()
+    if (result?.ok) text = result.plaintext
+  } else if (native) {
+    const ack = await requestNativeVoiceBridge('voiceV4DecryptInner',
+      {callId:native.callId,sessionId:native.sessionId,eoa:native.eoa,generation:native.generation,armor},native.generation).catch(()=>null)
+    if (!stillCurrent()) return knownDisposition()
+    if (ack?.ok && ack.generation === native.generation && typeof ack.result?.plaintext === 'string') text = ack.result.plaintext
+  }
+
+  if (!text) return {kind:'rejected'}
+  let raw: unknown
+  try { raw = JSON.parse(text) } catch { return {kind:'rejected'} }
+  if (acceptV4SchemaOk(raw,offer)) {
+    const verified = localAccount === offer.from && raw.from === outerSigner && await verifyAcceptV4(raw,offer,now)
+    if (!stillCurrent()) return knownDisposition()
+    if (verified) return {kind:'signal',signal:raw}
+  } else if (controlV4SchemaOk(raw) && raw.from === outerSigner && raw.to === localAccount &&
+    raw.callId === offer.callId && raw.sessionId === offer.sessionId && now <= raw.expiresAt) {
+    return {kind:'signal',signal:raw}
+  }
+  return {kind:'rejected'}
+}

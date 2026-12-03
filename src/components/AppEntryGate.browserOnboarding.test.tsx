@@ -263,13 +263,14 @@ describe('a shell with a pre-read that answers unknown: the start keeps waiting 
 	})
 })
 
-// Read-failure rule: a definite read error opens the onboarding at once; not_ready and a timeout (above) wait for the read deadline first
+// A failed confirming read remains unknown and retains the existing records.
 describe('a shell whose confirming read fails (read_error)', () => {
-	it('the onboarding, never the home, nothing written', async () => {
+	it('retry, never the onboarding or home, nothing written', async () => {
 		const g = globalThis as Record<string, any>
 		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'unknown', reason: 'read_error' }]
 		renderAt('/settings')
-		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 4000 })
+		await waitFor(() => expect(g.__calls.preread).toBeGreaterThanOrEqual(2), { timeout: 4000 })
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
 		expect(g.__persistCalls.n).toBe(0)
 	})

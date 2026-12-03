@@ -9,5 +9,6 @@ export const createRecoverCopyKey = (step: string | undefined): string => {
 	if (step === 'mnemonic_missing') return 'create_account_mnemonic_missing'
 	// reuse_key_changed is a guard failure that should not happen; it uses the existing-key copy (and is logged in createRecover).
 	if (step === 'existing_key_required' || step === 'reuse_key_changed') return 'create_account_existing_key_required'
+	if (step === 'existing_wallet_registered') return 'create_account_existing_wallet_notice'
 	return 'create_account_local_error'
 }

@@ -63,6 +63,7 @@ import {
 	stopGossipWarm,
 	mailboxDomainsFor,
 	postArmorOneEntryAtATime,
+	conetNodeUrl,
 	postUrl,
 	postWithTimeout,
 } from '../nodes.js'
@@ -156,6 +157,8 @@ import {
 	sealVoiceChunk,
 } from '../voice-channel-v2.js'
 import { buildVoiceListenV3, type VoiceCallV3Config, type VoiceOwnChannel } from '../voice-v3.js'
+import type { VoiceCallV4Config, VoiceV4Terminal } from '../voice-v4-runtime.js'
+import { VoiceV4Session } from './voice-v4-session.js'
 import { postUntilPeerChannel } from '../voice-peer-wait.js'
 import {
 	DEFAULT_VIDEO_REORDER_DELAY_MS,
@@ -205,6 +208,7 @@ export interface GossipEmit {
 	message(line: string, armorHash: string | undefined, plain: boolean, viaDomain?: string): void
 	group(payload: GroupInboundEvent): void
 	voiceFrame(payload: VoiceFrame): void
+	voiceV4Terminal?(payload: VoiceV4Terminal): void
 	voiceGap(payload: VoiceGapEvent): void
 	voiceConflict(payload: VoiceConflictEvent): void
 	status(status: StatusEvent['status'], detail?: string): void
@@ -330,6 +334,7 @@ export class GossipCore {
 	private voiceV3: VoiceV3State | null = null
 	/** v3 state after a stop: a reconnect reopens the same channels. */
 	private voiceV3Retained: VoiceV3State | null = null
+	private voiceV4: VoiceV4Session | null = null
 	private readonly voiceReorder = new VoiceFrameReorderBuffer({
 		// Voice jitter ~120ms; video fragment groups ~200ms. Do not skip_ahead
 		// immediately when a later seq arrives first — wait then timeout.
@@ -358,7 +363,7 @@ export class GossipCore {
 
 	async init(payload: WorkerInitPayload): Promise<void> {
 		this.cfg = payload
-		this.nodes = payload.nodes || []
+		this.nodes = (payload.nodes || []).filter(node => conetNodeUrl(node.domain))
 		this.routes = payload.routes || []
 		this.wallet = createAccountSigning(payload.identity.eoaAddress, this.signRequest)
 		this.paused = false
@@ -400,7 +405,7 @@ export class GossipCore {
 	}
 
 	setNodes(nodes: NodeInfo[]): void {
-		if (nodes?.length) this.nodes = nodes
+		if (nodes?.length) this.nodes = nodes.filter(node => conetNodeUrl(node.domain))
 	}
 
 	setRoutes(routes: ChatRoute[]): void {
@@ -538,7 +543,8 @@ export class GossipCore {
 			retryDelay: 2_000,
 			...timeoutConfig,
 		}
-		const url = postUrl(node.domain)
+		const url = conetNodeUrl(node.domain)
+		if (!url) return
 		const controller = new AbortController()
 		const onRootAbort = () => controller.abort('root_stop')
 		rootSignal.addEventListener('abort', onRootAbort)
@@ -601,6 +607,7 @@ export class GossipCore {
 					body: JSON.stringify(buildPostBody(armored)),
 					signal: controller.signal,
 					cache: 'no-store',
+					redirect: 'error',
 				})
 				if (connectTimer) clearTimeout(connectTimer)
 				if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
@@ -1139,7 +1146,7 @@ export class GossipCore {
 		const ownRoute = this.cfg?.identity.ownRouteArmoredPublicKey || ''
 		const own = ownRoute ? [...mailboxDomainsFor(this.nodes, ownRoute)] : []
 		if (!own.length) return null
-		return new Set([...mailboxDomains, ...own])
+		return new Set([...mailboxDomains, ...own].map(domain => domain.toLowerCase()))
 	}
 
 	private async walletOnlineQuery(
@@ -1159,14 +1166,15 @@ export class GossipCore {
 				timestamp,
 			}
 			const innerArmor = await encryptRouteCommand(this.wallet, command, routerArmoredPublicKey)
-			const pool = this.nodes.filter((n) => n?.domain && hasEntryPgpKey(n) && !excluded.has(n.domain))
+			const pool = this.nodes.filter((n) => conetNodeUrl(n?.domain) && hasEntryPgpKey(n) && !excluded.has(n.domain.toLowerCase()))
 			if (!pool.length) return null
 			const entries = await pickGossipEntryNodesForSend(pool, 4, excluded)
 			const targets = entries.length ? entries : getRandomNodes(pool, Math.min(4, pool.length))
 			if (!targets.length) return null
 			const results = await Promise.all(
 				targets.map(async (node) => {
-					const url = postUrl(node.domain)
+					const url = conetNodeUrl(node.domain)
+					if (!url) return null
 					try {
 						const armored = await wrapArmorToEntryRoute(innerArmor, node.armoredPublicKey)
 						const res = await postWithTimeout(
@@ -1220,14 +1228,15 @@ export class GossipCore {
 				timestamp,
 			}
 			const innerArmor = await encryptRouteCommand(this.wallet, command, routerArmoredPublicKey)
-			const pool = this.nodes.filter((n) => n?.domain && hasEntryPgpKey(n) && !excluded.has(n.domain))
+			const pool = this.nodes.filter((n) => conetNodeUrl(n?.domain) && hasEntryPgpKey(n) && !excluded.has(n.domain.toLowerCase()))
 			if (!pool.length) return null
 			const entries = await pickGossipEntryNodesForSend(pool, 4, excluded)
 			const targets = entries.length ? entries : getRandomNodes(pool, Math.min(4, pool.length))
 			if (!targets.length) return null
 			const results = await Promise.all(
 				targets.map(async (node) => {
-					const url = postUrl(node.domain)
+					const url = conetNodeUrl(node.domain)
+					if (!url) return null
 					try {
 						const armored = await wrapArmorToEntryRoute(innerArmor, node.armoredPublicKey)
 						const res = await postWithTimeout(
@@ -1368,6 +1377,7 @@ export class GossipCore {
 	}
 
 	async sendVoiceFrame(_routerArmoredPublicKey: string, frame: Record<string, unknown>): Promise<boolean> {
+		if (this.voiceV4 && frame.callId === this.voiceV4.cfg.callId) return this.voiceV4.send(frame)
 		const candidate = frame as Partial<VoiceFrame> & { targetSessionId?: string; mediaKind?: string }
 		if (
 			typeof candidate.callId !== 'string' || !candidate.callId ||
@@ -1637,7 +1647,22 @@ export class GossipCore {
 	 * channel of the current or last call (reconnect). Resolves once the voice
 	 * channel's relay answers; the video channel opens beside it (pre-warmed).
 	 */
-	async startVoiceListen(sessionId: string, call?: VoiceCallV3Config): Promise<boolean> {
+	async startVoiceListen(sessionId: string, call?: VoiceCallV3Config | VoiceCallV4Config): Promise<boolean> {
+		if (call && 'v' in call && call.v === 4) {
+			if (this.voiceV4?.cfg.callId===call.callId && this.voiceV4.cfg.own.voice.sid===sessionId)
+				return this.voiceV4.reconnect(call)
+			if (this.voiceV4) await this.voiceV4.stop(false)
+			if (!this.wallet || sessionId !== call.own.voice.sid || this.paused) return false
+			try {
+				const session = new VoiceV4Session(call, this.nodes, this.wallet.address,
+					text => this.wallet!.signMessage(text), frame => this.emit.voiceFrame(frame),
+					event => this.emit.voiceV4Terminal?.(event))
+				this.voiceV4 = session
+				const ready = await session.start()
+				return ready && this.voiceV4 === session
+			} catch { return false }
+		}
+		if (!call && this.voiceV4?.cfg.own.voice.sid === sessionId) return false
 		if (this.paused || !this.cfg || !sessionId) {
 			this.emit.log('warn', `voice listen refused early: paused=${this.paused} cfg=${!!this.cfg} session=${!!sessionId}`)
 			return false
@@ -1645,7 +1670,7 @@ export class GossipCore {
 		let st: VoiceV3State | null = null
 		const known = [this.voiceV3, this.voiceV3Retained].find((v) => v?.own.voice.sid === sessionId) ?? null
 		if (known) st = known
-		else if (call) st = this.buildVoiceV3State(call)
+		else if (call) st = this.buildVoiceV3State(call as VoiceCallV3Config)
 		if (!st || st.own.voice.sid !== sessionId) {
 			this.emit.log('warn', 'voice listen refused: no v3 call for this session')
 			return false
@@ -1754,6 +1779,7 @@ export class GossipCore {
 						body: JSON.stringify(buildPostBody(armored)),
 						signal: controller.signal,
 						cache: 'no-store',
+						redirect: 'error',
 					})
 					if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
 					const reader = res.body.getReader()
@@ -1934,7 +1960,13 @@ export class GossipCore {
 		this.voiceV3Retained = st
 	}
 
-	async stopVoiceListen(sessionId: string): Promise<boolean> {
+	async stopVoiceListen(sessionId: string, notifyPeer=true): Promise<boolean> {
+		if (this.voiceV4?.cfg.own.voice.sid === sessionId) {
+			const session=this.voiceV4
+			this.voiceV4=null
+			await session.stop(notifyPeer)
+			return true
+		}
 		const st = [this.voiceV3, this.voiceV3Retained].find((v) => v?.own.voice.sid === sessionId) ?? null
 		if (!st) return true
 		this.abortVoiceV3(st)

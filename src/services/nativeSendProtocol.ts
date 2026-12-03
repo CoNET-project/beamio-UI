@@ -119,6 +119,10 @@ export interface NativeSendInput {
 	reuse: boolean
 	to: never
 	payload: string
+	/** Explicit business ID for an opaque protected callback whose payload is not JSON. */
+	sendId?: string
+	/** A signed V4 callback must retain its first business send and armor on every retry. */
+	strictArmorReuse?: boolean
 	beamioNoPush?: boolean
 	/** the queue's armor store for this sendId: the stored armor and the way to persist a new one */
 	armor?: SendArmorContext
@@ -139,10 +143,11 @@ const errMessage = (e: unknown): string => (e instanceof Error ? e.message : Str
 export async function sendViaNative(input: NativeSendInput): Promise<{ ok: boolean; code?: string }> {
 	const stage = input.stage ?? (() => undefined)
 	const canContinue = input.canContinue ?? (() => true)
-	const sendId = wireSendId(input.payload)
+	const sendId = typeof input.sendId==='string' && input.sendId.trim() ? input.sendId : wireSendId(input.payload)
 	const c = input.client
 	if (!canContinue()) return { ok: false, code: 'account_handoff_changed' }
 	const canReuse = input.reuse && !!sendId && !!input.armor && typeof c.sendPrepare === 'function' && typeof c.sendArmored === 'function'
+	if (input.strictArmorReuse && !canReuse) return { ok: false, code: 'armor_reuse_unavailable' }
 	if (!canReuse) {
 		// the old path (an older shell, or a payload with no sendId / no queue): the native layer encrypts and posts; its `sent: true` only says the post was accepted: unconfirmed, never a proof
 		try {
@@ -188,6 +193,8 @@ export async function sendViaNative(input: NativeSendInput): Promise<{ ok: boole
 	let digest: string
 	let reused = false
 	const stored = ctx.armor
+	if (input.strictArmorReuse && stored && input.matchesRecipient && !await input.matchesRecipient(stored).catch(() => false))
+		return { ok: false, code: 'recipient_changed' }
 	// a blank stored armor is no armor: a new one is prepared (it is never sent: the armored command needs a non-empty armor string, assertArmorSendCommand)
 	if (stored && stored.trim() && (input.matchesRecipient ? await input.matchesRecipient(stored).catch(() => false) : true)) {
 		if (!canContinue()) return { ok: false, code: 'account_handoff_changed' }
@@ -219,6 +226,7 @@ export async function sendViaNative(input: NativeSendInput): Promise<{ ok: boole
 	}
 	let verdict = await attempt()
 	if ('retryPrepare' in verdict) {
+		if (input.strictArmorReuse) return { ok: false, code: 'stored_armor_rejected' }
 		const p = await prepare()
 		if ('code' in p) return { ok: false, code: p.code }
 		armor = p.armor

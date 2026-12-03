@@ -24,12 +24,14 @@ import { isShellContext } from '../services/shellContext'
 import { accountEoaFor } from '../services/gossipAckSign'
 import { resolveSigningPrivateKeyArmor } from '../utils/resolveSigningPrivateKeyArmor'
 import { CoNET_Data } from '../utils/globals'
+import { nativeVoiceV4Bridge } from '../services/nativeVoiceV4Bridge'
 
 /** The native unlock answer wait (2026-11-20). A missing answer holds the lock, it never unlocks. */
 const NATIVE_UNLOCK_TIMEOUT_MS = 8000
 
 /** The native side deps for the UI unlock step (the shell's capability declaration gates every native call). */
 const nativeUnlockDeps = (): UiUnlockNativeDeps => ({
+	voice: nativeVoiceV4Bridge,
 	probe: () => probeNativeCapabilities(),
 	send: async (cmd) => {
 		const answer = await requestNativeAck(cmd, NATIVE_UNLOCK_TIMEOUT_MS, cmd.reqId as number)
@@ -102,6 +104,13 @@ export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onNative
 	}, [snap, waitLeft, waitUntil])
 
 	const inputLocked = busy || waitLeft > 0 || snap.done
+	useEffect(()=>{
+		if(inputLocked || !isShellContext())return
+		const report=()=>window.dispatchEvent(new Event('beamio-voice-v4-unlock-input'))
+		report()
+		window.addEventListener('beamio-voice-v4-unlock-request',report)
+		return ()=>window.removeEventListener('beamio-voice-v4-unlock-request',report)
+	},[inputLocked])
 	const canTry = !inputLocked && digits.length >= PASSCODE_DIGITS
 
 	const submit = async () => {
@@ -123,6 +132,7 @@ export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onNative
 				if (outcome === 'continue') {
 					// unit e: the UI unlock is the only unlock record for chat access (per account).
 					unlockChatAccess(currentAccountEoa() ?? '')
+					if(isShellContext())window.dispatchEvent(new Event('beamio-voice-v4-ui-unlocked'))
 					onUnlocked()
 					return
 				}

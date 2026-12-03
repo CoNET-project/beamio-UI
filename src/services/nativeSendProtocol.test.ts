@@ -78,6 +78,26 @@ const send = (n: ReturnType<typeof fakeNative>, ctx: SendArmorContext, over: Par
 }
 
 describe('vector 1: the first send: prepare, store the armor, then send it', () => {
+	it('reuses one in-memory send intent for an opaque protected V4 callback',async()=>{
+		const n=fakeNative()
+		const ctx=armorStore()
+		const opaque=armorText('protected-v4-accept')
+		expect(wireSendId(opaque)).toBeNull()
+		expect((await send(n,ctx,{payload:opaque,sendId:SEND_ID})).ok).toBe(true)
+		expect((await send(n,ctx,{payload:opaque,sendId:SEND_ID})).ok).toBe(true)
+		expect(n.calls).toMatchObject({prepare:1,send:2,legacy:0})
+		expect(n.sendArgs[0].armor).toBe(n.sendArgs[1].armor)
+	})
+	it('never re-encrypts a V4 callback after the host rejects the retained armor',async()=>{
+		const n=fakeNative()
+		const ctx=armorStore()
+		const opaque=armorText('protected-v4-accept')
+		expect((await send(n,ctx,{payload:opaque,sendId:SEND_ID,strictArmorReuse:true})).ok).toBe(true)
+		n.client.sendArmored=async()=>{throw new Error('armor_invalid')}
+		const retried=await send(n,ctx,{payload:opaque,sendId:SEND_ID,strictArmorReuse:true})
+		expect(retried).toMatchObject({ok:false})
+		expect(n.calls.prepare).toBe(1)
+	})
 	it('the armor is stored BEFORE the send leaves, the send carries that armor and its digest, the answer is bound, and exactly one copy is in the mailbox', async () => {
 		const n = fakeNative()
 		const ctx = armorStore()

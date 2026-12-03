@@ -10,9 +10,10 @@ const beamio = fs.readFileSync(path.join(__dirname, 'beamio.ts'), 'utf8')
 const gate = fs.readFileSync(path.join(__dirname, '..', 'components', 'AppEntryGate.tsx'), 'utf8')
 const native = fs.readFileSync(path.join(__dirname, 'nativeRecovery.ts'), 'utf8')
 
-describe('the storage read: a BeamioTag without a key is undetermined, not loaded and not onboarding', () => {
-	it('a completed account without a key is unavailable (retry) in the browser and in the shell', () => {
-		expect(beamio).toContain("return { status: 'unavailable', reason: isShellContext() ? 'native_recovery_needed' : 'invalid_document' }")
+describe('the storage read: browser residuals reach the entry classifier', () => {
+	it('a decoded record can be loaded; an unreadable record remains unavailable', () => {
+		expect(beamio).toContain("return { status: 'loaded', data: cleaned }")
+		expect(beamio).toContain("return { status: 'unavailable', reason: 'vault_unreadable' }")
 	})
 	it('a trusted empty blob is the only no-key record that is empty', () => {
 		expect(beamio).toContain('if (isTrustedEmptyWalletBlob(data)) {')
@@ -54,10 +55,11 @@ describe('the gate: judged from the read and walletState; undetermined never onb
 })
 
 describe('the account creation page keeps a confirmed local key', () => {
-	it('createRecover asks the local store first; only a confirmed empty store creates a new wallet', () => {
+	it('createRecover asks the local store first; a confirmed wallet needs the explicit alongside action', () => {
 		// Key-only rule: a record with no readable phrase is kept and the new wallet is made beside it (walletRecordGroups.ts)
-		expect(beamio).toContain("const source = keptBeside ? 'create_new' : recoverSourceOf({")
-		expect(beamio).toContain("(local.status === 'loaded' && !hasLocalPlaintextMnemonic(local.data))")
+		expect(beamio).toContain("if (options.createNewAlongside && (!keptBeside || options.mustReuseKey)) throw new LocalCreateError('local_wallet_unconfirmed')")
+		expect(beamio).toContain("const source = options.createNewAlongside || keptBeside ? 'create_new' : recoverSourceOf({")
+		expect(beamio).toContain("const keptBeside = local.status === 'loaded' && mnemonicSignal === 'absent'")
 		expect(beamio).toContain("if (source === 'refuse') throw new LocalCreateError('local_wallet_unconfirmed')")
 		expect(beamio).toContain("const temp = source === 'reuse_local' && local.status === 'loaded'")
 	})

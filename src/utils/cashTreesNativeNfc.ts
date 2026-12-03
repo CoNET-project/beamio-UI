@@ -737,7 +737,8 @@ export function dispatchNativeSystemCallAction(
 		| 'queryIncomingCallOutcome'
 		| 'cacheCallerAvatars'
 		| 'endSystemCall'
-		| 'dismissIncomingSystemCall',
+		| 'dismissIncomingSystemCall'
+		| 'voiceV4Hangup',
 	payload: Record<string, unknown>,
 ): boolean {
 	noteBridgeCommand('systemCall', action)

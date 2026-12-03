@@ -11,7 +11,7 @@ const SRC = readFileSync(join(__dirname, 'AppEntryGate.tsx'), 'utf8')
 // the call is written over several lines since the reason argument was added
 const GUARD = SRC.search(/shellNotReadyWaitReason\(\{\s*isShell: isShellContext\(\),\s*walletStatus: shellWalletStatus,\s*presence,/)
 // The explicit no_key gates that may precede the guard: the native no_key answer, the no_key route, or the no_key watcher.
-const EXPLICIT_NO_KEY = /readFailureDue|A read failure only changes where the page goes|NO_KEY_ERROR|no_key|onNativeNoKey|noKeyCtl|installNativeNoKeyWatcher|nativeStartRoute|route === 'onboard'/
+const EXPLICIT_NO_KEY = /readFailureDue|NO_KEY_ERROR|no_key|onNativeNoKey|noKeyCtl|installNativeNoKeyWatcher|nativeStartRoute|route === 'onboard'|judged\.account === 'no_account'/
 
 function callSites(): number[] {
 	const out: number[] = []

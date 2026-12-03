@@ -1,10 +1,25 @@
+import { BrowserChatHost, BrowserChatOutlet } from '@/components/BrowserChatHost'
+import { closeBrowserVoiceCall, switchBrowserVoiceAccount } from '@/services/browserVoiceCallLifecycle'
+import { switchVoiceV4RecipientAccount } from '@/services/voiceV4RecipientKeys'
+import { isV4VoiceSignalText } from '@/utils/voiceCallSignal'
+import type { VoiceCallSignal } from '@/utils/voiceCallSession'
+import { classifyProtectedV4, publishBrowserV4Accept } from '@/services/voiceV4Inbox'
+import { nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
+import { requestNativeV4Command, requestNativeVoiceBridge } from '@/services/nativeVoiceV4Handoff'
+import { getChatAccessState, subscribeChatAccess } from '@/services/passcode/chatAccessGuard'
+import { confirmV4AnswerUnlock } from '@/services/passcode/uiUnlockNative'
+import { requestNativeAck } from '@/services/nativeChatRouteRegister'
+import { encryptForPeerTemporary } from '@/services/voiceV4Flow'
+import type { V4Offer, V4Accept } from '@/services/voiceV4Schema'
+import { V4_RELAY_INTEROP_READY } from '@/services/voiceV4Media'
+import { verifyOfferV4 } from '@/services/voiceV4Verification'
 import { emitDeliveryReceipt } from '@/services/deliveryReceiptBus'
 import { markDeliveredFrom, mergeBatchIntoCurrent, mergeOwnRowIntoCurrent, mergePhoneCalls, pickCurrentProfiles } from '@/services/chatRowMerge'
 import { isBeamioWebHostname } from '@/utils/beamioWebHost'
 import { qaLine } from '@/utils/qaLog'
 import { shellChatBlockedText } from '@/services/shellChatCapability'
 import { nativePrereadRoundInFlight } from '@/services/prereadRound'
-import { resolveRecipientForSend } from "@/utils/recipientPublicKey"
+import { resolveRecipientForSend, resolveTrustedRoute, recordFirstPinFor } from "@/utils/recipientPublicKey"
 // App.tsx
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect, startTransition, useSyncExternalStore } from "react"
 import { Navigate, Route, Routes, useNavigate, useLocation, useParams } from "react-router-dom"
@@ -62,7 +77,7 @@ import { createQueueStore } from "@/services/sendQueue"
 import { createReceiptStore, persistBatchReceipts, persistReceiptEvidence } from "@/services/receiptEvidence"
 import { docTaggerFor, mayUseChatDocs, queueCodecFor } from "@/services/sendQueueCodec"
 import { createHeldLineTracker, createUnreadableTracker } from "@/services/receiptHold"
-import { recordInboundLine, recordDroppedLine, recordRejectedLine, newInboundLists, classifyInboundLine, parseInboundLine, settleInputOf, routeArrivedLine, unparseableDropLogLine } from "@/services/inboundRowRecord"
+import { recordInboundLine, recordDroppedLine, recordConsumedVoiceLine, recordRejectedLine, newInboundLists, classifyInboundLine, parseInboundLine, settleInputOf, routeArrivedLine, unparseableDropLogLine } from "@/services/inboundRowRecord"
 import { recordInboundDedupeMarkers, forgetInboundDedupeMarkers } from "@/utils/inboundDedupeStore"
 import { dropTakenInboundLines } from "@/utils/inboundLineQueue"
 import type { HistoryEntry } from "@conet.project/chat-sdk"
@@ -176,12 +191,24 @@ import { getCallCapabilityState, probeCallCapabilityNow, startCallCapabilityProb
 import { callAllowed } from '@/services/callCapability'
 import { mapServerError } from '@/locale/mapServerError'
 import { installPwaLifecycleRecovery } from '@/utils/pwaLifecycleRecovery'
-import { clearConnectedCallIfMatches, installNativeCallHangupWatcher, handleRegisteredNativeCallHangup } from '@/utils/nativeCallHangup'
-import { storedVoiceSignal, verifiedVoiceSignalFromLine, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, applyNativeIncomingVoiceOfferFromLine, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
+import { clearConnectedCallIfMatches, installNativeCallHangupWatcher, handleShellNativeCallHangup } from '@/utils/nativeCallHangup'
+import { verifiedVoiceSignalFromLine, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
 
 /** bounds on the start path's side calls. A stalled call falls back and the start goes on (the UI is already shown). */
 const BOOT_PROVISION_TIMEOUT_MS = 8_000
 const BOOT_LOCALE_SYNC_TIMEOUT_MS = 15_000
+
+async function resumeNativeV4Answer(eoa: string): Promise<void> {
+	const uiReady = () => shellPublicEoaOrEmpty().toLowerCase() === eoa &&
+		nativeVoiceV4Bridge.uiReadyFor(eoa) && !getChatAccessState().locked
+	if (!uiReady()) return
+	const confirmed = await confirmV4AnswerUnlock(eoa, nativeVoiceV4Bridge, async cmd => {
+		const answer = await requestNativeAck(cmd, 8_000, cmd.reqId as number)
+		return answer.kind === 'payload' ? answer.payload : null
+	})
+	if (confirmed && uiReady())
+		await nativeVoiceV4Bridge.resumeAnswer(eoa, args => requestNativeV4Command('voiceV4ResumeAnswer', args))
+}
 
 global.Buffer = require("buffer").Buffer
 
@@ -212,10 +239,6 @@ function ChatAddressDeepLinkRedirect() {
 		setIncomingOfferTagLookup((addr) => formatLookedUpBeamioTag(resolvePeerSearchResult(addr)?.username))
 		return () => setIncomingOfferTagLookup(null)
 	}, [resolvePeerSearchResult])
-	// Native local hangup of a connected call (v66 §73): global, so it works when the chat page is not mounted. One watcher only.
-	useEffect(() => installNativeCallHangupWatcher((payload) => {
-		handleRegisteredNativeCallHangup(payload)
-	}) ?? undefined, [])
 	// QA build only (utils/qaAckOrder.ts, compile-time switch): the read-only state export reads the account's chats and the queue documents (ids only); folded away in every other build
 	useEffect(() => {
 		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK !== 'true') return undefined
@@ -267,6 +290,10 @@ function inboundSignerOf(msg: message): { signer: string; displayText: unknown }
 }
 
 function AppShell() {
+  // Keep system hangup handling alive after navigation away from chat.
+  useEffect(() => installNativeCallHangupWatcher(payload => {
+    handleShellNativeCallHangup(payload, shellPublicEoaOrEmpty().toLowerCase())
+  }) ?? undefined, [])
   const ROUTE_LOCK_ENABLED = false
   const {
     isInitialLoading,
@@ -407,6 +434,7 @@ function AppShell() {
   const runningRef = useRef(false)
   const pendingQueueRef = useRef<string[]>([])
   const processedIdsRef = useRef<Set<string>>(new Set())
+	const consumedVoiceHashesRef = useRef(new Set<string>())
   // the streaks of unreadable queue documents (per sendId) and the back-off of held receipt lines; page memory only
   const receiptUnreadableRef = useRef(createUnreadableTracker())
   const heldLinesRef = useRef(createHeldLineTracker())
@@ -416,7 +444,6 @@ function AppShell() {
   // The lines of a chat start (App init and the account change). A signed end on a line stops its (replayed) offer from ringing the shell.
   const handleInitChatLine = useCallback((message: string) => {
     noteVoiceCallsEnded(voiceCallHandlesEndedInBatch([message], recoverChatSigner))
-    applyNativeIncomingVoiceOfferFromLine(message)
     setChartsRef.current((prev: string[]) => [...prev, message])
   }, [])
   setChartsRef.current = setCharts
@@ -1008,6 +1035,14 @@ function AppShell() {
 			setKeyOnlyEntered(false)
 			return
 		}
+		// Candidates before r9 could save decrypted signaling as a chat row.
+		for (const localProfile of profiles) {
+			for (const chat of localProfile.chats ?? []) {
+				if (Array.isArray(chat?.messages) && chat.messages.some(row => isV4VoiceSignalText(row?.text))) {
+					chat.messages = chat.messages.filter(row => !isV4VoiceSignalText(row?.text))
+				}
+			}
+		}
 		//a shell runs the init once per account. A second call for the same account (the loading page's wallet-ready, or
 			// the entry gate's re-run) would repeat the chat start, the push bind and the history reload, so it is a skip.
 			if (isShellContext()) {
@@ -1223,7 +1258,6 @@ function AppShell() {
 				setGossip,
 				message => {
 					noteVoiceCallsEnded(voiceCallHandlesEndedInBatch([message], recoverChatSigner))
-					applyNativeIncomingVoiceOfferFromLine(message)
 					setChartsRef.current((prev: string[]) => [...prev, message])
 				},
 				45_000,
@@ -1269,6 +1303,7 @@ function AppShell() {
 		document.addEventListener('visibilitychange', onVisibility)
 		window.addEventListener('pageshow', onPageShow)
 		const onPageHide = () => {
+			closeBrowserVoiceCall('page_reload')
 			// True unload / bfcache — drop listen so mailbox can saveLocal + APNs for killed app.
 			pauseGossipListenOnBackground(setGossip)
 		}
@@ -1290,6 +1325,7 @@ function AppShell() {
 
 	const profilesForVoiceDeclineRef = useRef(profiles)
 	const allNodesForVoiceDeclineRef = useRef(allNodes)
+	const nativeV4CallbackArmorsRef = useRef(new Map<string,{inner?:string;armor?:string;record:(armor:string,digest:string)=>Promise<void>}>())
 	const setProfilesForVoiceRef = useRef(setProfiles)
 	profilesForVoiceDeclineRef.current = profiles
 	// Seed recipient → mailbox routes from saved chats so sendMessage can keep
@@ -1303,6 +1339,167 @@ function AppShell() {
 	}, [profiles])
 	allNodesForVoiceDeclineRef.current = allNodes
 	setProfilesForVoiceRef.current = setProfiles
+	useEffect(() => {
+		let observedEoa=shellPublicEoaOrEmpty().toLowerCase()
+		let unlockInputOperable=false
+		const reportShown=()=>{
+			const eoa=shellPublicEoaOrEmpty().toLowerCase()
+			const id=nativeVoiceV4Bridge.takeShown(eoa,unlockInputOperable)
+			if(id)void requestNativeVoiceBridge('incomingCallUnlockShown',id,id.generation)
+		}
+		const bindPendingForCurrentAccount=()=>{
+			const request=nativeVoiceV4Bridge.pendingUnlockRequest()
+			const eoa=shellPublicEoaOrEmpty().toLowerCase()
+			const offer=request && lookupIncomingVoiceOffer(request.callId,request.sessionId)
+			if(!offer||offer.proto!==4||offer.to!==eoa)return
+			void verifyOfferV4(offer,eoa).then(valid=>{
+				if(valid && nativeVoiceV4Bridge.bindPendingUnlock(offer as V4Offer,eoa)){
+					reportShown()
+					void resumeNativeV4Answer(eoa)
+				}
+			})
+		}
+		const onUnlockInput=()=>{
+			unlockInputOperable=true
+			reportShown()
+		}
+		const onUiUnlocked=()=>{
+			unlockInputOperable=false
+			if(getChatAccessState().locked)return
+			const eoa=shellPublicEoaOrEmpty().toLowerCase()
+			nativeVoiceV4Bridge.noteUiReady(eoa)
+			bindPendingForCurrentAccount()
+			void resumeNativeV4Answer(eoa)
+		}
+		const onNativeV4 = (event: Event) => {
+			const outer = (event as CustomEvent<Record<string, unknown>>).detail
+			const detail = outer?.action==='chatModuleEvent' && outer.event && typeof outer.event==='object'
+				? outer.event as Record<string,unknown> : outer
+			if (!detail || typeof detail !== 'object') return
+			const action=detail.action||detail.type
+			const eoa = shellPublicEoaOrEmpty().toLowerCase()
+			if (action === 'voiceV4NativeReady') {
+				bindPendingForCurrentAccount()
+				return
+			}
+			if (action === 'incomingCallUnlockRequest') {
+				if (!nativeVoiceV4Bridge.noteUnlock(detail)) return
+				bindPendingForCurrentAccount()
+				window.dispatchEvent(new Event('beamio-voice-v4-unlock-request'))
+				return
+			}
+			if (action === 'voiceV4AcceptReady') {
+				const callId = typeof detail.callId === 'string' ? detail.callId : ''
+				const sessionId = typeof detail.sessionId === 'string' ? detail.sessionId : ''
+				const generation = typeof detail.generation === 'string' ? detail.generation : ''
+				const offer = lookupIncomingVoiceOffer(callId, sessionId)
+				if (!offer || offer.proto !== 4 || offer.to !== eoa || detail.eoa !== eoa || !generation) return
+				void (async () => {
+					if (!await verifyOfferV4(offer, eoa)) return
+					const boundOffer=nativeVoiceV4Bridge.currentOffer(callId, sessionId, eoa, generation)
+					if (boundOffer?.sig !== (offer as V4Offer).sig) return
+					let attempted=false
+					const sendCallback=async (accept:V4Accept, originalOffer:V4Offer) => {
+						attempted=true
+						const profile = profilesForVoiceDeclineRef.current?.[0]
+						if (!profile || shellPublicEoaOrEmpty().toLowerCase() !== eoa ||
+							(accountEoaFor('') || '').toLowerCase() !== eoa) return false
+						const row = (profile.chats || []).find((item: chatData) =>
+							item.address?.toLowerCase() === originalOffer.from)
+						const peer = await resolveTrustedRoute({address:originalOffer.from,chatData:row?.chatData},lookupRecipientRecord)
+						if (!peer.ok) return false
+						recordFirstPinFor(originalOffer.from,peer)
+						const intentKey=`${eoa}:${callId}:${sessionId}:${generation}`
+						let armorContext=nativeV4CallbackArmorsRef.current.get(intentKey)
+						if(!armorContext){
+							armorContext={record:async (stored)=>{armorContext!.armor=stored}}
+							nativeV4CallbackArmorsRef.current.set(intentKey,armorContext)
+						}
+						const armor=armorContext.inner || await encryptForPeerTemporary(originalOffer.cv, JSON.stringify(accept))
+						armorContext.inner=armor
+						const stillBound=nativeVoiceV4Bridge.currentOffer(callId,sessionId,eoa,generation)
+						if (shellPublicEoaOrEmpty().toLowerCase() !== eoa || stillBound?.sig !== originalOffer.sig) return false
+						const sent=await sendMessage(peer.publicArmored, armor, '', allNodesForVoiceDeclineRef.current || [],
+							{recipientRouteArmored:peer.routersArmoreds,armor:armorContext,
+								nativeSendId:`v4a-${callId}-${generation}`,requireNativeArmorReuse:true})
+						if(sent)nativeV4CallbackArmorsRef.current.delete(intentKey)
+						return sent
+					}
+					for(const delay of [0,500,1000,2000]){
+						if(delay) await new Promise<void>(resolve=>window.setTimeout(resolve,delay))
+						if(shellPublicEoaOrEmpty().toLowerCase()!==eoa ||
+							!nativeVoiceV4Bridge.currentOffer(callId,sessionId,eoa,generation)) return
+						attempted=false
+						if(await nativeVoiceV4Bridge.acceptReady(detail,sendCallback)) return
+						if(!attempted) return
+					}
+				})()
+				return
+			}
+			if (action === 'voiceV4CallPhase' && nativeVoiceV4Bridge.notePhase(detail)) {
+				window.dispatchEvent(new CustomEvent('beamio-voice-v4-active', {detail}))
+				const offer = lookupIncomingVoiceOffer(String(detail.callId || ''), String(detail.sessionId || ''))
+				if (offer?.proto === 4 && offer.to === eoa && ethers.isAddress(offer.from)) {
+					const contact = (profilesForVoiceDeclineRef.current?.[0]?.chats || [])
+						.find((item: chatData) => item.address?.toLowerCase() === offer.from)?.beamio
+						|| resolvePeerSearchResult(offer.from)
+						|| emptySearchResultForAddress(offer.from)
+					setGlobalIncomingVoiceCall(null)
+					setChatHomeItem(contact)
+					navigate('/chat')
+				}
+				return
+			}
+			if (action === 'voiceV4Terminal') {
+				const cause = nativeVoiceV4Bridge.noteTerminal(detail)
+				if (!cause) return
+				const callId = String(detail.callId)
+				const sessionId = String(detail.sessionId)
+				nativeV4CallbackArmorsRef.current.delete(`${eoa}:${callId}:${sessionId}:${String(detail.generation)}`)
+				window.dispatchEvent(new CustomEvent('beamio-voice-v4-terminal', {detail:{callId,sessionId,cause}}))
+				const currentProfiles=profilesForVoiceDeclineRef.current
+				const rows=Array.isArray(currentProfiles?.[0]?.phoneCalls) ? currentProfiles[0].phoneCalls : []
+				const row=findPhoneCallByIds(rows,{callId,sessionId})
+				if(row && !isPhoneCallTerminalStatus(row.status)) {
+					const next=[...currentProfiles]
+					next[0]={...next[0],phoneCalls:replacePhoneCallInRows(rows,{...row,status:'ended',endedAt:Date.now()})}
+					profilesForVoiceDeclineRef.current=next
+					setProfilesForVoiceRef.current(next)
+					if(CoNET_Data) CoNET_Data.profiles=next
+					void storeSystemData()
+				}
+				forgetIncomingVoiceOffer(callId, sessionId)
+				setGlobalIncomingVoiceCall(previous => previous && sameCallId(previous.signal?.callId, callId) ? null : previous)
+			}
+		}
+		window.addEventListener('cashtreesios', onNativeV4)
+		window.addEventListener('cashtreesandroid', onNativeV4)
+		window.addEventListener('beamio-voice-v4-unlock-input',onUnlockInput)
+		window.addEventListener('beamio-voice-v4-ui-unlocked',onUiUnlocked)
+		const offChatAccess = subscribeChatAccess(() => {
+			if (getChatAccessState().locked) nativeVoiceV4Bridge.noteUiLocked()
+		})
+		const offIdentity=onShellPublicEoaChange(()=>{
+			const nextEoa=shellPublicEoaOrEmpty().toLowerCase()
+			if(nextEoa!==observedEoa){
+				if (isCashTreesNativeWebView()) switchVoiceV4RecipientAccount(nextEoa)
+				if(observedEoa) nativeVoiceV4Bridge.clearReady()
+				observedEoa=nextEoa
+				unlockInputOperable=false
+				nativeV4CallbackArmorsRef.current.clear()
+			}
+			bindPendingForCurrentAccount()
+		})
+		bindPendingForCurrentAccount()
+		return () => {
+			offIdentity()
+			offChatAccess()
+			window.removeEventListener('cashtreesios', onNativeV4)
+			window.removeEventListener('cashtreesandroid', onNativeV4)
+			window.removeEventListener('beamio-voice-v4-unlock-input',onUnlockInput)
+			window.removeEventListener('beamio-voice-v4-ui-unlocked',onUiUnlocked)
+		}
+	}, [navigate, resolvePeerSearchResult, setChatHomeItem])
 	/**
 	 * CallKit Decline / Telecom Decline can fire before gossip decrypt has
 	 * remembered the offer, or before chats[] has the caller's route/PGP.
@@ -1630,11 +1827,10 @@ function AppShell() {
 
 			const callId = String(detail.callId || '').trim()
 			const sessionId = String(detail.sessionId || '').trim()
+			const answeredOffer=lookupIncomingVoiceOffer(callId, sessionId)
+			if (answeredOffer?.proto === 4) return
 			const key = `${callId}:${sessionId}`
 			if (!callId && !sessionId) return
-			// The shell may answer before this page has the offer; remember it so
-			// the call record ends as "Call ended", not "Call cancelled".
-			noteNativeCallAnswered(callId, sessionId)
 			if (nativeVoiceAnswerKeyRef.current === key) return
 			nativeVoiceAnswerKeyRef.current = key
 			pendingAnswerKey = key
@@ -1644,6 +1840,7 @@ function AppShell() {
 				if (cancelled) return
 				if (pendingAnswerKey !== key) return
 				const offer = lookupIncomingVoiceOffer(callId, sessionId)
+				if (offer?.proto === 4) { clearLateAccept(); return }
 				if (!offer) {
 					attempts += 1
 					if (attempts < 24) {
@@ -1653,6 +1850,8 @@ function AppShell() {
 					}
 					return
 				}
+				// Only a known V3 offer can use the legacy answer event as answered evidence.
+				noteNativeCallAnswered(callId, sessionId)
 
 				const caller = String(offer.from || '').trim()
 				if (!ethers.isAddress(caller)) {
@@ -1687,6 +1886,8 @@ function AppShell() {
 		const onNativeConnected = (event: Event) => {
 			const detail = (event as CustomEvent<{ action?: string; callId?: string; sessionId?: string }>).detail
 			if (detail?.action !== 'callConnected') return
+			const connectedOffer=lookupIncomingVoiceOffer(String(detail.callId || ''), String(detail.sessionId || ''))
+			if (!connectedOffer || connectedOffer.proto === 4) return
 			noteNativeCallAnswered(String(detail.callId || ''), String(detail.sessionId || ''))
 		}
 
@@ -1921,6 +2122,11 @@ function AppShell() {
 	// worker is not ready yet, the bridge queues the request and runs it when it is.
 	// the account of the history is the same source as the owner (accountEoaFor), not the keyID.
 	const historyEoa = historyAccountOf(profiles?.[0])
+	const browserVoiceEoa = String(profiles?.[0]?.keyID || '').trim()
+	useLayoutEffect(() => {
+		switchVoiceV4RecipientAccount(isCashTreesNativeWebView() ? shellPublicEoaOrEmpty().toLowerCase() : browserVoiceEoa.toLowerCase())
+		switchBrowserVoiceAccount(browserVoiceEoa)
+	}, [browserVoiceEoa])
 	const prevHistoryEoaRef = useRef('')
 	// The recipient's pending delivery receipts (receiptOutbox.ts): recorded per account and sent again until one send succeeds. Browser page only: a shell's native module sends its own receipts.
 	const receiptOutboxRef = useRef<{ account: string; outbox: ReceiptOutbox } | null>(null)
@@ -2262,6 +2468,7 @@ function AppShell() {
 		const startPhoneCalls = profile.phoneCalls
 		const batchDelivered: Array<{ sendId: string; from: string; line: string }> = []
 		const chatsToAutoReply: chatData[] = []
+		let newChatMessageCount = 0
 		// Calls whose end is in this same batch (a cold start replays the whole
 		// native inbox at once): their offer must not ring the shell again.
 		const voiceCallsEndedInBatch = voiceCallHandlesEndedInBatch(uniqLines, recoverChatSigner)
@@ -2318,19 +2525,61 @@ function AppShell() {
 					signer: signAddr,
 				})
 			}
-			// Voice signals (offer, ringing, end, reject, timeout, accept) are admitted only inside a verified chat envelope
-			// (draft-v55 §62, v54 §61): the outer signer must equal envelope.from and the inner from. A voice text that fails this is
-			// dropped here, before any ring, page layer, row or ack, and the stored text is never a voice signal the page did not verify.
-			// Detected on the unwrapped content (nested and escaped voice texts too), not by a text pattern.
-			const looksLikeVoiceSignal = typeof displayText === 'string' && Boolean(parseVoiceCallSignal(displayText))
-			const verifiedVoice = looksLikeVoiceSignal
-				? verifiedVoiceSignalFromLine(JSON.stringify({ text: msg.text, signMessage: msg.signMessage, from: msg.from }))
-				: null
-			if (looksLikeVoiceSignal && !verifiedVoice) {
+			const consumeV4Voice = () => {
+				recordConsumedVoiceLine(inboundLists, raw)
+				const hashes = consumedVoiceHashesRef.current
+				for (const hash of inboundArmorHashesOf([raw])) hashes.add(hash)
+				if (hashes.size > 5000) hashes.delete(hashes.values().next().value!)
+			}
+			// r5 keeps the temporary recipient ID inside the signed chat body.
+			const looksLikeVoiceSignal = typeof displayText === 'string' &&
+				(Boolean(parseVoiceCallSignal(displayText)) || isV4VoiceSignalText(displayText))
+			const protectedV4 = looksLikeVoiceSignal ? null : await classifyProtectedV4(
+				displayText, claimedFrom === signAddr ? signAddr : null, corpusAccountOf(profile),
+			)
+			if (protectedV4?.kind === 'retired') {
+				consumeV4Voice()
+				continue
+			}
+			const protectedVoice = protectedV4?.kind === 'signal' ? protectedV4.signal : null
+			if (protectedVoice?.type === 'voice_call_accept_v1' && isCashTreesNativeWebView()) {
+				const forwarded = await nativeVoiceV4Bridge.acceptReceived(protectedVoice as V4Accept,
+					args => requestNativeV4Command('voiceV4AcceptReceived', args))
+				if (!forwarded) {
+					recordRejectedLine(inboundLists, raw)
+					const rejectedKey = getMsgKey(raw)
+					if (rejectedKey) processedIdsRef.current.delete(rejectedKey)
+					continue
+				}
+			}
+			const verifiedVoice = protectedVoice
+				? protectedVoice as unknown as VoiceCallSignal
+				: looksLikeVoiceSignal
+					? verifiedVoiceSignalFromLine(JSON.stringify({ text: msg.text, signMessage: msg.signMessage, from: msg.from }))
+					: null
+			// An offer must pass its channel auth and temporary PGP fingerprint checks before a ring or UI identity appears.
+			const voiceV4OfferValid = verifiedVoice?.type !== 'voice_call_offer_v1' ||
+				await verifyOfferV4(verifiedVoice, corpusAccountOf(profile), Date.now())
+			if (voiceV4OfferValid && verifiedVoice?.type === 'voice_call_offer_v1' && isCashTreesNativeWebView()) {
+				const eoa=corpusAccountOf(profile)
+				if(nativeVoiceV4Bridge.bindPendingUnlock(verifiedVoice as V4Offer,eoa)){
+					window.dispatchEvent(new Event('beamio-voice-v4-unlock-request'))
+				void resumeNativeV4Answer(eoa)
+				}
+			}
+			const isV4Voice = verifiedVoice?.proto === 4
+			const unprotectedV4Callback = isV4Voice && verifiedVoice.type !== 'voice_call_offer_v1' && !protectedVoice
+			if (protectedV4?.kind === 'rejected' || ((looksLikeVoiceSignal || protectedVoice) &&
+				(!verifiedVoice || !voiceV4OfferValid || unprotectedV4Callback || !V4_RELAY_INTEROP_READY))) {
 				console.warn('[addNewMessage] voice signal dropped: no verified chat envelope')
 				recordRejectedLine(inboundLists, raw)
 				const droppedKey = getMsgKey(raw)
 				if (droppedKey) processedIdsRef.current.delete(droppedKey)
+				continue
+			}
+			if (protectedVoice?.type === 'voice_call_accept_v1') {
+				if (!isCashTreesNativeWebView()) publishBrowserV4Accept(protectedVoice)
+				consumeV4Voice()
 				continue
 			}
 			let voiceControlConsumed = false
@@ -2622,6 +2871,15 @@ function AppShell() {
 					signal?.type === 'voice_end_v1' &&
 					signal.sessionId
 				) {
+					// Once connected, only authenticated media hangup may end the peer call.
+					const endRow = findPhoneCallByIds(Array.isArray(profile.phoneCalls) ? profile.phoneCalls : [], {
+						callId: signal.callId, sessionId: signal.sessionId,
+					})
+					if (endRow?.status === 'answered' || endRow?.answeredAt) {
+						if (isV4Voice) consumeV4Voice()
+						else recordDroppedLine(inboundLists, raw)
+						continue
+					}
 					// The peer ended the call: a later native hang-up for these handles is a no-op (v66 §73).
 					clearConnectedCallIfMatches(signal.callId, signal.sessionId)
 					markVoiceCallTerminal(signal.callId, signal.sessionId)
@@ -2656,10 +2914,12 @@ function AppShell() {
 					if (merged) {
 						profile.phoneCalls = replacePhoneCallInRows(callRows, merged)
 					}
+					voiceControlConsumed = true
 				}
 			} catch {
-				/* Ordinary chat text is not a voice offer. */
+				if (isV4Voice) throw new Error('voice_dispatch_failed')
 			}
+			if (isV4Voice) { consumeV4Voice(); continue }
 			if (voiceControlConsumed) { recordDroppedLine(inboundLists, raw); continue }
 
 			// Delivery receipt → mark sender bubble Delivered; never a chat bubble / unread.
@@ -2754,8 +3014,6 @@ function AppShell() {
 				"sent",
 				{
 					...(falseClaim ? { claimedFrom: falseClaim } : {}),
-					// The voice gate passed for this text: the stored row may drive call state (voiceVerified marker, no key).
-					voiceVerified: Boolean(verifiedVoice),
 				},
 			)
 
@@ -2825,6 +3083,10 @@ function AppShell() {
 			})
 			const rowKey = getMsgKey(raw)
 			if (rowKey) {
+				if (isNew && !seenMsgRef.current.has(rowKey)) {
+					seenMsgRef.current.add(rowKey)
+					newChatMessageCount += 1
+				}
 				storedRowKeysRef.current.add(rowKey)
 				if (storedRowKeysRef.current.size > 5000) {
 					const oldest = storedRowKeysRef.current.values().next().value
@@ -2937,6 +3199,7 @@ function AppShell() {
 		nextProfiles[0] = nextProfile
 		profile.chats = mergedChats // the code below reads the batch's profile object
 		setProfiles(nextProfiles)
+		if (newChatMessageCount > 0) setMessageCount(prev => prev + newChatMessageCount)
 		temp.profiles = nextProfiles
 		if (currentTemp && currentTemp !== temp) currentTemp.profiles = nextProfiles
 		setCoNET_Data(currentTemp ?? temp)
@@ -3015,35 +3278,6 @@ function AppShell() {
 			}
 		}
 	}
-
-	// ① 先统计（不要清 charts）— 排除 delivery receipt（不进 native icon badge）
-	useEffect(() => {
-		if (!Array.isArray(charts) || charts.length === 0) return
-
-		let delta = 0
-		const seen = seenMsgRef.current
-
-		for (const raw of charts) {
-			const key = getMsgKey(raw)
-			if (!key) continue
-			if (seen.has(key)) continue
-			// Protocol delivery receipt must not bump Footer / native icon badge.
-			try {
-				const obj = typeof raw === 'string' ? JSON.parse(raw) : raw
-				const text = obj?.text
-				if (text != null && parseChatDeliveryReceiptV1(text)) {
-					seen.add(key)
-					continue
-				}
-			} catch {
-				/* count as normal if unwrap fails */
-			}
-			seen.add(key)
-			delta += 1
-		}
-
-		if (delta > 0) setMessageCount(prev => prev + delta)
-	}, [charts, setMessageCount, seenMsgRef])
 
   /**
    * 检查字符串是否是 signOfflineTransferERC3009 产生的 JSON 结构
@@ -3372,6 +3606,7 @@ function AppShell() {
 				// mailbox still holds the copy. Confirm once a write has landed so it is ACKed.
 				const replayRows: string[] = []
 				const replayDrops: string[] = []
+				const replayVoice: string[] = []
 				for (const raw of batch) {
 					const key = getMsgKey(raw)
 					if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && key) rxNote('arr', key) // hook variant only: this line reached the batch
@@ -3390,6 +3625,11 @@ function AppShell() {
 						if (replayed.kind !== 'signed') continue
 						const replaySigner = inboundSignerOf(replayed.message as unknown as message)
 						if (!replaySigner) continue
+						const hashes = inboundArmorHashesOf([raw])
+						if (hashes.some(hash => consumedVoiceHashesRef.current.has(hash))) {
+							replayVoice.push(raw)
+							continue
+						}
 						// the sender sent this message again (it may never have got the receipt): send the receipt again (receiptOutbox.ts redelivered)
 						noteRedeliveredLine(nativeReceiptPath() ? null : receiptOutboxFor(), replaySigner.signer, extractInboundSendId(replaySigner.displayText), profiles?.[0]?.chats)
 						;(key && storedRowKeysRef.current.has(key) ? replayRows : replayDrops).push(raw)
@@ -3399,18 +3639,18 @@ function AppShell() {
 					toProcess.push(raw)
 				}
 				const confirmAlreadyHandled = () => {
-					if (!replayRows.length && !replayDrops.length) return
+					if (!replayRows.length && !replayDrops.length && !replayVoice.length) return
 					const ackTarget = captureInboundAckTarget()
 					// in the browser a replayed line is ACKed only when it already carries a dedupe marker (written after a confirmed append, or for a dropped line); the others are held and the mailbox sends them again.
-					// A native shell keeps the old split: a line with a row in this session is a row, any other line is dropped (no native ACK).
+					// Verified V4 copies are tracked by armor hash. Ordinary copies keep the chat row and marker rules.
 					const replayPlan = planReplayAcks({ browser: ackTarget.browser, rows: replayRows, drops: replayDrops, hasMarker: isInboundLineMarked })
 					if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') {
 						for (const l of replayPlan.confirmed) qaEvent('replay_ack', undefined, `h${String(inboundArmorHashesOf([l])[0] ?? '').toLowerCase().replace(/[^0-9a-f]/g, '').slice(-8)}`)
 						for (const l of replayPlan.held) qaEvent('replay_held', undefined, `h${String(inboundArmorHashesOf([l])[0] ?? '').toLowerCase().replace(/[^0-9a-f]/g, '').slice(-8)}`)
 					}
-					if (!replayPlan.rowLines.length && !replayPlan.dropLines.length) return
+					if (!replayPlan.rowLines.length && !replayPlan.dropLines.length && !replayVoice.length) return
 					const endReplayLock = beginChatWrite()
-					void settleInboundBatch({ rowLines: replayPlan.rowLines, dropLines: replayPlan.dropLines }, {
+					void settleInboundBatch({ rowLines: replayPlan.rowLines, dropLines: replayPlan.dropLines, voiceLines: replayVoice }, {
 						target: {
 							...ackTarget,
 							ackDisplayed: (hashes) => requestAnimationFrame(() => ackTarget.ackDisplayed(hashes)),
@@ -3477,6 +3717,7 @@ function AppShell() {
 	}, [charts, profiles])
 
   return (
+		<BrowserChatHost content={<ShellChatGate><Chat key={browserVoiceEoa.toLowerCase()} /></ShellChatGate>}>
 		<div
 			className="overscroll-none flex min-h-[100dvh] flex-col"
 			style={{ backgroundColor: '#000414' }}
@@ -3506,8 +3747,8 @@ function AppShell() {
 					<Route path="/BountyBoard/genesis-referral/l1" element={<GenesisL1EvangelistManagePage />} />
 					<Route path="/BountyBoard/across-the-network" element={<AcrossTheNetworkRoute />} />
 					<Route path="/qr" element={<QrOperationPage />} />
-					<Route path="/Chat" element={<ShellChatGate><Chat /></ShellChatGate>} />
-					<Route path="/chat" element={<ShellChatGate><Chat /></ShellChatGate>} />
+					<Route path="/Chat" element={isCashTreesNativeWebView() ? <ShellChatGate><Chat /></ShellChatGate> : <BrowserChatOutlet />} />
+					<Route path="/chat" element={isCashTreesNativeWebView() ? <ShellChatGate><Chat /></ShellChatGate> : <BrowserChatOutlet />} />
 					<Route path="/chat/:id" element={<ChatAddressDeepLinkRedirect />} />
 					<Route path="/phone" element={<PhoneHistoryPage />} />
 					<Route path="/settings" element={<MyWallet />} />
@@ -4083,6 +4324,7 @@ function AppShell() {
 				)}
 			</AnimatePresence>
 		</div>
+		</BrowserChatHost>
 	)
 }
 

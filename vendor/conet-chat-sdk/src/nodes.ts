@@ -10,9 +10,29 @@
 
 import type { NodeInfo } from './types.js'
 
-/** `{https|http}://{domain}.conet.network/post` — SI developer guide `postUrl`. */
+const NODE_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
+
+/** The registry supplies a single ASCII DNS label, never a host, IP or URL. */
+export function conetNodeUrl(domain: unknown, path: '/' | '/post' = '/post', https = true): string | null {
+	if (typeof domain !== 'string' || !NODE_LABEL.test(domain)) return null
+	const label = domain.toLowerCase()
+	if (label.startsWith('xn--')) return null
+	const hostname = `${label}.conet.network`
+	const origin = `${https ? 'https' : 'http'}://${hostname}`
+	try {
+		const url = new URL(origin + path)
+		if (url.origin !== origin || url.hostname !== hostname || url.pathname !== path || url.search || url.hash) return null
+		return url.href
+	} catch {
+		return null
+	}
+}
+
+/** SI developer guide `postUrl`: validates the registry label before returning the URL. */
 export function postUrl(domain: string, https = true): string {
-	return `${https ? 'https' : 'http'}://${domain}.conet.network/post`
+	const url = conetNodeUrl(domain, '/post', https)
+	if (!url) throw new Error('invalid_conet_node')
+	return url
 }
 
 export const getRandomNode = (allNodes: NodeInfo[]): NodeInfo | null => {
@@ -58,6 +78,21 @@ export const mailboxDomainsFor = (nodes: NodeInfo[], ...routeKeys: Array<string 
 	return out
 }
 
+/** Keep the signed relay identifier, while treating equivalent DNS labels as one host. */
+export function pickVoiceV4Nodes(nodes: readonly NodeInfo[], ...routeKeys: string[]): NodeInfo[] {
+	const valid = nodes.filter(node => conetNodeUrl(node.domain))
+	const mailboxKeys = new Set(routeKeys.map(normalizeArmoredKey))
+	const unavailable = new Set(valid
+		.filter(node => mailboxKeys.has(normalizeArmoredKey(node.armoredPublicKey)))
+		.map(node => node.domain.toLowerCase()))
+	return valid.filter(node => {
+		const label = node.domain.toLowerCase()
+		if (!hasEntryPgpKey(node) || unavailable.has(label)) return false
+		unavailable.add(label)
+		return true
+	})
+}
+
 const GOSSIP_HEALTH_TTL_MS = 120_000
 const gossipHealthyCache = new Map<string, number>()
 
@@ -73,7 +108,7 @@ async function postWithTimeout(url: string, init: RequestInit, timeoutMs = 12_00
 	const ctrl = new AbortController()
 	const t = setTimeout(() => ctrl.abort(), timeoutMs)
 	try {
-		return await fetch(url, { ...init, signal: ctrl.signal })
+		return await fetch(url, { ...init, signal: ctrl.signal, redirect: 'error' })
 	} finally {
 		clearTimeout(t)
 	}
@@ -85,9 +120,11 @@ const probeGossipNode = async (node: NodeInfo, timeoutMs = 4_000): Promise<boole
 	// GET / only — never OPTIONS /post. Init samples up to 10 entries; SI 404 on a
 	// partial first record used to paint Chrome red even when the node was fine.
 	// Listen POST still does the real CORS preflight.
+	const url = conetNodeUrl(node.domain, '/')
+	if (!url) return false
 	try {
 		const res = await postWithTimeout(
-			`https://${node.domain}.conet.network/`,
+			url,
 			{ method: 'GET', headers: { Accept: 'text/html' } },
 			timeoutMs,
 		)
@@ -118,13 +155,14 @@ export const warmGossipNodesOnce = async (nodes: NodeInfo[]): Promise<void> => {
 	gossipWarmBusy = true
 	try {
 		const now = Date.now()
-		const healthy = nodes.filter((n) => isGossipNodeHealthy(n.domain))
+		const eligible = nodes.filter(node => conetNodeUrl(node.domain))
+		const healthy = eligible.filter((n) => isGossipNodeHealthy(n.domain))
 		// Refresh the two closest to expiry, and add enough new ones to reach the target.
 		const expiring = healthy
 			.filter((n) => (gossipHealthyCache.get(n.domain) || 0) - now < GOSSIP_HEALTH_TTL_MS / 3)
 			.slice(0, 2)
 		const need = Math.max(0, GOSSIP_WARM_TARGET - healthy.length + expiring.length)
-		const fresh = getRandomNodes(nodes.filter((n) => !isGossipNodeHealthy(n.domain)), Math.min(need + 2, 8))
+		const fresh = getRandomNodes(eligible.filter((n) => !isGossipNodeHealthy(n.domain)), Math.min(need + 2, 8))
 		await Promise.all([...expiring, ...fresh].map((n) => probeGossipNode(n)))
 	} finally {
 		gossipWarmBusy = false
@@ -145,15 +183,16 @@ export const stopGossipWarm = (): void => {
 }
 
 export const pickHealthyGossipNodes = async (nodes: NodeInfo[]): Promise<NodeInfo[]> => {
-	if (!nodes.length) return []
-	const cached = nodes.filter((n) => isGossipNodeHealthy(n.domain))
+	const eligible = nodes.filter(node => conetNodeUrl(node.domain))
+	if (!eligible.length) return []
+	const cached = eligible.filter((n) => isGossipNodeHealthy(n.domain))
 	if (cached.length >= 2) return cached
 	// Too few warm: use what is warm now and top up in the background.
 	if (cached.length === 1) {
 		void warmGossipNodesOnce(nodes)
 		return cached
 	}
-	const sample = getRandomNodes(nodes, Math.min(10, nodes.length))
+	const sample = getRandomNodes(eligible, Math.min(10, eligible.length))
 	const checks = await Promise.all(sample.map(async (node) => ({ node, ok: await probeGossipNode(node) })))
 	return checks.filter((n) => n.ok).map((n) => n.node)
 }
@@ -165,8 +204,9 @@ export const pickGossipEntryNodesForSend = async (
 	excludeDomains?: Set<string>,
 ): Promise<NodeInfo[]> => {
 	// Entries without a PGP key are skipped: they cannot be wrapped to (2.4).
-	const keyed = pool.filter(hasEntryPgpKey)
-	const filtered = excludeDomains?.size ? keyed.filter((node) => !excludeDomains.has(node.domain)) : keyed
+	const keyed = pool.filter(node => conetNodeUrl(node.domain) && hasEntryPgpKey(node))
+	const excluded = new Set(Array.from(excludeDomains ?? [], domain => domain.toLowerCase()))
+	const filtered = keyed.filter(node => !excluded.has(node.domain.toLowerCase()))
 	if (!filtered.length) return []
 	const healthy = await pickHealthyGossipNodes(filtered)
 	const source = healthy.length >= 2 ? healthy : filtered

@@ -1,3 +1,4 @@
+import { acceptBrowserVoiceTerminal, closeBrowserVoiceCall } from './browserVoiceCallLifecycle'
 /**
  * Bridge between SilentPassUI `services/chat.ts` and `@conet.project/chat-sdk`
  * worker client **or** native Conet Chat Modules:
@@ -234,7 +235,7 @@ const nativeSendReady = (): boolean =>
 export async function sendChatViaNativeDaemon(
 	to: ChatRoute,
 	payload: string,
-	opts?: { beamioNoPush?: boolean; armor?: SendArmorContext; matchesRecipient?: (armor: string) => Promise<boolean>; onReceipt?: (receipt: SendReceipt) => void; senderEoa?: string },
+	opts?: { beamioNoPush?: boolean; armor?: SendArmorContext; matchesRecipient?: (armor: string) => Promise<boolean>; onReceipt?: (receipt: SendReceipt) => void; senderEoa?: string; sendId?: string; requireArmorReuse?: boolean },
 ): Promise<boolean> {
 	// unit e: the UI lock refuses the send before any bridge request.
 	if (chatAccessRefused('send')) {
@@ -276,11 +277,14 @@ export async function sendChatViaNativeDaemon(
 	}
 	// IFACE-native-send-v1 (nativeSendProtocol.ts): with `send.armorReuse.v1` the page prepares, stores the armor, then sends it (every retry sends the SAME armor); an older shell takes the old path and its
 	// `sent: true` is reported as unconfirmed (never a proof). The result is the entry's acceptance, not a release: the queue decides that.
+	if(opts?.requireArmorReuse && (!activeSendReuse || !opts.armor || !opts.sendId)) return false
 	const result = await sendViaNative({
 		client: client as unknown as NativeSendClient,
 		reuse: activeSendReuse,
 		to: to as never,
 		payload,
+		sendId: opts?.sendId,
+		strictArmorReuse: opts?.requireArmorReuse,
 		beamioNoPush: opts?.beamioNoPush,
 		armor: opts?.armor,
 		matchesRecipient: opts?.matchesRecipient,
@@ -391,7 +395,7 @@ type VoiceRelayRequest = {
 	/** Own voice channel of the v3 call. */
 	sessionId: string
 	/** The call's channels (memory only). Kept so a restarted worker can reopen them. */
-	call?: VoiceCallV3Config
+	call?: VoiceCallV3Config | import('../../vendor/conet-chat-sdk/dist/voice-v4-runtime.js').VoiceCallV4Config
 }
 
 /** Survives a gossip-worker restart so an in-progress call can reopen its mailbox SSE. */
@@ -888,6 +892,7 @@ export const stopWorkerGossip = (): void => {
 	qaInvalidateBrowserListener()
 	if (QA_FUTURE_SAMPLE_TRACE) qaSampleStopListener()
 	if (activeClient) {
+		if (!activeClientIsNative && activeClientEoa) closeBrowserVoiceCall('transport_stopped', activeClientEoa)
 		try {
 			activeClient.destroy()
 		} catch {
@@ -1146,6 +1151,9 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 			if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') for (const e of qaPlainPurgeEventsOf(l.message)) qaEvent(e.name, undefined, e.detail)
 		}),
 	)
+	if (!useIosNative && !useAndroidNative) unsubs.push(client.on('voiceV4Terminal', (event) => {
+		if (activeClient === client && event.eoa === activeClientEoa) acceptBrowserVoiceTerminal(event)
+	}))
 	unsubs.push(client.on('voiceFrame', (frame) => {
 		for (const cb of voiceFrameListeners) {
 			try { cb(frame) } catch { /* isolate voice UI listeners */ }
@@ -1207,6 +1215,7 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 			}
 		}
 		if (activeClient === client) {
+			if (!activeClientIsNative && activeClientEoa) closeBrowserVoiceCall('transport_stopped', activeClientEoa)
 			try {
 				client.destroy()
 			} catch {
@@ -1415,11 +1424,11 @@ const openActiveVoiceRelay = (sessionId: string): Promise<boolean> => {
 }
 
 /** The last v3 call's channels, kept across voice_unlisten for a same-session reconnect. */
-let lastVoiceCall: { sessionId: string; call: VoiceCallV3Config } | null = null
+let lastVoiceCall: { sessionId: string; call: VoiceCallV3Config | import('../../vendor/conet-chat-sdk/dist/voice-v4-runtime.js').VoiceCallV4Config } | null = null
 
 export const startWorkerVoiceListen = async (
 	sessionId: string,
-	call?: VoiceCallV3Config,
+	call?: VoiceCallV3Config | import('../../vendor/conet-chat-sdk/dist/voice-v4-runtime.js').VoiceCallV4Config,
 ): Promise<boolean> => {
 	// A reconnect reopens the same session without the call: reuse its channels
 	// (same temporary wallets, keys and relays), so the peer keeps sending there.
@@ -1428,6 +1437,7 @@ export const startWorkerVoiceListen = async (
 	activeVoiceRelay = { sessionId, call }
 	const started = await openActiveVoiceRelay(sessionId)
 	if (started) return true
+	if (call && 'v' in call && call.v === 4) return false
 	if (activeVoiceRelay?.sessionId !== sessionId) {
 		console.warn('[voiceListen] session changed before the worker retry')
 		return false
@@ -1475,11 +1485,11 @@ export const forgetWorkerVoiceCall = (sessionId: string): void => {
 	if (lastVoiceCall?.sessionId === sessionId) lastVoiceCall = null
 }
 
-export const stopWorkerVoiceListen = async (sessionId: string): Promise<boolean> => {
+export const stopWorkerVoiceListen = async (sessionId: string, notifyPeer=true): Promise<boolean> => {
 	if (activeVoiceRelay?.sessionId === sessionId) activeVoiceRelay = null
 	if (!activeClient) return false
 	try {
-		return await activeClient.stopVoiceListen(sessionId)
+		return await activeClient.stopVoiceListen(sessionId,notifyPeer)
 	} catch {
 		return false
 	}

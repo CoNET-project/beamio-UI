@@ -44,8 +44,10 @@ describe('row ids', () => {
 		expect(chat).not.toContain('item.sessionId === activeVoiceSessionId')
 	})
 
-	it('-: the incoming-offer guard in chat.tsx requires both ids to have length above 0', () => {
-		expect(chat).toContain("typeof signal.callId === 'string' && signal.callId.length > 0 &&")
-		expect(chat).toContain("typeof signal.sessionId === 'string' && signal.sessionId.length > 0 &&")
+	it('the chat page consumes only admitted offers with the same peer and both handles', () => {
+		const receive = chat.slice(chat.indexOf('// App admits offers globally'), chat.indexOf('const acceptVoiceCall ='))
+		expect(receive).toContain('rememberedRingingV4Offers(eoa)')
+		expect(receive).toContain('sameCallId(offer.from, toAddress) && voiceOfferDedup.isAdmitted(offer.callId, offer.sessionId)')
+		expect(receive).not.toContain('storedVoiceSignal(')
 	})
 })

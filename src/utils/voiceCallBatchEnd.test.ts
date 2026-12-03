@@ -18,22 +18,22 @@ async function envelope(w: { address: string; signMessage: (m: string) => Promis
 	return JSON.stringify({ timestamp: Date.now(), text, from: w.address, signMessage: await w.signMessage(text) })
 }
 
-test('an end in a verified batch marks both ids of that call', async () => {
+test('plaintext end cannot mark a V4 call ended even in a signed batch', async () => {
 	const w = Wallet.createRandom()
 	const ended = voiceCallHandlesEndedInBatch([
 		await envelope(w, { type: 'voice_end_v1', callId: 'c1', sessionId: 's1' }),
 		await envelope(w, { type: 'voice_call_offer_v1', callId: 'c2', sessionId: 's2' }),
 	])
-	expect([...ended].sort()).toEqual(['c1', 's1'])
+	expect([...ended]).toEqual([])
 })
 
-test('decline and timeout count as ended when verified', async () => {
+test('plaintext decline and timeout do not count as protected V4 controls', async () => {
 	const w = Wallet.createRandom()
 	const ended = voiceCallHandlesEndedInBatch([
 		await envelope(w, { type: 'voice_call_reject_v1', callId: 'c3', sessionId: 's3' }),
 		await envelope(w, { type: 'voice_call_timeout_v1', callId: 'c4', sessionId: 's4' }),
 	])
-	expect(ended.has('c3') && ended.has('s4')).toBe(true)
+	expect(ended.size).toBe(0)
 })
 
 test('an end without a valid envelope signature is ignored', async () => {

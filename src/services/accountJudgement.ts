@@ -1,15 +1,18 @@
+import { mnemonicEoaVerdict } from '@/utils/consumerWalletGate'
+import { pageMnemonicField } from '@/services/pageMnemonicField'
+
 /**
  * Account judgement at the entry gate (1– and).
  *
- * Only the EOA wallet private key decides whether an account exists. A PGP record missing is not a missing wallet. The native side reports
- * only its state (walletState), never material. The three answers:
- * - has_account: a valid record. Browser: the IndexedDB holds a valid EOA key. Shell: either side holds a valid record (IndexedDB, or the
+ * Browser account entry requires a verified local mnemonic and matching stored EOA. A private key or PGP record alone is not an account.
+ * The native side reports only its state (walletState), never material. The three answers:
+ * - has_account: a valid record. Browser: IndexedDB holds a verified mnemonic. Shell: either side holds a valid record (IndexedDB, or the
  * native walletState `present`).
  * - no_account: CONFIRMED. Browser: IndexedDB fully read and absent. Shell: both sides fully read and both absent.
  * - undetermined: everything else. It never enters onboarding, never creates and never overwrites; the page retries. A native `locked`
  * state shows the existing passcode unlock page, and the account is judged again after the unlock.
  *
- * A completed BeamioTag without a key is undetermined, and a key without a BeamioTag is an existing account.
+ * A decoded browser record with no mnemonic can onboard while retaining its old data. An unreadable record stays undetermined.
  * SYNTHETIC values only.
  */
 
@@ -113,6 +116,21 @@ export const idbSignalFromRecord = (read: { status: 'loaded' | 'locked' | 'empty
 	return idbSignalOf({ status: read.status, keyPresent: valid, accountPresent: valid })
 }
 
+/** Browser source only: a credential must pass BIP-39 derivation and match the stored account EOA. */
+export const browserMnemonicEntrySignal = (read: { status: 'loaded' | 'locked' | 'empty' | 'unavailable'; data?: unknown }): IdbSignal => {
+	if (read.status !== 'loaded') return idbSignalOf({ status: read.status })
+	const data = read.data as encrypt_keys_object | null | undefined
+	if (!data || typeof data !== 'object') return 'corrupt'
+	const field = pageMnemonicField(data)
+	if (field.kind === 'envelope') return 'locked'
+	if (field.kind === 'other') return 'corrupt'
+	const verdict = mnemonicEoaVerdict(data)
+	if (verdict.kind === 'none' || verdict.kind === 'invalid') return 'absent'
+	if (verdict.kind === 'undecidable') return 'unavailable'
+	const stored = typeof data.profiles?.[0]?.keyID === 'string' ? data.profiles[0].keyID.trim().toLowerCase() : ''
+	return stored && stored === verdict.eoa ? 'valid_mnemonic' : 'corrupt'
+}
+
 /** The walletStatus values the gate sees. */
 export type NativeWalletStatus = 'no_key' | 'not_ready' | 'unknown' | 'locked' | 'unlocked'
 
@@ -187,16 +205,16 @@ export const recoverSourceOf = (local: {
 }
 
 /**
- * Split rule: a browser account that holds a key and the recovery phrase, but no completed BeamioTag, goes straight to the Create Beamio ID page
- * (no new / restore choice page). The shell keeps its own route (the native side holds the key and owns creation).
+ * Retired browser split: a qualified mnemonic account enters its existing-account flow even if its BeamioTag is incomplete.
+ * Kept as a compatibility helper for callers outside the entry gate.
  */
-export const beamioTagCreateNeeded = (input: {
+export const beamioTagCreateNeeded = (_input: {
 	shell: boolean
 	presence: JudgedAccount
 	completedAccount: boolean
 	/** only a record that holds the recovery phrase opens the create page; a key-only record follows the existing route. */
 	hasMnemonic: boolean
-}): boolean => !input.shell && input.presence === 'has_account' && !input.completedAccount && input.hasMnemonic
+}): boolean => false
 
 /**
  * a page opened to reuse the existing key may never create a new wallet. `create_new`is allowed only without that flag;

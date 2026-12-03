@@ -1,3 +1,10 @@
+import { finishVoiceCallLocally } from '@/services/voiceCallTeardown'
+import { pendingBrowserV4Accept, VOICE_V4_SIGNAL_AVAILABLE } from '@/services/voiceV4Inbox'
+import { V4_RELAY_INTEROP_READY } from '@/services/voiceV4Media'
+import { nativeV4DialPayload, nativeV4HostRuntimeReady } from '@/services/nativeVoiceV4Handoff'
+import { nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
+import { shellPublicEoaOrEmpty } from '@/services/nativeIdentityPublic'
+import type { V4Offer } from '@/services/voiceV4Schema'
 import { resolveRecipientForSend, recordFirstPinFor, isHeldRouteCode, resolveTrustedRoute, decideTrustedRoute, refreshRecipient, sendWithFreshRoute, sendViaCachedRoute, sendWithPinnedRoute, type HeldKey, RECIPIENT_REFRESH_PERIOD_MS, RECIPIENT_ROUTE_RETRY_DELAYS_MS } from "@/utils/recipientPublicKey"
 import { chatHeldBannerText, chatHeldLabelText, callHeldText, sendFailedDetailText } from "@/services/recipientCopy"
 import { formatFingerprintForCompare, readStoredKeyFingerprint, storedKeyFingerprint } from "@/utils/pgpFingerprint"
@@ -12,7 +19,7 @@ import { flushSync } from "react-dom"
 import { BeamioAddressCapsule } from '@/components/BeamioAddressCapsule'
 import { localCallerAvatarDataUri } from '@/utils/callerAvatar'
 import { chatComposerAutofillProps } from '@/utils/chatComposerAutofill'
-import { useNavigate } from "react-router-dom"
+import { useLocation, useNavigate } from "react-router-dom"
 import { CoNET_Data, setCoNET_Data } from '@/utils/globals'
 import { motion, AnimatePresence } from "framer-motion"
 import { ethers } from "ethers"
@@ -34,7 +41,10 @@ import { qaPlainCacheKeyCount } from '@/utils/qaPlainCache'
 import { nextPeerChatData, routeFieldsDiffer, applyPeerRouteToRows, pinnedChatDataForOpenChat, FIRST_PIN_APPLIED_EVENT, type FirstPinAppliedDetail } from '@/services/peerRouteRecord'
 import { recordVerifyTrace } from '@/services/verifyTrace'
 import { IpfsImg } from '@/components/IpfsImg'
-import { publishMinimizedVoiceCallWindow } from '@/utils/minimizedVoiceCallWindow'
+import {
+	beginBrowserVoiceCall, bindBrowserVoiceCall, attachBrowserVoiceController, finishBrowserVoiceCall,
+	setBrowserVoiceWindow, type BrowserCallEnd, type BrowserVoiceCall,
+} from '@/services/browserVoiceCallLifecycle'
 import {
   ArrowUp,
   ChevronDown,
@@ -172,7 +182,7 @@ import {
 import { ingestAaMultisigFromChat } from '@/utils/aaMultisigIngest'
 import { noteNativeCallAnswered as noteCallAnsweredHere } from '@/utils/voiceCallSession'
 import { voiceOfferDedup } from '@/utils/voiceOfferDedup'
-import { clearConnectedCallIfMatches, setConnectedCall } from '@/utils/nativeCallHangup'
+import { clearConnectedCallIfMatches, sendNativeV4HangupIntent, setConnectedCall } from '@/utils/nativeCallHangup'
 import { getAaMultisigTaskAny } from '@/utils/aaMultisigLocalStore'
 import {
 	formatMultisigSignatureProgress,
@@ -202,21 +212,19 @@ import {
 	decryptVoiceFrame,
 	encryptVoiceFrame,
 	registerBrowserVoiceCallProbe,
-	claimIncomingVoiceCallReport,
 	reportNativeIncomingSystemCall,
-	hasReportedIncomingVoiceCall,
 	isVoiceCallProtocolMessage,
 	claimedVoiceCallerAddress,
 	claimedVoiceCallerTag,
 	formatLookedUpBeamioTag,
-	isVoiceCallOfferActive,
-	isVoiceCallOfferRinging,
 	parseVoiceCallSignal,
 	storedVoiceSignal,
 	offerReplacesLiveCall,
 	randomVoiceId,
 	recoverVoiceCallOfferSigner,
 	lookupIncomingVoiceOffer,
+	rememberedRingingV4Offers,
+	INCOMING_VOICE_OFFER_AVAILABLE,
 	INCOMING_CALL_RING_TIMEOUT_MS,
 	VOICE_PEER_WAKE_TIMEOUT_MS,
 	VOICE_PEER_UNREACHABLE_MS,
@@ -236,8 +244,6 @@ import {
 	normalizeVoiceTimestampMs,
 	markVoiceCallTerminal,
 	forgetIncomingVoiceOffer,
-	nativeIncomingSystemCallPayload,
-	rememberIncomingVoiceOffer,
 	VOICE_CALL_IDENTITY_WARNING,
 	voiceCallClaimMismatchesKey,
 	makeVoiceCallSignal,
@@ -2002,8 +2008,13 @@ async function encodeSoftVideoJpeg(
 	return null
 }
 
+const discardCallSetup = (call: BrowserVoiceCall | null) => {
+	if (call) finishBrowserVoiceCall(call, {cause: 'setup_failed', notifyPeer: false})
+}
+
 function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, onVoiceCallActive, onShowThread, threadHidden = false }: ChatProps) {
 	const navigate = useNavigate()
+	const chatRouteVisible = useLocation().pathname.toLowerCase() === '/chat'
 	const [text, setText] = useState("")
 	 
   	const {
@@ -2018,7 +2029,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		usdcbalance = 0,
 		setScanData,
 	} = useDaemonContext()
-	const { resolvePeerSearchResult, ensureProfilesForAddresses, searchRemoteAndIngest, lookupByAddress, avatarImgUrl } = useBeamioTagDatabase()
+	const { resolvePeerSearchResult, ensureProfilesForAddresses, lookupByAddress, avatarImgUrl } = useBeamioTagDatabase()
 	
 
 
@@ -2231,8 +2242,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	const voiceCallSessionRef = useRef<string | null>(null)
 	const voiceCallOfferRef = useRef<{
 		callId: string
-		/** Ring ID of the call (v3): offer index, push handle, call record key. */
+		/** Ring ID of the call: offer index, push handle, call record key. */
 		sessionId: string
+		proto?: 4
 		/** Caller EOA on inbound offers; used as the hangup peer. */
 		from?: string
 		timestamp?: number
@@ -2361,7 +2373,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	const voiceReceiveSessionRef = useRef<string | null>(null)
 	const voiceReceivedSeqRef = useRef(-1)
 	const voiceReceivedSeqsRef = useRef<Set<number>>(new Set())
+	const nativeV4ActiveAppliedRef = useRef('')
 	const voiceControllerRef = useRef<VoiceCallController | null>(null)
+	const browserCallRef = useRef<BrowserVoiceCall | null>(null)
+	const stopBrowserMediaRef = useRef(() => {})
+	const closeBrowserViewRef = useRef<(reason: BrowserCallEnd) => void>(() => {})
 	const voiceCallStartingRef = useRef(false)
 	/**
 	 * Bumped by every `endVoiceCall`. A call that is still being set up (route lookup,
@@ -2747,6 +2763,18 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 
 	const toAddress = chatData.address
 	const walletEoa = (profiles[0]?.keyID ?? '').trim()
+	const beginCall = useCallback(() => {
+		if (isCashTreesNativeWebView()) return true
+		const call = beginBrowserVoiceCall(walletEoa, {
+			stop: () => stopBrowserMediaRef.current(),
+			close: reason => closeBrowserViewRef.current(reason),
+		})
+		if (!call) return false
+		browserCallRef.current = call
+		return true
+	}, [walletEoa])
+
+
 
 	const startVoiceMedia = useCallback(async (preopenedStream?: MediaStream | null) => {
 		const logMicDiag = (phase: string, detail: Record<string, unknown>) => {
@@ -2802,6 +2830,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			return
 		}
 		voiceMediaStartingRef.current = true
+		const mediaToken = voiceStartTokenRef.current
+		const mediaEnded = () => mediaToken !== voiceStartTokenRef.current
 		// Tell the peer once per call that this page takes split-seq video, even if
 		// neither side turns video on first (the peer otherwise sends the old format).
 		const connectedCallId = voiceCallOfferRef.current?.callId || ''
@@ -2900,6 +2930,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
 				const delay = delaysMs[attempt] ?? 400
 				if (delay > 0) await sleepMs(delay)
+				if (mediaEnded()) throw new Error('voice_capture_cancelled')
 				try {
 					logMicDiag('getUserMedia_attempt', { attempt: attempt + 1, maxAttempts, delay, androidShell })
 					return await openMicStreamOnce()
@@ -2923,6 +2954,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		try {
 			void voicePlaybackRef.current?.resume()
 			let stream = await openMicStream()
+			if (mediaEnded()) {
+				stream.getTracks().forEach(track => track.stop())
+				return
+			}
+			voiceCallStreamRef.current = stream
 			logMicDiag('getUserMedia_ok', {
 				tracks: stream.getAudioTracks().map((t) => t.label || t.id).join(',') || '0',
 			})
@@ -3010,6 +3046,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				voiceCallStreamRef.current?.getTracks().forEach((track) => track.stop())
 				stream.getTracks().forEach((track) => track.stop())
 				await sleepMs(200)
+				if (mediaEnded()) return
 				const stopNative = await startAndroidNativeMicCapture(
 					key,
 					sendEncryptedVoiceFrame,
@@ -3018,6 +3055,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 					},
 					logMicDiag,
 				)
+				if (mediaEnded()) {
+					stopNative?.()
+					return
+				}
 				if (stopNative) {
 					voiceCaptureStopRef.current = stopNative
 					voiceCallStreamRef.current = null
@@ -3043,8 +3084,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			// open is rejected.
 			if (getCashTreesNativeNfcHost() === 'android') {
 				await sleepMs(600)
+				if (mediaEnded()) return
 				try {
 					const fresh = await navigator.mediaDevices.getUserMedia(voiceCaptureConstraints(true))
+					if (mediaEnded()) {
+						fresh.getTracks().forEach(track => track.stop())
+						return
+					}
 					const previous = stream
 					stream = fresh
 					previous.getTracks().forEach((track) => track.stop())
@@ -3092,14 +3138,17 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				voiceReceivedSeqRef.current = -1
 				voiceReceivedSeqsRef.current.clear()
 			}
-			voiceCaptureStopRef.current = await startVoiceCapture(
+			const stopCapture = await startVoiceCapture(
 				stream,
 				key,
 				sendEncryptedVoiceFrame,
 				captureGraph,
 				logMicDiag,
 			)
+			if (mediaEnded()) stopCapture()
+			else voiceCaptureStopRef.current = stopCapture
 		} catch (error) {
+			if (mediaEnded()) return
 			const name = error instanceof DOMException ? error.name : ''
 			const message = error instanceof Error ? error.message : ''
 			let deviceSummary = ''
@@ -3108,6 +3157,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			} catch {
 				deviceSummary = 'enumerate_failed'
 			}
+			if (mediaEnded()) return
 			logMicDiag('getUserMedia_fatal', { name, message, deviceSummary })
 			if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
 				setVoiceError('Microphone access was denied. Allow microphone access and try again.')
@@ -3139,7 +3189,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				setVoiceError('Microphone access was denied or unavailable.')
 			}
 		} finally {
-			voiceMediaStartingRef.current = false
+			if (!mediaEnded()) voiceMediaStartingRef.current = false
 		}
 	}, [chatData.chatData, toAddress])
 
@@ -3160,6 +3210,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			setShowCallUpgrade(true)
 			return
 		}
+		if (!V4_RELAY_INTEROP_READY) { setVoiceError(VOICE_RELAY_OPEN_ERROR); return }
+		if (isCashTreesNativeWebView() && !nativeV4HostRuntimeReady(shellPublicEoaOrEmpty())) {
+			setVoiceError(tu('call.upgrade.chat'))
+			return
+		}
+		if (!beginCall()) return
+		const browserCall = browserCallRef.current
 		const timing = beginCallTiming(event?.timeStamp)
 		// The call screen covers the chat: close the keyboard. In the iOS shell an
 		// open keyboard during a lock hung the app snapshot and got the dial killed.
@@ -3183,14 +3240,17 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			: false
 		markCallTiming('prepare-dispatched', `native=${nativePrepared ? 1 : 0}`)
 		voiceCallLiveRef.current = true
+		voiceCallStartingRef.current = true
+		const startToken = ++voiceStartTokenRef.current
+		const cancelledWhileStarting = () => voiceStartTokenRef.current !== startToken
 		let audioPrewarmed = false
 		const prewarmAudio = () => {
-			if (audioPrewarmed || !voiceCallLiveRef.current) return
+			if (audioPrewarmed || !voiceCallLiveRef.current || cancelledWhileStarting()) return
 			audioPrewarmed = true
 			armVoicePlayback()
 			if (getCashTreesNativeNfcHost() !== 'android' && navigator.mediaDevices?.getUserMedia) {
 				void navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
-					if (!voiceCallLiveRef.current) {
+					if (!voiceCallLiveRef.current || cancelledWhileStarting()) {
 						stream.getTracks().forEach((track) => track.stop())
 						return
 					}
@@ -3212,9 +3272,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			if (!isCashTreesNativeWebView()) ensureCallTones().unlock()
 			prewarmAudio()
 		}
-		voiceCallStartingRef.current = true
-		const startToken = ++voiceStartTokenRef.current
-		const cancelledWhileStarting = () => voiceStartTokenRef.current !== startToken
 		let nativeStarted = false
 		// `error` keeps the native screen up with the reason (End closes it);
 		// without it the screen closes at once (cancel). Older shells ignore it.
@@ -3231,6 +3288,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		// the native screen inside the shell, the in-page call window in a
 		// browser (End closes it). The chat banner keeps it afterwards.
 		const failDial = (message: string) => {
+			discardCallSetup(browserCall)
 			markCallTiming('dial-failed')
 			closePreparedScreen(message)
 			setVoiceError(message)
@@ -3242,6 +3300,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			if (isCashTreesNativeWebView()) {
 				setVoiceCallState('idle')
 			} else {
+				setVoiceCallState('outgoing')
 				setVoiceDialFailed(true)
 			}
 		}
@@ -3286,7 +3345,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			callHeldCode = 'route_unconfirmed'
 		}
 		if (cancelledWhileStarting()) {
-			voiceCallStartingRef.current = false
 			closePreparedScreen()
 			return
 		}
@@ -3305,7 +3363,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		voicePeerRouteRef.current = route
 		voicePeerWalletRef.current = typeof toAddress === 'string' ? toAddress.trim() : ''
 		// Fail closed and visible (the decision): a shell that is not compatible does not dial; the same update prompt shows.
-		if (!callAllowed(await probeCallCapabilityNow())) {
+		const dialCapability = await probeCallCapabilityNow()
+		if (cancelledWhileStarting()) return
+		if (!callAllowed(dialCapability)) {
 			failDial(tu('call.upgrade.chat'))
 			return
 		}
@@ -3318,7 +3378,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				failDial(mailboxAlignErrorMessage())
 				return
 			}
-			const callerWallet = cachedWallet(privateKey).address
+			const callerWallet = isCashTreesNativeWebView() ? shellPublicEoaOrEmpty() : cachedWallet(privateKey).address
 			const callerCallId = String(
 				CoNET_Data?.beamio?.accountName ||
 				callerWallet,
@@ -3331,7 +3391,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				peerRoute: route,
 				allNodes,
 				onOfferHanded: dialState.offerHanded,
+				bindBrowserCall: browserCall ? identity => bindBrowserVoiceCall(browserCall, identity) : undefined,
 			})
+			if (browserCall && !attachBrowserVoiceController(browserCall, controller)) return
+			if (!isCashTreesNativeWebView()) voiceControllerRef.current = controller
 			const channel = await timeCallStep('offer-ready', () => controller.startOutgoing())
 			if (channel && !cancelledWhileStarting()) dialState.settle()
 			if (nativePrepared) window.setTimeout(prewarmAudio, 0)
@@ -3351,10 +3414,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 						endedAt,
 					})
 				}
-				void controller.end(true)
+				if (!browserCall) void controller.end(true)
 				return
 			}
 			if (!channel) {
+				if (voiceControllerRef.current === controller) voiceControllerRef.current = null
 				failDial(VOICE_RELAY_OPEN_ERROR)
 				return
 			}
@@ -3372,6 +3436,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			voiceCallOfferRef.current = {
 				callId: signal.callId,
 				sessionId,
+				proto: 4,
 				timestamp: signal.timestamp,
 				expiresAt: signal.expiresAt,
 			}
@@ -3399,19 +3464,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				}
 				nativeDialerAckTimerRef.current = window.setTimeout(checkNativeDialerAck, NATIVE_DIALER_ACK_MS)
 			}
-			dispatchNativeSystemCallAction('startSystemCall', {
-				prepareId,
-				dialId: timing.dialId,
-				callId: signal.callId,
-				sessionId,
+			dispatchNativeSystemCallAction('startSystemCall', nativeV4DialPayload(signal as V4Offer, {
+				prepareId, dialId: timing.dialId,
 				peerAddress: toAddress,
 				displayName: chatData.beamio?.username || toAddress,
-				// A dial (not an in-page answer): the shell opens no channel now and
-				// waits for the callee's accept on our mailbox.
-				dialerProto: 3,
-				// The ring window starts here; the shell times the call out natively.
-				offerCreatedAt: Number(signal.createdAt) || Date.now(),
-			})
+			}))
 			// Native shell owns dialer voice_listen + VoIP wake (offerArmor never
 			// started on the worker — do not stopWorkerVoiceListen / no conflict).
 			if (isCashTreesNativeWebView()) {
@@ -3424,9 +3481,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		} finally {
 			// Any exit without startSystemCall (error, cancel) closes the prepared screen.
 			closePreparedScreen()
-			voiceCallStartingRef.current = false
+			if (!cancelledWhileStarting()) voiceCallStartingRef.current = false
 		}
-	}, [allNodes, armVoicePlayback, chatData, checkNativeDialerAck, clearNativeDialerAck, ensureCallTones, privateKey, toAddress, upsertPhoneCallRecord, voiceCallState])
+	}, [allNodes, armVoicePlayback, beginCall, chatData, checkNativeDialerAck, clearNativeDialerAck, ensureCallTones, privateKey, toAddress, upsertPhoneCallRecord, voiceCallState])
 
 	// Browser PWA: first paint of the in-page call screen after a dial.
 	useEffect(() => {
@@ -3544,6 +3601,33 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		setVoiceVideoNote(null)
 	}, [])
 
+	const stopVoiceDevices = useCallback(() => {
+		voiceCallLiveRef.current = false
+		voiceCallStartingRef.current = false
+		voiceStartTokenRef.current += 1
+		try { voiceCaptureStopRef.current?.() } catch { /* already stopped */ }
+		voiceCaptureStopRef.current = null
+		softVideoToggleGenRef.current += 1
+		stopSoftLocalVideo()
+		clearSoftRemoteVideo()
+		outgoingMicPreopenRef.current?.getTracks().forEach(track => track.stop())
+		outgoingMicPreopenRef.current = null
+		voiceCallStreamRef.current?.getTracks().forEach(track => track.stop())
+		voiceCallStreamRef.current = null
+		stopAndroidIncomingMicPrewarm()
+		voiceMediaStartingRef.current = false
+		if (voiceLevelRafRef.current !== null) {
+			window.cancelAnimationFrame(voiceLevelRafRef.current)
+			voiceLevelRafRef.current = null
+		}
+		voiceAnalyserRef.current = null
+		const context = voiceAudioContextRef.current
+		voiceAudioContextRef.current = null
+		if (context) void context.close().catch(() => {})
+		voicePlaybackRef.current?.reset()
+	}, [clearSoftRemoteVideo, stopAndroidIncomingMicPrewarm, stopSoftLocalVideo])
+	stopBrowserMediaRef.current = stopVoiceDevices
+
 	/**
 	 * Soft BJPG / control uplink. Controls and old-style BJPG share seq with PCM;
 	 * split-seq video (peer announced video ≥ 2) passes its own `seqOverride`.
@@ -3643,7 +3727,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			}
 			return
 		}
-		softVideoToggleGenRef.current += 1
+		const videoGeneration = ++softVideoToggleGenRef.current
 		if (voiceCallState !== 'outgoing' || !voiceCallLiveRef.current) {
 			setVoiceVideoNote('Answer the call before starting video.')
 			return
@@ -3657,6 +3741,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
 				audio: false,
 			})
+			if (videoGeneration !== softVideoToggleGenRef.current) {
+				stream.getTracks().forEach(track => track.stop())
+				return
+			}
 			softLocalVideoStreamRef.current = stream
 			setSoftLocalVideoOn(true)
 			setVoiceVideoNote(null)
@@ -3689,6 +3777,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			probe.playsInline = true
 			probe.srcObject = stream
 			await probe.play().catch(() => {})
+			if (videoGeneration !== softVideoToggleGenRef.current) {
+				probe.pause()
+				probe.srcObject = null
+				return
+			}
 			let cancelled = false
 			let timer: ReturnType<typeof setTimeout> | undefined
 			let videoInFlight = 0
@@ -3772,6 +3865,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			}
 			schedule()
 		} catch (error) {
+			if (videoGeneration !== softVideoToggleGenRef.current) return
 			setSoftLocalVideoOn(false)
 			setVoiceVideoNote(
 				error instanceof Error && /Permission|NotAllowed/i.test(error.message)
@@ -3782,6 +3876,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	}, [sendSoftVoiceUplink, softLocalVideoOn, stopSoftLocalVideo, voiceCallState])
 
 	const detachLocalVoiceCall = useCallback(() => {
+		const call = browserCallRef.current
+		if (call && finishBrowserVoiceCall(call, {cause: 'local_hangup', notifyPeer: false})) return
+		voiceStartTokenRef.current += 1
 		voiceCallLiveRef.current = false
 		const offer = voiceCallOfferRef.current
 		const localSession = voiceCallSessionRef.current
@@ -3826,192 +3923,87 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		else if (localSession) void stopWorkerVoiceListen(localSession)
 	}, [clearSoftRemoteVideo, stopSoftLocalVideo])
 
+	// App admits offers globally. The conversation reads only the in-memory offer and
+	// verified callback inbox; message history cannot ring or open a call.
 	useEffect(() => {
-		const inboundMessages = messages.filter((message) => message.from === 'them' && message.text)
-		if (inboundMessages.length === 0) return
-		let newestActiveOffer: VoiceCallSignal | null = null
-		for (const message of inboundMessages) {
-			const signal = storedVoiceSignal(message)
-			if (signal?.type !== 'voice_call_offer_v1' || !isVoiceCallOfferActive(signal)) continue
-			const timestamp = normalizeVoiceTimestampMs(signal.timestamp || signal.createdAt)
-			const previousTimestamp = newestActiveOffer
-				? normalizeVoiceTimestampMs(newestActiveOffer.timestamp || newestActiveOffer.createdAt)
-				: 0
-			if (!newestActiveOffer || timestamp >= previousTimestamp) newestActiveOffer = signal
-		}
-		if (newestActiveOffer) {
-			const liveSessions = new Set([
-				voiceCallOfferRef.current?.sessionId || '',
-				voiceCallPeerSessionRef.current || '',
-				voiceCallSessionRef.current || '',
-			].filter(Boolean))
-			// Only a ringing offer that is not the current call and arrived after the current call started may detach it (a dial or
-			// another live call is never torn down by an older or unrelated offer).
-			const currentStartMs = normalizeVoiceTimestampMs(voiceCallOfferRef.current?.timestamp)
-			if (offerReplacesLiveCall(newestActiveOffer, liveSessions, currentStartMs)) detachLocalVoiceCall()
-		}
-		for (const latest of inboundMessages) {
-			try {
-			const signal = storedVoiceSignal(latest)
-			if (!signal) continue
-			const callerEoa = recoverVoiceCallOfferSigner(signal)
-			// The chat page only shows an offer that the admission already took (read-only check; the App's ring path admits).
-			// It never admits, so the two browser paths cannot race for the admission.
-			const chatOfferAdmitted = signal.type === 'voice_call_offer_v1' && isVoiceCallOfferRinging(signal)
-				&& voiceOfferDedup.isAdmitted(signal.callId, signal.sessionId)
-			if (
-				signal.type === 'voice_call_offer_v1' &&
-				chatOfferAdmitted &&
-				(callerEoa || claimedVoiceCallerTag(signal) || claimedVoiceCallerAddress(signal)) &&
-				typeof signal.callId === 'string' && signal.callId.length > 0 &&
-				typeof signal.sessionId === 'string' && signal.sessionId.length > 0 &&
-				Number(signal.proto) === 3 &&
-				isVoiceCallOfferRinging(signal)
-			) {
-				const persistedPhoneCalls = Array.isArray(profiles?.[0]?.phoneCalls)
-					? profiles[0].phoneCalls
-					: []
-				const previousCall = persistedPhoneCalls.find(
-					(item: any) => sameCallId(item.sessionId, signal.sessionId),
-				)
-				const terminalCallStatuses = new Set(['declined', 'ended', 'answered', 'missed', 'timed_out'])
-				if (terminalCallStatuses.has(String(previousCall?.status || ''))) {
-					continue
-				}
-				setIncomingVoiceOffer(previous => sameCallId(previous?.sessionId, signal.sessionId) ? previous : signal)
-				rememberIncomingVoiceOffer(signal)
-				const provenAddress = callerEoa || ''
-				const localTag = provenAddress
-					? formatLookedUpBeamioTag(resolvePeerSearchResult(provenAddress)?.username)
-					: ''
-				const mismatch = voiceCallClaimMismatchesKey(signal, provenAddress || null, localTag)
-				const claim = {
-					claimedTag: mismatch ? claimedVoiceCallerTag(signal) : '',
-					claimedAddress: mismatch ? claimedVoiceCallerAddress(signal) : '',
+		const refresh = () => {
+			const eoa = profiles?.[0]?.keyID || ''
+			if (!eoa) return
+			const incoming = rememberedRingingV4Offers(eoa)
+				.filter(offer => sameCallId(offer.from, toAddress) && voiceOfferDedup.isAdmitted(offer.callId, offer.sessionId))
+				.sort((a, b) => normalizeVoiceTimestampMs(b.timestamp) - normalizeVoiceTimestampMs(a.timestamp))[0]
+			if (incoming) {
+				const liveSessions = new Set([
+					voiceCallOfferRef.current?.sessionId || '',
+					voiceCallPeerSessionRef.current || '',
+					voiceCallSessionRef.current || '',
+				].filter(Boolean))
+				const currentStartMs = normalizeVoiceTimestampMs(voiceCallOfferRef.current?.timestamp)
+				if (offerReplacesLiveCall(incoming, liveSessions, currentStartMs)) detachLocalVoiceCall()
+				const address = recoverVoiceCallOfferSigner(incoming) || ''
+				const tag = formatLookedUpBeamioTag(address ? resolvePeerSearchResult(address)?.username : '')
+				const mismatch = voiceCallClaimMismatchesKey(incoming, address || null, tag)
+				setIncomingVoiceOffer(previous => sameCallId(previous?.sessionId, incoming.sessionId) ? previous : incoming)
+				setIncomingCaller({
+					address, tag,
+					claimedTag: mismatch ? claimedVoiceCallerTag(incoming) : '',
+					claimedAddress: mismatch ? claimedVoiceCallerAddress(incoming) : '',
 					identityWarning: mismatch ? VOICE_CALL_IDENTITY_WARNING : '',
-				}
-				setIncomingCaller({ address: provenAddress, tag: localTag, ...claim })
-				void (async () => {
-					if (!provenAddress) return
-					await ensureProfilesForAddresses([provenAddress])
-					let username = resolvePeerSearchResult(provenAddress)?.username
-					if (!username) {
-						const res = await searchRemoteAndIngest(provenAddress)
-						const rows = res && typeof res === 'object' && Array.isArray((res as { results?: unknown }).results)
-							? (res as { results: { address?: string; username?: string }[] }).results
-							: []
-						username = rows.find((row) => (row.address || '').toLowerCase() === provenAddress)?.username
-					}
-					const tag = formatLookedUpBeamioTag(username)
-					// A looked-up tag that differs from the declared one revokes the ring (2026-11-20): the page layer closes, no report.
-					const declaredTagLater = claimedVoiceCallerTag(signal)
-					if (declaredTagLater && tag && declaredTagLater.toLowerCase() !== tag.toLowerCase()) {
-						setIncomingVoiceOffer(previous => sameCallId(previous?.sessionId, signal.sessionId) ? null : previous)
-						setIncomingCaller(null)
-						return
-					}
-					const nextMismatch = voiceCallClaimMismatchesKey(signal, provenAddress, tag, true)
-					const nextClaim = {
-						claimedTag: nextMismatch ? claimedVoiceCallerTag(signal) : '',
-						claimedAddress: nextMismatch ? claimedVoiceCallerAddress(signal) : '',
-						identityWarning: nextMismatch ? VOICE_CALL_IDENTITY_WARNING : '',
-					}
-					setIncomingCaller({ address: provenAddress, tag, ...nextClaim })
-					reportNativeIncomingSystemCall(
-							nativeIncomingSystemCallPayload({
-							callId: signal.callId,
-							sessionId: signal.sessionId,
-							peerAddress: provenAddress,
-							// Never send EOA as CallKit title — dual EOA/@tag collapses bottom chrome.
-							displayName: tag || tu('call_system_title'),
-							...nextClaim,
-							signal,
-						}),
-					)
-				})()
-				const alreadyReported = hasReportedIncomingVoiceCall(signal.callId, signal.sessionId)
-				if (!alreadyReported) {
-					claimIncomingVoiceCallReport(signal.callId, signal.sessionId)
-					upsertPhoneCallRecord({
-						callId: signal.callId,
-						sessionId: signal.sessionId,
-						peerAddress: provenAddress || claimedVoiceCallerAddress(signal),
-						direction: 'incoming',
-						status: 'ringing',
-						createdAt: Date.now(),
-						expiresAt: signal.expiresAt,
-					})
-					// Admitted above: the one native report for this offer (applyNative would admit it a second time).
-					reportNativeIncomingSystemCall(
-							nativeIncomingSystemCallPayload({
-							callId: signal.callId,
-							sessionId: signal.sessionId,
-							peerAddress: provenAddress,
-							displayName: localTag || tu('call_system_title'),
-							...claim,
-							signal,
-						}),
-					)
-				}
+				})
+			} else {
+				setIncomingVoiceOffer(previous => previous?.proto === 4 &&
+					!lookupIncomingVoiceOffer(previous.callId, previous.sessionId) ? null : previous)
 			}
-			if (
-				signal.type === 'voice_call_accept_v1' &&
-				Number(signal.proto) === 3 &&
-				sameCallId(voiceCallOfferRef.current?.callId, signal.callId) &&
-				sameCallId(voiceCallOfferRef.current?.sessionId, signal.sessionId) &&
-				!voiceAcceptHandledRef.current.has(signal.callId) &&
-				!locallyEndedVoiceSessionsRef.current.has(signal.callId) &&
-				!locallyEndedVoiceSessionsRef.current.has(signal.sessionId)
-			) {
-				// v3: the accept carries our two channels. The shell opens them itself
-				// (its chat module sees the same message); the browser opens them here.
-				voiceAcceptHandledRef.current.add(signal.callId)
+			const offer = voiceCallOfferRef.current
+			const controller = voiceControllerRef.current
+			if (isCashTreesNativeWebView() || !offer || !controller) return
+			const accept = pendingBrowserV4Accept(offer.callId, offer.sessionId)
+			if (!accept || voiceAcceptHandledRef.current.has(accept.callId) ||
+				locallyEndedVoiceSessionsRef.current.has(accept.callId) ||
+				locallyEndedVoiceSessionsRef.current.has(accept.sessionId)) return
+			voiceAcceptHandledRef.current.add(accept.callId)
+			void (async () => {
+				const opened = await controller.applyAccept(accept)
+				if (voiceControllerRef.current !== controller) return
+				if (!opened) {
+					voiceAcceptHandledRef.current.delete(accept.callId)
+					setVoiceError(VOICE_RELAY_OPEN_ERROR)
+					void endVoiceCallRef.current?.('ended')
+					return
+				}
+				voiceCallSessionRef.current = opened.sessionId
+				voiceCallPeerSessionRef.current = opened.peerSessionId
 				voiceCallLiveRef.current = true
 				setVoiceCallAnswered(true)
 				setVoiceCallMinimized(false)
 				setVoiceCallState('outgoing')
 				void voicePlaybackRef.current?.resume()
 				upsertPhoneCallRecord({
-					callId: signal.callId,
-					sessionId: signal.sessionId,
-					peerAddress: toAddress,
-					direction: 'outgoing',
-					status: 'answered',
-					createdAt: Date.now(),
-					answeredAt: Date.now(),
+					callId: accept.callId, sessionId: accept.sessionId, peerAddress: toAddress,
+					direction: 'outgoing', status: 'answered', createdAt: Date.now(), answeredAt: Date.now(),
 				})
-				const controller = voiceControllerRef.current
-				if (!isCashTreesNativeWebView() && controller) {
-					const accepted = signal
-					void (async () => {
-						const opened = await controller.applyAccept(accepted)
-						if (!opened) {
-							setVoiceError(VOICE_RELAY_OPEN_ERROR)
-							void endVoiceCallRef.current?.('ended')
-							return
-						}
-						voiceCallSessionRef.current = opened.sessionId
-						voiceCallPeerSessionRef.current = opened.peerSessionId
-						void startVoiceMedia()
-					})()
-				}
-				continue
-			}
-						} catch {
-				/* ordinary Chat text */
-			}
+				void startVoiceMedia()
+			})()
 		}
-		if (newestActiveOffer) {
-			const incomingOffer = newestActiveOffer
-			setIncomingVoiceOffer(previous => sameCallId(previous?.sessionId, incomingOffer.sessionId) ? previous : incomingOffer)
-			rememberIncomingVoiceOffer(incomingOffer)
+		window.addEventListener(INCOMING_VOICE_OFFER_AVAILABLE, refresh)
+		window.addEventListener(VOICE_V4_SIGNAL_AVAILABLE, refresh)
+		refresh()
+		return () => {
+			window.removeEventListener(INCOMING_VOICE_OFFER_AVAILABLE, refresh)
+			window.removeEventListener(VOICE_V4_SIGNAL_AVAILABLE, refresh)
 		}
-	}, [chatData, detachLocalVoiceCall, messages, profiles, startVoiceMedia, toAddress, upsertPhoneCallRecord])
+	}, [detachLocalVoiceCall, liveVoiceSessionId, profiles, resolvePeerSearchResult, startVoiceMedia, toAddress, upsertPhoneCallRecord])
 
 	const acceptVoiceCall = useCallback(async (offerOverride?: VoiceCallSignal | null) => {
 		const offer = offerOverride || incomingVoiceOffer
 		const callerEoa = recoverVoiceCallOfferSigner(offer as VoiceCallSignal | null)
-		if (!offer || !callerEoa || incomingVoiceAction !== 'idle') return
+		if (!offer || !callerEoa || incomingVoiceAction !== 'idle' || !V4_RELAY_INTEROP_READY) return
+		if (offer.proto === 4 && isCashTreesNativeWebView() && !nativeV4HostRuntimeReady(offer.to || '')) {
+			setVoiceError(tu('call.upgrade.incoming'))
+			return
+		}
+		if (!beginCall()) return
+		const browserCall = browserCallRef.current
 		armVoicePlayback()
 		setIncomingVoiceAction('accepting')
 		setVoiceError(null)
@@ -4021,6 +4013,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		// Android: prefer mic opened while Telecom was still RINGING (prewarm).
 		// Otherwise open ASAP before route/PGP work. ConnectionServiceFocus may
 		// flip MODE_IN_COMMUNICATION ~3.4s after Answer even with deferred setActive.
+		const answerToken = ++voiceStartTokenRef.current
+		const answerEnded = () => answerToken !== voiceStartTokenRef.current
 		let earlyMicStream: MediaStream | null = null
 		if (getCashTreesNativeNfcHost() === 'android' && navigator.mediaDevices?.getUserMedia) {
 			const relayEarly = (line: string) => {
@@ -4066,8 +4060,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				for (let attempt = 0; attempt < earlyDelaysMs.length; attempt += 1) {
 					const delay = earlyDelaysMs[attempt] ?? 0
 					if (delay > 0) await sleepEarly(delay)
+					if (answerEnded()) return
 					try {
 						earlyMicStream = await navigator.mediaDevices.getUserMedia(voiceCaptureConstraints(true))
+						if (answerEnded()) {
+							earlyMicStream.getTracks().forEach(track => track.stop())
+							return
+						}
 						voiceCallStreamRef.current = earlyMicStream
 						relayEarly(
 							`[voice-mic] early_getUserMedia_ok ${JSON.stringify({
@@ -4102,6 +4101,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		let routeReadFailed = false
 		let answerHeldCode: string | undefined
 		const callerPeer = await resolvePeerVoiceMaterialAsync(profiles?.[0]?.chats, callerEoa, privateKey)
+		if (answerEnded()) return
 		if (callerPeer.peerPgp && callerPeer.peerRoute) {
 			route = callerPeer.peerRoute
 			recipientPgp = callerPeer.peerPgp
@@ -4109,6 +4109,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			answerHeldCode = 'caller_not_verified'
 		}
 		if (answerHeldCode) {
+			discardCallSetup(browserCall)
 			earlyMicStream?.getTracks().forEach((track) => track.stop())
 			setVoiceError(callHeldText("answer"))
 			setVoiceCallConnecting(false)
@@ -4117,6 +4118,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			return
 		}
 		if (!route || !recipientPgp) {
+			discardCallSetup(browserCall)
 			earlyMicStream?.getTracks().forEach((track) => track.stop())
 			setVoiceError(
 				!recipientPgp && !routeReadFailed
@@ -4128,7 +4130,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			setIncomingVoiceAction('idle')
 			return
 		}
-		if (!callAllowed(await probeCallCapabilityNow())) {
+		const answerCapability = await probeCallCapabilityNow()
+		if (answerEnded()) return
+		if (!callAllowed(answerCapability)) {
+			discardCallSetup(browserCall)
 			// Fail closed and visible (the decision): the incoming call is not answered; the update prompt shows.
 			setVoiceError(tu('call.upgrade.incoming'))
 			setVoiceCallConnecting(false)
@@ -4140,7 +4145,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		voicePeerWalletRef.current = callerEoa
 		try {
 			const mailboxAligned = await alignLiveGossipRouteToChain(privateKey, allNodes)
+			if (answerEnded()) return
 			if (!mailboxAligned) {
+				discardCallSetup(browserCall)
 				earlyMicStream?.getTracks().forEach((track) => track.stop())
 				setVoiceError(mailboxAlignErrorMessage())
 				setVoiceCallConnecting(false)
@@ -4155,10 +4162,19 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				peerPgp: recipientPgp,
 				peerRoute: route,
 				allNodes,
+				bindBrowserCall: browserCall ? identity => bindBrowserVoiceCall(browserCall, identity) : undefined,
 			})
+			if (browserCall && !attachBrowserVoiceController(browserCall, controller)) return
+			if (!isCashTreesNativeWebView()) voiceControllerRef.current = controller
 			const channel = await controller.acceptIncoming(offer as VoiceCallSignal)
+			if (answerEnded()) {
+				if (!browserCall) void controller.end(false)
+				return
+			}
 			const nativeShellOwnsAccept = isCashTreesNativeWebView() && !channel
 			if (!channel && !nativeShellOwnsAccept) {
+				discardCallSetup(browserCall)
+				if (voiceControllerRef.current === controller) voiceControllerRef.current = null
 				earlyMicStream?.getTracks().forEach((track) => track.stop())
 				setVoiceError(VOICE_RELAY_OPEN_ERROR)
 				setVoiceCallConnecting(false)
@@ -4179,6 +4195,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			voiceCallOfferRef.current = {
 				callId: channel?.callId || offer.callId,
 				sessionId: dialerSessionId,
+				proto: offer.proto === 4 ? 4 : undefined,
 				from: offer.from,
 				timestamp: offer.timestamp,
 				expiresAt: offer.expiresAt,
@@ -4209,7 +4226,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				})
 			}
 			if (!nativeShellOwnsAccept) {
+				forgetIncomingVoiceOffer(offer.callId, offer.sessionId)
 				await startVoiceMedia(earlyMicStream)
+				if (answerEnded()) return
 			} else {
 				// Shell owns mic uplink + AES Accept; stop unused WebView GUM.
 				earlyMicStream?.getTracks().forEach((track) => track.stop())
@@ -4219,14 +4238,17 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			setVoiceCallMinimized(false)
 		} catch {
 			earlyMicStream?.getTracks().forEach((track) => track.stop())
+			if (answerEnded()) return
+			discardCallSetup(browserCall)
 			setVoiceError('This voice call request is invalid or expired.')
 			setVoiceCallConnecting(false)
 			setVoiceCallState('idle')
 		} finally {
-			setIncomingVoiceAction('idle')
+			if (!answerEnded()) setIncomingVoiceAction('idle')
 		}
 	}, [
 		allNodes,
+		beginCall,
 		chatData.chatData,
 		incomingVoiceAction,
 		incomingVoiceOffer,
@@ -4395,6 +4417,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		requestedStatus?: PhoneCallRecord['status'],
 		notifyPeer = true,
 		idHint?: { callId?: string; sessionId?: string; peerAddress?: string },
+		browserEnd?: BrowserCallEnd,
 	) => {
 		// An end that names another call (a replayed cancel of an older incoming
 		// offer, a shell action for a call that is not ours) closes only that
@@ -4402,6 +4425,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		// dial that is still ringing, keeps going. A current call whose record
 		// already ended is stale state: the end then tears it down as before.
 		const currentOffer = voiceCallOfferRef.current
+		const hintedOffer=lookupIncomingVoiceOffer(String(idHint?.callId || ''),String(idHint?.sessionId || ''))
+		const nativeV4Call = isCashTreesNativeWebView() && (currentOffer?.proto === 4 || hintedOffer?.proto === 4)
 		const callRows: PhoneCallRecord[] = Array.isArray(CoNET_Data?.profiles?.[0]?.phoneCalls)
 			? CoNET_Data!.profiles[0].phoneCalls
 			: (Array.isArray(profiles?.[0]?.phoneCalls) ? profiles[0].phoneCalls : [])
@@ -4450,7 +4475,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 					durationMs: otherRow?.durationMs,
 				})
 			}
-			if (pageEndsSystemCall(requestedStatus, isCashTreesNativeWebView())) {
+			if (!nativeV4Call && pageEndsSystemCall(requestedStatus, isCashTreesNativeWebView())) {
 				dispatchNativeSystemCallAction('endSystemCall', {
 					callId: otherCallId || otherSessionId,
 					sessionId: otherSessionId || otherCallId,
@@ -4458,6 +4483,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 			}
 			return
 		}
+		const browserCall = browserCallRef.current
+		if (!browserEnd && browserCall && finishBrowserVoiceCall(browserCall, {
+			cause: 'local_hangup', notifyPeer: notifyPeer && requestedStatus !== 'timed_out', status: requestedStatus,
+		})) return
 		// Hang-up during a busy hold (or the hold's own end): no second close.
 		if (busyHoldTimerRef.current !== null) {
 			window.clearTimeout(busyHoldTimerRef.current)
@@ -4474,11 +4503,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		const sessionId = String(idHint?.sessionId || voiceCallSessionRef.current || '').trim()
 		// the row keeps the ids as the shell sent them (untrimmed); the trimmed ids stay for matching and control.
 		const sessionIdRaw = String(idHint?.sessionId || voiceCallSessionRef.current || '')
-		const callIdRaw = String(idHint?.callId || voiceCallOfferRef.current?.callId || '')
-		const callSessionIdRaw = String(idHint?.sessionId || voiceCallOfferRef.current?.sessionId || voiceCallSessionRef.current || '')
-		const callId = String(idHint?.callId || voiceCallOfferRef.current?.callId || '').trim()
+		const callIdRaw = String(idHint?.callId || browserEnd?.identity?.callId || voiceCallOfferRef.current?.callId || '')
+		const callSessionIdRaw = String(idHint?.sessionId || browserEnd?.identity?.sessionId || voiceCallOfferRef.current?.sessionId || voiceCallSessionRef.current || '')
+		const callId = callIdRaw.trim()
 		const callSessionId = String(
 			idHint?.sessionId ||
+			browserEnd?.identity?.sessionId ||
 			voiceCallOfferRef.current?.sessionId ||
 			sessionId ||
 			'',
@@ -4493,7 +4523,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		// older open row of the same peer is another call, never this one.
 		const fallbackSince = Date.now() - VOICE_CALL_MAX_DURATION_MS
 		const previous = findPhoneCallByIds(rowsSource, { callId, sessionId: callSessionId || sessionId })
-			|| (!callId && (hintPeer || toAddress)
+			|| (!browserEnd && !callId && (hintPeer || toAddress)
 				? [...rowsSource]
 					.filter((item: PhoneCallRecord) =>
 						(item.direction === 'outgoing' || item.direction === 'incoming') &&
@@ -4520,7 +4550,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		pendingShowActiveCallRef.current = false
 		// Write terminal status BEFORE idle / clearing refs so "Calling" cannot stick
 		// after dialer already hid.
-		if (upsertId) {
+		let endSystemCallByRow = false
+		if (upsertId && browserEnd?.cause !== 'account_changed' && browserEnd?.cause !== 'setup_failed') {
 			const terminalAlready = isPhoneCallTerminalStatus(previous?.status)
 			// No row yet for a known call: the page never dialed it, so it is an
 			// incoming call whose offer the page has not read yet (the shell rang
@@ -4545,20 +4576,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				endedAt,
 				durationMs: previous?.answeredAt ? Math.max(0, endedAt - previous.answeredAt) : previous?.durationMs,
 			})
-			// Busy in the shell: its dialer shows "On another call", plays the busy
-			// tone and ends the system call itself about 3 s later.
-			if (pageEndsSystemCall(status, isCashTreesNativeWebView())) {
-				dispatchNativeSystemCallAction('endSystemCall', {
-					callId: upsertCallId || upsertId,
-					sessionId: upsertSessionId || upsertId,
-				})
-			}
+			// A busy shell dialer plays its own busy tone before ending.
+			endSystemCallByRow = pageEndsSystemCall(status, isCashTreesNativeWebView())
 		}
 		// Snapshot before clearing — native Accept never creates a controller, so
 		// hangup must still reach the dialer via AES + Chat when notifyPeer.
 		const offerForHangup = voiceCallOfferRef.current
 		clearConnectedCallIfMatches(offerForHangup?.callId, offerForHangup?.sessionId || voiceCallSessionRef.current || undefined)
-		const peerRouteForHangup = String(voicePeerRouteRef.current || '').trim()
 		voiceCallOfferRef.current = null
 		voiceCallSessionRef.current = null
 		voiceCallPeerSessionRef.current = null
@@ -4573,99 +4597,153 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		setVoiceCallAnswered(false)
 		setIncomingVoiceOffer(null)
 		setVoiceCallState('idle')
-		if (controller) {
-			if (requestedStatus === 'timed_out' && notifyPeer) {
-				await controller.notifyRingTimeout()
-				await controller.end(false)
-			} else {
-				await controller.end(notifyPeer)
+		finishVoiceCallLocally(() => {
+			if (!browserEnd) stopVoiceDevices()
+			setIncomingVoiceAction('idle')
+			setVoiceLevelSamples([])
+			setRemoteVoiceLevelSamples([])
+			setVoiceSpeakerOn(true)
+			setVoiceVideoNote(null)
+			setVoiceCallMuted(false)
+			voiceCallKeyRef.current = null
+			voiceCallPeerSessionRef.current = null
+			voiceCallSessionRef.current = null
+			voicePeerRouteRef.current = ''
+			voicePeerWalletRef.current = ''
+			voiceReceiveSessionRef.current = null
+			voiceReceivedSeqRef.current = -1
+			voiceReceivedSeqsRef.current.clear()
+			if (!nativeV4Call && wasConnectedHangup && offerForHangup?.callId && offerForHangup.sessionId) {
+				dispatchNativeSystemCallAction('endSystemCall', {
+					callId: offerForHangup.callId,
+					sessionId: offerForHangup.sessionId,
+				})
+			} else if (!nativeV4Call && endSystemCallByRow) {
+				dispatchNativeSystemCallAction('endSystemCall', {
+					callId: upsertCallId || upsertId,
+					sessionId: upsertSessionId || upsertId,
+				})
 			}
-		} else {
-			if (notifyPeer && offerForHangup?.callId && privateKey) {
-				const hangupPeer = String(
-					offerForHangup.from || hintPeer || toAddress || '',
-				).trim()
-				if (hangupPeer) {
-					void (async () => {
-						try {
-							// The shell (iOS / Android) sends the ringing cancel itself.
-							const shellCancel = nativeDialerCancelOutcome(offerForHangup.callId)
-							if (shellCancel !== 'none') return
-							const chats = (profiles?.[0]?.chats || []) as Array<{
-								address?: string
-								chatData?: { publicArmored?: string; routersArmoreds?: string }
-							}>
-							const { peerPgp, peerRoute } = await resolvePeerVoiceMaterialAsync(
-								chats,
-								hangupPeer,
-								privateKey,
-							)
-							const route = peerRoute || peerRouteForHangup
-							const selfAddress = new ethers.Wallet(privateKey).address
-							if (peerPgp) {
-								const signal = makeVoiceCallSignal({
-									type: 'voice_end_v1',
-									callId: offerForHangup.callId,
-									sessionId:
-										offerForHangup.sessionId ||
-										upsertSessionId ||
-										sessionId,
-									from: selfAddress,
-									to: hangupPeer,
-								})
-								await sendMessage(
-									peerPgp,
-									JSON.stringify(signal),
-									privateKey,
-									allNodes,
-								)
-							}
-						} catch {
-							/* best-effort peer hangup */
-						}
-					})()
+			const nativeOffer = offerForHangup ?? hintedOffer
+			if (nativeV4Call && notifyPeer && nativeOffer) {
+				sendNativeV4HangupIntent(nativeOffer.callId, nativeOffer.sessionId, shellPublicEoaOrEmpty().toLowerCase())
+			}
+		}, async () => {
+			// Browser end and Forget are owned by the lifecycle; the native host owns V4 signing.
+			if (browserEnd) return
+			if (!nativeV4Call && controller) {
+				if (requestedStatus === 'timed_out' && notifyPeer) {
+					await controller.notifyRingTimeout()
+					await controller.end(false)
+				} else {
+					await controller.end(notifyPeer)
 				}
+			} else if (!nativeV4Call) {
+				if (notifyPeer && offerForHangup?.callId && offerForHangup.proto !== 4 && privateKey) {
+					const hangupPeer = String(
+						offerForHangup.from || hintPeer || toAddress || '',
+					).trim()
+					if (hangupPeer) {
+						void (async () => {
+							try {
+								// The shell (iOS / Android) sends the ringing cancel itself.
+								const shellCancel = nativeDialerCancelOutcome(offerForHangup.callId)
+								if (shellCancel !== 'none') return
+								const chats = (profiles?.[0]?.chats || []) as Array<{
+									address?: string
+									chatData?: { publicArmored?: string; routersArmoreds?: string }
+								}>
+								const { peerPgp } = await resolvePeerVoiceMaterialAsync(
+									chats,
+									hangupPeer,
+									privateKey,
+								)
+								const selfAddress = new ethers.Wallet(privateKey).address
+								if (peerPgp) {
+									const signal = makeVoiceCallSignal({
+										type: 'voice_end_v1',
+										callId: offerForHangup.callId,
+										sessionId:
+											offerForHangup.sessionId ||
+											upsertSessionId ||
+											sessionId,
+										from: selfAddress,
+										to: hangupPeer,
+									})
+									await sendMessage(
+										peerPgp,
+										JSON.stringify(signal),
+										privateKey,
+										allNodes,
+									)
+								}
+							} catch {
+								/* best-effort peer hangup */
+							}
+						})()
+					}
+				}
+				if (sessionId) await stopWorkerVoiceListen(sessionId, notifyPeer)
 			}
-			if (sessionId) await stopWorkerVoiceListen(sessionId)
+		})
+	}, [allNodes, privateKey, profiles, stopVoiceDevices, toAddress, upsertPhoneCallRecord, voiceCallState])
+	closeBrowserViewRef.current = end => {
+		browserCallRef.current = null
+		void endVoiceCall(end.status, false, undefined, end)
+		if (end.cause === 'connection_lost' || end.cause === 'transport_stopped') setVoiceError('Call ended: connection lost')
+	}
+
+	useEffect(() => {
+		if (!isCashTreesNativeWebView()) return
+		const onActive = (event?: Event) => {
+			const id = event
+				? (event as CustomEvent<{callId:string;sessionId:string;eoa:string;generation:string}>).detail
+				: nativeVoiceV4Bridge.activeIdentity()
+			if (!id || !nativeVoiceV4Bridge.isActive(id.callId,id.sessionId,id.eoa,id.generation)) return
+			const activeKey=`${id.eoa}:${id.callId}:${id.sessionId}:${id.generation}`
+			if(nativeV4ActiveAppliedRef.current===activeKey)return
+			const eoa = shellPublicEoaOrEmpty().toLowerCase()
+			if (id.eoa !== eoa) return
+			const incoming = lookupIncomingVoiceOffer(id.callId,id.sessionId)
+			const current = voiceCallOfferRef.current
+			if (!incoming && (!current || !sameCallId(current.callId,id.callId) || !sameCallId(current.sessionId,id.sessionId))) return
+			nativeV4ActiveAppliedRef.current=activeKey
+			const peer = incoming?.from || toAddress
+			if (incoming) {
+				voiceCallOfferRef.current = {callId:id.callId,sessionId:id.sessionId,proto:4,from:incoming.from,
+					timestamp:incoming.timestamp,expiresAt:incoming.expiresAt}
+				voicePeerWalletRef.current = incoming.from
+				forgetIncomingVoiceOffer(id.callId,id.sessionId)
+				setIncomingVoiceOffer(null)
+			}
+			voiceCallLiveRef.current=true
+			setLiveVoiceSessionId(id.sessionId)
+			setVoiceCallAnswered(true)
+			setVoiceCallConnecting(false)
+			setVoiceCallState('outgoing')
+			upsertPhoneCallRecord({callId:id.callId,sessionId:id.sessionId,peerAddress:peer,
+				direction:incoming?'incoming':'outgoing',status:'answered',
+				createdAt:Number(incoming?.createdAt)||Date.now(),answeredAt:Date.now()})
 		}
-		// A connected call ends its system call on hang-up, for both the controller and the no-controller path (v63 §70).
-		if (wasConnectedHangup && offerForHangup?.callId && offerForHangup.sessionId) {
-			dispatchNativeSystemCallAction('endSystemCall', {
-				callId: offerForHangup.callId,
-				sessionId: offerForHangup.sessionId,
+		const onTerminal=(event:Event)=>{
+			const detail=(event as CustomEvent<{callId:string;sessionId:string;cause:string}>).detail
+			if (!detail) return
+			const current=voiceCallOfferRef.current
+			const incoming=lookupIncomingVoiceOffer(detail.callId,detail.sessionId)
+			if ((!current || current.proto!==4 || !sameCallId(current.callId,detail.callId) || !sameCallId(current.sessionId,detail.sessionId)) &&
+				(!incoming || incoming.proto!==4)) return
+			void endVoiceCall('ended',false,{callId:detail.callId,sessionId:detail.sessionId}).then(()=>{
+				if(detail.cause==='connection_lost')setVoiceError('Call ended: connection lost')
 			})
 		}
-		voiceCaptureStopRef.current?.()
-		voiceCaptureStopRef.current = null
-		stopSoftLocalVideo()
-		clearSoftRemoteVideo()
-		voiceCallStreamRef.current = null
-		if (voiceLevelRafRef.current !== null) {
-			window.cancelAnimationFrame(voiceLevelRafRef.current)
-			voiceLevelRafRef.current = null
+		window.addEventListener('beamio-voice-v4-active',onActive)
+		window.addEventListener('beamio-voice-v4-terminal',onTerminal)
+		onActive()
+		return ()=>{
+			window.removeEventListener('beamio-voice-v4-active',onActive)
+			window.removeEventListener('beamio-voice-v4-terminal',onTerminal)
 		}
-		voiceAnalyserRef.current = null
-		const voiceAudioContext = voiceAudioContextRef.current
-		voiceAudioContextRef.current = null
-		if (voiceAudioContext) void voiceAudioContext.close().catch(() => {})
-		setVoiceLevelSamples([])
-		setRemoteVoiceLevelSamples([])
-		setVoiceSpeakerOn(true)
-		setVoiceVideoNote(null)
-		setVoiceCallMuted(false)
-		voicePlaybackRef.current?.reset()
-		voiceCallKeyRef.current = null
-		voiceCallPeerSessionRef.current = null
-		voiceCallSessionRef.current = null
-		voicePeerRouteRef.current = ''
-		voicePeerWalletRef.current = ''
-		voiceReceiveSessionRef.current = null
-		voiceReceivedSeqRef.current = -1
-		voiceReceivedSeqsRef.current.clear()
-		setLiveVoiceSessionId('')
-		setVoiceCallAnswered(false)
-		setVoiceCallState('idle')
-	}, [allNodes, clearSoftRemoteVideo, privateKey, profiles, stopSoftLocalVideo, toAddress, upsertPhoneCallRecord])
+	},[endVoiceCall,privateKey,toAddress,upsertPhoneCallRecord])
 
 	// Browser call link watchdog. The worker's media SSE is not reopened when
 	// it drops mid-call, so audio stopped while both sides showed the call.
@@ -4691,7 +4769,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				setVoiceReconnecting(false)
 				console.warn('[voice-link] connection lost', { attempts: link.attempt })
 				// endVoiceCall clears voiceError; show the reason once it is done.
-				void endVoiceCall('ended').finally(() => setVoiceError('Call ended: connection lost'))
+				// For V4, the Worker owns both clocks and emits the global terminal.
+				if (!browserCallRef.current) {
+					void endVoiceCall('ended', false).finally(() => setVoiceError('Call ended: connection lost'))
+				}
 				return
 			}
 			if (decision.startedReconnecting) setVoiceReconnecting(true)
@@ -4702,12 +4783,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 					// v3 caller: our own channel is known only after the accept, so
 					// read it now rather than when this effect started.
 					const current = voiceCallSessionRef.current?.trim() || sessionId
-					if (decision.unlistenFirst) {
+					const v4Controller=voiceCallOfferRef.current?.proto===4 ? voiceControllerRef.current : null
+					if (decision.unlistenFirst && !v4Controller) {
 						await stopWorkerVoiceListen(current)
 						await new Promise((done) => setTimeout(done, 1_500))
 					}
 					if (disposed) return
-					const ok = await startWorkerVoiceListen(current)
+					const ok = v4Controller ? await v4Controller.reconnect() : await startWorkerVoiceListen(current)
 					console.info('[voice-link] reopen', { attempt: decision.attempt, ok })
 				} finally {
 					link.inFlight = false
@@ -4867,7 +4949,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 		if (!offer?.callId || !sessionId) return
 		const callId = offer.callId
 		registeredCallRef.current = { callId, sessionId }
-		setConnectedCall({ callId, sessionId, end: () => { void endVoiceCallRef.current('ended', true, { callId, sessionId }) } })
+		const call = browserCallRef.current
+		setConnectedCall({ callId, sessionId, end: () => {
+			if (call) finishBrowserVoiceCall(call, {cause: 'system_hangup', notifyPeer: true, status: 'ended'})
+			else void endVoiceCallRef.current('ended', true, {callId, sessionId})
+		} })
 		// Cleanup runs when the connected state changes (the call is no longer connected). It does not run on unmount: a page
 		// unmount keeps the registration (the call may still be connected, see the release notes).
 		return () => {
@@ -5149,6 +5235,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				return
 			}
 			if (detail.action === 'callAnswered') {
+				if (nativeShell && (nativeOffer?.proto === 4 || voiceCallOfferRef.current?.proto === 4)) return
 				const answeredCallId = String(detail.callId || '').trim()
 				const answeredSessionId = String(detail.sessionId || '').trim()
 				if (
@@ -5168,6 +5255,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 						voiceCallOfferRef.current = {
 							callId: offer.callId,
 							sessionId: dialerSessionId,
+							proto: offer.proto === 4 ? 4 : undefined,
 							from: offer.from,
 							timestamp: offer.timestamp,
 							expiresAt: offer.expiresAt,
@@ -5388,6 +5476,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 					sessionId: String(detail.sessionId || '').trim() || voiceCallOfferRef.current?.sessionId,
 				})
 			} else if (detail.action === 'callEnded') {
+				// V4 has a separate, authenticated terminal event. Legacy callEnded cannot assert peer end.
+				if (nativeShell && (nativeOffer?.proto === 4 || voiceCallOfferRef.current?.proto === 4)) return
 				const endCallId = String(detail.callId || '').trim()
 				const endSessionId = String(detail.sessionId || '').trim()
 				if (matchesIncoming || endCallId || endSessionId) {
@@ -5588,9 +5678,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 					}
 				}
 				if (control?.type === 'voice_end_v1') {
-					// Hang Up from a native-shell peer arrives on the temporary AES relay.
-					// The frame is authenticated with the call's session key, so the
-					// callId is enough to know it belongs to this call.
+					// The V4 Worker sends a dedicated authenticated terminal to the App lifecycle.
+					if (voiceCallOfferRef.current?.proto === 4) return
 					const endedCallId = String(control.callId || '')
 					const liveCallId = voiceCallOfferRef.current?.callId || ''
 					if (!endedCallId || !sameCallId(endedCallId, liveCallId) || sameCallId(remoteEndHandledRef.current, liveCallId)) {
@@ -5660,7 +5749,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				if (!Number.isSafeInteger(seq) || seq < 0) return
 				// Split-seq video: its own seq range, never mixed into the audio seq
 				// bookkeeping below (the worker already dropped duplicates).
-				if (seq >= VOICE_VIDEO_SEQ_BASE) {
+				// V4 has an independent sequence space per channel. The Worker has
+				// already checked its video replay window; never compare it with PCM.
+				if (seq >= VOICE_VIDEO_SEQ_BASE ||
+					(voiceCallOfferRef.current?.proto === 4 && (frame as { mediaKind?: string }).mediaKind === 'video')) {
 					const decoded = decodeBjpgFrame(plain)
 					const stats = softVideoStatsRef.current
 					if (!decoded) {
@@ -7740,9 +7832,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	}, [messages])
 
 	useLayoutEffect(() => {
+		if (!chatRouteVisible) return
 		setShowFooter(voiceCallState === 'outgoing' && voiceCallMinimized)
 		return () => setShowFooter(true)
-	}, [setShowFooter, voiceCallMinimized, voiceCallState])
+	}, [chatRouteVisible, setShowFooter, voiceCallMinimized, voiceCallState])
 
 	const statusRank = (s?: ChatMessage["status"]) => {
 	if (s === "delivered") return 4
@@ -8939,13 +9032,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 	}, [ensureCallTones, voiceRingbackActive])
 
 	useEffect(() => {
-		// Inside the native shell the native call screen owns the call UI
-		// (including its own return pill); the web window stays hidden.
-		if (voiceCallState !== 'outgoing' || !voiceCallMinimized || isCashTreesNativeWebView()) {
-			publishMinimizedVoiceCallWindow(null)
-			return
-		}
-		publishMinimizedVoiceCallWindow({
+		const call = browserCallRef.current
+		if (!call) return
+		const minimized = voiceCallState === 'outgoing' && (voiceCallMinimized || !chatRouteVisible)
+		setBrowserVoiceWindow(call, minimized ? {
 			peerName: activeVoicePeerName,
 			avatarSrc: peerAvatar || '',
 			statusLabel: voiceCallStatusLabel,
@@ -8954,9 +9044,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, onAu
 				setVoiceCallMinimized(false)
 				navigate('/chat')
 			},
-		})
-		return () => publishMinimizedVoiceCallWindow(null)
-	}, [activeVoicePeerName, navigate, onShowThread, peerAvatar, voiceCallMinimized, voiceCallState, voiceCallStatusLabel])
+		} : null)
+	}, [activeVoicePeerName, chatRouteVisible, navigate, onShowThread, peerAvatar, voiceCallMinimized, voiceCallState, voiceCallStatusLabel])
 
 	useEffect(() => {
 		if (voiceCallState !== 'outgoing') {

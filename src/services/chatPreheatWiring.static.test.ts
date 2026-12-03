@@ -33,7 +33,7 @@ describe('chat preheat is wired (SDR-08, SDR-09, SDR-12..14)', () => {
 	it('sendMessage passes the UI chat access guard before any send work (unit e)', () => {
 		const chat = fs.readFileSync(chatPath, 'utf8')
 		const fn = chat.indexOf('export const sendMessage = async (')
-		const gate = chat.indexOf("chatAccessRefused('send')")
+		const gate = chat.indexOf("chatAccessRefused('send')", fn)
 		expect(fn).toBeGreaterThan(0)
 		expect(gate).toBeGreaterThan(fn)
 		expect(gate - fn).toBeLessThan(800)

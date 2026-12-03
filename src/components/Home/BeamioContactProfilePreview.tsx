@@ -16,8 +16,6 @@ import usdcIcon from '@/components/assets/usdc.png'
 import baseIcon from '@/components/assets/base-logo.png'
 import AmountCurrency from '@/components/input/AmountCurrency'
 import PayScreen from '@/pages/Pay/send/index'
-import ChatHome from '@/pages/chat/index'
-import { ShellChatGate } from '@/components/ShellChatUnavailableNotice'
 import { openExternalUrl } from '@/utils/cashTreesNativeNfc'
 import { tu } from '@/locale/beamioLocale'
 
@@ -123,10 +121,9 @@ export default function BeamioContactProfilePreview({ item, close }: Props) {
 	const [successHash, setSuccessHash] = useState('')
 	const amountInputRef = useAutoFocus<HTMLInputElement>(showChatSendAmount)
 	const [canSend, setCanSend] = useState(false)
-	const [openChat, setOpenChat] = useState(false)
 	
 
-	const { profiles, usdcbalance, beamio, chatHomeItem,setChatHomeItem, setScanData, setHistoryPayData
+	const { profiles, usdcbalance, beamio, setChatHomeItem, setScanData, setHistoryPayData
 	} = useDaemonContext()
 
 	const checkBalance = () => {
@@ -408,15 +405,7 @@ export default function BeamioContactProfilePreview({ item, close }: Props) {
 
 	return (
 		<>
-			{/* the chat opened inline here is an identity entry too; it shows the same notice as /chat. */}
-			{ openChat ? 
-			<ShellChatGate>
-				<ChatHome />
-			</ShellChatGate> :
-				(
-					<>
-
-					<div className="relative w-full h-11">
+			<div className="relative w-full h-11">
 						{/* 顶部蓝色区域：头像 + 名字 */}
 						<div 
 							className="
@@ -770,12 +759,6 @@ export default function BeamioContactProfilePreview({ item, close }: Props) {
 						</div>
 					</div>
 					
-					</>
-				)
-			}
-		
-			
-		
 		</>		
 	)
 }

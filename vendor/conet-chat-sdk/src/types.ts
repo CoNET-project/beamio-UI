@@ -18,6 +18,7 @@
  */
 
 import type { FirstOpenRequest, FirstOpenResult, VoiceOfferArgs } from './protocol.js'
+import type { VoiceV4Terminal } from './voice-v4-runtime.js'
 import type { VoiceCallV3Config } from './voice-v3.js'
 import type { AccountSignFn } from './signer.js'
 
@@ -186,6 +187,7 @@ export interface ChatEventMap {
 	log: ChatLogEvent
 	historyBuffer: HistoryBufferEvent
 	voiceFrame: VoiceFrame
+	voiceV4Terminal: VoiceV4Terminal
 	voiceGap: import('./voice-reorder.js').VoiceGapEvent
 	voiceConflict: import('./voice-reorder.js').VoiceConflictEvent
 	group: GroupInboundEvent
@@ -509,10 +511,10 @@ export interface BeamioChatClient {
 	 * Voice protocol v3: open this side's paid voice + video channels. With
 	 * `call` a new call starts; without it the same call's channels reopen.
 	 */
-	startVoiceListen(sessionId: string, call?: VoiceCallV3Config): Promise<boolean>
+	startVoiceListen(sessionId: string, call?: VoiceCallV3Config | import('./voice-v4-runtime.js').VoiceCallV4Config): Promise<boolean>
 	/** Caller's offer to the callee mailbox (`voice_offer_store`, `push: 1`). Browser worker only. */
 	sendVoiceOffer?(offer: VoiceOfferArgs): Promise<{ ok: boolean; pushed: boolean }>
-	stopVoiceListen(sessionId: string): Promise<boolean>
+	stopVoiceListen(sessionId: string, notifyPeer?: boolean): Promise<boolean>
 	on<K extends ChatEventName>(event: K, cb: ChatEventListener<K>): Unsubscribe
 	/** Probe mailbox listen-pool presence for the given contacts. */
 	queryPresence(contacts: ChatRoute[]): Promise<Record<string, boolean>>

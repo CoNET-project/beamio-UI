@@ -86,6 +86,6 @@ expect(SRC).toContain('const r = await capNativeRead(task)')
 		}
 		// helper (also the start path), sealed-copy check, and the read-failure entry (a read failure opens the onboarding with the write gate closed)
 		expect(direct.length).toBe(3)
-		expect(SRC).toMatch(/const openOnboardingAfterReadFailure = [\s\S]{0,600}setWritePermit\(null[\s\S]{0,500}goOnboarding\(false\)/)
+		expect(SRC).toMatch(/const openOnboardingAfterReadFailure = [\s\S]{0,800}setWritePermit\(null[\s\S]{0,500}startupWait\(/)
 	})
 })

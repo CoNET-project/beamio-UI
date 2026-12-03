@@ -1,4 +1,8 @@
+import { parseVoiceCallSignal, type VoiceCallSignal } from './voiceCallSignal'
 import { verifyMessage } from 'ethers'
+import { offerV4Text, chansDigest } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
+import { offerV4SchemaOk } from '@/services/voiceV4Schema'
+import { nativeV4IncomingPayload, nativeV4HostRuntimeReady } from '@/services/nativeVoiceV4Handoff'
 import { cachedWallet } from './dialWalletCache'
 import {
 	ensureBeamioTagProfiles,
@@ -10,6 +14,8 @@ import { publishNativePwaLog } from './cashTreesNativePwaLog'
 import { ringAskMode } from './incomingRangTracking'
 import { voiceOfferAdmissibilityRefusal, voiceOfferDedup, voiceOfferWithinLateWindow } from './voiceOfferDedup'
 import { isShellContext } from '@/services/shellContext'
+
+export { parseVoiceCallSignal, type VoiceCallSignal } from './voiceCallSignal'
 
 /**
  * Ring window for every call, all platforms (2026-11-02): 60 s from the offer's
@@ -110,37 +116,6 @@ export function wasVoicePeerRinging(
 	return Boolean((c && fresh(`c:${c}`)) || (s && fresh(`s:${s}`)))
 }
 
-export type VoiceCallSignal = {
-	type:
-		| 'voice_call_offer_v1'
-		| 'voice_call_accept_v1'
-		| 'voice_call_reject_v1'
-		| 'voice_call_timeout_v1'
-		| 'voice_end_v1'
-		| 'voice_call_ringing_v1'
-	callId: string
-	sessionId: string
-	from: string
-	to: string
-	createdAt: number
-	expiresAt: number
-	timestamp: number
-	codec?: string
-	reason?: string
-	/** EIP-191 signature by the caller over {@link voiceCallOfferSignText}. Not an identity field. */
-	callerSignature?: string
-	/** Claim inside the encrypted offer. Display only after comparing it with the signature. */
-	callerTag?: string
-	/** Voice protocol v3 (paid channels created by the callee). Offers and accepts carry `3`. */
-	proto?: number
-	/** v3 offer: base64 of the caller's user-PGP public key (the callee answers to it). */
-	callerPgp?: string
-	/** v3 offer: base64 of the caller's mailbox route public key. */
-	callerRoute?: string
-	/** v3 accept: the four channels (memory only; never logged). */
-	ch?: unknown
-}
-
 export const VOICE_CALL_IDENTITY_WARNING = 'Does not match the signing key'
 
 export function claimedVoiceCallerTag(signal: { callerTag?: string } | null | undefined): string {
@@ -204,46 +179,22 @@ export async function signVoiceCallOffer(signal: VoiceCallSignal, privateKey: st
 
 /** Recover the caller EOA from the offer signature. Returns null when the proof is missing or invalid. */
 export function recoverVoiceCallOfferSigner(signal: VoiceCallSignal | null | undefined): string | null {
+	if (offerV4SchemaOk(signal)) {
+		try {
+			const digest = chansDigest(['cv', 'cV'], [signal.cv, signal.cV])
+			const recovered = verifyMessage(offerV4Text({ ...signal, chansDigest: digest }), signal.sig).toLowerCase()
+			return recovered === signal.from ? recovered : null
+		} catch { return null }
+	}
+	// Historical rows may still need their old identity proof. Active ingress rejects proto 3 before this is called.
 	if (!signal || signal.type !== 'voice_call_offer_v1' || Number(signal.proto) !== 3 || !signal.callerSignature) return null
 	try {
 		const recovered = verifyMessage(voiceCallOfferSignText(signal), signal.callerSignature)
 		return /^0x[0-9a-fA-F]{40}$/.test(recovered) ? recovered.toLowerCase() : null
-	} catch {
-		return null
-	}
+	} catch { return null }
 }
 
 /** Unwrap the nested Chat envelope used by gossip before inspecting a call signal. */
-export function parseVoiceCallSignal(raw: unknown): VoiceCallSignal | null {
-	let value: unknown = raw
-	for (let depth = 0; depth < 4; depth += 1) {
-		if (typeof value === 'string') {
-			try {
-				value = JSON.parse(value)
-			} catch {
-				return null
-			}
-		}
-		if (!value || typeof value !== 'object') return null
-		const candidate = value as Partial<VoiceCallSignal> & { text?: unknown }
-		if (
-			(candidate.type === 'voice_call_offer_v1'
-				|| candidate.type === 'voice_call_accept_v1'
-				|| candidate.type === 'voice_call_reject_v1'
-				|| candidate.type === 'voice_call_timeout_v1'
-				|| candidate.type === 'voice_end_v1'
-				|| candidate.type === 'voice_call_ringing_v1')
-			&& typeof candidate.callId === 'string'
-			&& typeof candidate.sessionId === 'string'
-		) {
-			return candidate as VoiceCallSignal
-		}
-		if (typeof candidate.text !== 'string') return null
-		value = candidate.text
-	}
-	return null
-}
-
 const VOICE_CALL_END_TYPES: ReadonlySet<string> = new Set([
 	'voice_end_v1',
 	'voice_call_reject_v1',
@@ -346,11 +297,22 @@ export function isVoiceCallTerminal(signal: { callId?: unknown; sessionId?: unkn
 	return Boolean(key && terminalVoiceCallHandles.has(key))
 }
 
+export const INCOMING_VOICE_OFFER_AVAILABLE = 'beamio-incoming-voice-offer-available'
+
+export function rememberedRingingV4Offers(eoa: string): VoiceCallSignal[] {
+	return [...new Set(incomingVoiceOffersByHandle.values())].filter(offer =>
+		offer.proto === 4 && sameCallId(offer.to, eoa) && isVoiceCallOfferRinging(offer))
+}
+
 /** Keep the decrypted offer so a later native Decline can reject the caller. */
 export function rememberIncomingVoiceOffer(signal: VoiceCallSignal | null | undefined): void {
 	if (!signal || signal.type !== 'voice_call_offer_v1') return
+	const previous = exactIncomingVoiceOffer(signal.callId, signal.sessionId)
 	if (signal.callId) incomingVoiceOffersByHandle.set(signal.callId, signal)
 	if (signal.sessionId) incomingVoiceOffersByHandle.set(signal.sessionId, signal)
+	if (!previous && typeof window !== 'undefined') {
+		queueMicrotask(() => window.dispatchEvent(new Event(INCOMING_VOICE_OFFER_AVAILABLE)))
+	}
 }
 
 export function lookupIncomingVoiceOffer(callId: string, sessionId: string): VoiceCallSignal | null {
@@ -372,6 +334,9 @@ export function forgetIncomingVoiceOffer(callId: string, sessionId: string): voi
 	if (!signal) return
 	incomingVoiceOffersByHandle.delete(signal.callId)
 	incomingVoiceOffersByHandle.delete(signal.sessionId)
+	if (typeof window !== 'undefined') {
+		queueMicrotask(() => window.dispatchEvent(new Event(INCOMING_VOICE_OFFER_AVAILABLE)))
+	}
 }
 
 const nativeIncomingVoiceRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -509,6 +474,7 @@ const nativeIncomingReports = new Map<string, string>()
  * when the shell has this report (sent now or earlier).
  */
 export function reportNativeIncomingSystemCall(payload: Record<string, unknown>): boolean {
+	if (payload.proto === 4 && !nativeV4HostRuntimeReady(String(payload.to || ''))) return false
 	const callId = String(payload.callId || '').trim()
 	const sessionId = String(payload.sessionId || '').trim()
 	const key = `${callId}:${sessionId}`
@@ -554,8 +520,19 @@ export function nativeIncomingSystemCallPayload(args: {
 	claimedTag?: string
 	claimedAddress?: string
 	identityWarning?: string
-	signal?: Pick<VoiceCallSignal, 'to' | 'callerPgp' | 'callerRoute'> | null
+	signal?: VoiceCallSignal | null
 }): Record<string, unknown> {
+	if (args.signal?.proto === 4) {
+		if (!offerV4SchemaOk(args.signal) || args.callId !== args.signal.callId || args.sessionId !== args.signal.sessionId)
+			throw new Error('voice_v4_incoming_handoff_invalid')
+		return nativeV4IncomingPayload(args.signal, {
+			peerAddress: args.peerAddress,
+			displayName: args.displayName,
+			claimedTag: args.claimedTag,
+			claimedAddress: args.claimedAddress,
+			identityWarning: args.identityWarning,
+		})
+	}
 	const to = String(args.signal?.to || '').trim()
 	return {
 		callId: args.callId,
@@ -647,6 +624,8 @@ export function verifiedVoiceSignalFromLine(raw: string): VoiceCallSignal | null
 	if (typeof inner.type !== 'string' || !inner.type.startsWith('voice_')) return null
 	// Every voice signal carries its inner from, and it must be the outer signer (v68 §75). A missing from is refused silently.
 	if (typeof inner.from !== 'string' || inner.from.toLowerCase() !== outerSigner) return null
+	// V4 is the only active line format. Type and closed-set checks precede all effects.
+	if (!offerV4SchemaOk(inner)) return null // callback/control must arrive as encrypted temporary-PGP inner armor
 	if (inner.type === 'voice_call_offer_v1') {
 		// the offer's own signature is checked as well (the inner check stays; the outer one is added, not a replacement)
 		if (recoverVoiceCallOfferSigner(inner) !== outerSigner) return null
@@ -670,58 +649,10 @@ export function verifiedVoiceOfferFromLine(raw: string): VoiceCallSignal | null 
 	return signal && signal.type === 'voice_call_offer_v1' ? signal : null
 }
 
-export function applyNativeIncomingVoiceOfferFromLine(raw: string): boolean {
-	// Bare JSON and any line whose outer envelope signature does not match are dropped silently (v55 §62).
-	const signal = verifiedVoiceOfferFromLine(raw)
-	if (!signal) {
-		publishNativePwaLog(
-			'info',
-			`[voice] incoming line ignored chars=${raw.length} voiceOffer=${raw.includes('voice_call_offer_v1')}`,
-		)
-		return false
-	}
-	if (signal.type !== 'voice_call_offer_v1') {
-		console.info(`[voice] incoming signal ignored: type=${signal.type}`)
-		return false
-	}
-	if (typeof signal.callId !== 'string' || !signal.callId.trim() ||
-		typeof signal.sessionId !== 'string' || !signal.sessionId.trim()) {
-		console.warn(
-			`[voice] incoming offer ignored: missing handle callId=${typeof signal.callId === 'string'} ` +
-			`sessionId=${typeof signal.sessionId === 'string'}`,
-		)
-		return false
-	}
-	// Late window (draft-v37 §41): valid only while now <= the signed expiresAt, never past +300 s.
-	if (!voiceOfferWithinLateWindow(signal, Date.now())) {
-		console.warn(
-			`[voice] incoming offer ignored: outside late window expiresAtPresent=${Boolean(signal.expiresAt)} ` +
-			`normalizedMs=${normalizeVoiceTimestampMs(signal.expiresAt) > 0}`,
-		)
-		return false
-	}
-	// Already ended (stored terminal mark, or its end was seen on the line path),
-	// or older than the ring window: never ring the shell for it again.
-	if (!isVoiceCallOfferRinging(signal) || voiceCallEndSeen(signal)) {
-		publishNativePwaLog('info', '[voice] incoming offer not reported: call already ended or past the ring window')
-		return false
-	}
-	const callKey = `${signal.callId.trim()}:${signal.sessionId.trim()}`
-	const createdMs = normalizeVoiceTimestampMs(signal.createdAt)
-	if (createdMs && Date.now() - createdMs > VOICE_OFFER_REPLAY_AGE_MS) {
-		if (!replayedVoiceOfferTimers.has(callKey)) {
-			replayedVoiceOfferTimers.set(callKey, setTimeout(() => {
-				replayedVoiceOfferTimers.delete(callKey)
-				if (!isVoiceCallOfferRinging(signal) || voiceCallEndSeen(signal)) {
-					publishNativePwaLog('info', '[voice] replayed offer not reported: its end followed it')
-					return
-				}
-				reportNativeIncomingVoiceOffer(signal)
-			}, VOICE_OFFER_REPLAY_HOLD_MS))
-		}
-		return false
-	}
-	return reportNativeIncomingVoiceOffer(signal)
+export function applyNativeIncomingVoiceOfferFromLine(_raw: string): boolean {
+	// The synchronous cold-start path cannot verify temporary PGP fingerprints.
+	// App.addNewMessage owns the asynchronous V4 offer admission and shell report.
+	return false
 }
 
 /**

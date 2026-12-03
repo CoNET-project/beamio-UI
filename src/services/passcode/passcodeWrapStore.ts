@@ -149,15 +149,33 @@ export function passcodeWrapStore(db: KeyValueDb, eoa: string) {
 }
 
 /** Production adapter: one IndexedDB database `beamio-passcode-v1`, one store `records`. Not exercised by tests (no IndexedDB in jsdom). */
-export function idbKeyValueDb(dbName: string = PASSCODE_DB_NAME): AtomicKeyValueDb {
+export function idbKeyValueDb(dbName: string = PASSCODE_DB_NAME, options?: { version: number; openTimeoutMs: number }): AtomicKeyValueDb {
 	const open = (): Promise<IDBDatabase> =>
 		new Promise((resolve, reject) => {
-			const req = indexedDB.open(dbName, 1)
+			const req = indexedDB.open(dbName, options?.version ?? 1)
+			let abandoned = false
+			const fail = (message: string) => {
+				abandoned = true
+				clearTimeout(timeout)
+				reject(new Error(message))
+			}
+			// Other tabs' requests can queue behind a blocked version upgrade without receiving onblocked themselves.
+			const timeout = options && setTimeout(() => fail('passcode_db_open_timeout'), options.openTimeoutMs)
 			req.onupgradeneeded = () => {
 				if (!req.result.objectStoreNames.contains(PASSCODE_STORE)) req.result.createObjectStore(PASSCODE_STORE)
 			}
-			req.onsuccess = () => resolve(req.result)
-			req.onerror = () => reject(new Error('passcode_db_open_failed'))
+			req.onsuccess = () => {
+				clearTimeout(timeout)
+				const db = req.result
+				if (abandoned) {
+					db.close()
+					return
+				}
+				db.onversionchange = () => db.close()
+				resolve(db)
+			}
+			req.onerror = () => fail('passcode_db_open_failed')
+			if (options) req.onblocked = () => fail('passcode_db_open_blocked')
 		})
 	const run = async <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
 		const db = await open()

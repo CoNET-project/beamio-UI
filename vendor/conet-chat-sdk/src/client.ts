@@ -45,6 +45,7 @@ import type {
 	WorkerSignResponse,
 } from './protocol.js'
 import type { VoiceCallV3Config } from './voice-v3.js'
+import type { VoiceCallV4Config } from './voice-v4-runtime.js'
 import { negotiateChatDaemon } from './daemon.js'
 
 export interface BeamioChatClientOptions {
@@ -156,6 +157,7 @@ class BeamioChatClientImpl implements BeamioChatClient {
 		log: new Set(),
 		historyBuffer: new Set(),
 		voiceFrame: new Set(),
+		voiceV4Terminal: new Set(),
 		voiceGap: new Set(),
 		voiceConflict: new Set(),
 		group: new Set(),
@@ -321,9 +323,9 @@ class BeamioChatClientImpl implements BeamioChatClient {
 		return !!r?.sent
 	}
 
-	async startVoiceListen(sessionId: string, call?: VoiceCallV3Config): Promise<boolean> {
+	async startVoiceListen(sessionId: string, call?: VoiceCallV3Config | VoiceCallV4Config): Promise<boolean> {
 		// Two relay handshakes (12 s each, a retry on another relay) can run past 25 s.
-		const r = await this.request<{ started: boolean }>({ type: 'voiceListen', reqId: 0, sessionId, call }, 45_000)
+		const r = await this.request<{ started: boolean }>({ type: 'voiceListen', reqId: 0, sessionId, call }, call && 'v' in call ? 70_000 : 45_000)
 		return !!r?.started
 	}
 
@@ -332,8 +334,8 @@ class BeamioChatClientImpl implements BeamioChatClient {
 		return { ok: !!r?.ok, pushed: !!r?.pushed }
 	}
 
-	async stopVoiceListen(sessionId: string): Promise<boolean> {
-		const r = await this.request<{ stopped: boolean }>({ type: 'voiceUnlisten', reqId: 0, sessionId })
+	async stopVoiceListen(sessionId: string, notifyPeer=true): Promise<boolean> {
+		const r = await this.request<{ stopped: boolean }>({ type: 'voiceUnlisten', reqId: 0, sessionId, notifyPeer })
 		return !!r?.stopped
 	}
 
@@ -475,6 +477,9 @@ class BeamioChatClientImpl implements BeamioChatClient {
 				return
 			case 'event:voiceFrame':
 				this.emit('voiceFrame', msg.payload)
+				return
+			case 'event:voiceV4Terminal':
+				this.emit('voiceV4Terminal', msg.payload)
 				return
 			case 'event:voiceGap':
 				this.emit('voiceGap', msg.payload)

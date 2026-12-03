@@ -1,3 +1,4 @@
+/** @jest-environment node */
 /**
  * the key-only entry decision. A record with a private key and no mnemonic enters (the bar shows); a record with
  * neither key nor mnemonic is held (the bar stays hidden, as before). SYNTHETIC values only.
@@ -8,7 +9,7 @@ const KEY = `0x${'11'.repeat(32)}`
 const keyOnly = { profiles: [{ keyID: '0x1111111111111111111111111111111111111111', privateKeyArmor: KEY }] } as unknown as encrypt_keys_object
 const r1NoKey = { profiles: [{ keyID: '0x1111111111111111111111111111111111111111' }], beamio: { accountName: 'synthtag' } } as unknown as encrypt_keys_object
 // public BIP39 test vector (zero entropy), not a user's phrase
-const withMnemonic = { ...keyOnly, mnemonicPhrase: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about' } as unknown as encrypt_keys_object
+const withMnemonic = { ...keyOnly, profiles: [{ keyID: '0x9858effd232b4033e47d90003d41ec34ecaeda94' }], mnemonicPhrase: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about' } as unknown as encrypt_keys_object
 
 describe('keyOnlyEntryDecision', () => {
 	// Old expectation (before 2026-11-17): "a private key with no mnemonic, in the browser build, enters as key-only" (enter_key_only).

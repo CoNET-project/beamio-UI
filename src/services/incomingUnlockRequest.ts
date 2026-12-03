@@ -3,28 +3,31 @@
  * display rule. The overlay and the bridge calls are wired elsewhere.
  *
  * - Running shell: event `incomingCallUnlockRequest`. Cold start: launch parameter `incomingCallUnlock`. Same shape:
- *   {callId, eoa, remainingMs, phase}. Any missing field, wrong type, remainingMs <= 0, or phase outside load|input: refused
+ *   {callId, sessionId, eoa, generation, remainingMs, phase}. Any missing field, wrong type, remainingMs <= 0, or phase outside load|input: refused
  *   (fail closed). Nothing is inferred and nothing is filled in to the full amount.
  * - remainingMs counts from the shell's generation moment, so the page starts its countdown from the moment it receives it.
  */
 
 export type UnlockPhase = 'load' | 'input'
 
-export type IncomingUnlockRequest = { callId: string; eoa: string; remainingMs: number; phase: UnlockPhase }
+export type IncomingUnlockRequest = { callId: string; sessionId:string; generation:string; eoa: string; remainingMs: number; phase: UnlockPhase }
 
-const CALL_ID = /^[A-Za-z0-9_-]{8,128}$/
+const CALL_ID = /^[0-9a-f]{32}$/
 const EOA = /^0x[0-9a-f]{40}$/
+const HEX_ID = /^[0-9a-f]{32}$/
 
 /** Parses the shell payload. `currentEoa` is the page's account; the request's eoa must equal it. Null when refused. */
 export function parseIncomingUnlockRequest(raw: unknown, currentEoa: string): IncomingUnlockRequest | null {
 	if (!raw || typeof raw !== 'object') return null
 	const r = raw as Record<string, unknown>
 	if (typeof r.callId !== 'string' || !CALL_ID.test(r.callId)) return null
+	if (typeof r.sessionId !== 'string' || !HEX_ID.test(r.sessionId)) return null
+	if (typeof r.generation !== 'string' || !HEX_ID.test(r.generation)) return null
 	if (typeof r.eoa !== 'string' || !EOA.test(r.eoa)) return null
 	if (r.eoa !== currentEoa.toLowerCase()) return null
 	if (typeof r.remainingMs !== 'number' || !Number.isSafeInteger(r.remainingMs) || r.remainingMs < 1) return null
 	if (r.phase !== 'load' && r.phase !== 'input') return null
-	return { callId: r.callId, eoa: r.eoa, remainingMs: r.remainingMs, phase: r.phase }
+	return { callId: r.callId, sessionId:r.sessionId, generation:r.generation, eoa: r.eoa, remainingMs: r.remainingMs, phase: r.phase }
 }
 
 /** The milliseconds left at `nowMs`, from the moment the request arrived. Never more than the shell's remainingMs; 0 when spent. */
@@ -33,9 +36,10 @@ export function remainingAt(req: { remainingMs: number }, arrivedAtMs: number, n
 	return Math.max(0, req.remainingMs - elapsed)
 }
 
-/** The page sends `incomingCallUnlockShown {callId}` once, and only for phase load (input: the shell already has it, v114 §133.2). */
-export function shouldSendShown(req: { phase: UnlockPhase }, alreadySent: boolean): boolean {
-	return req.phase === 'load' && !alreadySent
+/** Shown requires the same bound request and an operable input; it never authorizes the answer. */
+export function shouldSendShown(req: { phase: UnlockPhase; remainingMs: number }, alreadySent: boolean,
+	inputOperable: boolean, sameBoundRequest: boolean): boolean {
+	return req.phase === 'load' && req.remainingMs > 0 && inputOperable && sameBoundRequest && !alreadySent
 }
 
 /**

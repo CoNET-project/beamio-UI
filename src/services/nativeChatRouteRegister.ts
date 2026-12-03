@@ -131,6 +131,7 @@ function request(
 ): Promise<{ kind: 'payload'; payload: Loose } | { kind: 'timeout' } | { kind: 'unavailable' }> {
 	if (typeof window === 'undefined') return Promise.resolve({ kind: 'unavailable' })
 	const reqId = cmd.reqId as number
+	const generation = (cmd.type === 'passcodeUnlock' || cmd.type === 'nativeIdentityCheck') ? cmd.generation : undefined
 	ensureConcludedWatch()
 	openReqIds.add(reqId)
 	return new Promise((resolve) => {
@@ -145,6 +146,8 @@ function request(
 		const listener = (ev: Event) => {
 			const payload = eventPayloadOf(ev)
 			if (!payload || payload.reqId !== reqId) return
+			if (generation !== undefined && (payload.type !== 'ack' ||
+				(payload.generation !== generation && !(payload.ok === false && payload.generation === undefined)))) return
 			if (payload.type === 'ack' || payload.type === 'ready') done({ kind: 'payload', payload })
 		}
 		for (const name of NATIVE_EVENT_NAMES) window.addEventListener(name, listener)

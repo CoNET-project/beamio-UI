@@ -36,7 +36,7 @@ import { NATIVE_WALLET_ESTABLISHED_EVENT } from '@/services/nativeWalletEstablis
 import { NATIVE_FLOW_PENDING_EVENT } from '@/services/nativeFlowPending'
 import { startPgpMigrationOnce } from '@/services/pgpMigrationRunner'
 import { ensureShellChatState } from '@/services/shellChatCapability'
-import { beamioTagCreateNeeded, idbSignalFromRecord, judgeBrowser, judgeLocalOnly, judgeShellFromNative, type NativeWalletState, type NativeWalletStatus } from '../services/accountJudgement'
+import { browserMnemonicEntrySignal, idbSignalFromRecord, judgeBrowser, judgeLocalOnly, judgeShellFromNative, type NativeWalletState, type NativeWalletStatus } from '../services/accountJudgement'
 import { queryNativeMnemonicPreread, queryNativePasscodeStatus, type MnemonicPreread } from '../services/nativeRecovery'
 import { capNativeRead } from '../services/nativeReadDeadline'
 import { bridgeTrustReasonCode, bridgeTrustState, nativeNoKeyRoute, nativeStartRoute, prereadPageRoute } from '../services/accountJudgement'
@@ -429,6 +429,7 @@ export default function AppEntryGate() {
 		markDecided()
 		setGateDecided(true)
 		setSplashVisible(false)
+		if(isShellContext())window.dispatchEvent(new Event('beamio-voice-v4-ui-unlocked'))
 		// The native-retry screen of an earlier undecided start (the splash deadline) gives way to the decided entry: the App is the screen
 		// now. Without this the retry screen covers the Outlet and the home never shows (the decision was made, the screen was not cleared).
 		if (!isShellContext()) setIsInitialLoading(false)
@@ -464,7 +465,7 @@ export default function AppEntryGate() {
 		if (sessionSawValidRef.current) return false
 		return readFailureStep({ definite, firstFailureAt: readFailedAtRef.current, now }) === 'onboarding'
 	}
-	/** A read failure only changes where the page goes: nothing is deleted, overwritten or written here, and the write gate stays closed. */
+	/** A failed or unknown read never establishes absence. Keep the retry state and the existing bytes. */
 	const openOnboardingAfterReadFailure = (reqId: string, cause: string): void => {
 		if (startupRetryRef.current !== undefined) {
 			window.clearTimeout(startupRetryRef.current)
@@ -472,11 +473,9 @@ export default function AppEntryGate() {
 		}
 		nativeWaitRef.current = false
 		setWritePermit(null, `read failure: ${cause}`)
-		publishNativePwaLog('warn', `[startup] reqId=${reqId} no readable account (${cause}): onboarding, stored data kept`)
-		logStartRoute(reqId, 'onboarding')
-		if (isShellContext()) resolveShellChatCapability()
-		setStorageUnavailable(null)
-		goOnboarding(false)
+		publishNativePwaLog('warn', `[startup] reqId=${reqId} local mnemonic read unknown (${cause}): retry, stored data kept`)
+		logStartRoute(reqId, 'none_yet')
+		startupWait(`local mnemonic read unknown (${cause})`, 'read_failed')
 	}
 
 	/** 2026-11-21: the hold page's restore button enters the existing restore screen only. It never opens the onboarding entry
@@ -1946,9 +1945,9 @@ export default function AppEntryGate() {
 					'error',
 					`[AppEntryGate] local wallet storage unavailable: ${storageResult.reason}`,
 				)
-				// the browser has one source: a record that cannot be read is a read failure (the bounded retries are behind us). The stored bytes stay.
+				// A failed browser read is unknown, never proof that the local mnemonic is absent.
 				if (!isShellContext() && !nativeShellRef.current && !isCashTreesNativeWebView()) {
-					openOnboardingAfterReadFailure(reqId, `page store ${storageResult.reason}`)
+					handleStorageUnavailable(storageResult.reason)
 					return
 				}
 				// the confirmed invalid-mnemonic category reaches here only on a shell without the pre-read command: it keeps the earlier retry mapping
@@ -1958,7 +1957,9 @@ export default function AppEntryGate() {
 			//3: the account is judged from the IndexedDB read (browser), and in the shell also from walletState. Undetermined is
 			// never onboarding and never creates or overwrites: the retry screen. Only an EOA key decides an account (PGP missing is not no wallet).
 			// 1423/1428 (decision 2026-11-18): only a valid mnemonic is account evidence (`valid_mnemonic`); a private key or an address is not.
-			const idb = idbSignalFromRecord(storageResult, (data) => hasValidMnemonic(data as Parameters<typeof hasValidMnemonic>[0]))
+			const idb = isShellContext()
+				? idbSignalFromRecord(storageResult, (data) => hasValidMnemonic(data as Parameters<typeof hasValidMnemonic>[0]))
+				: browserMnemonicEntrySignal(storageResult)
 			// 0.53.39 (handoff order: IndexedDB, then the trusted native record): the native walletState and hasKey are read here, once.
 			// An unreadable answer is `unknown` (retry), never an absent account.
 			if (isShellContext()) {
@@ -2003,6 +2004,12 @@ export default function AppEntryGate() {
 				// R96 (b): in a shell an undetermined answer is the start state (a wait with the retry), never the generic storage-unavailable screen.
 				if (isShellContext()) startupWait('account judgement undetermined (shell): the start state, retry', 'read_failed')
 				else handleStorageUnavailable('undetermined')
+				return
+			}
+			// Browser storage has definitively no qualifying mnemonic. Old key-only records and other confirmed
+			// ineligible leftovers stay in their own groups; onboarding creates a separate account.
+			if (!isShellContext() && judged.account === 'no_account') {
+				goOnboarding(false)
 				return
 			}
 			const presence = judged.account
@@ -2118,12 +2125,7 @@ export default function AppEntryGate() {
 				return
 			}
 			if (hasAccount) markWalletEstablished()
-			// A browser key with the recovery phrase and no completed BeamioTag goes straight to the Create Beamio ID page (it reuses the key). A key-only record keeps the existing route (enterApp).
-				if (beamioTagCreateNeeded({ shell: isShellContext(), presence, completedAccount: hasCompletedBeamioAccount(CoNETData), hasMnemonic: hasLocalPlaintextMnemonic(CoNETData) })) {
-					publishNativePwaLog('info', '[AppEntryGate] account key without BeamioTag → Create Beamio ID page (reuses the key)')
-					goOnboarding(false, true)
-					return
-				}
+			// A verified browser mnemonic enters its existing account flow, including when the BeamioTag is incomplete.
 				if (hasAccount) {
 				if (needsRecover) {
 					// 设备上有账号但本地无明文助记词：必须 BeamioTag + 密码 recover，不可进主 App。

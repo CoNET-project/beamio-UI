@@ -117,7 +117,7 @@ import {
 	hasUnrecognizedSecret,
 } from '@/utils/consumerWalletGate'
 import { mnemonicEoaVerdict, validMnemonicEoa } from '@/utils/consumerWalletGate'
-import { recoverAllowed, recoverSourceOf } from '@/services/accountJudgement'
+import { browserMnemonicEntrySignal, recoverAllowed, recoverSourceOf } from '@/services/accountJudgement'
 import { reuseKeepsKey } from '@/services/reuseKeepsKey'
 import { isLocallyCreatedAccount, markLocallyCreatedAccount } from '@/services/localAccountCreation'
 import { stripPeerChatPrivateArmored } from '@/utils/peerChatPrivateArmored'
@@ -3944,11 +3944,14 @@ export async function assertUnregisteredBeforeCreate(
  */
 export type CreateRecoverDeps = { checkStatus: typeof checkStorageWithStatus; createWallet: typeof createOrGetWallet; persist: typeof persistAndVerifyLocalWallet }
 
-export const createRecover = async (BeamioName: string, pin: string, options: { mustReuseKey?: boolean; deps?: Partial<CreateRecoverDeps> } = {}) => {
+export const createRecover = async (BeamioName: string, pin: string, options: { mustReuseKey?: boolean; createNewAlongside?: boolean; deps?: Partial<CreateRecoverDeps> } = {}) => {
 	// The test seam is honoured only under the test runner: NODE_ENV is fixed at build time, so a production page cannot pass deps (R78 2.2 (d)).
 	const testSeam = process.env.NODE_ENV === 'test' ? options.deps : undefined
 	const deps: CreateRecoverDeps = { checkStatus: checkStorageWithStatus, createWallet: createOrGetWallet, persist: persistAndVerifyLocalWallet, ...testSeam }
 	let step = 'createOrGetWallet'
+	const previousWalletCopy = CoNET_Data
+	let creatingBeside = options.createNewAlongside === true
+	let newAccountRegistered = false
 	try {
 		// (overwrite estimate): a confirmed local EOA key is reused, so the EOA stays the same and the key is not replaced. A new
 		// wallet is created only when the store is confirmed empty; a locked, unreadable or unconfirmed store is refused (nothing is written).
@@ -3957,9 +3960,14 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 		// (recoverSourceOf). It is NOT the entry signal: the entry judgement uses valid_mnemonic (accountJudgement.ts), never this value.
 		// a record whose recovery phrase cannot be read (a leftover key, a stub, or bytes that do not open) is never reused and never replaced: the new
 		// wallet gets its own record (walletRecordGroups.ts). A locked store, or a store that cannot be reached, is still refused.
-		const keptBeside = (local.status === 'loaded' && !hasLocalPlaintextMnemonic(local.data))
-			|| (local.status === 'unavailable' && (local.reason === 'invalid_document' || local.reason === 'vault_unreadable'))
-		const source = keptBeside ? 'create_new' : recoverSourceOf({
+		const mnemonicSignal = browserMnemonicEntrySignal(local)
+		const keptBeside = local.status === 'loaded' && mnemonicSignal === 'absent'
+		creatingBeside = creatingBeside || keptBeside
+		// The old second-create action cannot displace a qualifying mnemonic account. A confirmed
+		// key-only or invalid-phrase leftover already takes the separate-wallet path without a prompt.
+		if (options.createNewAlongside && (!keptBeside || options.mustReuseKey)) throw new LocalCreateError('local_wallet_unconfirmed')
+		if (local.status === 'loaded' && mnemonicSignal !== 'absent' && mnemonicSignal !== 'valid_mnemonic') throw new LocalCreateError('local_wallet_unconfirmed')
+		const source = options.createNewAlongside || keptBeside ? 'create_new' : recoverSourceOf({
 			status: local.status === 'unavailable' ? 'unavailable' : local.status,
 			keyPresent: local.status === 'loaded' && hasLocalSigningMaterial(local.data),
 		})
@@ -3968,7 +3976,7 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 		if (!recoverAllowed(source, options.mustReuseKey === true)) throw new LocalCreateError('existing_key_required')
 		const temp = source === 'reuse_local' && local.status === 'loaded'
 			? ensureProfilePrivateKeyArmorFromMnemonic(local.data)
-			: await deps.createWallet('', keptBeside)
+			: await deps.createWallet('', keptBeside || options.createNewAlongside === true)
 		// / A reviewed rule: the reuse keeps the EOA and the private key, or nothing is written (fail closed).
 		if (source === 'reuse_local' && !reuseKeepsKey(local.status === 'loaded' ? local.data : null, temp)) {
 			logRecoverStep('reuse_key_changed', 'fail')
@@ -4000,10 +4008,21 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 
 		// newUser returns false only on an HTTP or network failure; a local failure throws (LocalCreateError).
 		step = 'newUser'
-		await assertUnregisteredBeforeCreate(new ethers.Wallet(wallet).address)
+		try {
+			await assertUnregisteredBeforeCreate(new ethers.Wallet(wallet).address)
+		} catch (err) {
+			if (source === 'reuse_local' && err instanceof LocalCreateError && err.step === 'already_registered') {
+				throw new LocalCreateError('existing_wallet_registered')
+			}
+			throw err
+		}
 		const registered = await newUser(BeamioName, [{hash: recoverCode.hash, encrypto: storageEncryptedImg}, {hash, encrypto: storageEncryptedImg1}], wallet)
 		logRecoverStep('newUser', registered ? 'ok' : 'fail')
-		if (!registered) return null
+		if (!registered) {
+			if (creatingBeside) setCoNET_Data(previousWalletCopy)
+			return null
+		}
+		newAccountRegistered = true
 
 		// AppEntryGate requires beamio.accountName + mnemonic in IndexedDB `"conet"`.
 		// Verify round-trip so Welcome is never shown with an empty local wallet.
@@ -4040,6 +4059,7 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 		if (persistFailed) return { ...obj, persistFailed: true as const }
 		return obj
 	} catch (err) {
+		if (creatingBeside && !newAccountRegistered) setCoNET_Data(previousWalletCopy)
 		if (err instanceof LocalCreateError || err instanceof CreateRemoteError) throw err
 		logRecoverStep(step, 'fail', err)
 		throw new LocalCreateError(step)

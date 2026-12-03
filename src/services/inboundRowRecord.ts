@@ -21,6 +21,7 @@ export type InboundLists = {
 	duplicates: string[]
 	dropped: string[]
 	rejected: string[]
+	voice?: string[]
 	/**
 	 * the new rows (a subset of `stored`) whose mailbox ACK must wait for the history append (library mode): line -> that row's append. Created on first use, so a batch without one has no field.
 	 */
@@ -55,6 +56,11 @@ export function recordDroppedLine(lists: InboundLists, line: string): void {
 	lists.dropped.push(line)
 }
 
+/** Verified voice signaling can be acknowledged after dispatch, without a chat row or history. */
+export function recordConsumedVoiceLine(lists: InboundLists, line: string): void {
+	(lists.voice ??= []).push(line)
+}
+
 /** A line whose signature is not valid (see InboundLists.rejected). */
 export function recordRejectedLine(lists: InboundLists, line: string): void {
 	lists.rejected.push(line)
@@ -63,8 +69,8 @@ export function recordRejectedLine(lists: InboundLists, line: string): void {
 /**
  * The input of the settle step for a batch. `rejected` lines are left out on purpose: they get no marker and no ACK, on either path.
  */
-export function settleInputOf(lists: InboundLists): { rowLines: string[]; duplicateLines: string[]; dropLines: string[]; durable?: ReadonlyMap<string, DurableMirror> } {
-	return { rowLines: lists.stored, duplicateLines: lists.duplicates, dropLines: lists.dropped, ...(lists.durable && lists.durable.size ? { durable: lists.durable } : {}) }
+export function settleInputOf(lists: InboundLists): { rowLines: string[]; duplicateLines: string[]; dropLines: string[]; voiceLines?: string[]; durable?: ReadonlyMap<string, DurableMirror> } {
+	return { rowLines: lists.stored, duplicateLines: lists.duplicates, dropLines: lists.dropped, ...(lists.voice?.length ? { voiceLines: lists.voice } : {}), ...(lists.durable && lists.durable.size ? { durable: lists.durable } : {}) }
 }
 
 /**

@@ -8,13 +8,11 @@ import path from 'path'
 const read = (rel: string) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8')
 
 describe('wiring', () => {
-	it('AppEntryGate routes a key without BeamioTag to the create page before the enter branch', () => {
+	it('AppEntryGate enters a qualified mnemonic account without opening the create page', () => {
 		const src = read('components/AppEntryGate.tsx')
-		const route = src.indexOf('beamioTagCreateNeeded({ shell: isShellContext(), presence, completedAccount: hasCompletedBeamioAccount(CoNETData), hasMnemonic: hasLocalPlaintextMnemonic(CoNETData) })')
-		const enter = src.indexOf('if (hasAccount) {')
-		expect(route).toBeGreaterThan(0)
-		expect(enter).toBeGreaterThan(route)
-		expect(src).toContain('goOnboarding(false, true)')
+		expect(src).not.toContain('beamioTagCreateNeeded({ shell: isShellContext()')
+		expect(src).toContain('if (hasAccount) {')
+		expect(src).toContain('if (!isShellContext()) return false') // the remaining interrupted-create resume is shell-only
 		expect(src).toContain('requireBeamioTagCreate={requireBeamioTagCreate}')
 	})
 
@@ -52,7 +50,7 @@ describe('wiring', () => {
 		const body = src.slice(start, src.indexOf('export const', start + 10))
 		const guard = body.indexOf('recoverAllowed(source, options.mustReuseKey === true)')
 		// createRecover creates through deps.createWallet (default: createOrGetWallet, the test seam of createRecover); the order is the same.
-		const create = body.indexOf("deps.createWallet('', keptBeside)")
+		const create = body.indexOf("deps.createWallet('', keptBeside || options.createNewAlongside === true)")
 		expect(guard).toBeGreaterThan(0)
 		expect(create).toBeGreaterThan(guard)
 	})

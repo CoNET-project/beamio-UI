@@ -50,6 +50,7 @@ import type {
 	StatusEvent,
 	VoiceFrame,
 } from './types.js'
+import type { VoiceV4Terminal } from './voice-v4-runtime.js'
 import type { VoiceConflictEvent, VoiceGapEvent } from './voice-reorder.js'
 import type { VoiceCallV3Config } from './voice-v3.js'
 import type { AccountSignRequest } from './signer.js'
@@ -395,7 +396,7 @@ export interface VoiceListenCommand {
 	/** Own voice channel of the call (v3). Without `call`: reopen that call's channels. */
 	sessionId: string
 	/** Voice protocol v3 call: own and peer channels (memory only). */
-	call?: VoiceCallV3Config
+	call?: VoiceCallV3Config | import('./voice-v4-runtime.js').VoiceCallV4Config
 }
 export interface VoiceOfferCommand {
 	type: 'voiceOffer'
@@ -406,6 +407,7 @@ export interface VoiceUnlistenCommand {
 	type: 'voiceUnlisten'
 	reqId: number
 	sessionId: string
+	notifyPeer?: boolean
 }
 /**
  * The page has shown these inbound messages (capability `inbound.deferAck`): clean the native inbox armor and send the
@@ -531,6 +533,11 @@ export interface VoiceFrameEvent {
 	type: 'event:voiceFrame'
 	payload: VoiceFrame
 }
+/** Browser Worker only. Native shells carry their own V4 lifecycle events. */
+export interface VoiceV4TerminalMessage {
+	type: 'event:voiceV4Terminal'
+	payload: VoiceV4Terminal
+}
 export interface VoiceGapEventMessage {
 	type: 'event:voiceGap'
 	payload: VoiceGapEvent
@@ -566,6 +573,7 @@ export type ChatDaemonOutbound =
 	| StatusEventMessage
 	| HistoryBufferEventMessage
 	| VoiceFrameEvent
+	| VoiceV4TerminalMessage
 	| VoiceGapEventMessage
 	| VoiceConflictEventMessage
 	| LogEvent

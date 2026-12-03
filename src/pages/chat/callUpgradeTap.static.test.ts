@@ -31,9 +31,13 @@ describe('chat call button on an old shell', () => {
 		expect(dialog).toMatch(/onClick=\{\(\) => openExternalUrl\(l\.url\)\}/)
 		expect(dialog).not.toMatch(/useEffect|window\.open|location\./)
 	})
-	it('the incoming direction is untouched: the answer path keeps its own capability gate and message', () => {
-		expect(chat).toMatch(/setVoiceError\(tu\('call\.upgrade\.incoming'\)\)/)
-		expect(chat).toMatch(/if \(!callAllowed\(await probeCallCapabilityNow\(\)\)\) \{\n\t\t\t\/\/ Fail closed and visible \(the decision\): the incoming call/)
+	it('the answer path keeps its own capability gate before creating the controller', () => {
+		const answer = chat.slice(chat.indexOf('const acceptVoiceCall ='), chat.indexOf('const rejectVoiceCall ='))
+		const probe = answer.indexOf('const answerCapability = await probeCallCapabilityNow()')
+		const gate = answer.indexOf('if (!callAllowed(answerCapability))')
+		expect(probe).toBeGreaterThan(0)
+		expect(gate).toBeGreaterThan(probe)
+		expect(answer.slice(gate, answer.indexOf('createVoiceCallController'))).toMatch(/setVoiceError\(tu\('call\.upgrade\.incoming'\)\)[\s\S]*?return/)
 	})
 	it('the header gets the old-shell state, so the button stays tappable offline; the tap path is the guarded one', () => {
 		expect(chat).toMatch(/oldShell=\{callCapState === 'old_shell'\}/)

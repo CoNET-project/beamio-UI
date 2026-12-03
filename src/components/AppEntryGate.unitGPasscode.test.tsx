@@ -307,13 +307,14 @@ describe('unit g runtime: the preread current record as is (the decision; PRR-02
 		expect(g.__calls.preread).toBe(1)
 	})
 
-	// Read-failure rule: a read failure opens the onboarding (only the destination changes); never the home
-	it('PRR-04 read_error twice: the onboarding with the data kept, never the home', async () => {
+	// A read failure is unknown: never a home or onboarding verdict.
+	it('PRR-04 read_error twice: retry with data kept, never the home or onboarding', async () => {
 		const g = globalThis as Record<string, any>
 		g.__idbPage = { status: 'empty' }
 		g.__prereadAnswers = [{ kind: 'unknown', reason: 'read_error' }, { kind: 'unknown', reason: 'read_error' }]
 		renderAt('/settings')
-		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 4000 })
+		await waitFor(() => expect(g.__calls.preread).toBeGreaterThanOrEqual(2), { timeout: 4000 })
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
 		expect((g.__logs as string[] | undefined ?? []).some((l) => l.includes('confirmed_absent'))).toBe(false)
 	})

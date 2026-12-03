@@ -58,9 +58,11 @@ export type BeamioShellAction = (typeof BEAMIO_SHELL_ACTIONS)[number]
  */
 export const BEAMIO_SHELL_RECOVERY_ACTIONS = ['nativeRecoverySubmit', 'nativeRecoveryCancel', 'shellCapabilities', 'accountCreateRegister', 'secureScreen'] as const
 export type BeamioShellRecoveryAction = (typeof BEAMIO_SHELL_RECOVERY_ACTIONS)[number]
+export const BEAMIO_SHELL_V4_ACTIONS = ['voiceV4AcceptReceived', 'voiceV4ResumeAnswer', 'voiceV4Hangup', 'voiceV4DecryptInner', 'voiceV4CreateOffer', 'incomingCallUnlockShown'] as const
+export type BeamioShellV4Action = (typeof BEAMIO_SHELL_V4_ACTIONS)[number]
 
 /** The shell's answer. `error` is a code (for example `origin_refused`, `bad_args`, `not_ready`, `not_supported`), never a value. */
-export type BeamioShellAck = { ok: true; result?: unknown } | { ok: false; error: string }
+export type BeamioShellAck = { ok: true; generation?: string; result?: unknown } | { ok: false; generation?: string; error: string }
 
 /** Local codes that are not shell answers. */
 export const SHELL_TIMEOUT = 'timeout'
@@ -98,33 +100,45 @@ export function hasBeamioShell(): boolean {
 
 /** Ack waiters, by reqId. A fire-and-forget entry only logs a refusal code. */
 const pending = new Map<number, (ack: BeamioShellAck) => void>()
+const requiredGenerations = new Map<number,string>()
 
 /**
  * Sends one action and resolves with its ack. A refusal, an unknown answer or a timeout resolves with `ok:false`; it never throws.
  * Without `window.BeamioShell` it resolves `not_supported` at once and sends nothing.
+ * A Prepare caller may pass onLateAck: timeout settles as failure, then a late success is delivered only for local Forget.
  */
 export function requestBeamioShell(
-	action: BeamioShellAction | BeamioShellRecoveryAction,
+	action: BeamioShellAction | BeamioShellRecoveryAction | BeamioShellV4Action,
 	args: Record<string, unknown> = {},
 	timeoutMs: number = ACK_TIMEOUT_MS,
+	onLateAck?: (ack: BeamioShellAck) => void,
+	requiredGeneration?: string,
 ): Promise<BeamioShellAck> {
 	const host = beamioShellHost()
 	if (!host) return Promise.resolve({ ok: false, error: SHELL_NOT_SUPPORTED })
 	const reqId = nextReqId()
+	if (requiredGeneration && !/^[0-9a-f]{32}$/.test(requiredGeneration)) return Promise.resolve({ok:false,error:'bad_generation'})
 	return new Promise((resolve) => {
 		const timer = setTimeout(() => {
-			pending.delete(reqId)
+			requiredGenerations.delete(reqId)
+			if (onLateAck) {
+				pending.set(reqId, onLateAck)
+				setTimeout(() => pending.delete(reqId), 60_000)
+			} else pending.delete(reqId)
 			resolve({ ok: false, error: SHELL_TIMEOUT })
 		}, timeoutMs)
 		pending.set(reqId, (ack) => {
 			clearTimeout(timer)
+			requiredGenerations.delete(reqId)
 			resolve(ack)
 		})
+		if(requiredGeneration) requiredGenerations.set(reqId,requiredGeneration)
 		try {
 			host.postMessage!(JSON.stringify({ action, reqId, args }))
 		} catch {
 			clearTimeout(timer)
 			pending.delete(reqId)
+			requiredGenerations.delete(reqId)
 			resolve({ ok: false, error: SHELL_BRIDGE_MISSING })
 		}
 	})
@@ -135,7 +149,7 @@ export function requestBeamioShell(
  * call threw). A refusal that arrives later is logged by code only.
  */
 export function postBeamioShell(
-	action: BeamioShellAction,
+	action: BeamioShellAction | BeamioShellV4Action,
 	args: Record<string, unknown> = {},
 	/** Called once when the shell refuses the message (an ack with ok:false). Not called for a timeout. */
 	onRefused?: (error: string) => void,
@@ -174,15 +188,18 @@ export function installBeamioShellReceiver(): (() => void) | null {
 			return
 		}
 		if (!msg || typeof msg !== 'object') return
-		const m = msg as { type?: unknown; reqId?: unknown; ok?: unknown; result?: unknown; error?: unknown; capabilities?: unknown }
+		const m = msg as { type?: unknown; reqId?: unknown; generation?:unknown; ok?: unknown; result?: unknown; error?: unknown; capabilities?: unknown }
 		if (m.type !== 'ack' || typeof m.reqId !== 'number') return
 		const settle = pending.get(m.reqId)
 		if (!settle) return
+		const required=requiredGenerations.get(m.reqId)
+		if(required && m.generation!==required) return
 		pending.delete(m.reqId)
+		const ackGeneration=required || (typeof m.generation==='string' && /^[0-9a-f]{32}$/.test(m.generation) ? m.generation : undefined)
 		settle(
 			m.ok === true
-				? { ok: true, result: m.result !== undefined ? m.result : Array.isArray(m.capabilities) ? { capabilities: m.capabilities } : undefined }
-				: { ok: false, error: typeof m.error === 'string' && m.error ? m.error : 'bad_ack' },
+				? { ok: true, ...(ackGeneration ? {generation:ackGeneration}:{}), result: m.result !== undefined ? m.result : Array.isArray(m.capabilities) ? { capabilities: m.capabilities } : undefined }
+				: { ok: false, ...(ackGeneration ? {generation:ackGeneration}:{}), error: typeof m.error === 'string' && m.error ? m.error : 'bad_ack' },
 		)
 	}
 	const previous = host.onmessage ?? null

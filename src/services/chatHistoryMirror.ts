@@ -14,6 +14,7 @@
  */
 import type { HistoryEntry } from '@conet.project/chat-sdk'
 import { appendWorkerHistory, appendWorkerHistoryAck } from './chatWorkerBridge'
+import { isV4VoiceSignalText } from '@/utils/voiceCallSignal'
 
 /**
  * `voiceVerified` is a local marker written only by the chat ingestion gate (v70 §77). It never travels in history: a history
@@ -42,7 +43,7 @@ export const mirrorChatMessageToHistory = (
 	dir: 'in' | 'out',
 ): void => {
 	const peer = (peerEoa || '').toLowerCase()
-	if (!peer || !msg) return
+	if (!peer || !msg || isV4VoiceSignalText(msg.text)) return
 	msg = withoutLocalVoiceMarker(msg)
 	// Skip local optimistic placeholders — the "sent" copy is mirrored once it settles.
 	if (msg.id && msg.id.startsWith('tmp_') && msg.status !== 'sent') return
@@ -69,7 +70,7 @@ export const mirrorChatMessageToHistory = (
  */
 export const mirrorChatMessageToHistoryAck = async (peerEoa: string | undefined, msg: ChatMessage | undefined, dir: 'in' | 'out'): Promise<boolean> => {
 	const peer = (peerEoa || '').toLowerCase()
-	if (!peer || !msg) return false
+	if (!peer || !msg || isV4VoiceSignalText(msg.text)) return false
 	const clean = withoutLocalVoiceMarker(msg)
 	if (clean.id && clean.id.startsWith('tmp_') && clean.status !== 'sent') return false
 	const ts = Number(clean.createdAt)
@@ -124,7 +125,7 @@ export const historyEntryMessage = (entry: HistoryEntry | undefined): ChatMessag
 	} catch {
 		parsed = null
 	}
-	if (!parsed || typeof parsed !== 'object') return null
+	if (!parsed || typeof parsed !== 'object' || isV4VoiceSignalText(parsed.text)) return null
 	// The local voice marker never comes from history (v70 §77).
 	parsed = withoutLocalVoiceMarker(parsed)
 

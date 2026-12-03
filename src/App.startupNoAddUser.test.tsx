@@ -1,26 +1,45 @@
 /**
- * A start never sends the account to /api/addUser, in the browser and in the shell alike. The locale and currency defaults of an
- * account whose chain record has no setup are display values only; writing them is a user save, never a start. The mount init and the
- * wallet-ready event from the loading page both run a start, so a repeated request would show here too.
- * Covers a browser account, the restart after a recovery, and the shell. Real App and entry gate; the chain read, the storage,
- * the chat start and the native bridge are stubs; the /api/addUser fetch is recorded. SYNTHETIC values only.
+ * Startup never registers a new account. Browser defaults are display-only, and shell startup may sync the existing signed
+ * profile via the shared endpoint. The mount init and wallet-ready event both run startup so duplicate requests are observable.
+ * The App and entry gate are real; chain, storage, chat transport and the native bridge are stubbed. All records are synthetic.
  */
 import { act, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
+import { ethers } from 'ethers'
 // A callable, constructible, property-returning stub for the worker modules (their methods are called at start-up).
 const mockDeepStub = (): any => new Proxy(function () {}, { get: (_t, k) => (k === 'then' || k === Symbol.toPrimitive ? undefined : k === '__esModule' ? true : mockDeepStub()), apply: () => mockDeepStub(), construct: () => mockDeepStub() })
 // The App is loaded after the text encoders exist (the jsdom global does not have them, and the App reads them when it loads).
 const nodeUtil = require('util')
 Object.assign(globalThis, { TextEncoder: nodeUtil.TextEncoder, TextDecoder: nodeUtil.TextDecoder })
+// This suite tests startup network effects, not BIP-39. jsdom's ethers realm differs from the
+// browser and node vector suite, so provide the verified public test-vector verdict here.
+jest.mock('@/utils/consumerWalletGate', () => {
+	const actual = jest.requireActual('@/utils/consumerWalletGate')
+	const testPhrase = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+	const testEoa = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
+	const isTestRecord = (data: { mnemonicPhrase?: unknown } | null | undefined) => data?.mnemonicPhrase === testPhrase
+	return {
+		...actual,
+		mnemonicEoaVerdict: (data: unknown) => isTestRecord(data as never) ? { kind: 'eoa', eoa: testEoa } : actual.mnemonicEoaVerdict(data),
+		validMnemonicEoa: (data: unknown) => isTestRecord(data as never) ? testEoa : actual.validMnemonicEoa(data),
+		hasValidMnemonic: (data: unknown) => isTestRecord(data as never) || actual.hasValidMnemonic(data),
+	}
+})
+const { IDBFactory } = require('fake-indexeddb')
+const nodeV8 = require('node:v8')
+Object.assign(globalThis, {
+	indexedDB: new IDBFactory(),
+	structuredClone: (value: unknown) => nodeV8.deserialize(nodeV8.serialize(value)),
+})
 const App = require('./App').default
 const { DaemonProvider } = require('@/providers/DaemonProvider')
 const { chainIdentityRead } = require('@/services/beamio')
 
-const EOA = '0x1111111111111111111111111111111111111111'
+const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
 /** A synthetic account record with a local mnemonic (a not-key-only account), as the storage read returns it. */
 const mockRecord = {
-	profiles: [{ keyID: '0x1111111111111111111111111111111111111111', isPrimary: true, referrer: null, isNode: false, type: 'ethereum', webFilter: true, tokens: [], privateKeyArmor: `0x${'11'.repeat(32)}`, chats: [] }],
-	mnemonicPhrase: 'synthetic words for the cold start test',
+	profiles: [{ keyID: EOA, isPrimary: true, referrer: null, isNode: false, type: 'ethereum', webFilter: true, tokens: [], privateKeyArmor: '0x1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727', chats: [] }],
+	mnemonicPhrase: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
 	beamio: { accountName: 'synthtag' },
 	isReady: true,
 }
@@ -41,6 +60,20 @@ const mockAddUserBodies: Record<string, unknown>[] = []
 /** While `hold` is set, the storage read of the first init waits until `release` is called (the init is in flight). */
 const mockStorageGate: { hold: boolean; release?: () => void } = { hold: false }
 const mockStorageReads: number[] = []
+let mockOnChatLine: ((raw: string) => void) | undefined
+let mockRenderedEoa: string | undefined
+let mockSwitchProfiles: (profiles: typeof mockRecord.profiles) => void
+const mockMakeMessage = jest.fn()
+const mockHistoryAppend = jest.fn()
+const mockMailboxAck = jest.fn()
+const mockReceiptAdd = jest.fn(async (_sendId: string, _to: string) => true)
+const mockSetMessageCount = jest.fn()
+const mockProfileCommits: string[] = []
+const mockClassifyVoice = jest.fn()
+const mockVerifyOffer = jest.fn()
+const mockDeliverAccept = jest.fn()
+const mockWire = require('../test/voiceV4Authority.cjs').load('vectors/wire/offer-accept.json')
+
 
 jest.mock('@/services/shellContext', () => ({ isShellContext: () => ((globalThis as unknown as { __mockRace?: { shell: boolean } }).__mockRace?.shell === true) }))
 jest.mock('@/utils/cashTreesNativeNfc', () => ({
@@ -62,7 +95,11 @@ jest.mock('@/providers/DaemonProvider', () => {
 		const [isInitialLoading, setIsInitialLoading] = React.useState(false)
 		const [showFooter, setShowFooter] = React.useState(true)
 		const [profiles, setProfiles] = React.useState([])
-		const value = new Proxy({ isInitialLoading, setIsInitialLoading, showFooter, setShowFooter, profiles, setProfiles, hasNewVersion: false, darkModle: false, messageCount: 0, chatSearchOpen: false, scanData: '', scanIntent: '', exchangeRates: { CAD: 1.35, USDC: 1 }, usdcRates: { CAD: 1.35, USDC: 1 }, currencyRates: { CAD: 1.35, USDC: 1 }, currencyData: { CAD: 1.35, USDC: 1 } }, {
+		mockRenderedEoa = profiles[0]?.keyID
+		mockSwitchProfiles = setProfiles
+		const [charts, setCharts] = React.useState([])
+		const seenMsgRef = React.useRef(new Set())
+		const value = new Proxy({ charts, setCharts, seenMsgRef, setMessageCount: mockSetMessageCount, isInitialLoading, setIsInitialLoading, showFooter, setShowFooter, profiles, setProfiles, hasNewVersion: false, darkModle: false, messageCount: 0, chatSearchOpen: false, scanData: '', scanIntent: '', exchangeRates: { CAD: 1.35, USDC: 1 }, usdcRates: { CAD: 1.35, USDC: 1 }, currencyRates: { CAD: 1.35, USDC: 1 }, currencyData: { CAD: 1.35, USDC: 1 } }, {
 			get: (t: any, k: string) => (k in t ? t[k] : /^(set|on|handle|open|close|show|hide|toggle|reset|clear|navigate|dispatch|track|notify|register|stash|remove|add|update|refresh|load|sync|bind|push|mark)/.test(k) ? jest.fn() : /(Input|Text|Value|Link|Url|Tag|Address|Name|Code|Key|Id|Eoa|Memo|Note|Query|Search)$/.test(k) ? '' : /(s|List|Items|Records)$/.test(k) ? [] : /(rate|Rate|oracle|Oracle|price|Price|fx)/.test(k) ? {} : /(Data|Details|Snapshot|Balances|Map|Record|Cache|Status)$/.test(k) ? {} : undefined),
 		})
 		return React.createElement(Ctx.Provider, { value }, children)
@@ -88,6 +125,10 @@ jest.mock('@/services/beamio', () => ({
 	getUserInfoLookup: async () => ({ status: 'ok', info: mockChainInfo }),
 	storeSystemData: async () => undefined,
 	storeSystemDataAndWait: async () => undefined,
+	storeSystemDataNow: async () => {
+		mockProfileCommits.push(JSON.stringify(require('@/utils/globals').CoNET_Data?.profiles ?? []))
+		return true
+	},
 	ensureProfilePrivateKeyArmorFromMnemonic: (x: unknown) => x,
 	readWalletRecordForOnboardingGate: async () => null,
 	checkStorageWithStatus: async () => ({ status: 'empty' }),
@@ -98,7 +139,7 @@ jest.mock('@/services/beamio', () => ({
 jest.mock('@/services/nativeWallet', () => ({
 	NATIVE_WALLET_READY_EVENT: 'beamio:native-wallet-ready',
 	notifyNativeWalletReady: jest.fn(),
-	publicWalletSeed: () => ({ profiles: [{ keyID: '0x1111111111111111111111111111111111111111', isPrimary: true, referrer: null, isNode: false, type: 'ethereum', webFilter: true, tokens: [] }], beamio: { accountName: 'synthtag' }, isReady: true }),
+	publicWalletSeed: () => ({ profiles: [{ keyID: EOA, isPrimary: true, referrer: null, isNode: false, type: 'ethereum', webFilter: true, tokens: [] }], beamio: { accountName: 'synthtag' }, isReady: true }),
 	reachNativeWallet: () => new Promise((r) => { race.nativeResolve = r }),
 	rememberNativeEoa: jest.fn(),
 }))
@@ -117,18 +158,58 @@ jest.mock('@/services/nativeChatRouteRegister', () => ({ ...jest.requireActual('
 // Modules that build a worker from import.meta (not loadable under jest here): every export is an inert stub.
 jest.mock('@/workers/beamioTag/client', () => mockDeepStub())
 jest.mock('@/workers/appDaemon/client', () => mockDeepStub())
-jest.mock('@/services/chatWorkerBridge', () => mockDeepStub())
+jest.mock('@/services/chatWorkerBridge', () => new Proxy({
+	__esModule: true,
+	isInboundLineMarked: () => false,
+	inboundAckIsBrowser: () => true,
+	nativeAckAfterAppendActive: () => false,
+	inboundArmorHashesOf: (lines: string[]) => lines.map(line => JSON.parse(line)._beamioPgpArmorHash).filter(Boolean),
+	captureInboundAckTarget: () => ({ browser: true, alreadyAcked: () => false, ackMailbox: mockMailboxAck, ackDisplayed: jest.fn() }),
+	appendWorkerHistory: (...args: unknown[]) => mockHistoryAppend(...args),
+	appendWorkerHistoryAck: (...args: unknown[]) => mockHistoryAppend(...args),
+}, { get: (t: any, k: string) => k in t ? t[k] : mockDeepStub() }))
+// Ethers SHA-256 crosses the Node/jsdom byte-array realms in this App harness.
+jest.mock('../vendor/conet-chat-sdk/dist/voice-v4.js', () => ({
+	...jest.requireActual('../vendor/conet-chat-sdk/dist/voice-v4.js'),
+	chansDigest: () => require('../test/voiceV4Authority.cjs').load('vectors/crypto/canonical.json').offer.chansDigest,
+}))
+jest.mock('@/services/voiceV4Verification', () => ({
+	...jest.requireActual('@/services/voiceV4Verification'),
+	verifyOfferV4: (...args: unknown[]) => mockVerifyOffer(...args),
+}))
+jest.mock('@/services/voiceV4Inbox', () => ({
+	...jest.requireActual('@/services/voiceV4Inbox'),
+	classifyProtectedV4: (...args: unknown[]) => mockClassifyVoice(...args),
+	publishBrowserV4Accept: (...args: unknown[]) => mockDeliverAccept(...args),
+}))
+jest.mock('@/services/receiptOutbox', () => ({
+	...jest.requireActual('@/services/receiptOutbox'),
+	createReceiptOutbox: () => ({
+		add: mockReceiptAdd, load: jest.fn(), kick: jest.fn(), dispose: jest.fn(),
+	}),
+}))
 jest.mock('@/services/argon2WorkerBridge', () => mockDeepStub())
 jest.mock('@/services/chatMediaWorkerBridge', () => mockDeepStub())
 jest.mock('@dicebear/core', () => ({ createAvatar: () => ({ toDataUri: () => '', toString: () => '' }) }))
 jest.mock('@dicebear/collection', () => ({ funEmoji: {}, adventurer: {}, bottts: {} }))
-jest.mock('openpgp', () => mockDeepStub())
+jest.mock('openpgp', () => {
+	// Use Node's OpenPGP build for the signed fixture, with the real PKESK parser.
+	const pgp = (process as any).getBuiltinModule('module').createRequire(__filename)('openpgp')
+	return new Proxy({ __esModule: true, then: undefined, readKey: pgp.readKey, readMessage: pgp.readMessage }, {
+		get: (target: any, key: string) => key in target ? target[key] : mockDeepStub(),
+	})
+})
 jest.mock('pdfjs-dist', () => mockDeepStub())
 jest.mock('pdfjs-dist/legacy/build/pdf', () => mockDeepStub())
 const mockChatStarts: unknown[] = []
 const mockAaEnsures: unknown[] = []
 const mockPushBinds: unknown[] = []
-jest.mock('@/services/chat', () => new Proxy({ initChat: async (_p: unknown, _a: unknown, setGossip?: (v: boolean) => void, gossipNow?: boolean) => { mockChatStarts.push(gossipNow === true); setGossip?.(true) }, retryShellChatNow: () => undefined }, { get: (t: any, k: string) => (k in t ? t[k] : mockDeepStub()) }), { virtual: true })
+jest.mock('@/services/chat', () => new Proxy({ initChat: async (_p: unknown, _a: unknown, setGossip?: (v: boolean) => void, gossipNow?: boolean, onLine?: (raw: string) => void) => { mockOnChatLine = onLine; mockChatStarts.push(gossipNow === true); setGossip?.(true) },
+	recoverChatSigner: (text: string, proof: string) => {
+		try { return require('ethers').verifyMessage(text, proof).toLowerCase() } catch { return null }
+	},
+	makeMessage: (...args: unknown[]) => mockMakeMessage(...args),
+	retryShellChatNow: () => undefined }, { get: (t: any, k: string) => (k in t ? t[k] : mockDeepStub()) }), { virtual: true })
 jest.mock('@/utils/ensureConetAa', () => ({ ensureConetAaForProfileAndPersist: (...a: unknown[]) => { mockAaEnsures.push(a); return Promise.resolve() } }))
 jest.mock('@/utils/cashTreesPushBind', () => new Proxy({ ensureNativePushBoundForWallet: (...a: unknown[]) => { mockPushBinds.push(a); return true } }, { get: (t: any, k: string) => (k in t ? t[k] : mockDeepStub()) }))
 jest.mock('@/services/ownPgpPublic', () => ({
@@ -150,7 +231,7 @@ function renderApp() {
 	)
 }
 
-describe('a start never sends the account to /api/addUser, and runs one browser init at a time', () => {
+describe('startup does not register an account and runs one browser init at a time', () => {
 	beforeEach(() => {
 		mockChatStarts.length = 0
 		mockAddUserBodies.length = 0
@@ -206,9 +287,9 @@ describe('a start never sends the account to /api/addUser, and runs one browser 
 		expect(mockAddUserBodies).toEqual([])
 	})
 
-	it('T-R4 browser, mount init and wallet-ready together: at most one write request, and one storage read in flight', async () => {
+	it('T-R4 browser, mount init and wallet-ready together: no addUser request', async () => {
 		await heldStartWithWalletReady()
-		expect(mockAddUserBodies.length).toBeLessThanOrEqual(1)
+		expect(mockAddUserBodies).toEqual([])
 	})
 
 	it('T-R4 browser, the queued run after the single-flight carries the active chat (gossip true), so chat.ts skips the restart', async () => {
@@ -218,7 +299,7 @@ describe('a start never sends the account to /api/addUser, and runs one browser 
 		expect(mockChatStarts).toEqual([false, true])
 	})
 
-	it('shell, the same start: no addUser', async () => {
+	it('shell, the same start: no new-account registration payload', async () => {
 		;(globalThis as unknown as { __mockRace: { shell: boolean } }).__mockRace.shell = true
 		renderApp()
 		await waitFor(() => expect(mockChatStarts.length).toBeGreaterThanOrEqual(1))
@@ -228,6 +309,264 @@ describe('a start never sends the account to /api/addUser, and runs one browser 
 		await act(async () => {
 			await new Promise((r) => setTimeout(r, 50))
 		})
-		expect(mockAddUserBodies).toEqual([])
+		// The shell may synchronize an existing profile through the shared addUser endpoint.
+		// Account creation would carry a `recover` array, which a startup must never send.
+		expect(mockAddUserBodies).toHaveLength(1)
+		const [body] = mockAddUserBodies
+		expect(body).toMatchObject({
+			accountName: mockChainInfo.accountName,
+			pgpKeyID: mockChainInfo.pgpPublicKeyID,
+			pgpKey: mockChainInfo.pgpPublicKeyArmor,
+		})
+		expect(ethers.verifyMessage(String(body.wallet), String(body.signMessage)).toLowerCase()).toBe(EOA)
+		const profileFields = new Set([
+			'accountName', 'wallet', 'image', 'isUSDCFaucet', 'darkTheme', 'isETHFaucet', 'firstName', 'lastName',
+			'pgpKeyID', 'pgpKey', 'signMessage',
+		])
+		expect(Object.keys(body).filter(field => !profileFields.has(field))).toEqual([])
 	})
+})
+
+test('App dispatches V4 signaling and mailbox-ACKs without making or persisting a chat row', async () => {
+	const offer = mockWire.offer
+	const accept = mockWire.accept
+	const now = jest.spyOn(Date, 'now').mockReturnValue(offer.createdAt + 1000)
+	const { lookupIncomingVoiceOffer, forgetIncomingVoiceOffer, verifiedVoiceSignalFromLine, recoverVoiceCallOfferSigner } = require('@/utils/voiceCallSession')
+	;(globalThis as unknown as { __mockRace: { shell: boolean } }).__mockRace.shell = false
+	mockOnChatLine = undefined
+	mockMakeMessage.mockClear()
+	mockHistoryAppend.mockClear()
+	mockMailboxAck.mockClear()
+	mockSetMessageCount.mockClear()
+	mockProfileCommits.length = 0
+	mockVerifyOffer.mockResolvedValueOnce(true)
+	mockClassifyVoice.mockResolvedValueOnce({kind:'signal',signal:accept})
+	const invalidOffer = JSON.stringify({ type: 'voice_call_offer_v1', proto: 4, cv: { key: 'invalid-offer-material' } })
+	const lines = [JSON.stringify(offer), '-----BEGIN PGP MESSAGE-----\ntest-protected-accept', invalidOffer]
+	const hashes = ['ab'.repeat(32), 'cd'.repeat(32), 'ef'.repeat(32)]
+	const signers = ['11', '22', '11'].map(byte => new ethers.Wallet('0x' + byte.repeat(32)))
+	const signed = await Promise.all(lines.map((text, index) => signers[index].signMessage(text)))
+	try {
+		globalThis.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }) as Response)
+		renderApp()
+		await waitFor(() => expect(mockOnChatLine).toBeDefined())
+		const rawLines = lines.map((text, index) => JSON.stringify({
+			text, from: signers[index].address.toLowerCase(), signMessage: signed[index],
+			timestamp: Date.now() + index, _beamioPgpArmorHash: hashes[index],
+		}))
+		expect(recoverVoiceCallOfferSigner(offer)).toBe(offer.from)
+		expect(verifiedVoiceSignalFromLine(rawLines[0])).toEqual(offer)
+		await act(async () => {
+			rawLines.forEach(line => mockOnChatLine?.(line))
+		})
+		expect(mockVerifyOffer).toHaveBeenCalled()
+		await waitFor(() => expect(mockMailboxAck.mock.calls.flat(2)).toEqual(hashes.slice(0, 2)))
+		expect(mockVerifyOffer).toHaveBeenCalledWith(offer, EOA, Date.now())
+		expect(lookupIncomingVoiceOffer(offer.callId, offer.sessionId)).toEqual(offer)
+		expect(mockDeliverAccept).toHaveBeenCalledWith(accept)
+		expect(mockMakeMessage).not.toHaveBeenCalled()
+		expect(mockSetMessageCount).not.toHaveBeenCalled()
+		expect(mockHistoryAppend).not.toHaveBeenCalled()
+		expect(mockProfileCommits.some(snapshot => snapshot.includes(EOA))).toBe(true)
+		for (const snapshot of mockProfileCommits) {
+			expect(snapshot).not.toContain('voice_call_offer_v1')
+			expect(snapshot).not.toContain('voice_call_accept_v1')
+			expect(snapshot).not.toContain('invalid-offer-material')
+			for (const channel of [offer.cv, offer.cV, accept.ev, accept.eV]) {
+				for (const material of [channel.sid, channel.key, channel.wk]) {
+					expect(snapshot).not.toContain(material)
+					expect(JSON.stringify(localStorage)).not.toContain(material)
+				}
+			}
+			expect(snapshot).not.toContain(accept.ev_pay.sig)
+		}
+	} finally {
+		now.mockRestore()
+		forgetIncomingVoiceOffer(offer.callId, offer.sessionId)
+	}
+})
+
+
+test.each([
+	['raw text', false], ['JSON wire', false], ['raw text', true], ['JSON wire', true],
+] as const)('App stores ordinary armor as %s and ACKs it (retained call: %s)', async (format, hasCall) => {
+	const { CoNET_Data: prior, setCoNET_Data } = require('@/utils/globals')
+	const { makeMessage } = require('@/services/chatMessageMerge')
+	const { retainOutgoingV4, forgetOutgoingV4 } = require('@/services/voiceV4Inbox')
+	const { classifyProtectedV4 } = jest.requireActual('@/services/voiceV4Inbox')
+	const signer = new ethers.Wallet('0x' + '22'.repeat(32))
+	const peer = signer.address.toLowerCase()
+	const now = Date.now()
+	const offer = { ...mockWire.offer, from: EOA, to: peer, createdAt: now, expiresAt: now + 60_000 }
+	const store = { has: jest.fn(() => false), decryptInner: jest.fn() }
+	const text = '-----BEGIN PGP MESSAGE-----\nPasted ordinary text\n-----END PGP MESSAGE-----'
+	const sendId = `synthetic-armored-chat-send-id-${hasCall ? 'bound' : 'unbound'}`
+	const isWire = format === 'JSON wire'
+	const body = isWire ? JSON.stringify({ text, sendId }) : text
+	const hash = (isWire ? (hasCall ? '37' : '35') : (hasCall ? '36' : '34')).repeat(32)
+	const oldChats = mockRecord.profiles[0].chats
+	mockRecord.profiles[0].chats = [{ address: peer, messages: [] }] as never[]
+	;(globalThis as unknown as { __mockRace: { shell: boolean } }).__mockRace.shell = false
+	mockOnChatLine = undefined
+	mockMakeMessage.mockReset().mockImplementation(makeMessage)
+	mockHistoryAppend.mockReset().mockResolvedValue(true)
+	mockMailboxAck.mockClear()
+	mockReceiptAdd.mockReset().mockResolvedValue(true)
+	mockDeliverAccept.mockClear()
+	mockSetMessageCount.mockClear()
+	mockClassifyVoice.mockReset().mockImplementation(classifyProtectedV4)
+	mockProfileCommits.length = 0
+	const oldFetch = globalThis.fetch
+	globalThis.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }) as Response)
+	const view = renderApp()
+	try {
+		await waitFor(() => expect(mockOnChatLine).toBeDefined())
+		await waitFor(() => expect(mockRenderedEoa).toBe(EOA))
+		if (hasCall) expect(await retainOutgoingV4(offer, store)).toBe(true)
+		const line = JSON.stringify({
+			text: body, from: peer, signMessage: await signer.signMessage(body),
+			timestamp: now, _beamioPgpArmorHash: hash,
+		})
+		await act(async () => mockOnChatLine?.(line))
+		await waitFor(() => expect(mockMakeMessage).toHaveBeenCalled())
+		await waitFor(() => expect(mockProfileCommits.length).toBeGreaterThan(0))
+		const snapshot = JSON.parse(mockProfileCommits[mockProfileCommits.length - 1])
+		const chat = snapshot[0].chats.find((row: { address: string }) => row.address === peer)
+		expect(chat.messages).toMatchObject([{ text, ...(isWire ? { sendId } : {}) }])
+		expect(mockSetMessageCount).toHaveBeenCalledTimes(1)
+		expect(mockHistoryAppend).toHaveBeenCalledWith(expect.objectContaining({
+			peer, dir: 'in', body: expect.stringContaining('Pasted ordinary text'),
+		}))
+		expect(mockDeliverAccept).not.toHaveBeenCalled()
+		expect(store.decryptInner).not.toHaveBeenCalled()
+		if (isWire) expect(mockReceiptAdd).toHaveBeenCalledWith(sendId, peer)
+		else expect(mockReceiptAdd).not.toHaveBeenCalled()
+		await waitFor(() => expect(mockMailboxAck.mock.calls.flat(2)).toContain(hash))
+	} finally {
+		view.unmount()
+		mockRecord.profiles[0].chats = oldChats
+		forgetOutgoingV4(offer.callId)
+		setCoNET_Data(prior)
+		globalThis.fetch = oldFetch
+		mockClassifyVoice.mockReset()
+		mockMakeMessage.mockReset()
+		mockHistoryAppend.mockReset()
+	}
+})
+
+
+test.each(['same session', 'reload', 'A→B→A'])('App mailbox-ACKs a real late accept after Forget (%s) without storing it', async (scenario) => {
+	const { CoNET_Data: prior, setCoNET_Data } = require('@/utils/globals')
+	const { retainOutgoingV4, forgetOutgoingV4 } = require('@/services/voiceV4Inbox')
+	const { classifyProtectedV4 } = jest.requireActual('@/services/voiceV4Inbox')
+	const { loadVoiceV4Recipients } = require('@/services/voiceV4RecipientKeys')
+	const fixture = require('../test/voiceV4Authority.cjs').load('vectors/lifecycle/native-bridge-r5.json')
+	const { armor } = require('../test/voiceV4Authority.cjs').load('fixtures/native-accept-inner.json')
+	const signer = new ethers.Wallet('0x' + '22'.repeat(32))
+	const peer = signer.address.toLowerCase()
+	const now = Date.now()
+	const offer = { ...fixture.caller.ack.result.offer, from: EOA, to: peer, expiresAt: now + 60_000 }
+	const channels = new Set([offer.cv.sid, offer.cV.sid])
+	const store = {
+		has: (sid: string) => channels.has(sid),
+		forget: (sid: string) => channels.delete(sid),
+		decryptInner: jest.fn(),
+	}
+	const oldChats = mockRecord.profiles[0].chats
+	mockRecord.profiles[0].chats = [{ address: peer, messages: [] }] as never[]
+	mockOnChatLine = undefined
+	mockMakeMessage.mockReset().mockImplementation(require('@/services/chatMessageMerge').makeMessage)
+	mockHistoryAppend.mockReset().mockResolvedValue(true)
+	mockMailboxAck.mockClear()
+	mockReceiptAdd.mockReset().mockResolvedValue(true)
+	mockDeliverAccept.mockClear()
+	mockSetMessageCount.mockClear()
+	mockClassifyVoice.mockReset().mockImplementation(classifyProtectedV4)
+	mockProfileCommits.length = 0
+	const oldFetch = globalThis.fetch
+	globalThis.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }) as Response)
+	let view = renderApp()
+	let releaseReloadedScope: (() => void) | undefined
+	try {
+		await waitFor(() => expect(mockOnChatLine).toBeDefined())
+		await waitFor(() => expect(mockRenderedEoa).toBe(EOA))
+		expect(await retainOutgoingV4(offer, store)).toBe(true)
+		const hash = '78'.repeat(32)
+		const line = JSON.stringify({
+			text: armor, from: peer, signMessage: await signer.signMessage(armor),
+			timestamp: now, _beamioPgpArmorHash: hash,
+		})
+		forgetOutgoingV4(offer.callId)
+		for (const sid of channels) store.forget(sid)
+		expect(channels.size).toBe(0)
+		if (scenario === 'reload') {
+			view.unmount()
+			mockOnChatLine = undefined
+			// Reload the code with an empty memory cache and leave the fake IndexedDB in place.
+			jest.isolateModules(() => {
+				const scope = jest.requireActual('@/services/voiceV4RecipientKeys')
+				scope.switchVoiceV4RecipientAccount('')
+				expect(scope.knownVoiceV4Recipients(EOA, now)).toBeUndefined()
+				const inbox = jest.requireActual('@/services/voiceV4Inbox')
+				mockClassifyVoice.mockImplementation(inbox.classifyProtectedV4)
+				releaseReloadedScope = () => scope.switchVoiceV4RecipientAccount(undefined)
+				view = renderApp()
+				scope.switchVoiceV4RecipientAccount(EOA)
+			})
+			await waitFor(() => expect(mockOnChatLine).toBeDefined())
+			await waitFor(() => expect(mockRenderedEoa).toBe(EOA))
+		}
+		if (scenario === 'A→B→A') {
+			const bobProfiles = [{ ...mockRecord.profiles[0], keyID: peer, chats: [] }]
+			await act(async () => mockSwitchProfiles(bobProfiles))
+			expect(mockRenderedEoa).toBe(peer)
+			expect(await loadVoiceV4Recipients(peer, now)).toEqual(new Map())
+			expect(await loadVoiceV4Recipients(EOA, now)).toBeUndefined()
+			await act(async () => mockSwitchProfiles(mockRecord.profiles))
+			expect(mockRenderedEoa).toBe(EOA)
+		}
+		await act(async () => mockOnChatLine?.(line))
+		await waitFor(() => expect(mockMailboxAck.mock.calls.flat(2)).toEqual([hash]))
+		expect(mockMakeMessage).not.toHaveBeenCalled()
+		expect(mockHistoryAppend).not.toHaveBeenCalled()
+		expect(mockReceiptAdd).not.toHaveBeenCalled()
+		expect(mockDeliverAccept).not.toHaveBeenCalled()
+		expect(mockSetMessageCount).not.toHaveBeenCalled()
+		expect(store.decryptInner).not.toHaveBeenCalled()
+		expect(mockProfileCommits.length).toBeGreaterThan(0)
+		expect(mockProfileCommits.every(commit => !commit.includes('BEGIN PGP MESSAGE'))).toBe(true)
+
+		const pgp = (process as any).getBuiltinModule('module').createRequire(__filename)('openpgp')
+		const { publicKey } = require('../test/voiceV4Authority.cjs').load('fixtures/test-only-pgp.json').keys[0]
+		const longTerm = await pgp.readKey({ armoredKey: publicKey })
+		const ordinary = await pgp.encrypt({
+			message: await pgp.createMessage({ text: 'ordinary message encrypted to the long-term key' }),
+			encryptionKeys: longTerm,
+		})
+		const sendId = 'synthetic-late-callback-control-chat'
+		const wire = JSON.stringify({ text: ordinary, sendId })
+		const normalHash = '79'.repeat(32)
+		const normalLine = JSON.stringify({
+			text: wire, from: peer, signMessage: await signer.signMessage(wire),
+			timestamp: now + 1, _beamioPgpArmorHash: normalHash,
+		})
+		await act(async () => mockOnChatLine?.(normalLine))
+		await waitFor(() => expect(mockMailboxAck.mock.calls.flat(2)).toEqual([hash, normalHash]))
+		expect(mockHistoryAppend).toHaveBeenCalledTimes(1)
+		expect(mockReceiptAdd).toHaveBeenCalledWith(sendId, peer)
+		expect(mockSetMessageCount).toHaveBeenCalledTimes(1)
+		const snapshot = JSON.parse(mockProfileCommits[mockProfileCommits.length - 1])
+		const chat = snapshot[0].chats.find((row: { address: string }) => row.address === peer)
+		expect(chat.messages).toMatchObject([{text: ordinary, sendId}])
+	} finally {
+		view.unmount()
+		releaseReloadedScope?.()
+		mockRecord.profiles[0].chats = oldChats
+		forgetOutgoingV4(offer.callId)
+		setCoNET_Data(prior)
+		globalThis.fetch = oldFetch
+		mockClassifyVoice.mockReset()
+		mockMakeMessage.mockReset()
+		mockHistoryAppend.mockReset()
+	}
 })

@@ -3,6 +3,7 @@
  * fails, and the identity-only init reads fresh only : a cached list is never sent to the init.
  */
 import { GuardianNodesMainnet } from '@/utils/constants'
+import { conetNodeUrl } from '../../vendor/conet-chat-sdk/dist/nodes.js'
 
 export type NodeListOutcome = { ok: true; nodes: nodeInfo[] } | { ok: false }
 
@@ -25,9 +26,10 @@ export const loadCoNETNodesOutcome = async (): Promise<{ ok: true; nodes: nodeIn
 		const Guardian_Nodes: nodeInfo[] = []
 		for (let i = 0; i < _nodes.length; i++) {
 			const node = _nodes[i]
+			const domain: string = node[2]
+			if (!conetNodeUrl(domain)) continue
 			const id = parseInt(node[0].toString())
 			const pgpString: string = Buffer.from(node[1], 'base64').toString()
-			const domain: string = node[2]
 			const ipAddr: string = node[3]
 			const region: string = node[4]
 			Guardian_Nodes.push({
@@ -49,7 +51,7 @@ export const loadCoNETNodesOutcome = async (): Promise<{ ok: true; nodes: nodeIn
 
 /**
  * The node list for the identity-only init: a fresh read only. An unavailable read and an empty list both return [], and the init then
- * omits the `nodes` key (the native layer keeps its stored nodes). A non-empty list is returned as it is.
+ * omits the `nodes` key (the native layer keeps its stored nodes). Accepted records retain their registry fields.
  */
 export const readNodeListForInit = async (): Promise<nodeInfo[]> => {
 	const outcome = await loadCoNETNodesOutcome()

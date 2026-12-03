@@ -13,8 +13,7 @@
  *   3b. the commit succeeded: the pending entries are released, then
  *       - browser: the mailbox ACK for every line (rows, duplicate copies and dropped lines), after the commit;
  *       - native: `ackInbound` for the hashes of new rows, and for a duplicate copy only when no `ackInbound` was ever sent for its hash
- * Dropped lines (control, non-chat, parse failure) are never passed on, so they get no `ackInbound`and no sender
- * receipt.
+ * Native also acknowledges verified V4 signaling after dispatch and commit. Other consumed lines receive no native ACK.
  *
  * `target` is captured by the caller at store time (the client and the capability), so a later change of the active client does not
  * redirect the ACK.
@@ -52,6 +51,8 @@ export type InboundBatchInput = {
 	duplicateLines?: readonly string[]
 	/** Lines consumed without a row: voice control, delivery receipt, non-chat, bad signature, parse failure, duplicate copy. */
 	dropLines: readonly string[]
+	/** Verified V4 signaling dispatched in memory, eligible for ACK without a chat or history row. */
+	voiceLines?: readonly string[]
 	/** the lines that carry a delivery receipt (a subset of dropLines): what is held when the receipt step itself throws */
 	receiptLines?: readonly string[]
 	/**
@@ -102,7 +103,9 @@ export async function settleInboundBatch(input: InboundBatchInput, deps: Inbound
 	const keep = (lines: readonly string[]): string[] => (held.size ? lines.filter((l) => !held.has(l)) : [...lines])
 	const rowLines = keep(input.rowLines)
 	const duplicateLines = keep(input.duplicateLines ?? [])
+	const voiceLines = keep(input.voiceLines ?? [])
 	const dropLines = keep(input.dropLines)
+	if (deps.target.browser) dropLines.push(...voiceLines)
 	// a held line's armor hash is never marked or ACKed, even when another line of the batch carries the same armor
 	const heldHashes = new Set(held.size ? deps.hashesOf([...held]) : [])
 	const free = (hashes: string[]): string[] => (heldHashes.size ? hashes.filter((h) => !heldHashes.has(h)) : hashes)
@@ -118,6 +121,8 @@ export async function settleInboundBatch(input: InboundBatchInput, deps: Inbound
 	// after `release` answers nothing. Nothing below calls `hashesOf` again.
 	const hashesOfLine = new Map<string, string[]>()
 	for (const line of [...rowLines, ...duplicateLines]) hashesOfLine.set(line, free(unique(deps.hashesOf([line]))))
+	const nativeVoiceHashes = browser ? [] : free(unique(deps.hashesOf(voiceLines)))
+		.filter(h => !rowOrDup.has(h) && !deps.target.alreadyAcked(h))
 	const dropHashesAll = free(unique(deps.hashesOf(dropLines)))
 	const dropHashes = browser ? dropHashesAll.filter((h) => !rowOrDup.has(h)) : dropHashesAll
 	// The dedupe marker of a message line is the proof that its append was confirmed (written by the wait, after the confirmation, right before the ACK); this step marks DROPPED lines only, and never a hash whose wait
@@ -130,7 +135,7 @@ export async function settleInboundBatch(input: InboundBatchInput, deps: Inbound
 		if (added.length) deps.unmarkHashes(added)
 		return false
 	}
-	deps.release([...rowLines, ...duplicateLines, ...dropLines])
+	deps.release([...rowLines, ...duplicateLines, ...dropLines, ...(browser ? [] : voiceLines)])
 	if (browser) {
 		// The rows and the duplicate copies that have an append to wait for: their ACK is the wait's, sent after the confirmed append (a background wait, not blocking this step: the write lock ends with the commit).
 		// A hash whose wait is already running is not started twice and is not ACKed by anyone else.
@@ -168,6 +173,7 @@ export async function settleInboundBatch(input: InboundBatchInput, deps: Inbound
 		}
 		return true
 	}
+	if (nativeVoiceHashes.length) deps.target.ackDisplayed(nativeVoiceHashes)
 	if (deps.target.nativeAckAfterAppend) {
 		// native, ack after append. The same wait as the browser; its ACK is `ackInbound`. A duplicate copy whose hash was already ACKed needs nothing; a row or duplicate with no append to wait for is NOT ACKed (the
 		// shell keeps the armor and replays it); there are no page dedupe markers on this path (the shell owns the replay), so the wait marks nothing.

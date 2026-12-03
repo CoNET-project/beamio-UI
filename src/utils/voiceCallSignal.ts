@@ -1,0 +1,67 @@
+export type VoiceCallSignal = {
+	type:
+		| 'voice_call_offer_v1'
+		| 'voice_call_accept_v1'
+		| 'voice_call_reject_v1'
+		| 'voice_call_timeout_v1'
+		| 'voice_end_v1'
+		| 'voice_call_ringing_v1'
+	callId: string
+	sessionId: string
+	from: string
+	to: string
+	createdAt: number
+	expiresAt: number
+	timestamp: number
+	codec?: string
+	reason?: string
+	/** EIP-191 signature by the caller over {@link voiceCallOfferSignText}. Not an identity field. */
+	callerSignature?: string
+	/** Claim inside the encrypted offer. Display only after comparing it with the signature. */
+	callerTag?: string
+	/** Voice signaling protocol version. */
+	proto?: number
+	/** v3 offer: base64 of the caller's user-PGP public key (the callee answers to it). */
+	callerPgp?: string
+	/** v3 offer: base64 of the caller's mailbox route public key. */
+	callerRoute?: string
+	/** v3 accept: the four channels (memory only; never logged). */
+	ch?: unknown
+}
+
+function voiceSignalFields(raw: unknown): Partial<VoiceCallSignal> | null {
+	let value: unknown = raw
+	for (let depth = 0; depth < 4; depth += 1) {
+		if (typeof value === 'string') {
+			try {
+				value = JSON.parse(value)
+			} catch {
+				return null
+			}
+		}
+		if (!value || typeof value !== 'object') return null
+		const candidate = value as Partial<VoiceCallSignal> & { text?: unknown }
+		if (
+			(candidate.type === 'voice_call_offer_v1'
+				|| candidate.type === 'voice_call_accept_v1'
+				|| candidate.type === 'voice_call_reject_v1'
+				|| candidate.type === 'voice_call_timeout_v1'
+				|| candidate.type === 'voice_end_v1'
+				|| candidate.type === 'voice_call_ringing_v1')
+		) {
+			return candidate
+		}
+		if (typeof candidate.text !== 'string') return null
+		value = candidate.text
+	}
+	return null
+}
+
+export function parseVoiceCallSignal(raw: unknown): VoiceCallSignal | null {
+	const signal = voiceSignalFields(raw)
+	return typeof signal?.callId === 'string' && typeof signal.sessionId === 'string' ? signal as VoiceCallSignal : null
+}
+
+export function isV4VoiceSignalText(text: unknown): boolean {
+	return Number(voiceSignalFields(text)?.proto) === 4
+}

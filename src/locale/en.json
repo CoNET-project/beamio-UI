@@ -178,6 +178,7 @@
     "create_account_code_not_shown_notice": "If you have not saved your recovery code yet, please remember your BeamioTag and password.",
     "create_account_already_registered_keep_password_notice": "Your account was actually registered earlier. Please use the password you first set; the password you just entered did not take effect.",
     "create_account_local_error": "An account cannot be created on this device right now.",
+    "create_account_existing_wallet_notice": "This browser already has a registered account. Reload to unlock or enter it. Your wallet and local data are kept.",
     "create_account_mnemonic_missing": "This device's account is missing its recovery phrase, so the username can't be created right now. Your account and assets are not affected.",
     "create_account_existing_key_required": "This device's existing account key can't be confirmed right now, so the username can't be created. Your account and assets are not affected.",
     "create_account_native_unavailable": "Creating an account on this device is not available in this app version.",

@@ -620,7 +620,7 @@ describe('Y.163: silent entry, no picker, no popup, data kept (iOS)', () => {
 			})
 		}
 	}
-	it('8. the startup wait re-reads before the read deadline, then opens the onboarding; reads only (no write, no popup)', async () => {
+	it('8. a failed startup read keeps re-reading after the old deadline; no onboarding or write', async () => {
 		race.answered = true
 		race.caps = [...BOTH_CAPS]
 		race.native = { status: 'not_ready', notReadyReason: 'unreadable' }
@@ -649,8 +649,9 @@ describe('Y.163: silent entry, no picker, no popup, data kept (iOS)', () => {
 			await act(async () => {
 				await Promise.resolve()
 			})
-			// Read-failure rule: past the deadline the destination is the onboarding; nothing is written or removed
-			expect(screen.queryByText('ONBOARDING_MARK')).not.toBeNull()
+			// An unknown read never becomes a confirmed absence after a timer expires.
+			expect(screen.queryByText('ONBOARDING_MARK')).toBeNull()
+			expect(snapshot()).toBe(before)
 			expect(race.wipes).toBe(0)
 		} finally {
 			jest.useRealTimers()

@@ -1,3 +1,4 @@
+import { conetNodeUrl } from '../../vendor/conet-chat-sdk/dist/nodes.js'
 /**
  * CoNET Chat delivery receipts:
  * 1) Mailbox ACK — encrypt to mailbox B route PGP (`gossip_delivery_ack`)
@@ -113,11 +114,13 @@ async function postEncryptedToMailboxRoute(
 	postData: string,
 ): Promise<boolean> {
 	// Entries without a PGP key cannot take the outer wrap: they are skipped (2.4).
-	const candidates = entryNodes.filter(n => !mailboxDomains.has(n.domain) && hasEntryPgpKey(n))
-	if (!entryNodes.some(n => hasEntryPgpKey(n))) return false
+	const excluded = new Set(Array.from(mailboxDomains, domain => domain.toLowerCase()))
+	const valid = entryNodes.filter(n => conetNodeUrl(n?.domain) && hasEntryPgpKey(n))
+	const candidates = valid.filter(n => !excluded.has(n.domain.toLowerCase()))
+	if (!valid.length) return false
 	if (isCashTreesNativeWebView()) {
-		const excludeIps = entryNodes
-			.filter(n => n?.ip_addr && mailboxDomains.has(n.domain))
+		const excludeIps = valid
+			.filter(n => n.ip_addr && excluded.has(n.domain.toLowerCase()))
 			.map(n => String(n.ip_addr).trim())
 			.filter(Boolean)
 		const shell = await postNativePgpCiphertext(postData, excludeIps)
@@ -133,7 +136,8 @@ async function postEncryptedToMailboxRoute(
 	// never POSTed with the unwrapped armor (2.4).
 	const order = [...pool].sort(() => Math.random() - 0.5).slice(0, 4)
 	for (const node of order) {
-		const url = `https://${node.domain}.conet.network/post`
+		const url = conetNodeUrl(node.domain)
+		if (!url) continue
 		const ctrl = new AbortController()
 		const timer = setTimeout(() => ctrl.abort(), 8_000)
 		try {
@@ -143,6 +147,7 @@ async function postEncryptedToMailboxRoute(
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ data: wrapped }),
 				referrerPolicy: 'no-referrer',
+				redirect: 'error',
 				signal: ctrl.signal,
 			})
 			if (!res.ok) continue

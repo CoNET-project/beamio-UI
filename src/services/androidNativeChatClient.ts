@@ -267,7 +267,7 @@ function createLegacyAndroidListenClient(config: NativeChatConfig): BeamioChatCl
 			return true
 		},
 
-		async stopVoiceListen(_sessionId: string): Promise<boolean> {
+		async stopVoiceListen(_sessionId: string, _notifyPeer?: boolean): Promise<boolean> {
 			return true
 		},
 

@@ -1,39 +1,24 @@
-import { markCallTiming, timeCallStep } from '@/utils/callTiming'
-import { cachedReadKey, cachedWallet } from '@/utils/dialKeyCache'
-import { mailboxNodeIps } from '@/utils/dialPathHelpers'
+import { conetNodeUrl, pickVoiceV4Nodes } from '../../vendor/conet-chat-sdk/dist/nodes.js'
+import { createOfferV4, createAcceptV4, encryptForPeerTemporary } from './voiceV4Flow'
+import { browserVoiceEphemeralV4, shellVoiceEphemeralV4 } from './voiceEphemeralV4'
+import { retainOutgoingV4, retainIncomingV4, forgetOutgoingV4 } from './voiceV4Inbox'
+import { offerV4SchemaOk, type V4Control } from './voiceV4Schema'
+import { verifyOfferV4, verifyAcceptV4 } from './voiceV4Verification'
+import { V4_RELAY_INTEROP_READY } from './voiceV4Media'
+import { cachedWallet } from '@/utils/dialKeyCache'
 import { callAllowed } from './callCapability'
 import { getCallCapabilityState } from './callCapabilityRuntime'
-import { createMessage, encrypt, enums } from 'openpgp'
-import {
-	createVoiceSessionKey,
-	INCOMING_CALL_RING_TIMEOUT_MS,
-	makeVoiceCallSignal,
-	recoverVoiceCallOfferSigner,
-	signVoiceCallOffer,
-	randomMailboxVoiceSessionId,
-	voiceSessionKeyToBase64,
-	type VoiceCallSignal,
-} from '@/utils/voiceCallSession'
-import {
-	sendMessage,
-	getRandomNodes,
-	getOwnMailboxRouteArmor,
-} from '@/services/chat'
-import { ensureNativePushBoundForWallet } from '@/utils/cashTreesPushBind'
-import { loadOwnPgpPublicMaterial } from '@/services/ownPgpPublic'
-import { isCashTreesNativeWebView, postNativePgpCiphertext } from '@/utils/cashTreesNativeNfc'
-import {
-	forgetWorkerVoiceCall,
-	sendWorkerVoiceOffer,
-	startWorkerVoiceListen,
-	stopWorkerVoiceListen,
-} from '@/services/chatWorkerBridge'
-import {
-	newPaidVoiceChannel,
-	parseVoiceChannelsWire,
-	type VoiceCallV3Config,
-} from '@conet.project/chat-sdk'
-import { CoNET_Data } from '@/utils/globals'
+import { createVoiceSessionKey, type VoiceCallSignal } from '@/utils/voiceCallSession'
+import { sendMessage, sendVoiceV4Offer, getOwnMailboxRouteArmor } from '@/services/chat'
+import { isCashTreesNativeWebView } from '@/utils/cashTreesNativeNfc'
+import { buildVoiceV4Listen } from './voiceV4Relay'
+import { createNativeVoiceV4Offer, nativeV4HostRuntimeReady } from './nativeVoiceV4Handoff'
+import { nativeVoiceV4Bridge } from './nativeVoiceV4Bridge'
+import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
+import { startWorkerVoiceListen, stopWorkerVoiceListen, forgetWorkerVoiceCall } from './chatWorkerBridge'
+import type { V4Offer, V4Accept } from './voiceV4Schema'
+import type { VoiceCallV4Config, VoiceV4RuntimeChannel, VoiceV4CallIdentity } from '../../vendor/conet-chat-sdk/dist/voice-v4-runtime.js'
+import type { V4Channel, V4Pay } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
 
 export type VoiceCallControllerOptions = {
 	privateKey: string
@@ -44,145 +29,18 @@ export type VoiceCallControllerOptions = {
 	allNodes: nodeInfo[]
 	/** Shell dial: called once the offer is handed to the native side (the page may re-render then). */
 	onOfferHanded?: () => void
-}
-
-const normalizeArmor = (v?: string) => (v || '').replace(/\r/g, '').trim()
-
-const armorToB64 = (armor: string): string => Buffer.from(normalizeArmor(armor), 'utf8').toString('base64')
-
-/** base64 armored public key from a v3 offer → armor, or ''. */
-export function voiceOfferB64Armor(raw?: string): string {
-	const t = String(raw || '').trim()
-	if (!t) return ''
-	try {
-		const armor = Buffer.from(t, 'base64').toString('utf8')
-		return armor.includes('BEGIN PGP PUBLIC KEY') ? normalizeArmor(armor) : ''
-	} catch {
-		return ''
-	}
-}
-
-/**
- * Our own Chat user-PGP public key (the callee answers a v3 offer to it). : read with identityPublic in the shell;
- * the record's chatManager.pgpKey is not read there.
- */
-async function ownChatPgpPublicArmor(): Promise<string> {
-	const own = await loadOwnPgpPublicMaterial(CoNET_Data?.profiles?.[0] as Parameters<typeof loadOwnPgpPublicMaterial>[0])
-	return normalizeArmor(own.publicArmor)
-}
-
-/**
- * Pick the per-call relay node: a random node that is neither the caller's
- * mailbox nor the callee's. The caller's session lives there, so neither
- * mailbox learns this call. Returns null when no node qualifies.
- */
-function pickVoiceRelayNode(nodes: nodeInfo[], ownRoute: string, peerRoute: string): nodeInfo | null {
-	const own = normalizeArmor(ownRoute)
-	const peer = normalizeArmor(peerRoute)
-	const pool = nodes.filter((n) => {
-		const key = normalizeArmor(n.armoredPublicKey)
-		return !!key && !!String(n.ip_addr || '').trim() && key !== own && key !== peer
-	})
-	if (!pool.length) return null
-	return pool[Math.floor(Math.random() * pool.length)]
-}
-
-/** Opaque voice route command: base64(JSON), encrypted to a node route key. No signature. */
-async function encryptOpaqueVoiceCommandToRoute(command: Record<string, unknown>, routeArmor: string): Promise<string> {
-	const opaque = Buffer.from(JSON.stringify(command), 'utf8').toString('base64')
-	const out = await encrypt({
-		message: await createMessage({ text: opaque }),
-		encryptionKeys: await cachedReadKey(routeArmor),
-	})
-	return typeof out === 'string' ? out : String((out as { data?: unknown })?.data ?? out)
-}
-
-/**
- * Send the offer to the callee's mailbox through a random entry (CoNET Chat
- * path): one opaque `voice_offer_store` with `push: 1`, encrypted to that
- * mailbox's route key. The mailbox stores the offer, writes it to the
- * callee's live sessions and rings the callee itself (it finds the callee
- * from the offer's recipient key ID). The entry sees only that mailbox's key
- * id; no other node learns who is being called. The shell picks the entry and
- * never the callee's mailbox.
- */
-async function deliverOfferToCalleeMailbox(args: {
-	offerArmor: string
-	calleeRoute: string
-	excludeIps: string[]
-	callId: string
-	sessionId: string
-	expiresAt: number
-	pushTimestamp: number
-	onHanded?: () => void
-}): Promise<boolean> {
-	const store = await encryptOpaqueVoiceCommandToRoute({
-		command: 'voice_offer_store',
-		callId: args.callId,
-		sessionId: args.sessionId,
-		offerArmor: args.offerArmor,
-		expiresAt: args.expiresAt,
-		push: 1,
-		pushTimestamp: args.pushTimestamp,
-		timestamp: Math.floor(Date.now() / 1000),
-	}, args.calleeRoute)
-	markCallTiming('offer-store-pgp')
-	// purpose 'voice-offer': the shell shows its call screen once the offer is handed over.
-	// The post is handed to the shell synchronously here; the page may render after this.
-	const posting = timeCallStep('offer-store-post', () => postNativePgpCiphertext(store, args.excludeIps, undefined, 'voice-offer'))
-	args.onHanded?.()
-	const posted = await posting
-	let ok = false
-	let pushed = false
-	try {
-		const body = JSON.parse((posted.body || '').trim() || '{}') as { ok?: unknown; pushed?: unknown }
-		ok = posted.ok && body.ok === true
-		pushed = body.pushed === true
-	} catch {
-		ok = false
-	}
-	console.info(`[voiceCall] offer to callee mailbox ok=${ok} pushed=${pushed}`)
-	return ok
+	bindBrowserCall?: (identity: VoiceV4CallIdentity) => boolean
 }
 
 export type VoiceCallChannel = {
 	callId: string
-	/** v3 caller before the accept: the ring ID. Otherwise our own voice channel. */
+	/** Top-level call session ID; channel sid is distinct. */
 	sessionId: string
-	/** v3: the peer's voice channel (frames go there). Empty until known. */
+	/** Peer voice channel locator, once authenticated. */
 	peerSessionId?: string
 	signal: VoiceCallSignal
 	/** The page's own AES key for its frames (the worker re-keys per channel). */
 	sessionKey: Uint8Array
-}
-
-async function encryptVoiceOfferArmorToCallee(
-	offerText: string,
-	recipientPgp: string,
-	privateKey: string,
-): Promise<string> {
-	const wallet = cachedWallet(privateKey)
-	const signMessage = await wallet.signMessage(offerText)
-	const envelope = {
-		timestamp: Date.now(),
-		text: offerText,
-		from: wallet.address,
-		signMessage,
-	}
-	const opaque = Buffer.from(JSON.stringify(envelope), 'utf8').toString('base64')
-	const postData = await encrypt({
-		message: await createMessage({ text: opaque }),
-		encryptionKeys: await cachedReadKey(recipientPgp),
-		config: { preferredCompressionAlgorithm: enums.compression.zlib },
-	})
-	const armored =
-		typeof postData === 'string'
-			? postData
-			: String((postData as { data?: unknown })?.data ?? postData)
-	if (!armored.includes('-----BEGIN PGP MESSAGE-----') || armored.length > 48_000) {
-		throw new Error('voice_offer_armor_invalid')
-	}
-	return armored
 }
 
 /**
@@ -304,337 +162,196 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 	let activeSessionId: string | null = null
 	let activeSessionKey: Uint8Array | null = null
 	let activeSignal: VoiceCallSignal | null = null
-	let selectedEntries = getRandomNodes(options.allNodes, Math.min(4, options.allNodes.length))
+	let activeAccept: V4Accept | null = null
+	let ended = false
+	const store = browserVoiceEphemeralV4
+	const allowedNodes = options.allNodes.filter(node => conetNodeUrl(node.domain))
+	const toB64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
+	const voiceConfig = async (offer: V4Offer, accept: V4Accept, role: 'caller' | 'callee', uiKey: Uint8Array): Promise<VoiceCallV4Config> => {
+		const ownRoute = getOwnMailboxRouteArmor()
+		if (!ownRoute || !options.peerRoute) throw new Error('voice_route_missing')
+		const relays = pickVoiceV4Nodes(allowedNodes, ownRoute, options.peerRoute)
+		if (relays.length < 2) throw new Error('voice_relay_missing')
+		const own = role === 'caller' ? {voice:offer.cv,video:offer.cV} : {voice:accept.ev,video:accept.eV}
+		const remote = role === 'caller' ? {voice:accept.ev,video:accept.eV} : {voice:offer.cv,video:offer.cV}
+		const pay = role === 'caller' ? {voice:accept.cv_pay,video:accept.cV_pay} : {voice:accept.ev_pay,video:accept.eV_pay}
+		const withListens = async (ch:V4Channel, authorization:V4Pay):Promise<VoiceV4RuntimeChannel> => {
+			const listens: VoiceV4RuntimeChannel['listens']={}
+			for (const relay of relays) {
+				try { listens[relay.domain] = await buildVoiceV4Listen(ch,authorization,accept.from,relay.domain,store) }
+				catch { /* A missing signature cannot authorize this relay. */ }
+			}
+			if (!Object.keys(listens).length) throw new Error('voice_listen_sign_failed')
+			return {...ch,listens}
+		}
+		return {v:4,callId:offer.callId,sessionId:offer.sessionId,
+			setupDeadline:Math.min(offer.expiresAt,role==='caller'?offer.createdAt+60_000:Date.now()+60_000),role,
+			self:(role==='caller'?offer.from:accept.from).toLowerCase(),peer:(role==='caller'?accept.from:offer.from).toLowerCase(),
+			uiKey:toB64(uiKey),own:{voice:await withListens(own.voice,pay.voice),video:await withListens(own.video,pay.video)},
+			remote,avoidRoutes:[ownRoute,options.peerRoute]}
+	}
 
-	/**
-	 * Voice protocol v3 dial: sign the offer and send it to the callee mailbox
-	 * (`voice_offer_store`, `push: 1`). No channel and no temporary wallet here:
-	 * the callee creates all four channels when it answers.
-	 */
+	/** V4 caller prepares its own cv/cV before sending a signed chat offer. */
 	const startOutgoing = async (): Promise<VoiceCallChannel | null> => {
-		// Fail closed: a shell that is old, or not yet answered, does not start a call (the decision).
-		if (!callAllowed(getCallCapabilityState())) return null
-		const ringId = randomMailboxVoiceSessionId()
-		const uiKey = createVoiceSessionKey()
+		if (ended || !V4_RELAY_INTEROP_READY || !callAllowed(getCallCapabilityState())) return null
+		const native=isCashTreesNativeWebView()
+		const nativeEoa=native ? shellPublicEoaOrEmpty().toLowerCase() : ''
+		if (native && !nativeV4HostRuntimeReady(nativeEoa)) return null
 		const ownRoute = getOwnMailboxRouteArmor()
-		const ownPgp = await ownChatPgpPublicArmor()
-		if (!ownRoute || !ownPgp || !options.peerRoute || !options.peerPgp) {
-			console.warn(`[voiceCall] dial refused: ownRoute=${!!ownRoute} ownPgp=${!!ownPgp} peerRoute=${!!options.peerRoute} peerPgp=${!!options.peerPgp}`)
+		if (!ownRoute || !options.peerRoute || !options.peerPgp) return null
+		if (pickVoiceV4Nodes(allowedNodes, ownRoute, options.peerRoute).length < 2) return null
+		let offer: V4Offer | null=null
+		if(native) offer=await createNativeVoiceV4Offer(options.peerEoa.toLowerCase(),nativeEoa)
+		else {
+			try { offer=await createOfferV4(cachedWallet(options.privateKey),options.peerEoa,browserVoiceEphemeralV4) }
+			catch { return null }
+		}
+		if (!offer) return null
+		if (ended) {
+			const ownStore = native ? shellVoiceEphemeralV4 : store
+			if (native) nativeVoiceV4Bridge.cancelCaller(offer.callId)
+			await Promise.allSettled([offer.cv.sid, offer.cV.sid].map(sid => ownStore.forget({ sid })))
 			return null
 		}
-		const callerTag = options.localCallId.trim().replace(/^@/, '')
-		const signal = await signVoiceCallOffer(makeVoiceCallSignal({
-			type: 'voice_call_offer_v1',
-			proto: 3,
-			callId: randomMailboxVoiceSessionId(),
-			sessionId: ringId,
-			from: cachedWallet(options.privateKey).address,
-			to: options.peerEoa,
-			codec: 'audio/pcm;rate=16000',
-			callerPgp: armorToB64(ownPgp),
-			callerRoute: armorToB64(ownRoute),
-			...( /^[A-Za-z0-9_]{1,32}$/.test(callerTag) && !/^[0-9a-fA-F]{16,32}$/.test(callerTag)
-				? { callerTag }
-				: {}),
-		}), options.privateKey)
-		markCallTiming('offer-signed')
-		const pushTimestamp = Math.floor(Date.now() / 1000)
-		// Ring window must stay inside the mailbox/API 10-minute cap.
-		const ringExpiresAt = Date.now() + INCOMING_CALL_RING_TIMEOUT_MS
-		let offerArmor: string
+		activeSignal = offer
+		if (!native) {
+			const bound = options.bindBrowserCall?.({
+				eoa: offer.from, callId: offer.callId, sessionId: offer.sessionId, generation: offer.cv.sid,
+			})
+			if (bound === false) { await end(false); return null }
+			if (!await retainOutgoingV4(offer, store) || ended) { await end(false); return null }
+		}
+		const sent = await sendVoiceV4Offer(offer, options.peerPgp, options.peerRoute, ownRoute, allowedNodes,
+			native ? '' : options.privateKey)
+		if (ended) return null
+		if (!sent) {
+			await end(false)
+			return null
+		}
+		options.onOfferHanded?.()
+		const uiKey = createVoiceSessionKey()
+		activeSessionKey = uiKey
+		return { callId: offer.callId, sessionId: offer.sessionId, signal: offer, sessionKey: uiKey }
+	}
+
+	/** V4 accept verifies against the retained offer before any media can start. */
+	const applyAccept = async (accept: V4Accept | VoiceCallSignal): Promise<{ sessionId: string; peerSessionId: string } | null> => {
+		const offer = activeSignal
+		if (!V4_RELAY_INTEROP_READY || !offer || !offerV4SchemaOk(offer)) return null
+		if (!await verifyAcceptV4(accept, offer) || activeSignal !== offer) return null
 		try {
-			offerArmor = await encryptVoiceOfferArmorToCallee(JSON.stringify(signal), options.peerPgp, options.privateKey)
-		} catch (ex) {
-			console.warn('[voiceCall] offer encrypt failed', (ex as Error)?.message ?? ex)
-			return null
-		}
-		markCallTiming('offer-callee-pgp')
-		const nativeShell = isCashTreesNativeWebView()
-		let delivered = false
-		if (nativeShell) {
-			// Entry: neither mailbox (rule 19).
-			const mailboxIps = mailboxNodeIps(options.allNodes, [options.peerRoute, ownRoute])
-			delivered = await deliverOfferToCalleeMailbox({
-				offerArmor,
-				calleeRoute: options.peerRoute,
-				excludeIps: mailboxIps,
-				callId: signal.callId,
-				sessionId: ringId,
-				expiresAt: ringExpiresAt,
-				pushTimestamp,
-				onHanded: options.onOfferHanded,
-			})
-		} else {
-			const stored = await timeCallStep('offer-store-post', () => sendWorkerVoiceOffer({
-				callId: signal.callId,
-				sessionId: ringId,
-				expiresAt: ringExpiresAt,
-				pushTimestamp,
-				offerArmor,
-				calleeRoute: options.peerRoute,
-			}))
-			delivered = stored.ok
-		}
-		if (!delivered) {
-			console.warn('[voiceCall] offer delivery to callee mailbox failed')
-			return null
-		}
-		ensureNativePushBoundForWallet()
-		activeSessionId = null
-		activeSessionKey = uiKey
-		activeSignal = signal
-		return {
-			callId: signal.callId,
-			sessionId: ringId,
-			signal,
-			sessionKey: uiKey,
-		}
+			const verified = accept as unknown as V4Accept
+			const key=activeSessionKey
+			if (!key) return null
+			const cfg=await voiceConfig(offer,verified,'caller',key)
+			if (activeSignal !== offer) return null
+			activeAccept=verified
+			activeSessionId=cfg.own.voice.sid
+			if (!await startWorkerVoiceListen(cfg.own.voice.sid,cfg) || activeSignal !== offer) return null
+			return {sessionId:cfg.own.voice.sid,peerSessionId:cfg.remote.voice.sid}
+		} catch {return null}
 	}
 
-	/**
-	 * v3 caller (browser): the callee's accept carries our two channels (temporary
-	 * wallet + payment signature) and its own two. Pick our relays, open our
-	 * channels, then the worker tells the callee where they are.
-	 */
-	const applyAccept = async (accept: VoiceCallSignal): Promise<{ sessionId: string; peerSessionId: string } | null> => {
-		if (!activeSignal || accept.callId !== activeSignal.callId || Number(accept.proto) !== 3 || !activeSessionKey) return null
-		const ch = parseVoiceChannelsWire(accept.ch)
-		if (!ch) {
-			console.warn('[voiceCall] accept has no usable channels')
-			return null
-		}
-		const ownRoute = getOwnMailboxRouteArmor()
-		const voiceRelay = pickVoiceRelayNode(options.allNodes, ownRoute, options.peerRoute)
-		const videoRelay = pickVoiceRelayNode(options.allNodes, ownRoute, options.peerRoute)
-		if (!voiceRelay || !videoRelay || !ch.cv.tk || !ch.cv.pay || !ch.cV.tk || !ch.cV.pay) return null
-		const call: VoiceCallV3Config = {
-			callId: accept.callId,
-			uiKey: voiceSessionKeyToBase64(activeSessionKey),
-			role: 'caller',
-			own: {
-				voice: { sid: ch.cv.sid, key: ch.cv.key, wk: ch.cv.wk, tk: ch.cv.tk, pay: ch.cv.pay, relay: voiceRelay.domain },
-				video: { sid: ch.cV.sid, key: ch.cV.key, wk: ch.cV.wk, tk: ch.cV.tk, pay: ch.cV.pay, relay: videoRelay.domain },
-			},
-			peer: {
-				voice: { sid: ch.ev.sid, key: ch.ev.key, wk: ch.ev.wk, relay: ch.ev.relay, relayIp: ch.ev.relayIp, relayKey: ch.ev.relayKey },
-				video: { sid: ch.eV.sid, key: ch.eV.key, wk: ch.eV.wk, relay: ch.eV.relay, relayIp: ch.eV.relayIp, relayKey: ch.eV.relayKey },
-			},
-			avoidRoutes: [ownRoute, options.peerRoute].filter(Boolean),
-		}
-		if (!await timeCallStep('caller-channels', () => startWorkerVoiceListen(ch.cv.sid, call))) return null
-		activeSessionId = ch.cv.sid
-		return { sessionId: ch.cv.sid, peerSessionId: ch.ev.sid }
-	}
-
-	/**
-	 * v3 callee (browser): create the four channels, open our two (relays we
-	 * pick) and send the accept to the caller's mailbox as a chat message.
-	 */
+	/** V4 answer remains closed until the Worker and relay speak the same CVC2 bytes. */
 	const acceptIncoming = async (offer: VoiceCallSignal): Promise<VoiceCallChannel | null> => {
-		if (!callAllowed(getCallCapabilityState())) return null
-		// Native shell owns Accept + temporary media (AES accept + AudioRecord/Track).
-		// PWA must not start worker listen or chat-send accept on shell.
-		if (isCashTreesNativeWebView()) {
-			console.warn('[voiceCall] acceptIncoming skipped — native shell owns Accept + media')
-			return null
-		}
-		if (Number(offer.proto) !== 3) {
-			console.warn('[voiceCall] offer is not voice protocol v3; not answered')
-			return null
-		}
-		const callerEoa = recoverVoiceCallOfferSigner(offer)
-		const callerPgp = options.peerPgp
-		const callerRoute = options.peerRoute
-		if (!callerEoa || !callerPgp || !callerRoute) return null
-		const payer = cachedWallet(options.privateKey)
-		const ownRoute = getOwnMailboxRouteArmor()
-		const voiceRelay = pickVoiceRelayNode(options.allNodes, ownRoute, callerRoute)
-		const videoRelay = pickVoiceRelayNode(options.allNodes, ownRoute, callerRoute)
-		if (!voiceRelay || !videoRelay) return null
-		// This round the callee's own wallet pays every channel; the format allows
-		// a different payer per channel.
-		const [cv, cV, ev, eV] = await Promise.all([
-			newPaidVoiceChannel(payer),
-			newPaidVoiceChannel(payer),
-			newPaidVoiceChannel(payer),
-			newPaidVoiceChannel(payer),
-		])
-		ev.relay = voiceRelay.domain
-		eV.relay = videoRelay.domain
-		const uiKey = createVoiceSessionKey()
-		const call: VoiceCallV3Config = {
-			callId: offer.callId,
-			uiKey: voiceSessionKeyToBase64(uiKey),
-			role: 'callee',
-			own: { voice: ev, video: eV },
-			peer: {
-				voice: { sid: cv.sid, key: cv.key, wk: cv.wk },
-				video: { sid: cV.sid, key: cV.key, wk: cV.wk },
-			},
-			avoidRoutes: [ownRoute, callerRoute].filter(Boolean),
-		}
-		const answer = makeVoiceCallSignal({
-			type: 'voice_call_accept_v1',
-			proto: 3,
-			callId: offer.callId,
-			sessionId: offer.sessionId,
-			from: payer.address,
-			to: callerEoa,
-			codec: 'audio/pcm;rate=16000',
-			ch: {
-				cv: { sid: cv.sid, key: cv.key, wk: cv.wk, tk: cv.tk, pay: cv.pay },
-				cV: { sid: cV.sid, key: cV.key, wk: cV.wk, tk: cV.tk, pay: cV.pay },
-				ev: {
-					sid: ev.sid, key: ev.key, wk: ev.wk, relay: ev.relay,
-					relayIp: String(voiceRelay.ip_addr || '').trim(), relayKey: armorToB64(voiceRelay.armoredPublicKey),
-				},
-				eV: {
-					sid: eV.sid, key: eV.key, wk: eV.wk, relay: eV.relay,
-					relayIp: String(videoRelay.ip_addr || '').trim(), relayKey: armorToB64(videoRelay.armoredPublicKey),
-				},
-			},
-		})
-		selectedEntries = getRandomNodes(options.allNodes, Math.min(4, options.allNodes.length))
-		const [listening, sent] = await Promise.all([
-			startWorkerVoiceListen(ev.sid, call),
-			sendMessage(
-				callerPgp,
-				JSON.stringify(answer),
-				options.privateKey,
-				options.allNodes,
-				{ beamioNoPush: true, recipientRouteArmored: callerRoute },
-			),
-		])
-		if (!sent || !listening) {
-			console.warn(`[voiceCall] v3 answer failed sent=${sent} listening=${listening}`)
-			await stopWorkerVoiceListen(ev.sid)
-			forgetWorkerVoiceCall(ev.sid)
-			return null
-		}
-		activeSessionId = ev.sid
-		activeSessionKey = uiKey
-		activeSignal = answer
-		return {
-			callId: answer.callId,
-			sessionId: ev.sid,
-			peerSessionId: cv.sid,
-			signal: answer,
-			sessionKey: uiKey,
-		}
-	}
-
-	const rejectIncoming = async (offer: VoiceCallSignal, reason: 'declined' | 'busy' = 'declined'): Promise<boolean> => {
-		const reject = makeVoiceCallSignal({
-			type: 'voice_call_reject_v1',
-			callId: offer.callId,
-			sessionId: offer.sessionId,
-			from: cachedWallet(options.privateKey).address,
-			to: offer.from,
-			reason,
-		})
-		// To the caller's mailbox (the shell sends its own from native when it owns the call).
-		const sentToCaller = (options.peerPgp)
-			? await sendMessage(
-				options.peerPgp,
-				JSON.stringify(reject),
-				options.privateKey,
-				selectedEntries.length ? selectedEntries : options.allNodes,
-				{ recipientRouteArmored: options.peerRoute },
-			)
-			: false
-		if (isCashTreesNativeWebView() && !sentToCaller) {
-			console.warn('[voiceCall] rejectIncoming native — chat reject failed or no caller key')
-		}
-		return sentToCaller || isCashTreesNativeWebView()
-	}
-
-	const ringingIncoming = async (offer: VoiceCallSignal): Promise<boolean> => {
-		const callerPgp = options.peerPgp
-		const callerRoute = options.peerRoute
-		if (!callerPgp || !callerRoute) return false
-		const ringing = makeVoiceCallSignal({
-			type: 'voice_call_ringing_v1',
-			callId: offer.callId,
-			sessionId: offer.sessionId,
-			from: cachedWallet(options.privateKey).address,
-			to: offer.from,
-		})
-		return sendMessage(
-			callerPgp,
-			JSON.stringify(ringing),
-			options.privateKey,
-			selectedEntries.length ? selectedEntries : options.allNodes,
-			{ beamioNoPush: true, recipientRouteArmored: callerRoute },
-		)
-	}
-
-	const timeoutIncoming = async (offer: VoiceCallSignal): Promise<boolean> => {
-		const timeout = makeVoiceCallSignal({
-			type: 'voice_call_timeout_v1',
-			callId: offer.callId,
-			sessionId: offer.sessionId,
-			from: cachedWallet(options.privateKey).address,
-			to: offer.from,
-			reason: 'timeout',
-		})
-		const sentToCaller = (options.peerPgp)
-			? await sendMessage(
-				options.peerPgp,
-				JSON.stringify(timeout),
-				options.privateKey,
-				selectedEntries.length ? selectedEntries : options.allNodes,
-				{ recipientRouteArmored: options.peerRoute },
-			)
-			: false
-		if (isCashTreesNativeWebView() && !sentToCaller) {
-			console.warn('[voiceCall] timeoutIncoming native — chat timeout failed or no caller key')
-		}
-		return sentToCaller || isCashTreesNativeWebView()
-	}
-
-	const notifyRingTimeout = async (): Promise<boolean> => {
-		if (!activeSignal?.callId || !activeSignal.sessionId || !options.peerPgp) return false
-		const timeout = makeVoiceCallSignal({
-			type: 'voice_call_timeout_v1',
-			callId: activeSignal.callId,
-			sessionId: activeSignal.sessionId,
-			from: cachedWallet(options.privateKey).address,
-			to: options.peerEoa,
-			reason: 'timeout',
-		})
-		return sendMessage(
-			options.peerPgp,
-			JSON.stringify(timeout),
-			options.privateKey,
-			selectedEntries.length ? selectedEntries : options.allNodes,
-		)
-	}
-
-	const end = async (notifyPeer = true): Promise<void> => {
-		if (notifyPeer && activeSignal && (activeSessionId || activeSignal.type === 'voice_call_offer_v1')) {
-			const selfAddress = cachedWallet(options.privateKey).address
-			const signal = makeVoiceCallSignal({
-				type: 'voice_end_v1',
-				callId: activeSignal.callId,
-				// The ring ID names the call on both sides.
-				sessionId: activeSignal.sessionId,
-				from: selfAddress,
-				to: options.peerEoa,
+		if (ended || !V4_RELAY_INTEROP_READY || !callAllowed(getCallCapabilityState()) || !offerV4SchemaOk(offer)) return null
+		if (!await verifyOfferV4(offer, cachedWallet(options.privateKey).address) || ended) return null
+		if (isCashTreesNativeWebView() || !options.peerPgp || !options.peerRoute) return null
+		let created: V4Accept | null = null
+		try {
+			const verified=offer as V4Offer
+			const accept=await createAcceptV4(cachedWallet(options.privateKey),verified,store)
+			created=accept
+			if (ended) throw new Error('voice_answer_cancelled')
+			const key=createVoiceSessionKey()
+			const cfg=await voiceConfig(verified,accept,'callee',key)
+			if (ended) throw new Error('voice_answer_cancelled')
+			activeSignal=verified as VoiceCallSignal
+			activeAccept=accept
+			activeSessionKey=key
+			const bound = options.bindBrowserCall?.({
+				eoa: accept.from, callId: verified.callId, sessionId: verified.sessionId, generation: accept.ev.sid,
 			})
-			await sendMessage(
-				options.peerPgp,
-				JSON.stringify(signal),
-				options.privateKey,
-				selectedEntries.length ? selectedEntries : options.allNodes,
-			)
+			if (bound === false) { await end(false); return null }
+			activeSessionId=cfg.own.voice.sid
+			if (!await retainIncomingV4(verified,accept,store) || ended) throw new Error('voice_answer_cancelled')
+			const opening=startWorkerVoiceListen(cfg.own.voice.sid,cfg)
+			const armor=await encryptForPeerTemporary(verified.cv,JSON.stringify(accept))
+			if (ended) return null
+			const sent=await sendMessage(options.peerPgp,armor,options.privateKey,allowedNodes,
+				{recipientRouteArmored:options.peerRoute})
+			const opened = sent && !ended && await opening
+			if (!opened || ended) throw new Error('voice_accept_or_relay_failed')
+			return {callId:verified.callId,sessionId:cfg.own.voice.sid,peerSessionId:cfg.remote.voice.sid,
+				signal:verified as VoiceCallSignal,sessionKey:key}
+		} catch {
+			forgetOutgoingV4(offer.callId)
+			if (activeSessionId) {
+				const sid = activeSessionId
+				forgetWorkerVoiceCall(sid)
+				void stopWorkerVoiceListen(sid,false).catch(() => {})
+			}
+			if (created) await Promise.all([created.ev.sid,created.eV.sid].map(sid=>store.forget({sid}).catch(()=>{})))
+			activeSignal=null;activeAccept=null;activeSessionId=null;activeSessionKey=null
+			return null
 		}
-		if (activeSessionId) {
-			await stopWorkerVoiceListen(activeSessionId)
-			forgetWorkerVoiceCall(activeSessionId)
+	}
+
+	const sendProtectedControl = async (offer: VoiceCallSignal, type: V4Control['type'], reason?: V4Control['reason']): Promise<boolean> => {
+		if (!V4_RELAY_INTEROP_READY || isCashTreesNativeWebView() || !offerV4SchemaOk(offer) || !options.peerPgp || !options.peerRoute) return false
+		const self = cachedWallet(options.privateKey).address.toLowerCase()
+		if (!await verifyOfferV4(offer, self)) return false
+		const now = Date.now()
+		const signal: V4Control = {
+			type, proto: 4, callId: offer.callId, sessionId: offer.sessionId,
+			from: self, to: offer.from, createdAt: now, expiresAt: offer.expiresAt, timestamp: now,
+			...(reason ? { reason } : {}),
 		}
+		try {
+			const armor = await encryptForPeerTemporary(offer.cv, JSON.stringify(signal))
+			return await sendMessage(options.peerPgp, armor, options.privateKey, allowedNodes,
+				{ beamioNoPush: type === 'voice_call_ringing_v1', recipientRouteArmored: options.peerRoute })
+		} catch {
+			return false
+		}
+	}
+	const rejectIncoming = (offer: VoiceCallSignal, reason: 'declined' | 'busy' = 'declined') =>
+		sendProtectedControl(offer, 'voice_call_reject_v1', reason)
+	const ringingIncoming = (offer: VoiceCallSignal) => sendProtectedControl(offer, 'voice_call_ringing_v1')
+	const timeoutIncoming = (offer: VoiceCallSignal) => sendProtectedControl(offer, 'voice_call_timeout_v1', 'timeout')
+	// Before verified accept the caller has no authenticated callee temporary PGP key.
+	const notifyRingTimeout = async (): Promise<boolean> => false
+	const reconnect = async (): Promise<boolean> => {
+		if (!activeSignal || !offerV4SchemaOk(activeSignal) || !activeAccept || !activeSessionKey || !activeSessionId) return false
+		try {
+			const self=isCashTreesNativeWebView()?shellPublicEoaOrEmpty().toLowerCase():cachedWallet(options.privateKey).address.toLowerCase()
+			const role=activeSignal.from===self?'caller':'callee'
+			const cfg=await voiceConfig(activeSignal as V4Offer,activeAccept,role,activeSessionKey)
+			return !ended && activeSessionId === cfg.own.voice.sid && await startWorkerVoiceListen(activeSessionId,cfg)
+		} catch {return false}
+	}
+	const end = async (notifyPeer = true): Promise<void> => {
+		if (ended) return
+		ended = true
+		const signal = activeSignal
+		const accept = activeAccept
+		const ownSid=activeSessionId
+		activeSignal = null
+		activeAccept = null
 		activeSessionId = null
 		activeSessionKey = null
-		activeSignal = null
+		const delivery = ownSid ? stopWorkerVoiceListen(ownSid, notifyPeer) : undefined
+		if (ownSid) forgetWorkerVoiceCall(ownSid)
+		if (signal && offerV4SchemaOk(signal)) {
+			forgetOutgoingV4(signal.callId)
+			const native = isCashTreesNativeWebView()
+			if (native) nativeVoiceV4Bridge.cancelCaller(signal.callId)
+			const ownStore = native ? shellVoiceEphemeralV4 : browserVoiceEphemeralV4
+			const self = native ? shellPublicEoaOrEmpty().toLowerCase() : cachedWallet(options.privateKey).address.toLowerCase()
+			const own = accept && signal.from !== self ? [accept.ev.sid, accept.eV.sid] : [signal.cv.sid, signal.cV.sid]
+			await Promise.allSettled(own.map(sid => ownStore.forget({ sid })))
+		}
+		await delivery
 	}
 
 	return {
@@ -645,6 +362,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		ringingIncoming,
 		timeoutIncoming,
 		notifyRingTimeout,
+		reconnect,
 		end,
 		get activeSessionId() { return activeSessionId },
 		get activeSessionKey() { return activeSessionKey },

@@ -1011,7 +1011,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 		}
 	}
 
-	async stopVoiceListen(sessionId: string): Promise<boolean> {
+	async stopVoiceListen(sessionId: string, _notifyPeer?: boolean): Promise<boolean> {
 		try {
 			await this.request<void>({ type: 'voiceUnlisten', reqId: 0, sessionId }, 30_000)
 			return true

@@ -178,6 +178,7 @@
     "create_account_code_not_shown_notice": "如果您还没有保存恢复码，请记住您的 BeamioTag 和密码。",
     "create_account_already_registered_keep_password_notice": "您的账户之前其实已经完成登记，请使用您最初设置的密码；刚输入的密码没有生效。",
     "create_account_local_error": "当前无法在本设备上新建账号。",
+    "create_account_existing_wallet_notice": "此浏览器已有已登记账号。请重新载入后解锁或进入原账号；钱包和本地数据仍会保留。",
     "create_account_mnemonic_missing": "本机账户缺少恢复短语，暂无法完成用户名创建，账户与资产不受影响。",
     "create_account_existing_key_required": "暂无法确认本机已有的账户密钥，无法完成用户名创建，账户与资产不受影响。",
     "create_account_native_unavailable": "当前应用版本暂不支持在本设备上新建账号。",

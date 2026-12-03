@@ -81,7 +81,10 @@ describe('PWA chat: no bare POST from the stored roster; keyless entries skipped
 		expect(fallback).toMatch(/await wrapArmorToEntryRoute\(postData, node\.armoredPublicKey\)/)
 		expect(fallback).toMatch(/body: JSON\.stringify\(\{ data: wrapped \}\)/)
 		expect(fallback).not.toMatch(/body: payload/)
-		expect(receipt).toMatch(/candidates = entryNodes\.filter\(n => !mailboxDomains\.has\(n\.domain\) && hasEntryPgpKey\(n\)\)/)
+		expect(receipt).toMatch(/const valid = entryNodes\.filter\(n => conetNodeUrl\(n\?\.domain\) && hasEntryPgpKey\(n\)\)/)
+		expect(receipt).toMatch(/const candidates = valid\.filter\(n => !excluded\.has\(n\.domain\.toLowerCase\(\)\)\)/)
+		expect(fallback).toMatch(/const url = conetNodeUrl\(node\.domain\)\s*if \(!url\) continue/)
+		expect(fallback).toContain("redirect: 'error'")
 	})
 
 	it('the consumer sendMessage keeps its mailbox wrap and still fails closed', () => {

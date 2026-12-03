@@ -6,6 +6,7 @@ import { settleInboundBatch, type InboundAckTarget, type InboundBatchSettleDeps 
 import { durablePendingCount, resetDurablePendingForTest, type DurableMirror } from './inboundDurable'
 import { newInboundLists, recordDroppedLine, recordInboundLine, classifyInboundLine, settleInputOf, routeArrivedLine, unparseableDropLogLine } from './inboundRowRecord'
 import { issueInboundAck } from './inboundBatchSettle'
+import * as inboundRows from "./inboundRowRecord"
 
 const H = (n: number) => `0x${n.toString(16).padStart(64, '0')}`
 
@@ -361,4 +362,22 @@ describe('issueInboundAck ', () => {
 	it('an empty list is not a call', () => {
 		expect(issueInboundAck((() => undefined), [], () => undefined)).toBe(false)
 	})
+})
+
+test.each([true, false])('verified V4 signals reach mailbox confirmation without chat rows or history (browser=%s)', async (browser) => {
+	const offer = JSON.stringify({ type: 'voice_call_offer_v1', cv: { sid: 'offer-sid', key: 'offer-key', wk: 'offer-wk' } })
+	const accept = JSON.stringify({ type: 'voice_call_accept_v1', ev: { sid: 'accept-sid', key: 'accept-key', wk: 'accept-wk' }, ev_pay: { sig: 'accept-pay' } })
+	const lists = newInboundLists()
+	inboundRows.recordConsumedVoiceLine(lists, offer)
+	inboundRows.recordConsumedVoiceLine(lists, accept)
+	const input = settleInputOf(lists)
+	expect(input.rowLines).toEqual([])
+	expect(input.duplicateLines).toEqual([])
+	expect(input.durable).toBeUndefined()
+	const h = harness({ browser, lineHash: { [offer]: H(91), [accept]: H(92) } })
+	h.deps.target.nativeAckAfterAppend = !browser
+	await expect(settleInboundBatch(input, h.deps)).resolves.toBe(true)
+	expect(browser ? h.mailbox : h.displayed).toEqual([[H(91), H(92)]])
+	expect(h.persisted.has(offer)).toBe(false)
+	expect(h.persisted.has(accept)).toBe(false)
 })

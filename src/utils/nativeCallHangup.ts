@@ -1,4 +1,6 @@
 import { isTrustedTopFrame } from './androidChatChannel'
+import { dispatchNativeSystemCallAction } from './cashTreesNativeNfc'
+import { nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
 
 /**
  * The native local hangup (v66 §73, 2026-11-20). The shell reports that its own user hung up a CONNECTED call:
@@ -76,6 +78,34 @@ export function handleRegisteredNativeCallHangup(payload: unknown): 'ended' | 'n
 			entry?.end()
 		},
 	})
+}
+
+/** The call page and the system UI share the same one-shot V4 intent. */
+export function sendNativeV4HangupIntent(callId: string, sessionId: string, eoa: string): boolean {
+	const intent = nativeVoiceV4Bridge.takeHangup({ callId, sessionId, eoa })
+	if (!intent) return false
+	if (dispatchNativeSystemCallAction('voiceV4Hangup', intent)) return true
+	nativeVoiceV4Bridge.restoreHangup(intent)
+	return false
+}
+
+/** The global watcher can dispatch while the chat page is unmounted. */
+export function handleShellNativeCallHangup(payload: unknown, currentEoa: string): void {
+	const event = parseNativeCallHangup(payload)
+	if (!event) return
+	const active = nativeVoiceV4Bridge.activeIdentity()
+	if (active?.callId === event.callId && active.sessionId === event.sessionId) {
+		const fields = payload as { eoa?: unknown; generation?: unknown }
+		if (active.eoa !== currentEoa ||
+			(fields.eoa !== undefined && fields.eoa !== active.eoa) ||
+			(fields.generation !== undefined && fields.generation !== active.generation)) return
+		// Both hosts currently send only callId/sessionId. The live PWA
+		// ledger supplies the account and generation for the command.
+		handleRegisteredNativeCallHangup(payload)
+		sendNativeV4HangupIntent(event.callId, event.sessionId, currentEoa)
+		return
+	}
+	handleRegisteredNativeCallHangup(payload)
 }
 
 /** The shell's event names (the same as the chat transports). */

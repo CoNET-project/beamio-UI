@@ -1,3 +1,4 @@
+import { conetNodeUrl, postWithTimeout } from '../../vendor/conet-chat-sdk/dist/nodes.js'
 import { recordPgpUpgradeState, subscribePgpUpgradeState } from './pgpUpgradeState'
 import { readStoredKeyFingerprint } from '@/utils/pgpFingerprint'
 import { sharedOfferGate } from '@/services/routeOfferGate'
@@ -21,6 +22,9 @@ import { diagnosticCode } from './diagnosticCodes'
 import { abortAfter, BOOT_REQUEST_TIMEOUT_MS } from '@/utils/bootTimeout'
 import {generateKey, readKey, createMessage, enums, encrypt} from 'openpgp'
 import { armorDigest, armorMatchesRecipient, classifySendAnswerDetailed, type SendArmorContext, type SendReceipt } from './sendAnswer'
+import { encryptVoiceOfferEnvelope, postVoiceV4Offer } from './voiceV4OfferDelivery'
+import { nativeVoiceV4Bridge } from './nativeVoiceV4Bridge'
+import type { V4Offer } from './voiceV4Schema'
 import {
 	ensureNativePushBoundForWallet,
 } from '@/utils/cashTreesPushBind'
@@ -56,7 +60,7 @@ import { resolveSigningPrivateKeyArmor } from '@/utils/resolveSigningPrivateKeyA
 import { readPersistedShellEoa, setShellFirstIdentity, setShellIdentityPending } from './shellIdentitySource'
 import { identityClosedSource, setIdentityClosed } from './shellIdentityClosed'
 import { captureHomeHandoffInitContext, clearReadyHandoffForActiveAccount, getHomeHandoffView, homeHandoffFailureCameFromImport, reportHomeHandoffInitResult, type HomeHandoffInitContext } from './homeBridgeHandoff'
-import { capturePageSendContext, pageSendContextIsCurrent } from './homeHandoffEgressGuard'
+import { capturePageSendContext, homeHandoffAllowsEgress, pageSendContextIsCurrent } from './homeHandoffEgressGuard'
 import { createShellRetryCap, registerShellRetryNow, setShellRetryExhausted, SHELL_CHAT_RETRY_LIMIT } from './shellChatRetryCap'
 import { SHELL_G1_INIT_ENABLED, startShellChatFromNativeIdentity, type ShellChatStartDeps } from './shellChatStart'
 import { createOwnRegisterBackoff, pickRecordedMailbox, planOwnChatRoute, readOwnChainState, recheckListenRoute, resolveCurrentMailbox, verifyRegistration } from '@/services/chatOwnRoutePlan'
@@ -2413,18 +2417,6 @@ async function withChatTimeout<T>(work: Promise<T>, timeoutMs: number, label: st
 	}
 }
 
-async function postWithTimeout(url: string, init: RequestInit, timeoutMs = 12_000) {
-  const ctrl = new AbortController()
-  const t = setTimeout(() => ctrl.abort(), timeoutMs)
-
-  try {
-    const res = await fetch(url, { ...init, signal: ctrl.signal })
-    return res
-  } finally {
-    clearTimeout(t)
-  }
-}
-
 const gossipHealthyCache = new Map<string, number>()
 const GOSSIP_HEALTH_TTL_MS = 120_000
 
@@ -2467,7 +2459,8 @@ const probeGossipNode = async (node: nodeInfo, timeoutMs = 4_000) => {
 	// parallel (main + worker), and SI used to 404 incomplete first TLS records.
 	// Chrome logs every OPTIONS 404 in red even when ACAO=* and we then fall through.
 	// Real listen POST already sends the browser CORS preflight; that is the CORS proof.
-	const url = `https://${node.domain}.conet.network/`
+	const url = conetNodeUrl(node.domain, '/')
+	if (!url) return false
 	try {
 		const res = await postWithTimeout(
 			url,
@@ -2507,9 +2500,8 @@ export const pickGossipEntryNodesForSend = async (
 	n = 4,
 	excludeDomains?: Set<string>,
 ): Promise<nodeInfo[]> => {
-	const filtered = excludeDomains?.size
-		? pool.filter(node => !excludeDomains.has(node.domain))
-		: pool
+	const excluded = new Set(Array.from(excludeDomains ?? [], domain => domain.toLowerCase()))
+	const filtered = pool.filter(node => conetNodeUrl(node.domain) && !excluded.has(node.domain.toLowerCase()))
 	if (!filtered.length) return []
 	const healthy = await pickHealthyGossipNodes(filtered)
 	const source = healthy.length >= 2 ? healthy : filtered
@@ -2607,12 +2599,37 @@ export const createInboundChatSession = async (
 export { classifySendAnswer, armorMatchesRecipient } from './sendAnswer'
 export type { SendReceipt, SendArmorContext } from './sendAnswer'
 
+/** Prepare one ordinary signed chat envelope and deliver it via the SI voice-offer command. */
+export async function sendVoiceV4Offer(
+	offer: V4Offer, peerPgp: string, calleeRoute: string, ownRoute: string, nodes: nodeInfo[], privateKeyArmor: string,
+): Promise<boolean> {
+	const native = isCashTreesNativeWebView()
+	const activeEoa = () => native ? shellPublicEoaOrEmpty().toLowerCase() : String(CoNET_Data?.profiles?.[0]?.keyID ?? '')
+	const context = capturePageSendContext(offer.from, activeEoa())
+	const binding = native ? nativeVoiceV4Bridge.callerBinding() : null
+	if (!context || (native && binding?.offer.sig !== offer.sig)) return false
+	const canSend = () => !chatAccessRefused('send') && pageSendContextIsCurrent(context, activeEoa()) &&
+		Date.now() < Math.min(offer.expiresAt, offer.createdAt + 60_000) &&
+		(!native || homeHandoffAllowsEgress(offer.from, boundAccountOfActiveClient() ?? '')) &&
+		(!binding || nativeVoiceV4Bridge.currentOffer(binding.callId, binding.sessionId, binding.eoa, binding.generation)?.sig === offer.sig)
+	if (!canSend()) return false
+	try {
+		// The existing envelope signer uses the host-held key in either shell.
+		const offerArmor = await withChatTimeout(encryptVoiceOfferEnvelope(offer, peerPgp,
+			message => signAccountMessageFor({ kind: 'envelope', message, privateKeyArmor }),
+		), 30_000, 'Voice offer envelope preparation')
+		return await postVoiceV4Offer({ offer, offerArmor, peerPgp, calleeRoute, ownRoute, nodes, canSend })
+	} catch {
+		return false
+	}
+}
+
 export const sendMessage = async (
 	pgpPublic: string,
 	text: string,
 	privateKeyArmor: string,
 	entryNodes: nodeInfo[],
-	opts?: { beamioNoPush?: boolean; mailboxRoutePublicKey?: string; recipientRouteArmored?: string; armor?: SendArmorContext; onReceipt?: (receipt: SendReceipt) => void; qaSendId?: string; qaAttemptToken?: string; qaSampleSendId?: string },
+	opts?: { beamioNoPush?: boolean; mailboxRoutePublicKey?: string; recipientRouteArmored?: string; armor?: SendArmorContext; onReceipt?: (receipt: SendReceipt) => void; qaSendId?: string; qaAttemptToken?: string; qaSampleSendId?: string; nativeSendId?: string; requireNativeArmorReuse?: boolean },
 ): Promise<boolean> => {
 	// unit e: the UI lock refuses the send before signing or any bridge request.
 	if (chatAccessRefused('send')) {
@@ -2635,10 +2652,12 @@ export const sendMessage = async (
 		qaSendStage('no_route')
 		return false
 	}
-	const recipientMailboxDomains = new Set(recipientMailboxes.map((n) => n.domain))
-	// Rule 19: nor our own mailbox (known once the listen is up; native shells add it themselves).
-	const ownMailboxDomains = new Set(listenContextOf(queryOwnWallet(privateKeyArmor))?.mailboxDomains ?? [])
-	const entryPool = entryNodes.filter((n) => !recipientMailboxDomains.has(n.domain) && !ownMailboxDomains.has(n.domain))
+	// Rule 19: neither mailbox may be used as entry, including DNS case aliases.
+	const mailboxDomains = new Set([
+		...recipientMailboxes.map(node => node.domain),
+		...(listenContextOf(queryOwnWallet(privateKeyArmor))?.mailboxDomains ?? []),
+	].map(domain => domain.toLowerCase()))
+	const entryPool = entryNodes.filter(node => conetNodeUrl(node.domain) && !mailboxDomains.has(node.domain.toLowerCase()))
 	if (!pgpPublic?.trim()) {
 		console.error('[sendMessage] missing recipient publicArmored')
 		return false
@@ -2658,6 +2677,8 @@ export const sendMessage = async (
 				armor: opts?.armor,
 				matchesRecipient: (armor) => armorMatchesRecipient(armor, pgpPublic),
 				onReceipt: opts?.onReceipt,
+				sendId: opts?.nativeSendId,
+				requireArmorReuse: opts?.requireNativeArmorReuse,
 			},
 		)
 	}
@@ -2753,7 +2774,8 @@ export const sendMessage = async (
 			return false
 		}
 		tried.add(node.domain)
-		const url = `https://${node.domain}.conet.network/post`
+		const url = conetNodeUrl(node.domain)
+		if (!url) continue
 		let qaRequest
 		if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') {
 			try { qaRequest = qaStartBrowserEntryRequest(opts?.qaSendId, opts?.qaAttemptToken) } catch { qaRequest = undefined }
@@ -3075,7 +3097,7 @@ async function postQueryViaNativeShell(
 ): Promise<unknown | 'fallback'> {
 	if (!isCashTreesNativeWebView()) return 'fallback'
 	const excludeIps = entryNodes
-		.filter((n) => n?.ip_addr && mailboxDomains.has(n.domain))
+		.filter((n) => n?.ip_addr && conetNodeUrl(n.domain) && mailboxDomains.has(n.domain.toLowerCase()))
 		.map((n) => String(n.ip_addr).trim())
 		.filter(Boolean)
 	const shell = await postNativePgpCiphertext(armored, excludeIps)
@@ -3129,7 +3151,7 @@ export const queryMailboxWalletOnline = async (opts: {
 		// the entries leave out the contact's mailbox and this account's own; while the own one is unknown, nothing is asked
 		const own = await ownMailboxForQuery(queryOwnWallet(privateKeyArmor), entryNodes)
 		if (!own.known) return null
-		const excluded = new Set([...mailboxDomains, ...own.domains])
+		const excluded = new Set([...mailboxDomains, ...own.domains].map(domain => domain.toLowerCase()))
 		const signed = await probeSignedMessage('wallet_online_query', targetWallet, privateKeyArmor)
 		if (!signed) return null
 		const { message, signMessage } = signed
@@ -3152,14 +3174,15 @@ export const queryMailboxWalletOnline = async (opts: {
 		}
 		// Entries without a PGP key are skipped. Each target gets its own outer wrap; a
 		// failed wrap skips that target, and nothing is posted unwrapped (2.4).
-		const pool = entryNodes.filter(n => n?.domain && hasEntryPgpKey(n) && !excluded.has(n.domain))
+		const pool = entryNodes.filter(n => conetNodeUrl(n?.domain) && hasEntryPgpKey(n) && !excluded.has(n.domain.toLowerCase()))
 		if (!pool.length) return null
 		const entries = await pickGossipEntryNodesForSend(pool, 4, excluded)
 		const targets = entries.length ? entries : getRandomNodes(pool, Math.min(4, pool.length))
 		if (!targets.length) return null
 		const results = await Promise.all(
 			targets.map(async node => {
-				const url = `https://${node.domain}.conet.network/post`
+				const url = conetNodeUrl(node.domain)
+				if (!url) return null
 				try {
 					const wrapped = await wrapArmorToEntryRoute(armored, node.armoredPublicKey)
 					const res = await postWithTimeout(
@@ -3227,7 +3250,7 @@ export const queryMailboxNativeWakeable = async (opts: {
 		// the entries leave out the contact's mailbox and this account's own; while the own one is unknown, nothing is asked
 		const own = await ownMailboxForQuery(queryOwnWallet(privateKeyArmor), entryNodes)
 		if (!own.known) return null
-		const excluded = new Set([...mailboxDomains, ...own.domains])
+		const excluded = new Set([...mailboxDomains, ...own.domains].map(domain => domain.toLowerCase()))
 		const signed = await probeSignedMessage('wallet_native_wake_query', targetWallet, privateKeyArmor)
 		if (!signed) return null
 		const { message, signMessage } = signed
@@ -3250,14 +3273,15 @@ export const queryMailboxNativeWakeable = async (opts: {
 		}
 		// Entries without a PGP key are skipped. Each target gets its own outer wrap; a
 		// failed wrap skips that target, and nothing is posted unwrapped (2.4).
-		const pool = entryNodes.filter(n => n?.domain && hasEntryPgpKey(n) && !excluded.has(n.domain))
+		const pool = entryNodes.filter(n => conetNodeUrl(n?.domain) && hasEntryPgpKey(n) && !excluded.has(n.domain.toLowerCase()))
 		if (!pool.length) return null
 		const entries = await pickGossipEntryNodesForSend(pool, 4, excluded)
 		const targets = entries.length ? entries : getRandomNodes(pool, Math.min(4, pool.length))
 		if (!targets.length) return null
 		const results = await Promise.all(
 			targets.map(async node => {
-				const url = `https://${node.domain}.conet.network/post`
+				const url = conetNodeUrl(node.domain)
+				if (!url) return null
 				try {
 					const wrapped = await wrapArmorToEntryRoute(armored, node.armoredPublicKey)
 					const res = await postWithTimeout(

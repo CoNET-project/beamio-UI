@@ -73,6 +73,7 @@ function makeGossip(): GossipCore {
 			post({ type: 'event:message', payload: { line, armorHash, plain, viaDomain, receivedAt: Date.now() } }),
 		group: (payload) => post({ type: 'event:group', payload }),
 		voiceFrame: (payload) => post({ type: 'event:voiceFrame', payload }),
+		voiceV4Terminal: (payload) => post({ type: 'event:voiceV4Terminal', payload }),
 		voiceGap: (payload) => post({ type: 'event:voiceGap', payload }),
 		voiceConflict: (payload) => post({ type: 'event:voiceConflict', payload }),
 		status: (status: StatusEvent['status'], detail?: string) =>
@@ -451,7 +452,7 @@ async function handle(cmd: WorkerInbound): Promise<void> {
 		}
 		case 'voiceUnlisten': {
 			try {
-				const ok = await gossip!.stopVoiceListen(cmd.sessionId)
+				const ok = await gossip!.stopVoiceListen(cmd.sessionId,cmd.notifyPeer !== false)
 				post({ type: 'ack', reqId: cmd.reqId, ok: true, result: { stopped: ok } })
 			} catch (ex) {
 				post({ type: 'ack', reqId: cmd.reqId, ok: false, error: (ex as Error)?.message ?? String(ex) })

@@ -361,6 +361,23 @@ describe('wallet records per address: the whole chain from a key-only device', (
 		expect(snapshot().get(`wallet-init-${created.keyID}`)).toBeTruthy() // B stays
 	})
 
+	it('a registered mnemonic wallet stays active when the old separate-create action is requested', async () => {
+		await seedAuthenticatedLegacyA()
+		const before = snapshot()
+		mod.chainIdentityRead.read = async (eoa: string) => eoa.toLowerCase() === A.keyID
+			? ({ status: 'ok', info: { exists: true } as never })
+			: ({ status: 'no_account' })
+		await expect(mod.createRecover('synthbob', 'Synthetic-Password-123456')).rejects.toMatchObject({ step: 'existing_wallet_registered' })
+		expect(fetchCalls).toHaveLength(0)
+		unchanged(before)
+		await expect(mod.createRecover('synthbob', 'Synthetic-Password-123456', { createNewAlongside: true })).rejects.toMatchObject({ step: 'local_wallet_unconfirmed' })
+		expect(fetchCalls).toHaveLength(0)
+		const active = await restart()
+		expect(active.status).toBe('loaded')
+		expect(active.data!.profiles[0].keyID.toLowerCase()).toBe(A.keyID)
+		unchanged(before)
+	})
+
 	it('restore: key-only A -> B restored from its phrase -> restart -> A restored -> restart: both records are kept and A continues its own item', async () => {
 		await seedKeyOnlyA()
 		const before = snapshot()
