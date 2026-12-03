@@ -107,7 +107,7 @@ describe('history load answered with sync_failed', () => {
 		return client
 	}
 
-	it('is retried after 30 s, again on the next failure, and stops after a success; it is never an empty history', async () => {
+	it('is retried after 30 s, again on the next failure, and keeps a successful ack unknown until data arrives', async () => {
 		const client = await native()
 		jest.useFakeTimers('modern')
 		let loads = 0
@@ -130,7 +130,8 @@ describe('history load answered with sync_failed', () => {
 		expect(loads).toBe(3)
 		await advance(600_000)
 		expect(loads).toBe(3)
-		expect(outcomes).toEqual(['incomplete', 'incomplete', 'complete'])
+		expect(outcomes).toEqual(['unknown', 'incomplete', 'unknown', 'incomplete', 'unknown'])
+		expect((client.history as any).loadOutcome()).toBe('unknown')
 	})
 
 	it('is bounded: after the limit no further load is scheduled', async () => {
@@ -218,6 +219,21 @@ describe('what a history read answers', () => {
 			expect(ended.error).toBe('history_read_unreadable')
 		})
 	}
+	it('a successful historyLoad ack alone is accepted, not complete; an explicit historyRead array confirms it', async () => {
+		const client = await startedClient()
+		log('[history] ready genesis=abc')
+		jest.useFakeTimers('modern')
+		answerFor = (cmd) => cmd.type === 'historyLoad'
+			? { type: 'ack', ok: true, result: null }
+			: cmd.type === 'historyRead'
+				? { type: 'ack', ok: true, result: [] }
+				: { type: 'ack', ok: true, result: {} }
+		const history = client.history as any
+		await settle(history.load())
+		expect(history.loadOutcome()).toBe('unknown')
+		await expect(settle(history.read())).resolves.toMatchObject({ value: [] })
+		expect(history.loadOutcome()).toBe('complete')
+	})
 	it('an empty list is an empty history', async () => {
 		const { ended, outcome } = await reading([])
 		expect(ended.value).toEqual([])

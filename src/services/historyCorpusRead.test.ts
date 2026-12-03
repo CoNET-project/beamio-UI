@@ -91,6 +91,59 @@ describe('when the corpus is read', () => {
 	})
 })
 
+describe('shell warmup reader outcomes', () => {
+	it('a validated warmup read can settle after one deferred result without listener readiness', async () => {
+		let complete = false
+		let resolveRead!: (rows: HistoryEntry[] | null) => void
+		const statuses: string[] = []
+		const scheduler = createCorpusReadScheduler({
+			read: () => new Promise((resolve) => { resolveRead = resolve }),
+			apply: () => true,
+			boundAccount: () => ACCOUNT_X,
+			loadOutcome: () => complete ? 'complete' : 'unknown',
+			readConfirmsWhole: () => complete,
+			backoff: { next: () => ({ kind: 'wait' as const, attempt: 1, delayMs: 1, elapsedMs: 0 }), reset: () => undefined },
+			onStatus: (status) => statuses.push(status),
+		})
+		scheduler.sync(st())
+		expect(statuses.at(-1)).toBe('loading')
+		complete = true // the direct bridge has received a valid full historyRead array
+		resolveRead(CORPUS)
+		await flush()
+		expect(statuses.at(-1)).toBe('settled')
+		expect(scheduler.state().inFlight).toBeNull()
+	})
+
+	it('does not treat a not_ready read as empty; a later explicit empty array settles once load is complete', async () => {
+		let load: 'unknown' | 'complete' | 'incomplete' = 'unknown'
+		const reads: Array<{ resolve: (rows: HistoryEntry[] | null) => void }> = []
+		const retries: Array<() => void> = []
+		const statuses: string[] = []
+		const backoff = { next: () => ({ kind: 'wait' as const, attempt: 1, delayMs: 1, elapsedMs: 0 }), reset: () => undefined }
+		const scheduler = createCorpusReadScheduler({
+			read: () => new Promise((resolve) => reads.push({ resolve })),
+			apply: () => true,
+			boundAccount: () => ACCOUNT_X,
+			loadOutcome: () => load,
+			backoff,
+			schedule: (fn) => retries.push(fn),
+			onStatus: (status) => statuses.push(status),
+		})
+		scheduler.sync(st())
+		expect(statuses.at(-1)).toBe('loading')
+		reads[0].resolve(null) // source:not_ready maps to no data, never []
+		await flush()
+		expect(statuses.at(-1)).toBe('loading')
+		expect(retries).toHaveLength(1)
+		load = 'complete'
+		retries.shift()?.()
+		reads[1].resolve([])
+		await flush()
+		expect(statuses.at(-1)).toBe('settled')
+		expect(reads).toHaveLength(2)
+	})
+})
+
 describe('case B: a mount without a key does not lose the read', () => {
 	it('no key at mount: nothing is read; when the key arrives the read runs once and the entries are applied', async () => {
 		const t = setup()

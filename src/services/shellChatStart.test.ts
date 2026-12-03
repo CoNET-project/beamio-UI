@@ -393,9 +393,11 @@ describe('pgpReady false: the state is read by pgpRestoreEvaluate; a restore run
 
 	it('a restore already_exists continues the start once (no notice, no pgp_not_ready); another restore code is retried', async () => {
 		resetShellChatStartLoopGuard()
-		const a = fakeDeps(NO_PGP, { evaluatePgp: async () => ok, restorePgp: async () => ({ ok: false, code: 'already_exists', failure: null }) })
+		const onAlreadyExists = jest.fn()
+		const a = fakeDeps(NO_PGP, { evaluatePgp: async () => ok, restorePgp: async () => ({ ok: false, code: 'already_exists', failure: null }), onAlreadyExists })
 		await expect(startShellChatFromNativeIdentity(a.deps)).resolves.toBe('pgp_restored')
 		expect(a.calls.retry).toEqual([['pgp already matches the backup']])
+		expect(onAlreadyExists).toHaveBeenCalledWith(EOA)
 		expect(a.calls.showPgpFailure).toBeUndefined()
 		resetShellChatStartLoopGuard()
 		const b = fakeDeps(NO_PGP, { evaluatePgp: async () => ok, restorePgp: async () => ({ ok: false, code: 'readback_failed', failure: null }) })

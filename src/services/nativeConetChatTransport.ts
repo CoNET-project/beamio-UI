@@ -156,7 +156,7 @@ const LEGACY_FEATURES: ChatDaemonFeatures = negotiateChatDaemon(null)
 
 /** iOS: see NativeChatBridge.historyReadyWaitMs */
 const IOS_HISTORY_READY_WAIT_MS = 15_000
-const IOS_NATIVE_CHAT_BRIDGE: NativeChatBridge = {
+export const IOS_NATIVE_CHAT_BRIDGE: NativeChatBridge = {
 	label: 'ios native chat',
 	eventName: 'cashtreesios',
 	legacyHistory: true,
@@ -270,6 +270,8 @@ class NativeHistoryBridge implements BeamioChatHistory {
 	private loadsInFlight = new Map<string, Promise<void>>()
 	/** whether the last full load handed over the whole history (historyLoadOutcome.ts) */
 	private outcome = createLoadOutcomeTracker()
+	private nativeLoadPending = false
+	private nativeLoadIsFull = false
 	loadOutcome(): HistoryLoadOutcome {
 		return this.outcome.loadOutcome()
 	}
@@ -336,6 +338,8 @@ class NativeHistoryBridge implements BeamioChatHistory {
 		this.repeatDone = false
 		this.readyBy = null
 		this.readyState = 'pending'
+		this.nativeLoadPending = false
+		this.nativeLoadIsFull = false
 		this.legacySynced = false
 		this.legacyRetries = 0
 		this.syncFailedRetries = 0
@@ -459,12 +463,20 @@ class NativeHistoryBridge implements BeamioChatHistory {
 	private async loadNative(options?: HistoryLoadOptions): Promise<void> {
 		this.client.log('info', '[chatHistory] native history.load → on-chain pointer / IPFS index')
 		const startedAt = Date.now()
+		this.nativeLoadPending = true
+		this.nativeLoadIsFull = !options?.peer
+		this.noteOutcome(options, 'unknown')
 		try {
-			await this.client.request<void>({ type: 'historyLoad', reqId: 0, options }, HISTORY_LOAD_TIMEOUT_MS)
-			this.client.log('info', `[chatHistory] native history.load answered ms=${Date.now() - startedAt}`)
+			const result = await this.client.request<unknown>({ type: 'historyLoad', reqId: 0, options }, HISTORY_LOAD_TIMEOUT_MS)
+			if (result && typeof result === 'object' && (result as { source?: unknown }).source === 'not_ready') {
+				this.nativeLoadPending = false
+				this.client.log('info', '[chatHistory] native history.load is not ready yet')
+				return
+			}
+			this.client.log('info', `[chatHistory] native history.load answered ms=${Date.now() - startedAt}; waiting for history data`)
 			this.syncFailedRetries = 0
-			this.noteOutcome(options, 'complete')
 		} catch (ex) {
+			this.nativeLoadPending = false
 			this.noteOutcome(options, 'incomplete')
 			// sync_failed (syncState=error) is retryable: never "synced" and never "no history". The load still rejects (the caller logs it);
 			// the next load is scheduled here, bounded. Any other failure is unchanged.
@@ -593,7 +605,10 @@ class NativeHistoryBridge implements BeamioChatHistory {
 			// an answer without a list, or with rows none of which can be read, is a failed read and not an empty history
 			if (!entries || (rows > 0 && entries.length === 0)) throw new Error('history_read_unreadable')
 			// some rows could not be read: what could be is returned, and the history does not count as whole
-			if (entries.length < rows && !options?.query) this.noteOutcome(options, 'incomplete')
+			if (!options?.peer && !options?.query) {
+				this.nativeLoadPending = false
+				this.noteOutcome(options, entries.length < rows ? 'incomplete' : 'complete')
+			}
 			this.client.log('info', `[chatHistory] native history.read entries=${entries.length} ms=${Date.now() - startedAt}`)
 			return entries
 		}
@@ -663,6 +678,10 @@ class NativeHistoryBridge implements BeamioChatHistory {
 	}
 
 	_emit(batch: HistoryBufferEvent): void {
+		if (this.nativeLoadPending && this.nativeLoadIsFull && batch?.isTail) {
+			this.nativeLoadPending = false
+			this.noteOutcome(undefined, 'complete')
+		}
 		for (const cb of this.bufferListeners) {
 			try {
 				cb(batch)
@@ -1399,6 +1418,61 @@ export function createNativeConetChatClient(
 	bridge: NativeChatBridge = IOS_NATIVE_CHAT_BRIDGE,
 ): NativeConetChatClient {
 	return new NativeConetChatClientImpl(config, bridge)
+}
+
+export type WarmupHistoryRead = { kind: 'data'; entries: HistoryEntry[] } | { kind: 'not_ready' }
+
+/**
+ * Read the current native session's history without constructing or starting a chat listener.
+ * The host SDK remains authoritative for session/G2 and owner checks; this page-side helper
+ * only correlates the existing read-only commands and refuses malformed/unknown answers.
+ */
+export async function readNativeHistoryForWarmup(
+	bridge: NativeChatBridge,
+	isCurrentOwner: () => boolean,
+): Promise<WarmupHistoryRead> {
+	if (typeof window === 'undefined' || !isCurrentOwner()) throw new Error('history_owner_changed')
+	const request = <T,>(command: string, timeoutMs: number): Promise<T> => {
+		const reqId = nextChatTransportReqId()
+		return new Promise<T>((resolve, reject) => {
+			const finish = (error?: Error, value?: T) => {
+				window.removeEventListener(bridge.eventName, onEvent)
+				window.clearTimeout(timer)
+				if (error) reject(error)
+				else resolve(value as T)
+			}
+			const onEvent = (ev: Event) => {
+				const detail = (ev as CustomEvent).detail as Record<string, unknown> | undefined
+				if (!detail || typeof detail !== 'object') return
+				const action = String(detail.action || '')
+				const msg = (action === 'chatModuleEvent' ? detail.event ?? detail.payload : detail) as Record<string, unknown> | undefined
+				if (!msg || !['ack', 'ready'].includes(String(msg.type || '')) || Number(msg.reqId) !== reqId) return
+				if (!isCurrentOwner()) { finish(new Error('history_owner_changed')); return }
+				if (msg.type === 'ready' || msg.ok === true) finish(undefined, msg.result as T)
+				else finish(new Error(String(msg.error || 'native_ack_failed')))
+			}
+			const timer = window.setTimeout(() => finish(new Error(`native chat request timeout (${command})`)), timeoutMs)
+			window.addEventListener(bridge.eventName, onEvent)
+			try {
+				assertNoKeyOverBridge({ type: command, reqId, ...(command === 'historyLoad' ? { options: {} } : {}) }, `${bridge.label} warmup`)
+				bridge.postCommand({ type: command, reqId, ...(command === 'historyLoad' ? { options: {} } : {}) })
+			} catch (error) {
+				finish(error instanceof Error ? error : new Error('native_command_unavailable'))
+			}
+		})
+	}
+	const load = await request<unknown>('historyLoad', HISTORY_LOAD_TIMEOUT_MS)
+	if (!isCurrentOwner()) throw new Error('history_owner_changed')
+	if (load && typeof load === 'object' && (load as { source?: unknown }).source === 'not_ready') return { kind: 'not_ready' }
+	// A load ack only accepts the request. The explicit read is the data result; absence of
+	// a historyBuffer event or a null load result never means an empty corpus.
+	const read = await request<unknown>('historyRead', 60_000)
+	if (!isCurrentOwner()) throw new Error('history_owner_changed')
+	if (read && typeof read === 'object' && (read as { source?: unknown }).source === 'not_ready') return { kind: 'not_ready' }
+	const entries = normalizeHistoryEntries(read)
+	if (!entries) throw new Error('history_read_unavailable')
+	if (entries.length < historyRowCount(read)) throw new Error('history_read_incomplete')
+	return { kind: 'data', entries }
 }
 
 /**

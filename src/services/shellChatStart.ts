@@ -75,6 +75,8 @@ export interface ShellChatStartDeps {
 	showPgpFailure: (code: PgpRestoreFailure) => void
 	/** the unified chat-unavailable state (option A), the same screen as a missing identity capability. */
 	showChatUnavailable: () => void
+	/** Called only for the terminal `already_exists` ack, after the current public EOA has been read. */
+	onAlreadyExists?: (eoa: string) => void
 	/** the SDK sets up the first identity on its own (shell declares identity.first.status.v1); the page shows "setting up" (no button) and waits for firstIdentityStatus or the next identityPublic. */
 	setFirstIdentitySetup?: (value: boolean) => void
 	/** 0.53.52: does the shell declare identity.first.status.v1 (the SDK sets up the first identity itself)? Without it the page never shows "setting up". */
@@ -202,7 +204,7 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 			return 'pgp_failed'
 		}
 		deps.log('warn', 'shell chat: pgpReady false; the state is read by pgpRestoreEvaluate (no create, no restore from this flag)')
-		return evaluateMissingPgp(deps, accountKeyOf(id))
+		return evaluateMissingPgp(deps, accountKeyOf(id), id.eoa)
 	}
 
 	// the identity is ready: a notice left by an earlier start of this process (identity pending, set up) is withdrawn
@@ -290,7 +292,7 @@ function accountKeyOf(id: { accountKey?: string; eoa?: string }): string {
  * pgpReady false: the state is read through the existing evaluate path. A restore runs only after an evaluation of
  * ok, and never from the flag alone. A repeat restore that the native layer refuses as already_exists stops here (no retry loop).
  */
-async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string): Promise<ShellStartResult> {
+async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string, eoa: string): Promise<ShellStartResult> {
 	const ev = await deps.evaluatePgp()
 	if (ev.kind === 'source_unavailable') {
 		//1: a temporary state (undetermined). It is retried; it is not counted as a failure, shows no terminal
@@ -365,6 +367,7 @@ async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string):
 	// confirmed for this process (no further pgpRestore), and the start continues once (no notice, no pgp_not_ready).
 	if (r.code === 'already_exists') {
 		if (accountKey) confirmedAccounts.add(accountKey)
+		deps.onAlreadyExists?.(eoa)
 		deps.log('info', 'shell chat: the identity already matches the backup (already_exists); the account is confirmed for this session; the start continues')
 		deps.retry('pgp already matches the backup', 'continue')
 		return 'pgp_restored'

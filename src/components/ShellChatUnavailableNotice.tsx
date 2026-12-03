@@ -21,6 +21,9 @@ import { useHelloWindowOpen, useVisibleReadPoll } from '../hooks/useHelloWait'
 import { getNativeIdentityCapability, requestNativeIdentityRetry, subscribeNativeIdentityCapability } from '../services/nativeIdentityProbeRetry'
 import HomeBridgeHandoffNotice from './Home/HomeBridgeHandoffNotice'
 import { useHomeHandoffView } from '../services/homeBridgeHandoff'
+import { getHomeHandoffGeneration } from '../services/homeBridgeHandoff'
+import { getShellChatWarmupPreview, shellChatWarmupPreviewMatches, subscribeShellChatWarmupPreview } from '../services/shellChatWarmupPreview'
+import { shellPublicEoaOrEmpty } from '../services/nativeIdentityPublic'
 
 function usePgpTemporary(): boolean {
 	return useSyncExternalStore(subscribeShellPgpTemporary, getShellPgpTemporary, getShellPgpTemporary)
@@ -166,6 +169,7 @@ export function ShellIdentityRetryNotice() {
  * stopped automatic retries, then the unavailable state, then the identity and restore notices.
  */
 export function ShellChatGate({ children }: { children: ReactNode }) {
+	useSyncExternalStore(subscribeShellChatWarmupPreview, getShellChatWarmupPreview, () => null)
 	const homeHandoff = useHomeHandoffView()
 	const state = useShellChatUiState()
 	const pgp = usePgpRestoreFailure()
@@ -175,10 +179,14 @@ export function ShellChatGate({ children }: { children: ReactNode }) {
 	const setup = useFirstIdentitySetup()
 	const closed = useIdentityClosedState()
 	const retriesStopped = useShellRetryExhausted()
-	if (homeHandoff.kind === 'pending' || homeHandoff.kind === 'syncing' || homeHandoff.kind === 'failed' || homeHandoff.kind === 'awaiting_init') return <HomeBridgeHandoffNotice />
+	const handoffOwner = homeHandoff.kind === 'pending' || homeHandoff.kind === 'syncing' || homeHandoff.kind === 'failed' || homeHandoff.kind === 'awaiting_init'
+	const warmupOwner = handoffOwner ? homeHandoff.eoa : shellPublicEoaOrEmpty()
+	const warmupGeneration = handoffOwner ? homeHandoff.generation : getHomeHandoffGeneration()
+	const warmupPreview = shellChatWarmupPreviewMatches(warmupOwner, warmupGeneration)
+	if (handoffOwner && !warmupPreview) return <HomeBridgeHandoffNotice />
 	if (closed) return <ShellIdentityClosedNotice />
 	if (retriesStopped) return <ShellRetryExhaustedNotice />
-	if (state === 'chat_unavailable') return <ShellChatUnavailableNotice />
+	if (state === 'chat_unavailable' && !warmupPreview) return <ShellChatUnavailableNotice />
 	if (state === 'identity_pending') return <ShellIdentityPendingNotice />
 	if (identityPending) return <ShellIdentityRetryNotice />
 	if (pgpTemporary) return <ShellPgpTemporaryNotice />

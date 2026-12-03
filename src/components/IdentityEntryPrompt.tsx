@@ -2,13 +2,15 @@
  * The shared prompt for a blocked identity entry. Mounted once. It shows the not-ready hint with a retry action
  * and a close action. A disabled control that the user presses also raises it, when the shell blocks identity.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { tu } from '../locale/beamioLocale'
 import { IDENTITY_ENTRY_PROMPT_EVENT, IDENTITY_READY_FLASH_MS, decideIdentityPrompt, readinessFeedbackOf } from '../services/identityEntryPrompt'
 import { getNativeIdentityCapability, requestNativeIdentityRetry } from '../services/nativeIdentityProbeRetry'
 import { shellChatBlockedNow } from '../services/shellChatCapability'
 import { isShellChatLive } from '../services/shellChatLive'
 import { useHelloWindowOpen, useVisibleReadPoll } from '../hooks/useHelloWait'
+import { getShellChatWarmupPreview, shellChatWarmupPreviewMatches, subscribeShellChatWarmupPreview } from '../services/shellChatWarmupPreview'
+import { shellPublicEoaOrEmpty } from '../services/nativeIdentityPublic'
 
 /**
  * The copy depends on the hello answer. Unanswered: the native side is not ready yet, so a retry can succeed.
@@ -20,6 +22,7 @@ type PromptMode = 'retry' | 'unavailable'
 const DISABLED_TARGET = 'button:disabled, input:disabled, select:disabled, textarea:disabled, [aria-disabled="true"]'
 
 export default function IdentityEntryPrompt() {
+	useSyncExternalStore(subscribeShellChatWarmupPreview, getShellChatWarmupPreview, () => null)
 	const [open, setOpen] = useState(false)
 	const [mode, setMode] = useState<PromptMode>('retry')
 	// the visible readiness feedback (a silent retry is not a fix): waiting = a blocked press is being waited out; readyFlash = the chat turned live a moment ago
@@ -31,9 +34,21 @@ export default function IdentityEntryPrompt() {
 
 	const firstBlockedAtRef = useRef<number | null>(null)
 	const recheckRef = useRef<number | undefined>(undefined)
+	const warmupPreview = shellChatWarmupPreviewMatches(shellPublicEoaOrEmpty())
+	useEffect(() => {
+		if (!warmupPreview) return
+		firstBlockedAtRef.current = null
+		setOpen(false)
+		setWaiting(false)
+		if (recheckRef.current !== undefined) {
+			window.clearTimeout(recheckRef.current)
+			recheckRef.current = undefined
+		}
+	}, [warmupPreview])
 	useEffect(() => {
 		// the prompt state is set on the next turn: a blocked check may run during another component's render
 		const show = () => {
+			if (shellChatWarmupPreviewMatches(shellPublicEoaOrEmpty())) { firstBlockedAtRef.current = null; return }
 			// guard: a chat that is live proves the native side is ready, so a prompt that says it is not is never shown
 			if (isShellChatLive()) { firstBlockedAtRef.current = null; return }
 			setMode(getNativeIdentityCapability() === 'missing' ? 'unavailable' : 'retry')
@@ -42,6 +57,7 @@ export default function IdentityEntryPrompt() {
 		}
 		const onPrompt = () =>
 			window.setTimeout(() => {
+				if (shellChatWarmupPreviewMatches(shellPublicEoaOrEmpty())) { firstBlockedAtRef.current = null; setWaiting(false); setOpen(false); return }
 				if (isShellChatLive()) { firstBlockedAtRef.current = null; return }
 				const now = Date.now()
 				if (firstBlockedAtRef.current === null) firstBlockedAtRef.current = now
@@ -60,6 +76,7 @@ export default function IdentityEntryPrompt() {
 		window.addEventListener(IDENTITY_ENTRY_PROMPT_EVENT, onPrompt)
 		// the check runs synchronously inside the press, so the prompt rule sees the press event
 		const onDisabledPress = (ev: Event) => {
+			if (shellChatWarmupPreviewMatches(shellPublicEoaOrEmpty())) return
 			const target = ev.target as Element | null
 			if (target && typeof target.closest === 'function' && target.closest(DISABLED_TARGET)) shellChatBlockedNow()
 		}
@@ -105,6 +122,7 @@ export default function IdentityEntryPrompt() {
 			{tu(feedback === 'ready' ? 'native_wallet_ready' : 'native_preparing_wallet')}
 		</div>
 	)
+	if (warmupPreview) return null
 	if (!open || live) return status
 	const unavailable = mode === 'unavailable'
 	return (

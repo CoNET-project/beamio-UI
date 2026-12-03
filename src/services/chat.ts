@@ -59,7 +59,8 @@ import { readRecipientRecord, isRecipientReadError, RecipientReadError, Recipien
 import { resolveSigningPrivateKeyArmor } from '@/utils/resolveSigningPrivateKeyArmor'
 import { readPersistedShellEoa, setShellFirstIdentity, setShellIdentityPending } from './shellIdentitySource'
 import { identityClosedSource, setIdentityClosed } from './shellIdentityClosed'
-import { captureHomeHandoffInitContext, clearReadyHandoffForActiveAccount, getHomeHandoffView, homeHandoffFailureCameFromImport, reportHomeHandoffInitResult, type HomeHandoffInitContext } from './homeBridgeHandoff'
+import { captureHomeHandoffInitContext, clearReadyHandoffForActiveAccount, getHomeHandoffGeneration, getHomeHandoffView, homeHandoffFailureCameFromImport, reportHomeHandoffInitResult, type HomeHandoffInitContext } from './homeBridgeHandoff'
+import { grantShellChatWarmupPreview, shellChatWarmupPreviewMatches } from './shellChatWarmupPreview'
 import { capturePageSendContext, homeHandoffAllowsEgress, pageSendContextIsCurrent } from './homeHandoffEgressGuard'
 import { createShellRetryCap, registerShellRetryNow, setShellRetryExhausted, SHELL_CHAT_RETRY_LIMIT } from './shellChatRetryCap'
 import { SHELL_G1_INIT_ENABLED, startShellChatFromNativeIdentity, type ShellChatStartDeps } from './shellChatStart'
@@ -781,6 +782,8 @@ const shellChatStartDeps = (ctx: {
 	setGossip: (val: boolean) => void
 	newMessage: (val: string) => void
 	homeHandoffContext: HomeHandoffInitContext | null
+	pageAccount: string
+	warmupGeneration: number
 }): ShellChatStartDeps => ({
 	readIdentity: readNativeIdentityPublic,
 	readPersistedEoa: readPersistedShellEoa,
@@ -796,6 +799,12 @@ const shellChatStartDeps = (ctx: {
 	restorePgp: () => restoreNativePgp(shellAccountKeyOrEmpty()),
 	showPgpFailure: (code) => setPgpRestoreFailure(code, null),
 	showChatUnavailable: () => setShellChatUiState('chat_unavailable', 'start_chat_unavailable'),
+	onAlreadyExists: (eoa) => {
+		const owner = String(eoa || '').trim().toLowerCase()
+		const profileOwner = String(CoNET_Data?.profiles?.[0]?.keyID || '').trim().toLowerCase()
+		if (!owner || owner !== ctx.pageAccount.trim().toLowerCase() || owner !== profileOwner) return
+		grantShellChatWarmupPreview(owner, ctx.warmupGeneration)
+	},
 	showIdentityPending: () => setShellChatUiState('identity_pending', 'start_identity_pending'),
 	// see ShellChatStartDeps.markChatUiReady. Only a resolved native-chat capability puts the state back; a shell without the capability stays unavailable.
 	// 0.53.75: the identity is ready, so the no-event watchdog of "setting up" is cleared here (no time is left to run out later).
@@ -976,8 +985,12 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 		initChatInProgress = true
 		try {
 			const homeHandoffContext = captureHomeHandoffInitContext(pageAccount)
-			const result = await startShellChatFromNativeIdentity(shellChatStartDeps({ setProfiles, setAllNodes, setGossip, newMessage, homeHandoffContext }))
-			if (homeHandoffContext && result !== 'started' && result !== 'identity_closed') {
+			const warmupGeneration = homeHandoffContext?.generation ?? getHomeHandoffGeneration()
+			const result = await startShellChatFromNativeIdentity(shellChatStartDeps({ setProfiles, setAllNodes, setGossip, newMessage, homeHandoffContext, pageAccount, warmupGeneration }))
+			const preview = homeHandoffContext
+				? shellChatWarmupPreviewMatches(pageAccount, homeHandoffContext.generation)
+				: shellChatWarmupPreviewMatches(pageAccount)
+			if (homeHandoffContext && result !== 'started' && result !== 'identity_closed' && !preview) {
 				reportHomeHandoffInitResult(homeHandoffContext, 'failed', String(result))
 			}
 			if (homeHandoffContext && result === 'started') {

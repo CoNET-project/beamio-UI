@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import { useEffect } from 'react'
 import { getAddress, Wallet } from 'ethers'
 import { MemoryRouter } from 'react-router-dom'
 import { signOfferV4 } from '../../../../vendor/conet-chat-sdk/dist/voice-v4-offer.js'
@@ -11,6 +12,10 @@ import {
 } from '@/utils/voiceCallSession'
 import ChatList, { BrowserIncomingChatCall } from './ChatList'
 import ChatHome from '../index'
+import { ShellChatGate } from '@/components/ShellChatUnavailableNotice'
+import { setShellChatUiState } from '@/services/shellChatUiState'
+import { grantShellChatWarmupPreview, clearShellChatWarmupPreview } from '@/services/shellChatWarmupPreview'
+import { resetHomeBridgeHandoffForTests, getHomeHandoffGeneration, beginHomeHandoffOperation, setPendingHomeMnemonicHandoff } from '@/services/homeBridgeHandoff'
 
 const mockSetProfiles = jest.fn()
 const mockSetBeamioUsers = jest.fn()
@@ -42,6 +47,8 @@ jest.mock('@/providers/DaemonProvider', () => ({
 }))
 jest.mock('@/providers/BeamioTagDatabaseProvider', () => ({ useBeamioTagDatabase: () => mockTagDb }))
 jest.mock('@/services/beamioTagWorkerBridge', () => ({}))
+jest.mock('@/services/historyListStatus', () => ({ getHistoryListStatus: () => 'loading', requestHistoryRetry: jest.fn(), subscribeHistoryListStatus: () => () => undefined }))
+jest.mock('@/services/nativeIdentityPublic', () => ({ shellPublicEoaOrEmpty: () => mockProfile.keyID }))
 jest.mock('@/services/chat', () => ({
 	dedupeChatsByAddress: (chats: chatData[]) => chats,
 	emptySearchResultForAddress: (address: string) => ({ address }),
@@ -166,6 +173,44 @@ test('Home preserves the existing no-pair action handoff', async () => {
 		expect(mockCreateInboundChatSession).not.toHaveBeenCalled()
 	} finally {
 		mockChatHomeItem = null
+	}
+})
+
+test('warmup preview mounts the real Chat route and loading ChatList before its native read answers', async () => {
+	resetHomeBridgeHandoffForTests()
+	setShellChatUiState('chat_unavailable', 'warmup_preview_test')
+	const owner = mockProfile.keyID.toLowerCase()
+	const handoff = beginHomeHandoffOperation()
+	setPendingHomeMnemonicHandoff({ eoa: owner, phrase: 'synthetic one two three four five six seven eight nine ten eleven', tag: 'preview' }, handoff)
+	const localPeer = '0x' + '22'.repeat(20)
+	mockProfile.chats = [{
+		address: localPeer,
+		beamio: { address: localPeer, username: 'local-preview-peer' } as searchResult,
+		messages: [{ text: 'Local warmup row', from: 'them', createdAt: Date.now() } as ChatMessage],
+		chatData: { publicArmored: '', routersArmoreds: '', online: false, routePgpKeyID: '' },
+		pin: false, hide: false, muted: false, tag: 'grey', unreadCount: 0,
+	}]
+	grantShellChatWarmupPreview(owner, getHomeHandoffGeneration())
+	let resolveNativeRead!: () => void
+	const nativeReadPending = new Promise<void>((resolve) => { resolveNativeRead = resolve })
+	function DeferredWarmupHarness() {
+		useEffect(() => { void nativeReadPending }, [])
+		return <ShellChatGate><MemoryRouter initialEntries={['/chat']}><ChatHome /></MemoryRouter></ShellChatGate>
+	}
+	try {
+		render(<DeferredWarmupHarness />)
+		expect(screen.getByTestId('chat-list-loading')).toBeInTheDocument()
+		expect(screen.getByText('Local warmup row')).toBeInTheDocument()
+		expect(mockRenderThread).not.toHaveBeenCalled()
+		fireEvent.click(screen.getByText('Local warmup row').closest('button')!)
+		expect(mockRenderThread).not.toHaveBeenCalled()
+		await act(async () => resolveNativeRead())
+		expect(screen.getByTestId('chat-list-loading')).toBeInTheDocument()
+	} finally {
+		clearShellChatWarmupPreview()
+		mockProfile.chats = []
+		setShellChatUiState('browser_chat', 'warmup_preview_test_cleanup')
+		resetHomeBridgeHandoffForTests()
 	}
 })
 

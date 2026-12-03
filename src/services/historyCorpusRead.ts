@@ -61,6 +61,8 @@ export interface CorpusReadDeps {
 	apply: (entries: HistoryEntry[], account: string) => void | Promise<boolean>
 	/** Whether the client's full history load was whole. Default: 'complete' (no such signal). */
 	loadOutcome?: () => HistoryLoadOutcome
+	/** A read path such as the shell warmup bridge that itself waits for load plus a complete, validated read result. */
+	readConfirmsWhole?: () => boolean
 	/** The account the active worker client is bound to (lower case), or null when there is no client. */
 	boundAccount: () => string | null
 	/** True while `account` is still the page's current account. A result for another account is not applied. Default: always true. */
@@ -130,9 +132,9 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 		errorShown = s === 'error'
 		deps.onStatus?.(s)
 	}
-	/** Shell mode: how many answered reads in a row held no entries. Three of them (about 7 s on the backoff) settle the list as empty; the reads go on. */
+	/** Shell mode: an explicit empty read from a complete native load is enough to settle the list. */
 	let emptyReads = 0
-	const EMPTY_SETTLES_AFTER = 3
+	const EMPTY_SETTLES_AFTER = 1
 
 	/** Shell mode: the next wait on the cold-start backoff, or settle (empty) when the window is used up. */
 	const retryOnBackoff = (myGen: number, why: 'failed' | 'empty' | 'incomplete'): void => {
@@ -181,6 +183,7 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 		const outcomeAtStart: HistoryLoadOutcome = deps.backoff ? loadOutcome() : 'complete'
 		const outcomeNow = (): HistoryLoadOutcome => {
 			const now = deps.backoff ? loadOutcome() : 'complete'
+			if (now === 'complete' && deps.readConfirmsWhole?.()) return 'complete'
 			return now === 'complete' && outcomeAtStart !== 'complete' ? 'unknown' : now
 		}
 		let pending: Promise<HistoryEntry[] | null>

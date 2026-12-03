@@ -66,7 +66,8 @@ import { unlockChatLocalWallet } from "@/services/chatLocalWallet"
 import { onShellChatStarted, offerContactRoute } from '@/services/chat'
 import { createColdStartBackoff } from '@/services/coldStartBackoff'
 import { connectHistoryRetry, setHistoryListStatus } from '@/services/historyListStatus'
-import { historyLoadOutcome, onHistoryLoadOutcome } from '@/services/chatWorkerBridge'
+import { historyLoadOutcome, onHistoryLoadOutcome, readShellHistoryForWarmup, shellWarmupHistoryOutcome } from '@/services/chatWorkerBridge'
+import { getShellChatWarmupPreview, shellChatWarmupPreviewMatches, subscribeShellChatWarmupPreview } from '@/services/shellChatWarmupPreview'
 import { waitForHistoryMerge } from '@/services/historyMergeWait'
 import { shellPublicEoaOrEmpty, onShellPublicEoaChange } from '@/services/nativeIdentityPublic'
 import { nativeRoutes } from "@/services/chatWorkerBridge"
@@ -2278,11 +2279,20 @@ function AppShell() {
 	// the full corpus read (historyCorpusRead.ts). It runs once per account, key and worker client: at mount with a key, when the key
 	// arrives later, after a restore or a re-import, and when the worker is ready. A load or a buffer batch does not run it.
 	const [workerEpoch, setWorkerEpoch] = useState(0)
+	const [warmupPreviewTick, setWarmupPreviewTick] = useState(0)
+	useEffect(() => subscribeShellChatWarmupPreview(() => setWarmupPreviewTick((n) => n + 1)), [])
 	useEffect(() => onWorkerReady(() => { setWorkerEpoch((n) => n + 1); if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('chat_worker_ready'); void refreshEvidenceOnWorkerReady() }), [])
 	const corpusReadRef = useRef<CorpusReadScheduler | null>(null)
 	if (!corpusReadRef.current) {
 		corpusReadRef.current = createCorpusReadScheduler({
-			read: () => readDecryptedChatHistory(),
+			read: () => {
+				const account = historyAccountNow()
+				const preview = getShellChatWarmupPreview()
+				if (isShellContext() && location.pathname.toLowerCase() === '/chat' && preview?.eoa === account && shellChatWarmupPreviewMatches(account, preview.generation) && boundAccountOfActiveClient()?.toLowerCase() !== account) {
+					return readShellHistoryForWarmup(account, () => location.pathname.toLowerCase() === '/chat' && historyAccountNow() === account && shellChatWarmupPreviewMatches(account, preview.generation) && shellPublicEoaOrEmpty().toLowerCase() === account)
+				}
+				return readDecryptedChatHistory()
+			},
 			// a result is applied only while its account is still the page's account.
 			// true only when every message of the read is in the page's conversations (the state update records what it merged).
 			apply: async (entries, account) => {
@@ -2291,9 +2301,14 @@ function AppShell() {
 				await applyNow(entries)
 				return waitForHistoryMerge(() => unmergedHistoryEntries(account, restoredHistoryKeysRef.current, entries).length === 0)
 			},
-			loadOutcome: isShellContext() ? () => historyLoadOutcome() : undefined,
-			isCurrent: (account) => historyAccountNow() === account,
-			boundAccount: () => boundAccountOfActiveClient(),
+			loadOutcome: isShellContext() ? () => boundAccountOfActiveClient() ? historyLoadOutcome() : shellWarmupHistoryOutcome(historyAccountNow()) : undefined,
+			readConfirmsWhole: () => {
+				const account = historyAccountNow()
+				const preview = getShellChatWarmupPreview()
+				return isShellContext() && location.pathname.toLowerCase() === '/chat' && preview?.eoa === account && shellChatWarmupPreviewMatches(account, preview.generation) && boundAccountOfActiveClient()?.toLowerCase() !== account && shellWarmupHistoryOutcome(account) === 'complete'
+			},
+			isCurrent: (account) => historyAccountNow() === account && (getShellChatWarmupPreview()?.eoa !== account || location.pathname.toLowerCase() === '/chat'),
+			boundAccount: () => boundAccountOfActiveClient() ?? (location.pathname.toLowerCase() === '/chat' && shellChatWarmupPreviewMatches(historyAccountNow()) ? historyAccountNow() : null),
 			// The seen set is cleared only when the account goes empty or changes; a key that is briefly missing does not clear it.
 			onReset: () => restoredHistoryKeysRef.current.clear(),
 			// shell: a failed or empty read is retried on the cold-start backoff (a 60 s window, no attempt-count stop), and the chat list says
@@ -2319,7 +2334,8 @@ function AppShell() {
 		// The account is the same source as the owner of a merge (accountEoaFor), not the keyID.
 		const account = corpusAccountOf(profiles?.[0])
 		// Shell: ready means the account exists and the native chat client is ready and bound to it (the page holds no key). Browser: the page key.
-		const keyReady = isShellContext() ? !!account && boundAccountOfActiveClient() === account : !!resolveSigningPrivateKeyArmor(profiles?.[0])
+		const warmupPreview = isShellContext() && location.pathname.toLowerCase() === '/chat' && shellChatWarmupPreviewMatches(account) && shellPublicEoaOrEmpty().toLowerCase() === account
+		const keyReady = isShellContext() ? !!account && (boundAccountOfActiveClient() === account || warmupPreview) : !!resolveSigningPrivateKeyArmor(profiles?.[0])
 		if (isShellContext()) {
 			// booleans and integers only (no address, key or content): why the full history read has no account or no ready client (once per distinct state).
 			// also in a build without the QA counter, and to the native log: the conversation list stays on "Loading conversations…" until this read settles.
@@ -2335,10 +2351,10 @@ function AppShell() {
 		corpusReadRef.current?.sync({
 			account,
 			keyReady,
-			epoch: workerEpoch + shellStartedTick,
+			epoch: workerEpoch + shellStartedTick + warmupPreviewTick,
 			pageReady: !!profiles?.[0],
 		})
-	}, [historyKeyPresent, workerEpoch, shellStartedTick, nativeEoaTick, profiles, corpusAccountOf])
+	}, [historyKeyPresent, workerEpoch, shellStartedTick, warmupPreviewTick, nativeEoaTick, profiles, corpusAccountOf, location.pathname])
 	// shell: when the native chat has started its route table is empty, so the page's table is sent again and the routes of the recent conversations (at most 64)
 	// are fetched in the background, one at a time (a contact's route is offered to the native module for the delivered receipt)
 	useEffect(() => {
