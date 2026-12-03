@@ -1934,6 +1934,9 @@ const isPouchMissingDocError = (error: any): boolean => {
   )
 }
 
+/** Wallet entry treats only PouchDB's explicit numeric 404 as proof that the account record is absent. */
+const isConfirmedWalletRecordMissing = (error: any): boolean => error?.status === 404
+
 /** What a store read does to the page (H2): only a start-up read replaces the copy and applies its language. */
 const storedReadEffects: StoredReadEffects = {
   setCopy: (data) => {
@@ -2183,11 +2186,23 @@ const readStorageWithStatus = async (allowMigration = true, options: { probe?: b
       const database = PouchDB(localDatabaseName, { auto_compaction: true })
       let doc: { title?: string }
       try {
-        browserRecordDocId = await activeDoc()
+        // Wallet entry has a stricter pointer read than legacy Pouch callers: only a numeric 404 can select the base `init` record.
+        // A successful but malformed pointer is corruption, and every other read error stays unknown.
+        const readEntryPointerTitle = async (docId: string): Promise<string | null> => {
+          try {
+            const pointerDoc: { title?: unknown } = await database.get(docId, { latest: true })
+            if (typeof pointerDoc.title !== 'string') throw new Error('wallet_pointer_invalid')
+            return pointerDoc.title
+          } catch (error: any) {
+            if (error?.status === 404) return null
+            throw error
+          }
+        }
+        browserRecordDocId = await activeRecordDocId(readEntryPointerTitle)
         doc = await database.get(browserRecordDocId, { latest: true })
       } catch (error: any) {
-        // Missing init doc = trusted empty → onboarding. Never "storage unavailable".
-        if (isPouchMissingDocError(error)) return { status: 'empty' }
+        // Only the adapter's explicit 404 proves an empty wallet. A name/message lookalike is still unknown.
+        if (isConfirmedWalletRecordMissing(error)) return { status: 'empty' }
         return { status: 'unavailable', reason: 'indexeddb' }
       }
       // Empty / stub init row has no wallet secrets — treat as first-time empty.

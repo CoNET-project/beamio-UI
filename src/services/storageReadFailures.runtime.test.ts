@@ -7,6 +7,9 @@
  */
 const mockPouch = jest.fn()
 jest.mock('pouchdb', () => ({ __esModule: true, default: (...args: unknown[]) => mockPouch(...args) }))
+const { readFileSync } = require('fs') as typeof import('fs')
+const pouchdbBrowserSource = readFileSync(require.resolve('pouchdb/lib/index-browser'), 'utf8')
+const pouchdbVersion = require('pouchdb/package.json').version as string
 // argon2idAsync must not run in these tests (the PBKDF2 stand-in is removed). The bridge module cannot load in jest (import.meta),
 // so it stays mocked, but a call fails closed. A test that needs the v3 KDF injects it with setMnemonicKdfForTest.
 jest.mock('@/services/argon2WorkerBridge', () => ({
@@ -55,6 +58,12 @@ describe('storage read failures on the real read path', () => {
 	beforeEach(() => {
 		mockPouch.mockReset()
 		blobCompat.resetIdbBlobCompatForTests()
+	})
+
+	it('the pinned PouchDB browser IndexedDB adapter uses an explicit 404 for a missing document', () => {
+		expect(pouchdbVersion).toBe('9.0.0')
+		expect(pouchdbBrowserSource).toContain("var MISSING_DOC = new PouchError(404, 'not_found', 'missing');")
+		expect(pouchdbBrowserSource).toContain("PouchDB.adapter('idb', IdbPouch, true);")
 	})
 
 	afterEach(() => {
@@ -138,5 +147,91 @@ describe('storage read failures on the real read path', () => {
 		expect(get).toHaveBeenCalledTimes(1)
 		expect(put).not.toHaveBeenCalled()
 		expect(controlled.events).toContain('probe open success')
+	})
+
+	it.each([
+		['a statusless not_found-shaped read error', Object.assign(new Error('missing'), { name: 'not_found' })],
+		['a non-404 not_found-shaped read error', Object.assign(new Error('missing'), { status: 500, name: 'not_found' })],
+	])('a late probe plus %s is still unavailable and never writes', async (_label, readError) => {
+		jest.useFakeTimers()
+		const controlled = idbWithLateProbeOpen()
+		;(globalThis as typeof globalThis & { indexedDB?: IDBFactory }).indexedDB = controlled.idb
+		const get = jest.fn(async () => { throw readError })
+		const put = jest.fn()
+		mockPouch.mockImplementation(() => ({ get, put }))
+
+		const pending = beamio.checkStorageWithStatus({ probe: true })
+		jest.advanceTimersByTime(2_100)
+		const result = await pending
+
+		expect(result.status).toBe('unavailable')
+		expect(get).toHaveBeenCalled()
+		expect(put).not.toHaveBeenCalled()
+		expect(controlled.events).toContain('probe open success')
+	})
+
+	it.each([
+		['a statusless not_found-shaped pointer error', Object.assign(new Error('missing'), { name: 'not_found' })],
+		['a non-404 not_found-shaped pointer error', Object.assign(new Error('missing'), { status: 500, name: 'not_found' })],
+	])('a late probe plus %s must not fall back to a missing init record', async (_label, pointerError) => {
+		jest.useFakeTimers()
+		const controlled = idbWithLateProbeOpen()
+		;(globalThis as typeof globalThis & { indexedDB?: IDBFactory }).indexedDB = controlled.idb
+		const get = jest.fn(async (id: string) => {
+			if (id === 'wallet-active') throw pointerError
+			if (id === 'init') throw Object.assign(new Error('missing'), { status: 404, name: 'not_found' })
+			throw Object.assign(new Error('unexpected document'), { status: 500, name: 'unknown_error' })
+		})
+		const put = jest.fn()
+		mockPouch.mockImplementation(() => ({ get, put }))
+
+		const pending = beamio.checkStorageWithStatus({ probe: true })
+		jest.advanceTimersByTime(2_100)
+		const result = await pending
+
+		expect(result.status).toBe('unavailable')
+		expect(get.mock.calls.map(([id]) => id)).toEqual(['wallet-active'])
+		expect(put).not.toHaveBeenCalled()
+	})
+
+	it('an explicit 404 wallet-active pointer falls back to init, whose explicit 404 confirms empty', async () => {
+		jest.useFakeTimers()
+		const controlled = idbWithLateProbeOpen()
+		;(globalThis as typeof globalThis & { indexedDB?: IDBFactory }).indexedDB = controlled.idb
+		const get = jest.fn(async (id: string) => {
+			if (id === 'wallet-active' || id === 'init') throw Object.assign(new Error('missing'), { status: 404, name: 'not_found' })
+			throw Object.assign(new Error('unexpected document'), { status: 500, name: 'unknown_error' })
+		})
+		const put = jest.fn()
+		mockPouch.mockImplementation(() => ({ get, put }))
+
+		const pending = beamio.checkStorageWithStatus({ probe: true })
+		jest.advanceTimersByTime(2_100)
+		const result = await pending
+
+		expect(result.status).toBe('empty')
+		expect(get.mock.calls.map(([id]) => id)).toEqual(['wallet-active', 'init'])
+		expect(put).not.toHaveBeenCalled()
+	})
+
+	it('a successful wallet-active read without a string title is unavailable, not a missing pointer', async () => {
+		jest.useFakeTimers()
+		const controlled = idbWithLateProbeOpen()
+		;(globalThis as typeof globalThis & { indexedDB?: IDBFactory }).indexedDB = controlled.idb
+		const get = jest.fn(async (id: string) => {
+			if (id === 'wallet-active') return { _id: id }
+			if (id === 'init') throw Object.assign(new Error('missing'), { status: 404, name: 'not_found' })
+			throw Object.assign(new Error('unexpected document'), { status: 500, name: 'unknown_error' })
+		})
+		const put = jest.fn()
+		mockPouch.mockImplementation(() => ({ get, put }))
+
+		const pending = beamio.checkStorageWithStatus({ probe: true })
+		jest.advanceTimersByTime(2_100)
+		const result = await pending
+
+		expect(result.status).toBe('unavailable')
+		expect(get.mock.calls.map(([id]) => id)).toEqual(['wallet-active'])
+		expect(put).not.toHaveBeenCalled()
 	})
 })
