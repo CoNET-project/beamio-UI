@@ -2,8 +2,71 @@
  * The CoNET node list read from the chain (the Guardian registry). Two readers use it: the chat start keeps the last good list when a read
  * fails, and the identity-only init reads fresh only : a cached list is never sent to the init.
  */
-import { GuardianNodesMainnet } from '@/utils/constants'
+import { readKey } from 'openpgp'
+import { GuardianNodesMainnet, conetDepinProvider } from '@/utils/constants'
 import { conetNodeUrl } from '../../vendor/conet-chat-sdk/dist/nodes.js'
+import type { VoiceV4NodeSnapshot } from '../../vendor/conet-chat-sdk/dist/voice-v4-runtime.js'
+
+const registryBlockHash = /^0x[0-9a-f]{64}$/i
+const VOICE_NODE_PAGE_SIZE = 400
+
+/** Fresh Guardian state for a single browser call. Never fall back to a cached chat roster. */
+export async function readVoiceV4NodeSnapshot(deadline: number, signal: AbortSignal): Promise<VoiceV4NodeSnapshot | null> {
+	const stopAt = Math.min(deadline, Date.now() + 12_000)
+	const current = () => !signal.aborted && Date.now() < stopAt
+	if (!current()) return null
+
+	let timer: ReturnType<typeof setTimeout> | undefined
+	let cancel: () => void = () => {}
+	try {
+		return await Promise.race([
+			(async () => {
+				const block = await conetDepinProvider.getBlock('latest')
+				if (!current() || !block?.hash || !registryBlockHash.test(block.hash) ||
+					!Number.isSafeInteger(block.number) || block.number < 0) return null
+
+				const nodes = new Map<string, nodeInfo>()
+				for (let start = 0; current(); start += VOICE_NODE_PAGE_SIZE) {
+					const page = await GuardianNodesMainnet.getAllNodes(start, VOICE_NODE_PAGE_SIZE, { blockTag: block.number })
+					if (!current() || !Array.isArray(page) || page.length > VOICE_NODE_PAGE_SIZE) return null
+					for (const row of page) {
+						const [id, encodedKey, domain, ipAddress, region] = row
+						if (typeof id !== 'bigint' || !Number.isSafeInteger(Number(id)) || id < 0n ||
+							typeof encodedKey !== 'string' || typeof domain !== 'string' ||
+							typeof ipAddress !== 'string' || typeof region !== 'string') return null
+						// An unregistered route has no label or PGP key and cannot serve Voice.
+						if (domain === '' && encodedKey === '') continue
+						if (!conetNodeUrl(domain) || !/^[A-Za-z0-9+/]+={0,2}$/.test(encodedKey)) return null
+						const keyBytes = Buffer.from(encodedKey, 'base64')
+						if (keyBytes.toString('base64').replace(/=+$/, '') !== encodedKey.replace(/=+$/, '')) return null
+						const armoredPublicKey = keyBytes.toString('utf8')
+						const key = await readKey({ armoredKey: armoredPublicKey })
+						if (!current() || (await key.getEncryptionKey()).getKeyID().toHex() !== domain.toLowerCase()) return null
+						if (!current()) return null
+						const label = domain.toLowerCase()
+						if (nodes.has(label)) return null
+						nodes.set(label, { domain, armoredPublicKey, nftNumber: Number(id), ip_addr: ipAddress, region })
+					}
+					if (page.length === VOICE_NODE_PAGE_SIZE) continue
+					const pinned = await conetDepinProvider.getBlock(block.number)
+					if (!current() || pinned?.hash !== block.hash) return null
+					return { blockNumber: block.number, blockHash: block.hash, nodes: [...nodes.values()] }
+				}
+				return null
+			})(),
+			new Promise<null>(resolve => {
+				cancel = () => resolve(null)
+				timer = setTimeout(cancel, stopAt - Date.now())
+				signal.addEventListener('abort', cancel, { once: true })
+			}),
+		])
+	} catch {
+		return null
+	} finally {
+		if (timer !== undefined) clearTimeout(timer)
+		signal.removeEventListener('abort', cancel)
+	}
+}
 
 export type NodeListOutcome = { ok: true; nodes: nodeInfo[] } | { ok: false }
 

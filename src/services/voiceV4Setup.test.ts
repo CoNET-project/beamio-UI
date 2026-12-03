@@ -1,0 +1,174 @@
+/** @jest-environment node */
+import { randomBytes, webcrypto } from 'crypto'
+import { ReadableStream } from 'stream/web'
+import { Wallet } from 'ethers'
+import { VoiceV4Session } from '../../vendor/conet-chat-sdk/dist/worker/voice-v4-session.js'
+import { sealVoiceV4Chunk } from '../../vendor/conet-chat-sdk/dist/voice-v4-media.js'
+import type { VoiceCallV4Config, VoiceV4RuntimeChannel } from '../../vendor/conet-chat-sdk/dist/voice-v4-runtime.js'
+import type { NodeInfo } from '../../vendor/conet-chat-sdk/dist/types.js'
+
+jest.mock('../../vendor/conet-chat-sdk/dist/envelope.js', () => ({
+	buildPostBody: (packet: string) => ({ packet }),
+	encryptOpaqueVoiceCommand: async (command: unknown) => JSON.stringify(command),
+	encryptVoiceChunkLiteral: async (literal: Uint8Array) => Buffer.from(literal).toString('base64'),
+	wrapArmorToEntryRoute: async (packet: string) => packet,
+}))
+
+if (!globalThis.crypto) Object.assign(globalThis, { crypto: webcrypto })
+
+const key = '-----BEGIN PGP PUBLIC KEY BLOCK-----\nsynthetic'
+const nodes = ['entrya', 'entryb'].map(domain => ({ domain, armoredPublicKey: key }) as NodeInfo)
+const bytes = (length: number, encoding: 'hex' | 'base64') => randomBytes(length).toString(encoding)
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+const originalFetch = globalThis.fetch
+afterEach(() => { globalThis.fetch = originalFetch })
+
+function material(deadlineMs: number) {
+	const caller = Wallet.createRandom()
+	const callee = Wallet.createRandom()
+	const stranger = Wallet.createRandom()
+	const channel = (): VoiceV4RuntimeChannel => {
+		const sid = bytes(16, 'hex')
+		const wk = bytes(32, 'base64')
+		const timestamp = Math.floor(Date.now() / 1000)
+		const temp = stranger.address.toLowerCase()
+		return {
+			sid, wk, temp, key: bytes(32, 'base64'), tempPgpArmor: key,
+			listens: Object.fromEntries(nodes.map(node => [node.domain, {
+				command: 'voice_listen', v: 3, sessionId: sid, wk, temp, timestamp, tempSig: 'synthetic',
+				pay: { role: 'cv', temp, notAfter: timestamp + 120, maxBytes: 0, maxSeconds: 0, sig: 'synthetic', payer: callee.address },
+			}])),
+		}
+	}
+	const cfg: VoiceCallV4Config = {
+		v: 4, setupDeadline: Date.now() + deadlineMs, callId: bytes(16, 'hex'), sessionId: bytes(16, 'hex'),
+		role: 'caller', self: caller.address.toLowerCase(), peer: callee.address.toLowerCase(), uiKey: bytes(32, 'base64'),
+		own: { voice: channel(), video: channel() }, remote: { voice: channel(), video: channel() }, avoidRoutes: [],
+	}
+	return { cfg, caller, callee, stranger }
+}
+
+function fetchAdapter(post: (signal: AbortSignal) => Promise<Response>) {
+	const streams = new Map<string, (frame: unknown) => void>()
+	globalThis.fetch = jest.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+		const signal = init!.signal!
+		if ((init!.headers as Record<string, string>).Accept !== 'text/event-stream') return post(signal)
+		const { packet } = JSON.parse(String(init!.body)) as { packet: string }
+		const { sessionId } = JSON.parse(packet) as { sessionId: string }
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				const push = (frame: unknown) => {
+					if (!signal.aborted) controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\r\n\r\n'))
+				}
+				streams.set(sessionId, push)
+				push({ type: 'voice_ready', ok: true, listen: 3, v: 2, sessionId })
+			},
+		})
+		return { ok: true, redirected: false, body } as Response
+	})
+	return streams
+}
+
+function readyState(session: VoiceV4Session) {
+	return session as unknown as { active: boolean; readySeen: Set<string>; own: { voice: { abort: AbortController }; video: { abort: AbortController } } }
+}
+
+test('headers with a stalled POST body cannot hold setup beyond its deadline or acknowledge it late', async () => {
+	const { cfg, caller } = material(240)
+	const completes: Array<() => void> = []
+	const signals: AbortSignal[] = []
+	const posted = fetchAdapter(async signal => {
+		signals.push(signal)
+		return {
+			ok: true, redirected: false,
+			text: () => new Promise<string>(resolve => { completes.push(() => resolve('{"ok":true}')) }),
+		} as Response
+	})
+	const emitted = jest.fn()
+	const session = new VoiceV4Session(cfg, nodes, caller.address, text => caller.signMessage(text), emitted)
+	expect(await session.start()).toBe(false)
+	expect(Date.now() - cfg.setupDeadline).toBeLessThan(300)
+	expect(posted.size).toBe(2)
+	expect(signals).toHaveLength(2)
+	expect(signals.every(signal => signal.aborted)).toBe(true)
+	expect(completes).toHaveLength(2)
+	for (const complete of completes) complete()
+	await Promise.resolve()
+	expect(readyState(session).active).toBe(false)
+	expect(emitted).not.toHaveBeenCalled()
+})
+
+test('a hung external signer or a late signature cannot send a ready probe', async () => {
+	const { cfg, caller } = material(200)
+	const releases: Array<(value: string) => void> = []
+	const post = jest.fn(async () => ({ ok: true, redirected: false, text: async () => '{"ok":true}' } as Response))
+	fetchAdapter(post)
+	const session = new VoiceV4Session(cfg, nodes, caller.address,
+		() => new Promise(resolve => releases.push(resolve)), jest.fn())
+	expect(await session.start()).toBe(false)
+	expect(releases).toHaveLength(2)
+	for (const resolve of releases) resolve('late')
+	await Promise.resolve()
+	expect(post).not.toHaveBeenCalled()
+	expect(readyState(session).own.voice.abort.signal.aborted).toBe(true)
+	expect(readyState(session).own.video.abort.signal.aborted).toBe(true)
+})
+
+test('only one authenticated media role cannot activate, and wrong role, account or call controls never advance readiness', async () => {
+	const { cfg, caller, callee, stranger } = material(650)
+	const streams = fetchAdapter(async () => ({ ok: true, redirected: false, text: async () => '{"ok":true}' } as Response))
+	const emitted = jest.fn()
+	const session = new VoiceV4Session(cfg, nodes, caller.address, text => caller.signMessage(text), emitted)
+	expect(() => new VoiceV4Session(cfg, nodes, stranger.address, text => stranger.signMessage(text), emitted))
+		.toThrow('bad_v4_config')
+	const starting = session.start()
+	try {
+		for (let i = 0; i < 30 && streams.size < 2; i++) await wait(5)
+		expect(streams.size).toBe(2)
+		const control = async (which: 'voice' | 'video', signer: typeof callee, role: 0 | 1, seq: number, callId = cfg.callId) => {
+			const at = Date.now()
+			const unsigned = { type: 'voice_channel_ready_v3', callId, sessionId: cfg.sessionId, from: cfg.peer, at, seq }
+			const text = [
+				'CoNET voice_frame_v2', 'type:' + unsigned.type, 'callId:' + callId, 'sessionId:' + cfg.sessionId,
+				'from:' + cfg.peer, 'at:' + at, 'seq:' + seq,
+			].join('\n')
+			const data = new TextEncoder().encode(JSON.stringify({ ...unsigned, sig: await signer.signMessage(text) }))
+			const { sid, wk, key: ownKey } = cfg.own[which]
+			const literal = await sealVoiceV4Chunk({
+				sid, key: Buffer.from(ownKey, 'base64'), wk: Buffer.from(wk, 'base64'), kind: 2, role,
+				seq, captureMs: at, frameId: 0, data,
+			})
+			return { t: 'c', d: Buffer.from(literal.subarray(36)).toString('base64') }
+		}
+		streams.get(cfg.own.voice.sid)!(await control('voice', callee, 1, 1))
+		for (const frame of [
+			await control('video', callee, 0, 1),
+			await control('video', stranger, 1, 2),
+			await control('video', callee, 1, 3, '0'.repeat(32)),
+		]) streams.get(cfg.own.video.sid)!(frame)
+		expect(await starting).toBe(false)
+		expect([...readyState(session).readySeen]).toEqual(['voice'])
+		streams.get(cfg.own.video.sid)!(await control('video', callee, 1, 4))
+		await Promise.resolve()
+		expect([...readyState(session).readySeen]).toEqual(['voice'])
+		expect(readyState(session).active).toBe(false)
+		expect(emitted).not.toHaveBeenCalled()
+	} finally { await session.stop(false) }
+})
+
+test('an SSE stream that never supplies ready closes with the original setup deadline', async () => {
+	const { cfg, caller } = material(220)
+	const listening: AbortSignal[] = []
+	const fetched = jest.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+		if ((init!.headers as Record<string, string>).Accept !== 'text/event-stream')
+			return { ok: true, redirected: false, text: async () => '{"ok":true}' } as Response
+		listening.push(init!.signal!)
+		return { ok: true, redirected: false, body: new ReadableStream<Uint8Array>() } as unknown as Response
+	})
+	globalThis.fetch = fetched
+	const session = new VoiceV4Session(cfg, nodes, caller.address, text => caller.signMessage(text), jest.fn())
+	expect(await session.start()).toBe(false)
+	expect(Date.now() - cfg.setupDeadline).toBeLessThan(300)
+	expect(listening).toHaveLength(2)
+	expect(listening.every(signal => signal.aborted)).toBe(true)
+})

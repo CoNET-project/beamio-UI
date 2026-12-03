@@ -53,6 +53,7 @@ function originalSi(){
 class MemorySocket extends EventEmitter {
   answer:Record<string,unknown>|null=null
   destroyed=false
+  channelSid?: string
   constructor(private readonly push?:(text:string)=>void){super()}
   write(text:string){this.push?.(text);return true}
   setTimeout(){}
@@ -133,6 +134,8 @@ test('two V4 Worker sessions use original SI listen/chunk handlers through route
           const s=text.startsWith('HTTP/1.1')?text.slice(text.indexOf('\r\n\r\n')+4):text
           if(s)streamController?.enqueue(new TextEncoder().encode(s))
         })
+        socket.channelSid=String(command.sessionId)
+        socket.once('close',()=>{ try {streamController?.close()} catch { /* already cancelled */ } })
         sockets.push(socket)
         init.signal?.addEventListener('abort',()=>socket.destroy(),{once:true})
         await relay.si.handleVoiceListen(socket,command,new Wallet('0x'+'77'.repeat(32)),relay.domain)
@@ -188,8 +191,16 @@ test('two V4 Worker sessions use original SI listen/chunk handlers through route
     expect(await aesDecryptV1(uiB,receivedB[0].payload)).toEqual(new Uint8Array([1,0,2]))
     expect(await aesDecryptV1(uiA,receivedA[1].payload)).toEqual(new Uint8Array([7,0,8]))
     expect(await aesDecryptV1(uiB,receivedB[1].payload)).toEqual(new Uint8Array([5,0,6]))
+    const audioListen = sockets.find(socket => socket.channelSid === callerCfg.own.voice.sid)
+    const videoListen = sockets.find(socket => socket.channelSid === callerCfg.own.video.sid)
+    expect(audioListen).toBeDefined()
+    audioListen!.destroy()
+    for (let i = 0; i < 50 && (a as unknown as {own:{voice:{ready:boolean}}}).own.voice.ready; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
     redirectNext = 'sse'
     expect(await a.reconnect(callerCfg)).toBe(true)
+    expect(videoListen?.destroyed).toBe(false)
     redirectNext = 'post'
     expect(await a.send(await frame(callerCfg,uiA,[15,0,16]))).toBe(true)
     expect(refusedRedirects).toEqual(['sse', 'post'])

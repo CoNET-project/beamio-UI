@@ -1,15 +1,15 @@
 import { ethers } from 'ethers'
+import { readKey } from 'openpgp'
 import type { NodeInfo, VoiceFrame } from '../types.js'
-import type { VoiceCallV4Config, VoiceV4RuntimeChannel, VoiceV4Terminal } from '../voice-v4-runtime.js'
+import type { VoiceCallV4Config, VoiceV4NodeRefresh, VoiceV4RuntimeChannel, VoiceV4Terminal } from '../voice-v4-runtime.js'
 import { aesDecryptV1, aesEncryptV1, base64ToBytes } from '../voice-channel-v2.js'
 import { openVoiceV4Blob, sealVoiceV4Chunk, VoiceV4ReceiveWindow, forgetVoiceV4NonceSequence } from '../voice-v4-media.js'
 import { buildPostBody, encryptOpaqueVoiceCommand, encryptVoiceChunkLiteral, wrapArmorToEntryRoute } from '../envelope.js'
-import { conetNodeUrl, pickVoiceV4Nodes, postWithTimeout } from '../nodes.js'
+import { conetNodeUrl, mailboxDomainsFor, normalizeArmoredKey, pickVoiceV4Nodes } from '../nodes.js'
 
 type Kind = 'voice' | 'video'
-type Own = { wire: VoiceV4RuntimeChannel; relay: NodeInfo; abort: AbortController; ready: boolean; window: VoiceV4ReceiveWindow; lastControl: number }
+type Own = { wire: VoiceV4RuntimeChannel; signedRelays: NodeInfo[]; relay: NodeInfo; abort: AbortController; ready: boolean; window: VoiceV4ReceiveWindow; lastControl: number }
 type Remote = { sid: string; key: Uint8Array; wk: Uint8Array; relay: NodeInfo | null; seq: number; controlSeq: number }
-const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 const controlText = (v: { type: string; callId: string; sessionId: string; from: string; at: number; seq: number }) =>
   ['CoNET voice_frame_v2', `type:${v.type}`, `callId:${v.callId}`, `sessionId:${v.sessionId}`, `from:${v.from}`, `at:${v.at}`, `seq:${v.seq}`].join('\n')
 const validControl = (v: unknown, cfg: VoiceCallV4Config, last: number): v is {type:'voice_channel_ready_v3'|'voice_end_v1';callId:string;sessionId:string;from:string;at:number;seq:number;sig:string} => {
@@ -29,15 +29,76 @@ const pageControl = (v:unknown, callId:string):boolean => {
     ['voice_media_caps_v1','voice_video_enable_v1','voice_video_disable_v1'].includes(String(c.type))
 }
 
-/** Runs one V4 call inside the existing chat Worker. There is no network fallback to mailboxes. */
+
+const channels = ['voice', 'video'] as const
+const transportTimeout = 12_000
+type Delivery = 'accepted' | 'missing' | 'refused' | 'unavailable'
+
+/** Race non-cancellable crypto and I/O against the same authority that owns their results. */
+function within<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error('voice_operation_cancelled'))
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new Error('voice_operation_cancelled'))
+    signal.addEventListener('abort', abort, { once: true })
+    const cleanup = () => signal.removeEventListener('abort', abort)
+    void Promise.resolve().then(() => {
+      if (signal.aborted) throw new Error('voice_operation_cancelled')
+      return work()
+    }).then(value => {
+      cleanup()
+      resolve(value)
+    }, error => {
+      cleanup()
+      reject(error)
+    })
+  })
+}
+
+function budget(parent: AbortSignal, deadline: number, controller = new AbortController()) {
+  const abort = () => controller.abort()
+  if (parent.aborted || Date.now() >= deadline) abort()
+  else parent.addEventListener('abort', abort, { once: true })
+  const timer = setTimeout(abort, Math.max(0, deadline - Date.now()))
+  return {
+    signal: controller.signal,
+    deadline,
+    current: () => !controller.signal.aborted && Date.now() < deadline,
+    release: () => {
+      clearTimeout(timer)
+      parent.removeEventListener('abort', abort)
+    },
+    abort,
+  }
+}
+type Budget = ReturnType<typeof budget>
+
+function delay(ms: number, scope: Budget): Promise<void> {
+  if (!scope.current()) return Promise.resolve()
+  return new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timer)
+      scope.signal.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, Math.min(ms, scope.deadline - Date.now()))
+    scope.signal.addEventListener('abort', done, { once: true })
+  })
+}
+
+/** Runs one V4 call inside the existing chat Worker. */
 export class VoiceV4Session {
   private readonly uiKey: Uint8Array
   private readonly own: Record<Kind, Own>
   private readonly remote: Record<Kind, Remote>
-  private readonly entries: NodeInfo[]
+  private readonly lifetime = new AbortController()
+  private readonly deadline: number
+  private readonly excludedDomains: Set<string>
+  private entries: NodeInfo[]
+  private blockNumber = -1
+  private refreshRequest: Promise<void> | null = null
+  private starting: Promise<boolean> | null = null
   private stopped = false
   private active = false
-  private readonly deadline: number
   private readySeen = new Set<Kind>()
   private lastRxAt = Date.now()
   private lastTxOkAt = Date.now()
@@ -50,198 +111,348 @@ export class VoiceV4Session {
     private readonly sign: (text: string) => Promise<string>,
     private readonly emit: (frame: VoiceFrame) => void,
     private readonly emitTerminal?: (event: VoiceV4Terminal) => void,
+    private readonly refreshNodes?: VoiceV4NodeRefresh,
   ) {
     if (cfg.v !== 4 || cfg.self !== ownAddress.toLowerCase() || cfg.peer === ownAddress.toLowerCase() ||
-      !Number.isSafeInteger(cfg.setupDeadline) || cfg.setupDeadline<=Date.now() ||
-      !/^[0-9a-f]{32}$/.test(cfg.sessionId) ||
-      !/^[0-9a-f]{32}$/.test(cfg.callId) || cfg.uiKey.length > 80) throw new Error('bad_v4_config')
+        (cfg.role !== 'caller' && cfg.role !== 'callee') ||
+        !Number.isSafeInteger(cfg.setupDeadline) || cfg.setupDeadline <= Date.now() ||
+        !/^[0-9a-f]{32}$/.test(cfg.sessionId) ||
+        !/^[0-9a-f]{32}$/.test(cfg.callId) || cfg.uiKey.length > 80) throw new Error('bad_v4_config')
     this.uiKey = base64ToBytes(cfg.uiKey)
     this.deadline = cfg.setupDeadline
     if (this.uiKey.length !== 32) throw new Error('bad_v4_ui_key')
     const relays = pickVoiceV4Nodes(nodes, ...cfg.avoidRoutes)
     if (relays.length < 2) throw new Error('no_v4_relay_or_entry')
-    const pick = (c: VoiceV4RuntimeChannel): Own => {
-      const relay = relays.find(n => c.listens[n.domain] && c.listens[n.domain].sessionId === c.sid)
-      if (!relay) throw new Error('no_signed_v4_relay')
-      return { wire:c, relay, abort:new AbortController(), ready:false, window:new VoiceV4ReceiveWindow(), lastControl:0 }
+    this.excludedDomains = new Set([...mailboxDomainsFor(nodes, ...cfg.avoidRoutes)].map(n => n.toLowerCase()))
+    const pick = (wire: VoiceV4RuntimeChannel): Own => {
+      const signedRelays = relays.filter(n => wire.listens[n.domain]?.sessionId === wire.sid)
+      if (!signedRelays.length) throw new Error('no_signed_v4_relay')
+      return { wire, signedRelays, relay:signedRelays[0], abort:new AbortController(), ready:false,
+        window:new VoiceV4ReceiveWindow(), lastControl:0 }
     }
     this.own = { voice:pick(cfg.own.voice), video:pick(cfg.own.video) }
     const remote = (c: VoiceCallV4Config['remote']['voice']): Remote => {
-      const key=base64ToBytes(c.key), wk=base64ToBytes(c.wk)
+      const key = base64ToBytes(c.key), wk = base64ToBytes(c.wk)
       if (key.length !== 32 || wk.length !== 32 || !/^[0-9a-f]{32}$/.test(c.sid)) throw new Error('bad_v4_remote')
-      return { sid:c.sid,key,wk,relay:null,seq:0,controlSeq:0 }
+      return { sid:c.sid, key, wk, relay:null, seq:0, controlSeq:0 }
     }
-    this.remote = { voice:remote(cfg.remote.voice),video:remote(cfg.remote.video) }
+    this.remote = { voice:remote(cfg.remote.voice), video:remote(cfg.remote.video) }
     this.entries = relays
   }
 
-  async start(): Promise<boolean> {
-    this.watchdog = setInterval(() => {
-      if (this.stopped || !this.active) return
-      const now=Date.now()
-      if (now-this.lastRxAt>=25_000 && now-this.lastTxOkAt>=25_000) this.terminate('connection_lost')
-    }, 1000)
-    const opened = Promise.all([this.open('voice'),this.open('video')])
-    // Each side probes without waiting for the other side's ready or relay choice.
-    const probing = Promise.all([this.readyProbe('voice'),this.readyProbe('video')])
-    const [voice,video] = await opened
-    if (!voice || !video || this.stopped) { await this.stop(false); return false }
-    await probing
-    while (!this.stopped && Date.now() < this.deadline) {
-      if (this.readySeen.has('voice') && this.readySeen.has('video')) { this.active=true; return true }
-      await wait(50)
-    }
-    await this.stop(false)
-    return false
+  start(): Promise<boolean> {
+    if (this.stopped) return Promise.resolve(false)
+    if (this.active) return Promise.resolve(true)
+    this.starting ??= this.establish()
+    return this.starting
   }
 
-  /** Same sid/key on reconnect: retain nonce, media/control sequence and replay windows. */
-  async reconnect(cfg:VoiceCallV4Config):Promise<boolean> {
-    if (this.stopped || cfg.callId!==this.cfg.callId || cfg.sessionId!==this.cfg.sessionId ||
-      cfg.self!==this.cfg.self || cfg.peer!==this.cfg.peer || cfg.role!==this.cfg.role || cfg.uiKey!==this.cfg.uiKey ||
-      cfg.own.voice.sid!==this.own.voice.wire.sid || cfg.own.video.sid!==this.own.video.wire.sid ||
-      cfg.remote.voice.sid!==this.remote.voice.sid || cfg.remote.video.sid!==this.remote.video.sid ||
-      cfg.own.voice.key!==this.own.voice.wire.key || cfg.own.video.key!==this.own.video.wire.key ||
-      cfg.own.voice.wk!==this.own.voice.wire.wk || cfg.own.video.wk!==this.own.video.wire.wk ||
-      cfg.remote.voice.key!==this.cfg.remote.voice.key || cfg.remote.video.key!==this.cfg.remote.video.key ||
-      cfg.remote.voice.wk!==this.cfg.remote.voice.wk || cfg.remote.video.wk!==this.cfg.remote.video.wk) return false
-    for (const which of ['voice','video'] as const) {
-      this.own[which].wire.listens=cfg.own[which].listens
-      this.own[which].abort.abort()
-      this.own[which].ready=false
+  private async establish(): Promise<boolean> {
+    const scope = budget(this.lifetime.signal, this.deadline)
+    try {
+      // Start all four operations concurrently. Neither side waits to hear the first peer control.
+      const open = channels.map(which => this.open(which, scope))
+      const probes = channels.map(which => this.readyProbe(which, scope))
+      const results = await Promise.all([...open, ...probes].map(async result => {
+        const ok = await result
+        if (!ok) scope.abort()
+        return ok
+      }))
+      if (!results.every(Boolean)) return false
+      while (scope.current()) {
+        if (this.transportReady() && this.readySeen.size === channels.length) {
+          this.active = true
+          this.watchdog = setInterval(() => {
+            const now = Date.now()
+            if (now - this.lastRxAt >= 25_000 && now - this.lastTxOkAt >= 25_000) this.terminate('connection_lost')
+          }, 1000)
+          return true
+        }
+        await delay(50, scope)
+      }
+      return false
+    } finally {
+      scope.release()
+      if (!this.active) await this.stop(false)
     }
-    const [voice,video]=await Promise.all([this.open('voice'),this.open('video')])
-    if (!voice || !video) return false
-    await Promise.all([this.readyProbe('voice'),this.readyProbe('video')])
-    return true
+  }
+
+  private transportReady(): boolean {
+    return this.own.voice.ready && this.own.video.ready
+  }
+
+  /** Keep this call's sid, keys, nonces and replay windows on reconnect. */
+  async reconnect(cfg: VoiceCallV4Config): Promise<boolean> {
+    if (this.stopped || cfg.callId !== this.cfg.callId || cfg.sessionId !== this.cfg.sessionId ||
+        cfg.self !== this.cfg.self || cfg.peer !== this.cfg.peer || cfg.role !== this.cfg.role || cfg.uiKey !== this.cfg.uiKey ||
+        channels.some(which => {
+          const own = this.own[which].wire, remote = this.cfg.remote[which]
+          return cfg.own[which].sid !== own.sid || cfg.own[which].key !== own.key || cfg.own[which].wk !== own.wk ||
+            cfg.remote[which].sid !== remote.sid || cfg.remote[which].key !== remote.key || cfg.remote[which].wk !== remote.wk
+        })) return false
+    if (!this.active) return this.start()
+    const scope = budget(this.lifetime.signal, Date.now() + 8_000)
+    try {
+      const opened = await Promise.all(channels.map(which => {
+        const channel = this.own[which]
+        if (channel.ready) return Promise.resolve(true)
+        const label = channel.relay.domain
+        const renewed = cfg.own[which].listens[label]
+        if (renewed?.sessionId === channel.wire.sid) {
+          channel.wire = { ...channel.wire, listens: { ...channel.wire.listens, [label]: renewed } }
+        }
+        return this.open(which, scope)
+      }))
+      if (!opened.every(Boolean) || !scope.current()) return false
+      return (await Promise.all(channels.map(which => this.readyProbe(which, scope)))).every(Boolean)
+    } finally {
+      scope.abort()
+      scope.release()
+    }
+  }
+
+  private shuffle(nodes: readonly NodeInfo[]): NodeInfo[] {
+    const result = [...nodes]
+    for (let i = result.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      const selected = result[i]
+      result[i] = result[j]
+      result[j] = selected
+    }
+    return result
+  }
+
+  private eligible(node: NodeInfo): boolean {
+    return this.entries.some(candidate => candidate.domain.toLowerCase() === node.domain.toLowerCase() &&
+      normalizeArmoredKey(candidate.armoredPublicKey) === normalizeArmoredKey(node.armoredPublicKey))
   }
 
   private candidates(exclude: string): NodeInfo[] {
-    return this.entries.filter(n => n.domain !== exclude).sort(() => Math.random()-.5)
+    return this.shuffle(this.entries.filter(n => n.domain.toLowerCase() !== exclude.toLowerCase()))
   }
-  private async post(inner: string, relay: NodeInfo, endSignal?: AbortSignal): Promise<{ok:boolean;error?:string}> {
+
+  private async refresh(scope: Budget): Promise<void> {
+    const read = this.refreshNodes
+    if (!read || !scope.current()) return
+    if (this.refreshRequest) return this.refreshRequest
+    const request = (async () => {
+      try {
+        const snapshot = await within(scope.signal, () => read(scope.signal, scope.deadline))
+        if (!scope.current() || !snapshot || !Number.isSafeInteger(snapshot.blockNumber) ||
+            snapshot.blockNumber <= this.blockNumber || !/^0x[0-9a-f]{64}$/i.test(snapshot.blockHash) ||
+            !Array.isArray(snapshot.nodes)) return
+        const avoid = new Set(this.excludedDomains)
+        for (const armor of this.cfg.avoidRoutes) {
+          try {
+            const key = await within(scope.signal, () => readKey({ armoredKey: armor }))
+            const encryptionKey = await within(scope.signal, () => key.getEncryptionKey())
+            avoid.add(encryptionKey.getKeyID().toHex().toLowerCase())
+          } catch { /* The existing signed mailbox label and armor exclusions still apply. */ }
+        }
+        if (!scope.current()) return
+        const entries = pickVoiceV4Nodes(snapshot.nodes, ...this.cfg.avoidRoutes)
+        this.entries = entries.filter(node => !avoid.has(node.domain.toLowerCase()))
+        this.blockNumber = snapshot.blockNumber
+      } catch { /* An unavailable or expired read leaves the last verified candidates as-is. */ }
+    })()
+    this.refreshRequest = request
+    try { await request }
+    finally { if (this.refreshRequest === request) this.refreshRequest = null }
+  }
+
+  private async post(inner: string, relay: NodeInfo, scope: Budget): Promise<Delivery> {
     for (const entry of this.candidates(relay.domain)) {
-      if (endSignal ? endSignal.aborted : this.stopped) break
+      if (!scope.current()) break
       const url = conetNodeUrl(entry.domain)
       if (!url) continue
+      const attempt = budget(scope.signal, Math.min(scope.deadline, Date.now() + transportTimeout))
       try {
-        const armor=await wrapArmorToEntryRoute(inner,entry.armoredPublicKey)
-        if (endSignal ? endSignal.aborted : this.stopped) break
-        const request: RequestInit={
-          method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(buildPostBody(armor)),referrerPolicy:'no-referrer',redirect:'error'
+        const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
+        if (!attempt.current() || !this.eligible(entry) || !this.eligible(relay)) continue
+        const response = await within(attempt.signal, () => fetch(url, {
+          method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(buildPostBody(armor)),
+          referrerPolicy:'no-referrer', redirect:'error', signal:attempt.signal,
+        }))
+        if (!attempt.current() || !response.ok || response.redirected) continue
+        const text = await within(attempt.signal, () => response.text())
+        if (!attempt.current() || !this.eligible(relay)) continue
+        const body = JSON.parse(text) as { ok?: unknown; error?: unknown } | null
+        if (body?.ok === true) return 'accepted'
+        if (body?.ok === false && typeof body.error === 'string') {
+          if (body.error === 'unavailable') continue
+          return body.error === 'target_voice_session_not_found' ? 'missing' : 'refused'
         }
-        const response=endSignal
-          ? await fetch(url,{...request,signal:endSignal})
-          : await postWithTimeout(url,request,12_000)
-        if (!response.ok || response.redirected) continue
-        const body=JSON.parse((await response.text()).trim()) as {ok?:unknown;error?:unknown}
-        if (body.ok === true) return {ok:true}
-        if (body.ok === false && typeof body.error === 'string') return {ok:false,error:body.error}
-      } catch { /* A failed or malformed response never counts as accepted. */ }
+      } catch { /* Transport failure or malformed response is unavailable. */ }
+      finally {
+        attempt.abort()
+        attempt.release()
+      }
     }
-    return {ok:false,error:'unavailable'}
+    return 'unavailable'
   }
 
-  private async open(which:Kind):Promise<boolean> {
-    const channel=this.own[which]
-    for (const relay of this.candidates('').filter(n=>!!channel.wire.listens[n.domain])) {
-      if (this.stopped) return false
-      channel.relay=relay
-      channel.abort.abort()
-      channel.abort=new AbortController()
-      const command=channel.wire.listens[relay.domain]
-      if (Math.abs(Date.now()-command.timestamp*1000)>60_000) continue
-      const fetchTimer=setTimeout(()=>channel.abort.abort(),12_000)
-      try {
-        const inner=await encryptOpaqueVoiceCommand(command,relay.armoredPublicKey)
-        const entry=this.candidates(relay.domain)[0]
-        const url = conetNodeUrl(entry?.domain)
-        if (!entry || !url) continue
-        const armor=await wrapArmorToEntryRoute(inner,entry.armoredPublicKey)
-        if (this.stopped || channel.abort.signal.aborted) continue
-        const response=await fetch(url,{
-          method:'POST',headers:{'Content-Type':'application/json',Accept:'text/event-stream'},
-          body:JSON.stringify(buildPostBody(armor)),signal:channel.abort.signal,cache:'no-store',
-          redirect:'error',referrerPolicy:'no-referrer'
-        })
-        clearTimeout(fetchTimer)
-        if (!response.ok || response.redirected || !response.body) continue
-        const reader=response.body.getReader()
-        const decoder=new TextDecoder()
-        let buf=''
-        let settled=false
-        let resolveReady:(v:boolean)=>void=()=>{}
-        const ready=new Promise<boolean>(resolve=>{resolveReady=resolve})
-        const timeout=setTimeout(()=>resolveReady(false),12_000)
-        void (async()=>{
+  private async open(which: Kind, scope: Budget): Promise<boolean> {
+    const channel = this.own[which]
+    let retry = 0
+    while (scope.current()) {
+      const signedRelays = this.active ? [channel.relay] : this.shuffle(channel.signedRelays)
+      for (const relay of signedRelays) {
+        const command = channel.wire.listens[relay.domain]
+        if (!scope.current()) return false
+        if (command?.sessionId !== channel.wire.sid || Math.abs(Date.now() - command.timestamp * 1000) > 60_000) continue
+        if (!this.eligible(relay)) continue
+        let inner: string
+        try { inner = await within(scope.signal, () => encryptOpaqueVoiceCommand(command, relay.armoredPublicKey)) }
+        catch { continue }
+        for (const entry of this.candidates(relay.domain)) {
+          if (!scope.current()) return false
+          if (await this.openEntry(which, relay, entry, inner, scope)) return true
+        }
+      }
+      await delay(Math.min(8000, 1000 * 2 ** retry++), scope)
+      await this.refresh(scope)
+    }
+    return false
+  }
+
+  private async openEntry(which: Kind, relay: NodeInfo, entry: NodeInfo, inner: string, scope: Budget): Promise<boolean> {
+    const url = conetNodeUrl(entry.domain)
+    if (!url) return false
+    const channel = this.own[which]
+    const stream = new AbortController()
+    channel.abort.abort()
+    channel.abort = stream
+    channel.relay = relay
+    const attempt = budget(scope.signal, Math.min(scope.deadline, Date.now() + transportTimeout), stream)
+    let ready = false
+    try {
+      const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
+      if (!attempt.current() || !this.eligible(entry) || !this.eligible(relay)) return false
+      const response = await within(attempt.signal, () => fetch(url, {
+        method:'POST', headers:{'Content-Type':'application/json', Accept:'text/event-stream'},
+        body:JSON.stringify(buildPostBody(armor)), signal:attempt.signal, cache:'no-store',
+        redirect:'error', referrerPolicy:'no-referrer',
+      }))
+      if (!attempt.current() || !response.ok || response.redirected || !response.body) return false
+      const body = response.body
+      const ok = await within(attempt.signal, () => new Promise<boolean>(resolve => {
+        void this.readSse(which, body, stream, attempt, resolve).catch(() => resolve(false))
+      }))
+      ready = ok && attempt.current() && channel.ready && channel.abort === stream
+      return ready
+    } catch { return false }
+    finally {
+      attempt.release()
+      if (!ready) attempt.abort()
+    }
+  }
+
+  private async readSse(
+    which: Kind, body: ReadableStream<Uint8Array>, stream: AbortController, opening: Budget, ready: (ok: boolean) => void,
+  ): Promise<void> {
+    const channel = this.own[which]
+    const reader = body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    try {
+      while (this.ownsStream(channel, stream)) {
+        const { value, done } = await within(stream.signal, () => reader.read())
+        if (done || !this.ownsStream(channel, stream)) break
+        buf += decoder.decode(value, { stream:true })
+        while (true) {
+          const separator = /\r?\n\r?\n/.exec(buf)
+          if (!separator || separator.index === undefined) break
+          const block = buf.slice(0, separator.index)
+          buf = buf.slice(separator.index + separator[0].length)
+          const data = block.split(/\r?\n/).filter(s => s.startsWith('data:')).map(s => s.slice(5).trim()).join('\n')
+          if (!data) continue
           try {
-            while (!this.stopped && !channel.abort.signal.aborted) {
-              const {value,done}=await reader.read()
-              if (done) break
-              buf+=decoder.decode(value,{stream:true})
-              while (true) {
-                const match=/\r?\n\r?\n/.exec(buf)
-                if (!match || match.index===undefined) break
-                const block=buf.slice(0,match.index);buf=buf.slice(match.index+match[0].length)
-                const data=block.split(/\r?\n/).filter(s=>s.startsWith('data:')).map(s=>s.slice(5).trim()).join('\n')
-                if (!data) continue
-                try {
-                  const frame=JSON.parse(data) as Record<string,unknown>
-                  if (frame.type==='voice_ready' && frame.ok===true && frame.listen===3 && frame.v===2 && frame.sessionId===channel.wire.sid) {
-                    channel.ready=true;settled=true;clearTimeout(timeout);resolveReady(true)
-                  } else if (frame.t==='c' && typeof frame.d==='string') void this.receive(which,frame.d)
-                } catch { /* malformed SSE event */ }
-              }
+            const frame = JSON.parse(data) as Record<string, unknown>
+            if (!channel.ready && opening.current() && frame.type === 'voice_ready' && frame.ok === true &&
+                frame.listen === 3 && frame.v === 2 && frame.sessionId === channel.wire.sid) {
+              channel.ready = true
+              ready(true)
+            } else if (channel.ready && frame.t === 'c' && typeof frame.d === 'string') {
+              void this.receive(which, frame.d, stream)
             }
-          } catch { /* reconnect uses the same sid and new signed listen */ }
-          finally { clearTimeout(timeout);if (!settled) resolveReady(false);channel.ready=false;await reader.cancel().catch(()=>{}) }
-        })()
-        if (await ready) return true
-        channel.abort.abort()
-      } catch { /* next signed relay */ }
-      finally { clearTimeout(fetchTimer) }
+          } catch { /* Ignore malformed SSE events. */ }
+        }
+      }
+    } catch { /* A subsequent reconnect uses the same signed channel. */ }
+    finally {
+      if (channel.abort === stream) channel.ready = false
+      stream.abort()
+      ready(false)
+      void reader.cancel().catch(() => {})
     }
-    return false
   }
 
-  private async signed(type:'voice_channel_ready_v3'|'voice_end_v1', which:Kind):Promise<Uint8Array> {
-    const target=this.remote[which]
-    const unsigned={type,callId:this.cfg.callId,sessionId:this.cfg.sessionId,from:this.cfg.self,at:Date.now(),seq:++target.controlSeq}
-    const frame={...unsigned,sig:await this.sign(controlText(unsigned))}
-    return this.seal(which,2,new TextEncoder().encode(JSON.stringify(frame)))
+  private ownsStream(own: Own, stream: AbortController): boolean {
+    return !this.stopped && own.abort === stream && !stream.signal.aborted && (this.active || Date.now() < this.deadline)
   }
 
-  private async seal(which:Kind,kind:number,data:Uint8Array):Promise<Uint8Array> {
-    const target=this.remote[which]
-    if (target.seq>=0xffffffff) throw new Error('v4_seq_exhausted')
-    return sealVoiceV4Chunk({sid:target.sid,key:target.key,wk:target.wk,kind,role:this.cfg.role==='caller'?0:1,
-      seq:target.seq++,captureMs:Date.now(),frameId:0,data})
+  private async signed(type: 'voice_channel_ready_v3' | 'voice_end_v1', which: Kind, scope: Budget): Promise<Uint8Array> {
+    const target = this.remote[which]
+    const unsigned = { type, callId:this.cfg.callId, sessionId:this.cfg.sessionId, from:this.cfg.self, at:Date.now(), seq:++target.controlSeq }
+    const sig = await within(scope.signal, () => this.sign(controlText(unsigned)))
+    if (!scope.current()) throw new Error('voice_operation_cancelled')
+    const data = new TextEncoder().encode(JSON.stringify({ ...unsigned, sig }))
+    return within(scope.signal, () => this.seal(which, 2, data))
   }
-  private async sendTo(which:Kind,literal:Uint8Array,probe=false,endSignal?:AbortSignal):Promise<boolean> {
-    const target=this.remote[which]
-    const candidates=target.relay && !probe ? [target.relay] : this.candidates('')
+
+  private async seal(which: Kind, kind: number, data: Uint8Array): Promise<Uint8Array> {
+    const target = this.remote[which]
+    if (target.seq >= 0xffffffff) throw new Error('v4_seq_exhausted')
+    return sealVoiceV4Chunk({ sid:target.sid, key:target.key, wk:target.wk, kind, role:this.cfg.role === 'caller' ? 0 : 1,
+      seq:target.seq++, captureMs:Date.now(), frameId:0, data })
+  }
+
+  private async sendTo(which: Kind, literal: Uint8Array, scope: Budget, probe = false): Promise<Delivery> {
+    const target = this.remote[which]
+    const candidates = target.relay && !probe && this.eligible(target.relay) ? [target.relay] : this.candidates('')
+    let outcome: Delivery = 'unavailable'
     for (const relay of candidates) {
-      if (endSignal ? endSignal.aborted : this.stopped) break
-      const inner=await encryptVoiceChunkLiteral(literal,relay.armoredPublicKey)
-      const result=await this.post(inner,relay,endSignal)
-      if (result.ok) {target.relay=relay;this.lastTxOkAt=Date.now();return true}
-      if (result.error!=='target_voice_session_not_found' && result.error!=='unavailable') break
+      if (!scope.current()) return 'unavailable'
+      let result: Delivery
+      try {
+        const inner = await within(scope.signal, () => encryptVoiceChunkLiteral(literal, relay.armoredPublicKey))
+        result = await this.post(inner, relay, scope)
+      } catch { continue }
+      if (!scope.current()) return 'unavailable'
+      if (result === 'accepted') {
+        if (!this.stopped) {
+          target.relay = relay
+          this.lastTxOkAt = Date.now()
+        }
+        return result
+      }
+      if (result === 'refused') {
+        if (!this.stopped && !probe && target.relay === relay) target.relay = null
+        return result
+      }
+      if (result === 'missing') outcome = result
     }
-    target.relay=null
+    if (!this.stopped && scope.current() && !probe) target.relay = null
+    return outcome
+  }
+
+  private async readyProbe(which: Kind, scope: Budget): Promise<boolean> {
+    try {
+      const literal = await this.signed('voice_channel_ready_v3', which, scope)
+      for (let attempt = 0; scope.current(); attempt++) {
+        const result = await this.sendTo(which, literal, scope, true)
+        if (result === 'accepted') return true
+        if (result === 'refused') return false
+        await delay(Math.min(8000, 1000 * 2 ** attempt), scope)
+        await this.refresh(scope)
+      }
+    } catch { /* Signing and transport are both bounded by this operation. */ }
     return false
   }
-  private async readyProbe(which:Kind):Promise<void> {
-    const literal=await this.signed('voice_channel_ready_v3',which)
-    let attempt=0
-    const until=this.active ? Date.now()+8_000 : this.deadline
-    while (!this.stopped && Date.now()<until) {
-      if (await this.sendTo(which,literal,true)) return
-      await wait(Math.min(8000,1000*2**Math.min(attempt++,3)))
-    }
-  }
-  private async receive(which:Kind,b64:string):Promise<void> {
+
+  private async receive(which:Kind,b64:string,stream:AbortController):Promise<void> {
     const own=this.own[which]
-    if (this.stopped) return
+    if (!this.ownsStream(own, stream)) return
     try {
       const blob=base64ToBytes(b64)
       const opened=await openVoiceV4Blob(blob,base64ToBytes(own.wire.key),own.wire.sid)
@@ -256,7 +467,8 @@ export class VoiceV4Session {
           verifiedControlSeq=(control as {seq:number}).seq
         } else if (!pageControl(control,this.cfg.callId)) return
       }
-      if (this.stopped || !own.window.accept(opened.seq)) return
+      if (!this.ownsStream(own, stream) || (!this.active && verifiedControlSeq === null) ||
+          !own.window.accept(opened.seq)) return
       if (verifiedControlSeq!==null) own.lastControl=verifiedControlSeq
       this.lastRxAt=Date.now()
       if ((control as {type?:string}|null)?.type==='voice_channel_ready_v3') {this.readySeen.add(which);return}
@@ -265,7 +477,7 @@ export class VoiceV4Session {
         return
       }
       const payload=await aesEncryptV1(this.uiKey,opened.data)
-      if (this.stopped) return
+      if (!this.ownsStream(own, stream)) return
       this.emit({type:'voice_frame_v1',callId:this.cfg.callId,sessionId:this.remote.voice.sid,seq:opened.seq,
         timestamp:opened.captureMs,payload,
         ...(opened.kind===1?{mediaKind:'video'}:{})} as VoiceFrame)
@@ -273,15 +485,22 @@ export class VoiceV4Session {
   }
   async send(frame:Record<string,unknown>):Promise<boolean> {
     if (this.stopped || !this.active || frame.callId!==this.cfg.callId || typeof frame.payload!=='string') return false
+    const scope = budget(this.lifetime.signal, Date.now() + transportTimeout)
+    const payload = frame.payload
     try {
-      const data=await aesDecryptV1(this.uiKey,frame.payload)
+      const data = await within(scope.signal, () => aesDecryptV1(this.uiKey, payload))
       const which:Kind=frame.mediaKind==='video'?'video':'voice'
       let kind=which==='video'?1:0
       if (which==='voice' && data[0]===123) {
         try {if (pageControl(JSON.parse(new TextDecoder().decode(data)),this.cfg.callId)) kind=2} catch { /* binary audio */ }
       }
-      return this.sendTo(which,await this.seal(which,kind,data))
-    } catch {return false}
+      const literal = await within(scope.signal, () => this.seal(which, kind, data))
+      return await this.sendTo(which, literal, scope) === 'accepted'
+    } catch { return false }
+    finally {
+      scope.abort()
+      scope.release()
+    }
   }
   private terminate(cause: VoiceV4Terminal['cause']): void {
     if (this.stopped) return
@@ -293,19 +512,19 @@ export class VoiceV4Session {
   async stop(notify:boolean):Promise<void> {
     if (this.stopped) return
     this.stopped=true
+    this.lifetime.abort()
     if (this.watchdog) clearInterval(this.watchdog)
-    const channels=['voice','video'] as const
     for (const which of channels) this.own[which].abort.abort()
     try {
       if (notify && this.active) {
         // One signed end per channel, within one delivery budget across all relay attempts.
-        const delivery=new AbortController()
-        const timer=setTimeout(() => delivery.abort(),8_000)
+        const delivery = budget(new AbortController().signal, Date.now() + 8_000)
         try {
           await Promise.allSettled(channels.map(async which =>
-            this.sendTo(which,await this.signed('voice_end_v1',which),false,delivery.signal)))
+            this.sendTo(which, await this.signed('voice_end_v1', which, delivery), delivery)))
         } finally {
-          clearTimeout(timer)
+          delivery.abort()
+          delivery.release()
         }
       }
     } finally {

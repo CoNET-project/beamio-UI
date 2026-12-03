@@ -31,6 +31,7 @@ import { nativeSendReuseOf, sendViaNative, type NativeSendClient } from './nativ
 import { getHomeHandoffEgressGeneration, homeHandoffAllowsEgress, homeHandoffCanWaitForClient } from './homeHandoffEgressGuard'
 import type { SendArmorContext, SendReceipt } from './sendAnswer'
 import { NATIVE_CLIENT_HAS_LOCAL_LIBRARY } from './historyCapability'
+import { readVoiceV4NodeSnapshot } from './coNETNodeRead'
 import {
 	createBeamioChatClient,
 	runFirstOpenInWorker,
@@ -1070,6 +1071,7 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 			if (QA_FUTURE_SAMPLE_TRACE && p.qaChatInitAttempt !== undefined) qaSampleChatInitStage(p.qaChatInitAttempt, 'listener_factory', 'factory_entered')
 			const browserConfig: BeamioChatConfig = {
 				...config,
+				getVoiceV4Nodes: (deadline) => readVoiceV4NodeSnapshot(deadline, p.rootSignal),
 				identity: { ...config.identity, pgpPrivateKeyArmored: p.pgpPrivateKeyArmored ?? '', pgpPassphrase: '' },
 			}
 			try {

@@ -157,7 +157,7 @@ import {
 	sealVoiceChunk,
 } from '../voice-channel-v2.js'
 import { buildVoiceListenV3, type VoiceCallV3Config, type VoiceOwnChannel } from '../voice-v3.js'
-import type { VoiceCallV4Config, VoiceV4Terminal } from '../voice-v4-runtime.js'
+import type { VoiceCallV4Config, VoiceV4NodeRefresh, VoiceV4Terminal } from '../voice-v4-runtime.js'
 import { VoiceV4Session } from './voice-v4-session.js'
 import { postUntilPeerChannel } from '../voice-peer-wait.js'
 import {
@@ -359,6 +359,7 @@ export class GossipCore {
 		private readonly emit: GossipEmit,
 		/** Host signer: every account signature is asked of the host; the worker holds no key. */
 		private readonly signRequest: AccountSignFn,
+		private readonly refreshVoiceNodes?: VoiceV4NodeRefresh,
 	) {}
 
 	async init(payload: WorkerInitPayload): Promise<void> {
@@ -430,6 +431,8 @@ export class GossipCore {
 	}
 
 	destroy(): void {
+		void this.voiceV4?.stop(false)
+		this.voiceV4 = null
 		stopGossipWarm()
 		this.clearListen('destroy')
 		this.parkVoiceV3()
@@ -1651,15 +1654,22 @@ export class GossipCore {
 		if (call && 'v' in call && call.v === 4) {
 			if (this.voiceV4?.cfg.callId===call.callId && this.voiceV4.cfg.own.voice.sid===sessionId)
 				return this.voiceV4.reconnect(call)
-			if (this.voiceV4) await this.voiceV4.stop(false)
 			if (!this.wallet || sessionId !== call.own.voice.sid || this.paused) return false
+			const wallet = this.wallet
 			try {
-				const session = new VoiceV4Session(call, this.nodes, this.wallet.address,
-					text => this.wallet!.signMessage(text), frame => this.emit.voiceFrame(frame),
-					event => this.emit.voiceV4Terminal?.(event))
+				const session = new VoiceV4Session(call, this.nodes, wallet.address,
+					text => wallet.signMessage(text), frame => this.emit.voiceFrame(frame),
+					event => {
+						if (this.voiceV4 !== session) return
+						this.voiceV4 = null
+						this.emit.voiceV4Terminal?.(event)
+					}, this.refreshVoiceNodes)
+				void this.voiceV4?.stop(false)
 				this.voiceV4 = session
 				const ready = await session.start()
-				return ready && this.voiceV4 === session
+				if (this.voiceV4 !== session) return false
+				if (!ready) this.voiceV4 = null
+				return ready
 			} catch { return false }
 		}
 		if (!call && this.voiceV4?.cfg.own.voice.sid === sessionId) return false

@@ -45,7 +45,7 @@ import type {
 	WorkerSignResponse,
 } from './protocol.js'
 import type { VoiceCallV3Config } from './voice-v3.js'
-import type { VoiceCallV4Config } from './voice-v4-runtime.js'
+import type { VoiceCallV4Config, VoiceV4NodesRequest, VoiceV4NodesResponse } from './voice-v4-runtime.js'
 import { negotiateChatDaemon } from './daemon.js'
 
 export interface BeamioChatClientOptions {
@@ -189,7 +189,10 @@ class BeamioChatClientImpl implements BeamioChatClient {
 		if (this.worker) return
 		this.worker = this.options.workerFactory()
 		this.startStepName = 'worker_created'
-		this.worker.addEventListener('message', (ev: MessageEvent<WorkerOutbound>) => this.onWorkerMessage(ev.data))
+		const worker = this.worker
+		worker.addEventListener('message', (ev: MessageEvent<WorkerOutbound | WorkerSignRequest | VoiceV4NodesRequest>) => {
+			if (this.worker === worker) this.onWorkerMessage(ev.data)
+		})
 		this.worker.addEventListener('error', (ev: ErrorEvent) => {
 			const detail = ev.message || 'unknown worker error'
 			this.emit('log', { level: 'error', message: `worker error: ${detail}` })
@@ -436,8 +439,21 @@ class BeamioChatClientImpl implements BeamioChatClient {
 		}
 	}
 
-	private onWorkerMessage(msg: WorkerOutbound | WorkerSignRequest): void {
+	private async answerVoiceV4Nodes(msg: VoiceV4NodesRequest): Promise<void> {
+		const worker = this.worker
+		const read = this.config.getVoiceV4Nodes
+		if (!worker || !Number.isSafeInteger(msg.deadline) || Date.now() >= msg.deadline) return
+		const snapshot = read ? await read(msg.deadline).catch(() => null) : null
+		if (this.worker !== worker || this.destroyed || Date.now() >= msg.deadline) return
+		const response: VoiceV4NodesResponse = { type: 'voiceV4NodesResponse', reqId: msg.reqId, snapshot }
+		worker.postMessage(response)
+	}
+
+	private onWorkerMessage(msg: WorkerOutbound | WorkerSignRequest | VoiceV4NodesRequest): void {
 		switch (msg.type) {
+			case 'voiceV4NodesRequest':
+				void this.answerVoiceV4Nodes(msg).catch(() => {})
+				return
 			case 'signRequest':
 				void this.answerSignRequest(msg)
 				return

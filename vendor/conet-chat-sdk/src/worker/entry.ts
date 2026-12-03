@@ -17,9 +17,10 @@ import { createAccountSigning } from '../signer.js'
 import type { WorkerSignRequest, WorkerSignResponse } from '../protocol.js'
 import { generatePgpKeyPair } from '../firstOpen.js'
 import { makeWorkerFirstOpenEnv, runFirstOpenCommand } from './first-open.js'
+import type { VoiceV4NodeRefresh, VoiceV4NodesRequest, VoiceV4NodesResponse } from '../voice-v4-runtime.js'
 
 const ctx = globalThis as unknown as {
-	postMessage: (msg: WorkerOutbound) => void
+	postMessage: (msg: WorkerOutbound | VoiceV4NodesRequest) => void
 	onmessage: ((ev: MessageEvent<WorkerInbound>) => void) | null
 	addEventListener: (t: string, cb: (ev: MessageEvent<WorkerInbound>) => void) => void
 }
@@ -33,6 +34,30 @@ function postSignRequest(msg: WorkerSignRequest): void {
 	ctx.postMessage(msg as unknown as WorkerOutbound)
 }
 const signRelay = createWorkerSignRelay(postSignRequest)
+
+type VoiceV4NodesReply = VoiceV4NodesResponse['snapshot']
+const voiceNodeRequests = new Map<number, (snapshot: VoiceV4NodesReply) => void>()
+let voiceNodeRequestId = 0
+
+const refreshVoiceNodes: VoiceV4NodeRefresh = (signal, deadline) => {
+	if (signal.aborted || Date.now() >= deadline) return Promise.resolve(null)
+	const reqId = ++voiceNodeRequestId
+	return new Promise(resolve => {
+		const finish = (snapshot: VoiceV4NodesReply) => {
+			voiceNodeRequests.delete(reqId)
+			signal.removeEventListener('abort', abort)
+			resolve(snapshot)
+		}
+		const abort = () => finish(null)
+		voiceNodeRequests.set(reqId, finish)
+		signal.addEventListener('abort', abort, { once: true })
+		try {
+			ctx.postMessage({ type: 'voiceV4NodesRequest', reqId, deadline })
+		} catch {
+			finish(null)
+		}
+	})
+}
 
 let gossip: GossipCore | null = null
 let history: HistoryStore | null = null
@@ -80,7 +105,7 @@ function makeGossip(): GossipCore {
 			post({ type: 'event:status', payload: { status, detail } }),
 		log: (level, message) => post({ type: 'event:log', level, message }),
 		presence: (payload: PresenceEvent) => post({ type: 'event:presence', payload }),
-	}, signRelay.request)
+	}, signRelay.request, refreshVoiceNodes)
 }
 
 function makeHistory(payload: WorkerInitPayload): HistoryStore {
@@ -180,6 +205,7 @@ async function handle(cmd: WorkerInbound): Promise<void> {
 			return
 		case 'init': {
 			try {
+				gossip?.destroy()
 				gossip = makeGossip()
 				history = makeHistory(cmd.payload)
 				if (pendingLocalUnlock) {
@@ -494,6 +520,11 @@ export function startChatWorkerEntry(): void {
 		const data = ev.data as unknown as { type?: unknown }
 		if (data && data.type === 'signResponse') {
 			signRelay.onResponse(ev.data as unknown as WorkerSignResponse)
+			return
+		}
+		if (data && data.type === 'voiceV4NodesResponse') {
+			const response = ev.data as unknown as VoiceV4NodesResponse
+			voiceNodeRequests.get(response.reqId)?.(response.snapshot)
 			return
 		}
 		void handle(ev.data)

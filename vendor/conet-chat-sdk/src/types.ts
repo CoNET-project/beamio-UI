@@ -378,6 +378,7 @@ export interface BeamioChatConfig {
 	 * SDK never couples to a specific contract-read implementation.
 	 */
 	getNodes: () => Promise<NodeInfo[]>
+	getVoiceV4Nodes?: (deadline: number) => Promise<import('./voice-v4-runtime.js').VoiceV4NodeSnapshot | null>
 	/** IPFS fragment gateway base, e.g. `https://ipfs.conet.network/api`. */
 	ipfsBaseUrl: string
 	/** Optional IPFS write base (defaults to `ipfsBaseUrl`). */
