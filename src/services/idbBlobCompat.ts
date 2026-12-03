@@ -72,11 +72,84 @@ function within<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
 	})
 }
 
+type ProbeOpenResult = { status: 'opened'; database: IDBDatabase } | { status: 'failed' } | { status: 'inconclusive' }
+
+/** Deletes only the throwaway compatibility database. A blocked deletion is left alone; it contains no wallet data. */
+function deleteProbeDatabase(idb: IDBFactory): void {
+	void within(
+		new Promise<void>((done) => {
+			const deletion = idb.deleteDatabase(BLOB_PROBE_DB_NAME)
+			deletion.onsuccess = () => done()
+			deletion.onerror = () => done()
+			deletion.onblocked = () => done()
+		}),
+		BLOB_PROBE_OPEN_MS,
+		undefined,
+	)
+}
+
+/**
+ * Opens only the throwaway compatibility database. A timeout is not evidence that IndexedDB is broken: the request remains live, so
+ * any late success is closed and only this probe database is removed. Explicit error/blocked answers remain failures.
+ */
+function openProbeDatabase(idb: IDBFactory, timeoutMs: number): Promise<ProbeOpenResult> {
+	return new Promise((resolve) => {
+		let settled: 'pending' | 'success' | 'failure' | 'timeout' = 'pending'
+		let upgradeTransaction: IDBTransaction | null = null
+		const request = idb.open(BLOB_PROBE_DB_NAME, 1)
+		const removeProbeDatabase = () => deleteProbeDatabase(idb)
+		const closeLateDatabase = (database: IDBDatabase) => {
+			try { database.close() } catch { /* ignore */ }
+			removeProbeDatabase()
+		}
+		const timer = setTimeout(() => {
+			if (settled !== 'pending') return
+			settled = 'timeout'
+			resolve({ status: 'inconclusive' })
+			try { upgradeTransaction?.abort() } catch { /* the upgrade transaction may already have completed */ }
+		}, timeoutMs)
+		request.onupgradeneeded = () => {
+			upgradeTransaction = request.transaction
+			if (settled !== 'pending') {
+				try { upgradeTransaction?.abort() } catch { /* own probe transaction only */ }
+				return
+			}
+			if (!request.result.objectStoreNames.contains('probe')) request.result.createObjectStore('probe')
+		}
+		request.onsuccess = () => {
+			if (settled !== 'pending') {
+				closeLateDatabase(request.result)
+				return
+			}
+			settled = 'success'
+			clearTimeout(timer)
+			request.result.onversionchange = () => closeLateDatabase(request.result)
+			resolve({ status: 'opened', database: request.result })
+		}
+		request.onerror = () => {
+			if (settled === 'pending') {
+				settled = 'failure'
+				clearTimeout(timer)
+				resolve({ status: 'failed' })
+			} else if (settled === 'timeout') {
+				removeProbeDatabase()
+			}
+		}
+		request.onblocked = () => {
+			if (settled === 'pending') {
+				settled = 'failure'
+				clearTimeout(timer)
+				resolve({ status: 'failed' })
+			}
+		}
+	})
+}
+
 type ProbeDeps = { idb: IDBFactory | undefined; isBlob: (v: unknown) => boolean; newBlob: () => unknown; install: () => boolean }
 
 /**
  * The probe itself, parameterised for tests. Returns the outcome; never throws.
- * storage_unavailable: indexedDB.open failed or did not settle; nothing is installed.
+ * storage_unavailable: indexedDB.open explicitly failed; nothing is installed.
  * shim_installed: the empty Blob write failed (a request error or a synchronous throw); the shim is installed.
  * blob_supported: the empty Blob write succeeded; nothing is installed.
  * probe_inconclusive: the empty Blob write did not settle within the limit; nothing is installed (a hang is not a failure).
@@ -84,20 +157,15 @@ type ProbeDeps = { idb: IDBFactory | undefined; isBlob: (v: unknown) => boolean;
 export async function runIdbBlobProbe(deps: ProbeDeps): Promise<IdbBlobCompatOutcome> {
 	const idb = deps.idb
 	if (!idb) return 'no_idb'
-	const opened = await within<IDBDatabase | null>(
-		new Promise<IDBDatabase>((resolve, reject) => {
-			const req = idb.open(BLOB_PROBE_DB_NAME, 1)
-			req.onupgradeneeded = () => {
-				if (!req.result.objectStoreNames.contains('probe')) req.result.createObjectStore('probe')
-			}
-			req.onsuccess = () => resolve(req.result)
-			req.onerror = () => reject(req.error)
-			req.onblocked = () => reject(new Error('blocked'))
-		}),
-		BLOB_PROBE_OPEN_MS,
-		null,
-	)
-	if (!opened) return 'storage_unavailable'
+	let openResult: ProbeOpenResult
+	try {
+		openResult = await openProbeDatabase(idb, BLOB_PROBE_OPEN_MS)
+	} catch {
+		return 'storage_unavailable'
+	}
+	if (openResult.status === 'failed') return 'storage_unavailable'
+	if (openResult.status === 'inconclusive') return 'probe_inconclusive'
+	const opened = openResult.database
 	let writeResult: 'ok' | 'error' | 'timeout' = 'timeout'
 	try {
 		writeResult = await within<'ok' | 'error' | 'timeout'>(
@@ -119,16 +187,7 @@ export async function runIdbBlobProbe(deps: ProbeDeps): Promise<IdbBlobCompatOut
 	} finally {
 		try { opened.close() } catch { /* ignore */ }
 		// one-off database: removed again; a deletion that never settles is left alone (it holds no wallet data)
-		void within(
-			new Promise<void>((resolve) => {
-				const d = idb.deleteDatabase(BLOB_PROBE_DB_NAME)
-				d.onsuccess = () => resolve()
-				d.onerror = () => resolve()
-				d.onblocked = () => resolve()
-			}),
-			BLOB_PROBE_OPEN_MS,
-			undefined,
-		)
+		deleteProbeDatabase(idb)
 	}
 	if (writeResult === 'ok') return 'blob_supported'
 	if (writeResult === 'timeout') return 'probe_inconclusive'

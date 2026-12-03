@@ -132,11 +132,11 @@ describe('storage that is really unavailable is not papered over (nothing instal
 		expect(d.install).not.toHaveBeenCalled()
 	})
 
-	it('indexedDB.open hangs past the limit: storage_unavailable, no shim', async () => {
+	it('indexedDB.open hangs past the limit: probe_inconclusive, no shim', async () => {
 		const { factory } = fakeIdb({ open: 'hang' })
 		const install = jest.fn(() => true)
 		const out = await runIdbBlobProbe({ idb: factory as unknown as IDBFactory, isBlob, newBlob: () => new Blob(['']), install })
-		expect(out).toBe('storage_unavailable')
+		expect(out).toBe('probe_inconclusive')
 		expect(install).not.toHaveBeenCalled()
 	}, 10_000)
 
