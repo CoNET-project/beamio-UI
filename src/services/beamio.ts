@@ -1576,6 +1576,8 @@ const mergeKeepingAccount = (existing: Loose, temp: encrypt_keys_object): encryp
  * - No existing record, or an existing record with no mnemonic (a key-only copy): the new copy is written as it is.
  * - The existing record holds a phrase that cannot be derived (fail-closed), or a valid mnemonic for another keyID than the new copy:
  *   refused, nothing written.
+ * - The existing keyID differs from the EOA of its mnemonic (K≠E, guard A, C2): only a copy under keyID K whose own valid mnemonic derives K is
+ *   written; a key-only copy, an invalid mnemonic or another EOA's mnemonic is refused. An empty keyID keeps the earlier behaviour.
  * - The same account (keyID = the EOA of the existing valid mnemonic): a new copy with its own valid mnemonic for that EOA is written;
  *   a new copy without a mnemonic is merged into the complete existing record (the mnemonic is never lost); any other phrase is refused.
  * A read that fails throws before this check, so nothing is written either. Returns the copy to write.
@@ -1589,7 +1591,15 @@ const assertPageRecordNotOverwritten = async (temp: encrypt_keys_object, pageExi
   const existingEoa = validMnemonicEoa(existing as encrypt_keys_object)
   if (!existingEoa) refuseOverwrite()
   const existingKeyID = String((existing.profiles as Loose[] | undefined)?.[0]?.keyID ?? '').trim().toLowerCase()
-  if (existingKeyID !== existingEoa) return temp
+  if (existingKeyID !== existingEoa) {
+    // guard A (C2, approved by Peter): an empty keyID keeps the earlier behaviour (no check). A keyID that differs from the EOA of the existing
+    // mnemonic is repaired only by a copy under that keyID whose own valid mnemonic derives it. A key-only copy, an invalid mnemonic or another
+    // EOA's mnemonic is refused: nothing is written.
+    if (!existingKeyID) return temp
+    const repairKeyID = String((temp.profiles as Loose[] | undefined)?.[0]?.keyID ?? '').trim().toLowerCase()
+    if (repairKeyID !== existingKeyID || validMnemonicEoa(temp) !== existingKeyID) refuseOverwrite()
+    return temp
+  }
   const newKeyID = String((temp.profiles as Loose[] | undefined)?.[0]?.keyID ?? '').trim().toLowerCase()
   if (newKeyID !== existingKeyID) refuseOverwrite()
   const newPhrase = typeof (temp as Loose).mnemonicPhrase === 'string' ? ((temp as Loose).mnemonicPhrase as string).trim() : ''

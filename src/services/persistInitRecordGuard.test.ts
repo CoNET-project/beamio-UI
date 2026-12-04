@@ -313,4 +313,94 @@ describe('persistInitRecord refusal floor, shell branch (0.53.44 PART 1, FIXTURE
 		expect(storeBytes()).toBe(before)
 		expect(isPersistFailed()).toBe(false)
 	})
+	// K≠E (C2, guard A): the page copy and the native copy hold PHRASE_A (derives A) under the keyID of B (K = B, E = A). The fixture is written by the
+	// production first save (no existing record). Then one copy is kept, so each guard call of persistInitRecord is tested alone:
+	// 'page' = the page copy only (the native guard call gets null); 'native' = the native copy only (the page guard call gets null).
+	type Where = 'page' | 'native'
+	const WHERE: Where[] = ['page', 'native']
+	const mismatchRecord = () => ({ mnemonicPhrase: PHRASE_A, isReady: true, profiles: [{ keyID: B.keyID, privateKeyArmor: B.privateKeyArmor, userName: 'fixture-mismatch' }] })
+	// the page documents as stored (an empty database map, created by a read, is not a document)
+	const pageBytes = () => JSON.stringify([...(require('pouchdb').__dbs as Map<string, Map<string, unknown>>).entries()].filter(([, m]) => m.size > 0).map(([n, m]) => [n, [...m.entries()]]))
+	const seedMismatchIn = async (where: Where): Promise<void> => {
+		g.__shellStore = undefined
+		await expect(mod.persistInitRecord(clone(mismatchRecord()))).resolves.toBeUndefined()
+		await mod.flushShellNativeSync()
+		// the native copy is set as the existing record itself: the native mock keeps no mnemonic on a first write (a stripped copy)
+		g.__shellStore = where === 'native' ? clone(mismatchRecord()) : undefined
+		if (where === 'native') require('pouchdb').__dbs.clear()
+		g.__shellWrites = 0
+	}
+
+	// (1) a key-only copy over a K≠E record is refused by each guard call; the old page and native copies are unchanged; nothing is written
+	it.each(WHERE)('(1) K≠E, %s copy: a key-only copy is refused; old copies unchanged; no write', async (where) => {
+		await seedMismatchIn(where)
+		const nativeBefore = storeBytes()
+		const pageBefore = pageBytes()
+		await expect(mod.persistInitRecord(clone(keyOnly(B)))).rejects.toThrow('page_record_overwrite_refused')
+		expect(g.__shellWrites).toBe(0)
+		expect(storeBytes()).toBe(nativeBefore)
+		expect(pageBytes()).toBe(pageBefore)
+	})
+
+	// (2) the repair: a copy under keyID K whose own valid mnemonic derives K is not refused by the guard (the page copy is written).
+	// The page-only variant also writes the native copy. In the native-only variant the native copy is not replaced: the writer's own
+	// stored-secret floor (assertStoredSecretsKept, walletVault.ts) refuses a native write that drops the stored mnemonic; that floor is outside guard A.
+	it.each(WHERE)('(2) K≠E, %s copy: a repair copy (keyID K, mnemonic derives K) is not refused and the page copy is written', async (where) => {
+		await seedMismatchIn(where)
+		const pageBefore = pageBytes()
+		const refusedBefore = mod.pageWriteGateStatus().overwriteRefused
+		await expect(mod.persistInitRecord(clone(fullRecord(PHRASE_B, B)))).resolves.toBeUndefined()
+		await mod.flushShellNativeSync()
+		expect(mod.pageWriteGateStatus().overwriteRefused - refusedBefore).toBe(0)
+		expect(pageBytes()).not.toBe(pageBefore)
+		if (where === 'page') {
+			expect(g.__shellWrites).toBe(1)
+			expect((g.__lastWrite as Loose).mnemonicPhrase).toBe(PHRASE_B)
+		}
+	})
+
+	// (2b) the repair also needs the copy's own keyID to be K: a copy under another keyID, whose mnemonic derives K, is refused
+	it('(2b) K≠E, native copy: a copy under another keyID (mnemonic derives K) is refused; nothing written', async () => {
+		await seedMismatchIn('native')
+		const before = storeBytes()
+		const otherKeyID = { mnemonicPhrase: PHRASE_B, isReady: true, profiles: [{ keyID: A.keyID, privateKeyArmor: A.privateKeyArmor }] }
+		await expect(mod.persistInitRecord(clone(otherKeyID))).rejects.toThrow('page_record_overwrite_refused')
+		expect(g.__shellWrites).toBe(0)
+		expect(storeBytes()).toBe(before)
+	})
+
+	// (3) a copy whose valid mnemonic derives another EOA (not K) is refused by each guard call; the old copies are kept
+	it.each(WHERE)('(3) K≠E, %s copy: a copy whose mnemonic derives another EOA is refused; old copies kept', async (where) => {
+		await seedMismatchIn(where)
+		const nativeBefore = storeBytes()
+		const pageBefore = pageBytes()
+		const otherEoa = { mnemonicPhrase: PHRASE_A, isReady: true, profiles: [{ keyID: B.keyID, privateKeyArmor: B.privateKeyArmor }] }
+		await expect(mod.persistInitRecord(clone(otherEoa))).rejects.toThrow('page_record_overwrite_refused')
+		expect(g.__shellWrites).toBe(0)
+		expect(storeBytes()).toBe(nativeBefore)
+		expect(pageBytes()).toBe(pageBefore)
+	})
+
+	// (4) a copy with an invalid mnemonic is refused by each guard call; the old copies are kept
+	it.each(WHERE)('(4) K≠E, %s copy: a copy with an invalid mnemonic is refused; old copies kept', async (where) => {
+		await seedMismatchIn(where)
+		const nativeBefore = storeBytes()
+		const pageBefore = pageBytes()
+		const invalid = { mnemonicPhrase: 'not a valid bip39 phrase for this fixture', isReady: true, profiles: [{ keyID: B.keyID, privateKeyArmor: B.privateKeyArmor }] }
+		await expect(mod.persistInitRecord(clone(invalid))).rejects.toThrow('page_record_overwrite_refused')
+		expect(g.__shellWrites).toBe(0)
+		expect(storeBytes()).toBe(nativeBefore)
+		expect(pageBytes()).toBe(pageBefore)
+	})
+
+	// (6) control: an existing native record with an empty keyID keeps the earlier behaviour: the guard does not refuse it (the copy goes on to the page write)
+	it('(6) control, empty keyID on the existing native record: not refused by the guard (unchanged)', async () => {
+		g.__shellStore = { mnemonicPhrase: PHRASE_A, isReady: true, profiles: [{ keyID: '', privateKeyArmor: A.privateKeyArmor }] }
+		const pageBefore = pageBytes()
+		const refusedBefore = mod.pageWriteGateStatus().overwriteRefused
+		await expect(mod.persistInitRecord(clone(fullRecord(PHRASE_B, B)))).resolves.toBeUndefined()
+		await mod.flushShellNativeSync()
+		expect(mod.pageWriteGateStatus().overwriteRefused - refusedBefore).toBe(0)
+		expect(pageBytes()).not.toBe(pageBefore)
+	})
 })
