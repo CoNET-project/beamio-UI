@@ -30,6 +30,7 @@ import { chatGenericLinkListPreview } from '@/utils/chatGenericLinkPreview'
 import { isCashTreesNativeWebView } from '@/utils/cashTreesNativeNfc'
 import { DeliveryHealthBanner } from '@/components/DeliveryHealthBanner'
 import { getHistoryListStatus, requestHistoryRetry, subscribeHistoryListStatus } from '@/services/historyListStatus'
+import { isShellContext } from '@/services/shellContext'
 import { qaLine } from '@/utils/qaLog'
 
 // 注意：不再接受 `list` prop。ChatList 内部直接从 useDaemonContext().profiles[0].chats
@@ -925,9 +926,9 @@ export default function ChatList({
           )}
           {historyStatus === 'error' && (
             <div data-testid="chat-list-history-error" role="alert" className="flex flex-col items-center gap-3 px-5 py-6 text-center text-slate-500 text-[14px]">
-              <span>{tu('chat.list_history_error')}</span>
+              <span>{tu(isShellContext() ? 'chat.list_shell_history_error' : 'chat.list_history_error')}</span>
               <button type="button" onClick={requestHistoryRetry} className="rounded-full bg-[#1652f0] px-4 py-2 text-[13px] font-semibold text-white">
-                {tu('chat.list_history_retry')}
+                {tu(isShellContext() ? 'chat.list_shell_history_retry' : 'chat.list_history_retry')}
               </button>
             </div>
           )}

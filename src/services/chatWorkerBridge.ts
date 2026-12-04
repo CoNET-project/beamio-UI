@@ -623,10 +623,6 @@ export const readShellHistoryForWarmup = async (
 	if (!bridge) return null
 	try {
 		const result = await readNativeHistoryForWarmup(bridge, isCurrent)
-		if (result.kind === 'not_ready') {
-			warmupHistoryOutcomeByAccount.set(owner, 'unknown')
-			return null
-		}
 		if (!isCurrent()) return null
 		warmupHistoryOutcomeByAccount.set(owner, 'complete')
 		return result.entries

@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-import { readNativeHistoryForWarmup, type NativeChatBridge } from './nativeConetChatTransport'
+import { readNativeHistoryForWarmup, SHELL_LOCAL_HISTORY_READ_TIMEOUT_MS, type NativeChatBridge } from './nativeConetChatTransport'
 
 const entry = { seq: 1, ts: 1, peer: '0xpeer', dir: 'in', body: 'message' }
 let sent: Array<Record<string, unknown>>
@@ -37,49 +37,48 @@ afterEach(() => {
 })
 
 describe('readNativeHistoryForWarmup', () => {
-	it('loads then reads rows before a live client exists', async () => {
+	it('sends one local-first historyRead and accepts rows without waiting for historyLoad', async () => {
 		const resultPromise = readNativeHistoryForWarmup(bridge, () => true)
-		const load = sent[0]
-		ack(Number(load.reqId), null)
-		await Promise.resolve()
-		const read = sent[1]
+		const read = sent[0]
 		expect(read.type).toBe('historyRead')
 		ack(Number(read.reqId), [entry])
 		await expect(resultPromise).resolves.toEqual({ kind: 'data', entries: [entry] })
-		expect(sent.map((item) => item.type)).toEqual(['historyLoad', 'historyRead'])
+		expect(sent).toHaveLength(1)
+		expect(read).toEqual({ type: 'historyRead', reqId: expect.any(Number) })
 	})
 
 	it('accepts only an explicit empty array as an empty history', async () => {
 		const resultPromise = readNativeHistoryForWarmup(bridge, () => true)
-		ack(Number(sent[0].reqId), null)
-		await Promise.resolve()
-		ack(Number(sent[1].reqId), [])
+		ack(Number(sent[0].reqId), [])
 		await expect(resultPromise).resolves.toEqual({ kind: 'data', entries: [] })
 	})
 
-	it('rejects a partially undecodable history array instead of treating it as complete', async () => {
+	it('waits after an acceptance-only ack, then accepts the valid business result in the same round', async () => {
 		const resultPromise = readNativeHistoryForWarmup(bridge, () => true)
-		ack(Number(sent[0].reqId), null)
-		await Promise.resolve()
-		ack(Number(sent[1].reqId), [entry, { seq: 2 }])
-		await expect(resultPromise).rejects.toThrow('history_read_incomplete')
+		ack(Number(sent[0].reqId), undefined)
+		expect(sent).toHaveLength(1)
+		ack(Number(sent[0].reqId), [entry])
+		await expect(resultPromise).resolves.toEqual({ kind: 'data', entries: [entry] })
 	})
 
 	it('rejects a partially undecodable history array instead of treating it as complete', async () => {
 		const resultPromise = readNativeHistoryForWarmup(bridge, () => true)
-		ack(Number(sent[0].reqId), null)
-		await Promise.resolve()
-		ack(Number(sent[1].reqId), [entry, { seq: 2 }])
+		ack(Number(sent[0].reqId), [entry, { seq: 2 }])
 		await expect(resultPromise).rejects.toThrow('history_read_incomplete')
 	})
 
-	it('keeps native not_ready distinct from empty', async () => {
+	it('uses one 30-second round and treats malformed/not_ready as no business result', async () => {
+		jest.useFakeTimers()
+		const nativeWindow = (globalThis as unknown as { window: { setTimeout: typeof setTimeout } }).window
+		const originalSetTimeout = nativeWindow.setTimeout
+		nativeWindow.setTimeout = setTimeout
 		const resultPromise = readNativeHistoryForWarmup(bridge, () => true)
-		ack(Number(sent[0].reqId), null)
-		await Promise.resolve()
-		ack(Number(sent[1].reqId), { source: 'not_ready' })
-		await expect(resultPromise).resolves.toEqual({ kind: 'not_ready' })
-		expect(sent.map((item) => item.type)).toEqual(['historyLoad', 'historyRead'])
+		ack(Number(sent[0].reqId), { source: 'not_ready' })
+		jest.advanceTimersByTime(SHELL_LOCAL_HISTORY_READ_TIMEOUT_MS)
+		await expect(resultPromise).rejects.toThrow('timeout (historyRead)')
+		expect(sent).toHaveLength(1)
+		nativeWindow.setTimeout = originalSetTimeout
+		jest.useRealTimers()
 	})
 
 	it('discards a late answer after the owner changes', async () => {

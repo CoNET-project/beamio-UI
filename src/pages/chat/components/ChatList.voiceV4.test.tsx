@@ -206,6 +206,7 @@ test('warmup preview mounts the real Chat route and loading ChatList before its 
 	}
 	try {
 		render(<DeferredWarmupHarness />)
+		expect(screen.getByText('Chat')).toBeInTheDocument()
 		expect(screen.getByTestId('chat-list-loading')).toBeInTheDocument()
 		expect(screen.getByText('Local warmup row')).toBeInTheDocument()
 		expect(mockRenderThread).not.toHaveBeenCalled()
@@ -277,10 +278,8 @@ test('actual identity parser and shell init accept matching already_exists despi
 		}
 		render(<RenderRoute />)
 		expect(screen.getByTestId('chat-list-loading')).toBeInTheDocument()
-		await waitFor(() => expect(sent.map((item) => item.type)).toEqual(['historyLoad']))
-		respond(Number(sent[0].reqId), null)
-		await waitFor(() => expect(sent.map((item) => item.type)).toEqual(['historyLoad', 'historyRead']))
-		respond(Number(sent[1].reqId), [])
+		await waitFor(() => expect(sent.map((item) => item.type)).toEqual(['historyRead']))
+		respond(Number(sent[0].reqId), [])
 		expect(screen.queryByText(/Setting up/i)).toBeNull()
 		expect(mockRenderThread).not.toHaveBeenCalled()
 	} finally {

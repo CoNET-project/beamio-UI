@@ -24,6 +24,19 @@ import { useHomeHandoffView } from '../services/homeBridgeHandoff'
 import { getHomeHandoffGeneration } from '../services/homeBridgeHandoff'
 import { getShellChatWarmupPreview, shellChatWarmupPreviewMatches, subscribeShellChatWarmupPreview } from '../services/shellChatWarmupPreview'
 import { shellPublicEoaOrEmpty } from '../services/nativeIdentityPublic'
+import IdentityEntryPrompt from './IdentityEntryPrompt'
+import { getCachedHello, onHelloValid, probeNativeCapabilities } from '../services/nativeChatRouteRegister'
+import { LOCAL_FIRST_CHAT_CAPABILITY } from '../services/shellChatState'
+import { isShellContext } from '../services/shellContext'
+import { openExternalUrl } from '../utils/cashTreesNativeNfc'
+import { APP_STORE_URL, GOOGLE_PLAY_URL } from '../services/callUpgradePrompt'
+
+type LocalFirstHandshake = 'checking' | 'update' | 'ready'
+
+function localFirstHandshakeOf(answer: { answered: boolean; capabilities: string[] } | null): LocalFirstHandshake {
+	if (!answer) return 'checking'
+	return answer.answered && answer.capabilities.includes(LOCAL_FIRST_CHAT_CAPABILITY) ? 'ready' : 'update'
+}
 
 function usePgpTemporary(): boolean {
 	return useSyncExternalStore(subscribeShellPgpTemporary, getShellPgpTemporary, getShellPgpTemporary)
@@ -169,30 +182,57 @@ export function ShellIdentityRetryNotice() {
  * stopped automatic retries, then the unavailable state, then the identity and restore notices.
  */
 export function ShellChatGate({ children }: { children: ReactNode }) {
+	const onChatRoute = typeof window !== 'undefined' && window.location.pathname.toLowerCase() === '/chat'
+	const [localFirst, setLocalFirst] = useState<LocalFirstHandshake>(() => localFirstHandshakeOf(getCachedHello()))
+	useEffect(() => {
+		if (!isShellContext() || !onChatRoute) return
+		let mounted = true
+		const unsubscribe = onHelloValid((answer) => {
+			if (mounted) setLocalFirst(localFirstHandshakeOf(answer))
+		})
+		void probeNativeCapabilities().then((answer) => {
+			if (mounted) setLocalFirst(localFirstHandshakeOf(answer))
+		})
+		return () => { mounted = false; unsubscribe() }
+	}, [onChatRoute])
 	useSyncExternalStore(subscribeShellChatWarmupPreview, getShellChatWarmupPreview, () => null)
 	const homeHandoff = useHomeHandoffView()
 	const state = useShellChatUiState()
 	const pgp = usePgpRestoreFailure()
-	const identityPending = useShellIdentityPending()
 	const pgpTemporary = usePgpTemporary()
-	const firstIdentity = useShellFirstIdentity()
-	const setup = useFirstIdentitySetup()
+	const pgpTemporaryStopped = useSyncExternalStore(subscribeShellPgpTemporary, getShellPgpTemporaryStopped, getShellPgpTemporaryStopped)
 	const closed = useIdentityClosedState()
 	const retriesStopped = useShellRetryExhausted()
+	useVisibleReadPoll(retriesStopped, undefined, requestShellRetryNow)
+	useVisibleReadPoll(pgpTemporaryStopped, undefined, requestShellRetryNow)
 	const handoffOwner = homeHandoff.kind === 'pending' || homeHandoff.kind === 'syncing' || homeHandoff.kind === 'failed' || homeHandoff.kind === 'awaiting_init'
 	const warmupOwner = handoffOwner ? homeHandoff.eoa : shellPublicEoaOrEmpty()
 	const warmupGeneration = handoffOwner ? homeHandoff.generation : getHomeHandoffGeneration()
 	const warmupPreview = shellChatWarmupPreviewMatches(warmupOwner, warmupGeneration)
-	if (handoffOwner && !warmupPreview) return <HomeBridgeHandoffNotice />
-	if (closed) return <ShellIdentityClosedNotice />
-	if (retriesStopped) return <ShellRetryExhaustedNotice />
-	if (state === 'chat_unavailable' && !warmupPreview) return <ShellChatUnavailableNotice />
-	if (state === 'identity_pending' && !warmupPreview) return <ShellIdentityPendingNotice />
-	if (identityPending && !warmupPreview) return <ShellIdentityRetryNotice />
-	if (pgpTemporary && !warmupPreview) return <ShellPgpTemporaryNotice />
-	if (pgp) return <PgpRestoreFailedNotice code={pgp} />
-	if (setup === 'setting_up' && !warmupPreview) return <FirstIdentitySettingUpNotice />
-	if (setup === 'failed') return <FirstIdentityFailedNotice />
-	if (firstIdentity && !warmupPreview) return <PgpFirstIdentityNotice />
-	return <>{children}</>
+	const gateState = handoffOwner ? 'handoff' : closed ? 'identity_closed' : retriesStopped ? 'retry_exhausted' : pgp ? 'pgp_failed' : pgpTemporary ? 'pgp_temporary' : state === 'chat_unavailable' ? 'chat_unavailable' : null
+	const showGateStatus = !!gateState && gateState !== 'handoff' && gateState !== 'identity_closed' && (!warmupPreview || ['retry_exhausted', 'pgp_failed'].includes(gateState))
+	const retryAllowed = gateState === 'pgp_temporary' || gateState === 'retry_exhausted' || (gateState === 'chat_unavailable' && getNativeIdentityCapability() !== 'missing')
+	return (
+		<>
+			{isShellContext() && onChatRoute && localFirst === 'update' && (
+				<div role="status" data-testid="chat-local-first-update" data-capability={LOCAL_FIRST_CHAT_CAPABILITY} className="mx-auto w-full max-w-3xl px-4 py-2 text-sm text-slate-700">
+					<span>{tu('chat.local_first.update')}</span>
+					<button type="button" className="ml-3 underline" onClick={() => {
+						const ios = !!(window as Window & { CashTreesIOS?: unknown }).CashTreesIOS
+						openExternalUrl(ios ? APP_STORE_URL : GOOGLE_PLAY_URL)
+					}}>{tu('chat.local_first.update_action')}</button>
+				</div>
+			)}
+			{handoffOwner && !warmupPreview && <HomeBridgeHandoffNotice />}
+			{closed && <ShellIdentityClosedNotice inline />}
+			{showGateStatus && (
+				<div role="status" aria-live="polite" data-testid="chat-page-gate-status" data-state={gateState} data-warmup-preview={warmupPreview ? 'true' : 'false'} className="mx-auto w-full max-w-3xl px-4 py-2 text-sm text-slate-700">
+					<span>{gateState === 'pgp_temporary' ? tu('pgp.temporary.body') : gateState === 'pgp_failed' ? tu('chat.restore_retry.body') : gateState === 'chat_unavailable' ? tu('native_not_ready_hint') : tu('pgp.temporary.stopped')}</span>
+					{retryAllowed && <button type="button" className="ml-3 underline" onClick={() => gateState === 'chat_unavailable' ? requestNativeIdentityRetry() : requestShellRetryNow()}>{tu('native_not_ready_retry_action')}</button>}
+				</div>
+			)}
+			<IdentityEntryPrompt inline />
+			{children}
+		</>
+	)
 }

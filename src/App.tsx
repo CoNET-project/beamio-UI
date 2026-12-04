@@ -70,6 +70,10 @@ import { historyLoadOutcome, onHistoryLoadOutcome, readShellHistoryForWarmup, sh
 import { getShellChatWarmupPreview, shellChatWarmupPreviewMatches, subscribeShellChatWarmupPreview } from '@/services/shellChatWarmupPreview'
 import { waitForHistoryMerge } from '@/services/historyMergeWait'
 import { shellPublicEoaOrEmpty, onShellPublicEoaChange } from '@/services/nativeIdentityPublic'
+import { getCachedHello, onHelloValid } from '@/services/nativeChatRouteRegister'
+import { LOCAL_FIRST_CHAT_CAPABILITY } from '@/services/shellChatState'
+import { grantShellChatWarmupPreview } from '@/services/shellChatWarmupPreview'
+import { readPersistedShellEoa } from '@/services/shellIdentitySource'
 import { nativeRoutes } from "@/services/chatWorkerBridge"
 import { nativeReceiptPath } from "@/services/receiptCapability"
 import { awaitWorkerHistoryTail, onHistoryBuffer, loadWorkerHistory, resumeNativeChatListen, onWorkerReady, readDecryptedChatHistory, boundAccountOfActiveClient, setCurrentAccountGetter, captureInboundAckTarget, nativeAckAfterAppendActive, releaseInboundLines, inboundAckIsBrowser, inboundArmorHashesOf, isInboundLineMarked } from "@/services/chatWorkerBridge"
@@ -497,6 +501,8 @@ function AppShell() {
 
   const navigate = useNavigate()
   const location = useLocation()
+  const activePathnameRef = useRef(location.pathname)
+  activePathnameRef.current = location.pathname
 
   /** Restore merchant/coupon + `ref=` / `invite=` stashed on app-download before App Store install. */
   useLayoutEffect(() => {
@@ -2003,6 +2009,8 @@ function AppShell() {
 	ensureProfilesForAddressesRef.current = ensureProfilesForAddresses
 	/** entries already merged in this session (see historyRestoreSeen.ts). */
 	const restoredHistoryKeysRef = useRef<Set<string>>(new Set())
+	/** Plaintext stays only in memory, partitioned by the current native EOA, until its matching page profile can receive it. */
+	const pendingShellHistoryRef = useRef<Map<string, HistoryEntry[]>>(new Map())
 	// one source for the account of the history: accountEoaFor of the signing key.
 	// The worker client is bound to the account it was created for (boundAccountOfActiveClient); a batch or a read is used only when they match.
 	// Stable identities (no state in them), so the effects that use them do not re-run on each render.
@@ -2011,6 +2019,7 @@ function AppShell() {
 			(accountEoaFor(resolveSigningPrivateKeyArmor(profile)) || '').toLowerCase(),
 		[],
 	)
+	const shellBoundEoaNow = () => (readPersistedShellEoa() || shellPublicEoaOrEmpty()).toLowerCase()
 	/**
 	 * The account of the full history read and its merge. Browser: as historyAccountOf (the page key's account). Shell: the page holds no signing
 	 * key, so it is the public EOA of the native identity (identityPublic), and only while the page's profile is that same account; a profile of
@@ -2019,11 +2028,12 @@ function AppShell() {
 	const corpusAccountOf = useCallback(
 		(profile: { privateKeyArmor?: string | null; keyID?: unknown } | null | undefined): string => {
 			if (isShellContext()) {
-				const native = shellPublicEoaOrEmpty().toLowerCase()
+				const native = shellBoundEoaNow()
 				const keyId = typeof profile?.keyID === 'string' ? profile.keyID.trim().toLowerCase() : ''
-				// not the native account (or the native identity is not known yet): the page-key account, as before; the merge then drops it
-				// unless it equals the native EOA (shellAccountCheck)
-				return native && keyId === native ? native : historyAccountOf(profile)
+			// The current native wallet is authoritative before the shell profile finishes loading public fields.
+			// A populated profile for another EOA still blocks the old shell binding during an account switch.
+			const chatRoute = activePathnameRef.current.toLowerCase() === '/chat'
+			return native && (!keyId || keyId === native || chatRoute) ? native : historyAccountOf(profile)
 			}
 			return historyAccountOf(profile)
 		},
@@ -2055,7 +2065,7 @@ function AppShell() {
 			},
 			accountOfKey: (pk) => accountEoaFor(pk) || '',
 			// shell: no page key; the batch account must be the native identity's EOA
-			shellAccountCheck: isShellContext() ? (account: string) => shellPublicEoaOrEmpty().toLowerCase() === account : undefined,
+			shellAccountCheck: isShellContext() ? (account: string) => shellBoundEoaNow() === account : undefined,
 			seen: restoredHistoryKeysRef.current,
 			isCancelled: () => cancelled,
 			existingPeersNow: () => {
@@ -2280,16 +2290,30 @@ function AppShell() {
 	// arrives later, after a restore or a re-import, and when the worker is ready. A load or a buffer batch does not run it.
 	const [workerEpoch, setWorkerEpoch] = useState(0)
 	const [warmupPreviewTick, setWarmupPreviewTick] = useState(0)
+	const [nativeEoaTick, setNativeEoaTick] = useState(0)
 	useEffect(() => subscribeShellChatWarmupPreview(() => setWarmupPreviewTick((n) => n + 1)), [])
+	// The route itself owns the first-frame local history read. It does not wait for PGP restore/startup.
+	useEffect(() => {
+		if (!isShellContext() || location.pathname.toLowerCase() !== '/chat') return
+		const pageOwner = corpusAccountOf(profiles?.[0])
+		const nativeOwner = shellBoundEoaNow()
+		if (!pageOwner || !nativeOwner || pageOwner !== nativeOwner) return
+		grantShellChatWarmupPreview(nativeOwner)
+		setWarmupPreviewTick((n) => n + 1)
+	}, [location.pathname, profiles, nativeEoaTick])
+	useEffect(() => onHelloValid(() => setWarmupPreviewTick((n) => n + 1)), [])
 	useEffect(() => onWorkerReady(() => { setWorkerEpoch((n) => n + 1); if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('chat_worker_ready'); void refreshEvidenceOnWorkerReady() }), [])
 	const corpusReadRef = useRef<CorpusReadScheduler | null>(null)
+	const localFirstChatRouteNow = () => isShellContext() && activePathnameRef.current.toLowerCase() === '/chat'
+	const localFirstHelloReady = () => !!getCachedHello()?.capabilities.includes(LOCAL_FIRST_CHAT_CAPABILITY)
 	if (!corpusReadRef.current) {
 		corpusReadRef.current = createCorpusReadScheduler({
 			read: () => {
 				const account = historyAccountNow()
 				const preview = getShellChatWarmupPreview()
-				if (isShellContext() && location.pathname.toLowerCase() === '/chat' && preview?.eoa === account && shellChatWarmupPreviewMatches(account, preview.generation) && boundAccountOfActiveClient()?.toLowerCase() !== account) {
-					return readShellHistoryForWarmup(account, () => location.pathname.toLowerCase() === '/chat' && historyAccountNow() === account && shellChatWarmupPreviewMatches(account, preview.generation) && shellPublicEoaOrEmpty().toLowerCase() === account)
+				if (localFirstChatRouteNow() && preview?.eoa === account && shellChatWarmupPreviewMatches(account, preview.generation)) {
+					if (!localFirstHelloReady()) return Promise.resolve(null)
+					return readShellHistoryForWarmup(account, () => localFirstChatRouteNow() && historyAccountNow() === account && shellChatWarmupPreviewMatches(account, preview.generation) && shellBoundEoaNow() === account)
 				}
 				return readDecryptedChatHistory()
 			},
@@ -2297,7 +2321,15 @@ function AppShell() {
 			// true only when every message of the read is in the page's conversations (the state update records what it merged).
 			apply: async (entries, account) => {
 				const applyNow = applyEntriesRef.current
-				if (historyAccountNow() !== account || !applyNow) return false
+				if (historyAccountNow() !== account) return false
+				if (isShellContext() && !CoNET_Data?.profiles?.[0]) {
+					pendingShellHistoryRef.current.set(account, entries)
+					return false
+				}
+				if (!applyNow) {
+					if (isShellContext()) pendingShellHistoryRef.current.set(account, entries)
+					return false
+				}
 				await applyNow(entries)
 				return waitForHistoryMerge(() => unmergedHistoryEntries(account, restoredHistoryKeysRef.current, entries).length === 0)
 			},
@@ -2305,37 +2337,66 @@ function AppShell() {
 			readConfirmsWhole: () => {
 				const account = historyAccountNow()
 				const preview = getShellChatWarmupPreview()
-				return isShellContext() && location.pathname.toLowerCase() === '/chat' && preview?.eoa === account && shellChatWarmupPreviewMatches(account, preview.generation) && boundAccountOfActiveClient()?.toLowerCase() !== account && shellWarmupHistoryOutcome(account) === 'complete'
+				return localFirstChatRouteNow() && localFirstHelloReady() && preview?.eoa === account && shellChatWarmupPreviewMatches(account, preview.generation) && shellWarmupHistoryOutcome(account) === 'complete'
 			},
-			isCurrent: (account) => historyAccountNow() === account && (getShellChatWarmupPreview()?.eoa !== account || location.pathname.toLowerCase() === '/chat'),
-			boundAccount: () => boundAccountOfActiveClient() ?? (location.pathname.toLowerCase() === '/chat' && shellChatWarmupPreviewMatches(historyAccountNow()) ? historyAccountNow() : null),
+			isCurrent: (account) => {
+				const profileOwner = String(CoNET_Data?.profiles?.[0]?.keyID || '').trim().toLowerCase()
+				return historyAccountNow() === account && (getShellChatWarmupPreview()?.eoa !== account || localFirstChatRouteNow()) && (!isShellContext() || !profileOwner || profileOwner === account)
+			},
+			boundAccount: () => localFirstChatRouteNow() && localFirstHelloReady() && shellChatWarmupPreviewMatches(historyAccountNow())
+				? historyAccountNow()
+				: boundAccountOfActiveClient(),
 			// The seen set is cleared only when the account goes empty or changes; a key that is briefly missing does not clear it.
 			onReset: () => restoredHistoryKeysRef.current.clear(),
 			// shell: a failed or empty read is retried on the cold-start backoff (a 60 s window, no attempt-count stop), and the chat list says
 			// "loading" until the read settles. The browser keeps its rules.
 			backoff: isShellContext() ? createColdStartBackoff() : undefined,
 			onStatus: isShellContext() ? setHistoryListStatus : undefined,
+			autoRetryAllowed: () => !localFirstChatRouteNow() || !localFirstHelloReady(),
+			deferIncomplete: () => localFirstChatRouteNow() && localFirstHelloReady() && (!CoNET_Data?.profiles?.[0] || !applyEntriesRef.current),
 			// also to the native log (a production build strips console.info): each corpus read, its entries and its settle reach a device capture
 			log: (line) => publishNativePwaLog('info', line),
 		})
 	}
 	useEffect(() => onHistoryLoadOutcome(() => corpusReadRef.current?.loadOutcomeChanged()), [])
+	useEffect(() => {
+		const owner = shellBoundEoaNow()
+		for (const account of pendingShellHistoryRef.current.keys()) if (account !== owner) pendingShellHistoryRef.current.delete(account)
+	}, [profiles, nativeEoaTick])
+	useEffect(() => {
+		const account = historyAccountNow()
+		const rows = pendingShellHistoryRef.current.get(account)
+		const profileOwner = String(CoNET_Data?.profiles?.[0]?.keyID || '').trim().toLowerCase()
+		const applyNow = applyEntriesRef.current
+		if (!rows?.length || !account || !applyNow || !localFirstChatRouteNow() || shellBoundEoaNow() !== account || (profileOwner && profileOwner !== account)) return
+		let cancelled = false
+		void applyNow(rows).then(async () => {
+			if (cancelled) return
+			const merged = await waitForHistoryMerge(() => unmergedHistoryEntries(account, restoredHistoryKeysRef.current, rows).length === 0)
+			if (cancelled || !merged) return
+			pendingShellHistoryRef.current.delete(account)
+			setWarmupPreviewTick((n) => n + 1)
+		})
+		return () => { cancelled = true }
+	}, [profiles, workerEpoch, warmupPreviewTick, location.pathname])
 	// the list's retry button: the history is loaded again and the full read starts over
-	useEffect(() => connectHistoryRetry(() => loadWorkerHistory(undefined, 'foreground_resume'), () => corpusReadRef.current?.retry()), [])
+	useEffect(() => connectHistoryRetry(() => {
+		if (localFirstChatRouteNow() && localFirstHelloReady() && shellChatWarmupPreviewMatches(historyAccountNow())) return
+		return loadWorkerHistory(undefined, 'foreground_resume')
+	}, () => corpusReadRef.current?.retry()), [])
 	const historyKeyPresent = !!(profiles?.[0]?.privateKeyArmor || '').trim()
 	// shell: the read runs again when the chat start succeeds (identity ready, listen started)
 	const [shellStartedTick, setShellStartedTick] = useState(0)
 	const lastHistoryGateLogRef = useRef('')
 	// shell: the native public EOA becoming known changes the account of the history read, so the read gate is evaluated again at that moment
-	const [nativeEoaTick, setNativeEoaTick] = useState(0)
 	useEffect(() => onShellPublicEoaChange(() => setNativeEoaTick((n) => n + 1)), [])
 	useEffect(() => onShellChatStarted(() => setShellStartedTick((n) => n + 1)), [])
 	useEffect(() => {
 		// The account is the same source as the owner of a merge (accountEoaFor), not the keyID.
 		const account = corpusAccountOf(profiles?.[0])
 		// Shell: ready means the account exists and the native chat client is ready and bound to it (the page holds no key). Browser: the page key.
-		const warmupPreview = isShellContext() && location.pathname.toLowerCase() === '/chat' && shellChatWarmupPreviewMatches(account) && shellPublicEoaOrEmpty().toLowerCase() === account
-		const keyReady = isShellContext() ? !!account && (boundAccountOfActiveClient() === account || warmupPreview) : !!resolveSigningPrivateKeyArmor(profiles?.[0])
+		const warmupPreview = isShellContext() && location.pathname.toLowerCase() === '/chat' && shellChatWarmupPreviewMatches(account) && shellBoundEoaNow() === account
+		const keyReady = isShellContext() ? !!account && localFirstHelloReady() && (boundAccountOfActiveClient() === account || warmupPreview) : !!resolveSigningPrivateKeyArmor(profiles?.[0])
 		if (isShellContext()) {
 			// booleans and integers only (no address, key or content): why the full history read has no account or no ready client (once per distinct state).
 			// also in a build without the QA counter, and to the native log: the conversation list stays on "Loading conversations…" until this read settles.

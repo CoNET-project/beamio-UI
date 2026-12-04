@@ -189,6 +189,8 @@ const HISTORY_READY_WAIT_MS = 90_000
 const HISTORY_ASSUMED_REPEAT_MS = 8_000
 /** A native restore downloads every fragment; iOS 0.1.4 does it one by one. */
 const HISTORY_LOAD_TIMEOUT_MS = 300_000
+/** PWA local-first first-frame contract: one business read round, at most 30 seconds. */
+export const SHELL_LOCAL_HISTORY_READ_TIMEOUT_MS = 30_000
 /** An append uploads a fragment + the index, then relays the head pointer. */
 /** the page's own capability (init payload `pageCapabilities`): inbound `ackInbound` only after `historyAppend` ok */
 export const ACK_AFTER_APPEND_CAPABILITY = 'ackAfterAppend.v1'
@@ -1420,7 +1422,7 @@ export function createNativeConetChatClient(
 	return new NativeConetChatClientImpl(config, bridge)
 }
 
-export type WarmupHistoryRead = { kind: 'data'; entries: HistoryEntry[] } | { kind: 'not_ready' }
+export type WarmupHistoryRead = { kind: 'data'; entries: HistoryEntry[] }
 
 /**
  * Read the current native session's history without constructing or starting a chat listener.
@@ -1432,43 +1434,43 @@ export async function readNativeHistoryForWarmup(
 	isCurrentOwner: () => boolean,
 ): Promise<WarmupHistoryRead> {
 	if (typeof window === 'undefined' || !isCurrentOwner()) throw new Error('history_owner_changed')
-	const request = <T,>(command: string, timeoutMs: number): Promise<T> => {
-		const reqId = nextChatTransportReqId()
-		return new Promise<T>((resolve, reject) => {
-			const finish = (error?: Error, value?: T) => {
-				window.removeEventListener(bridge.eventName, onEvent)
-				window.clearTimeout(timer)
-				if (error) reject(error)
-				else resolve(value as T)
-			}
-			const onEvent = (ev: Event) => {
-				const detail = (ev as CustomEvent).detail as Record<string, unknown> | undefined
-				if (!detail || typeof detail !== 'object') return
-				const action = String(detail.action || '')
-				const msg = (action === 'chatModuleEvent' ? detail.event ?? detail.payload : detail) as Record<string, unknown> | undefined
-				if (!msg || !['ack', 'ready'].includes(String(msg.type || '')) || Number(msg.reqId) !== reqId) return
-				if (!isCurrentOwner()) { finish(new Error('history_owner_changed')); return }
-				if (msg.type === 'ready' || msg.ok === true) finish(undefined, msg.result as T)
-				else finish(new Error(String(msg.error || 'native_ack_failed')))
-			}
-			const timer = window.setTimeout(() => finish(new Error(`native chat request timeout (${command})`)), timeoutMs)
-			window.addEventListener(bridge.eventName, onEvent)
-			try {
-				assertNoKeyOverBridge({ type: command, reqId, ...(command === 'historyLoad' ? { options: {} } : {}) }, `${bridge.label} warmup`)
-				bridge.postCommand({ type: command, reqId, ...(command === 'historyLoad' ? { options: {} } : {}) })
-			} catch (error) {
-				finish(error instanceof Error ? error : new Error('native_command_unavailable'))
-			}
-		})
-	}
-	const load = await request<unknown>('historyLoad', HISTORY_LOAD_TIMEOUT_MS)
+	const reqId = nextChatTransportReqId()
+	const read = await new Promise<unknown>((resolve, reject) => {
+		let done = false
+		const finish = (error?: Error, value?: unknown) => {
+			if (done) return
+			done = true
+			window.removeEventListener(bridge.eventName, onEvent)
+			window.clearTimeout(timer)
+			if (error) reject(error)
+			else resolve(value)
+		}
+		const onEvent = (ev: Event) => {
+			const detail = (ev as CustomEvent).detail as Record<string, unknown> | undefined
+			if (!detail || typeof detail !== 'object') return
+			const action = String(detail.action || '')
+			const msg = (action === 'chatModuleEvent' ? detail.event ?? detail.payload : detail) as Record<string, unknown> | undefined
+			if (!msg || !['ack', 'ready'].includes(String(msg.type || '')) || Number(msg.reqId) !== reqId) return
+			if (!isCurrentOwner()) { finish(new Error('history_owner_changed')); return }
+			if (msg.type === 'ack' && msg.ok === false) { finish(new Error(String(msg.error || 'native_ack_failed'))); return }
+			const result = msg.result
+			// A transport acceptance ACK without a business result is not a history answer; keep the same round open.
+			const normalized = normalizeHistoryEntries(result)
+			if (!normalized) return
+			if (normalized.length < historyRowCount(result)) { finish(new Error('history_read_incomplete')); return }
+			finish(undefined, result)
+		}
+		const timer = window.setTimeout(() => finish(new Error('native chat request timeout (historyRead)')), SHELL_LOCAL_HISTORY_READ_TIMEOUT_MS)
+		window.addEventListener(bridge.eventName, onEvent)
+		try {
+			const command = { type: 'historyRead', reqId }
+			assertNoKeyOverBridge(command, `${bridge.label} warmup`)
+			bridge.postCommand(command)
+		} catch (error) {
+			finish(error instanceof Error ? error : new Error('native_command_unavailable'))
+		}
+	})
 	if (!isCurrentOwner()) throw new Error('history_owner_changed')
-	if (load && typeof load === 'object' && (load as { source?: unknown }).source === 'not_ready') return { kind: 'not_ready' }
-	// A load ack only accepts the request. The explicit read is the data result; absence of
-	// a historyBuffer event or a null load result never means an empty corpus.
-	const read = await request<unknown>('historyRead', 60_000)
-	if (!isCurrentOwner()) throw new Error('history_owner_changed')
-	if (read && typeof read === 'object' && (read as { source?: unknown }).source === 'not_ready') return { kind: 'not_ready' }
 	const entries = normalizeHistoryEntries(read)
 	if (!entries) throw new Error('history_read_unavailable')
 	if (entries.length < historyRowCount(read)) throw new Error('history_read_incomplete')

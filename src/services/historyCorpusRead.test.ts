@@ -92,6 +92,46 @@ describe('when the corpus is read', () => {
 })
 
 describe('shell warmup reader outcomes', () => {
+	it('local-first empty history is terminal for the round and does not schedule a second read', async () => {
+		const next = jest.fn(() => ({ kind: 'wait' as const, attempt: 1, delayMs: 1, elapsedMs: 0 }))
+		const reset = jest.fn()
+		const statuses: string[] = []
+		let reads = 0
+		const scheduler = createCorpusReadScheduler({
+			read: async () => { reads += 1; return [] },
+			apply: () => true,
+			boundAccount: () => ACCOUNT_X,
+			loadOutcome: () => 'complete',
+			readConfirmsWhole: () => true,
+			backoff: { next, reset, attempts: () => 0 },
+			autoRetryAllowed: () => false,
+			onStatus: (status) => statuses.push(status),
+		})
+		scheduler.sync(st())
+		await flush()
+		expect(reads).toBe(1)
+		expect(next).not.toHaveBeenCalled()
+		expect(statuses.at(-1)).toBe('settled')
+		expect(scheduler.state().doneFor).toBe(`${ACCOUNT_X}#1`)
+	})
+
+	it('local-first failed round shows error without automatic retry', async () => {
+		const next = jest.fn(() => ({ kind: 'wait' as const, attempt: 1, delayMs: 1, elapsedMs: 0 }))
+		const statuses: string[] = []
+		const scheduler = createCorpusReadScheduler({
+			read: async () => null,
+			apply: () => true,
+			boundAccount: () => ACCOUNT_X,
+			backoff: { next, reset: () => undefined, attempts: () => 0 },
+			autoRetryAllowed: () => false,
+			onStatus: (status) => statuses.push(status),
+		})
+		scheduler.sync(st())
+		await flush()
+		expect(next).not.toHaveBeenCalled()
+		expect(statuses.at(-1)).toBe('error')
+	})
+
 	it('a validated warmup read can settle after one deferred result without listener readiness', async () => {
 		let complete = false
 		let resolveRead!: (rows: HistoryEntry[] | null) => void

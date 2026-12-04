@@ -5,7 +5,8 @@
 import { requestUserReload } from '@/services/chatWriteLock'
 import { watchActiveWalletChanges } from '@/services/walletSwitchSignal'
 import { useEffect, useRef, useState } from 'react'
-import { Outlet } from 'react-router-dom'
+import { Outlet, useLocation } from 'react-router-dom'
+import IdentityEntryPrompt from '@/components/IdentityEntryPrompt'
 import { useDaemonContext } from '@/providers/DaemonProvider'
 import { checkStorageWithStatus, checkStorageWithStatusWithTimeout, checkStorageWithTransientRetry, persistPageIdbMnemonic, registrationStateVia, persistPageIdbPasscodeRecord, readPageCipherEnvelope, readStoredRecordForVerify, shellCiphertextRecordAccount, sendPendingProfileSync, storeSystemDataAndWait } from '@/services/beamio'
 import { sendPwaEmptySignalIfExplicitEmpty } from '@/services/pwaEmptySignal'
@@ -64,7 +65,6 @@ import { VAULT_LOCKED_EVENT } from '@/services/walletVaultEvents'
 import { lockChatAccess } from '@/services/passcode/chatAccessGuard'
 import SplashScreen from '@/components/SplashScreen'
 import { EmbeddedPwaUpdateBanner } from '@/components/EmbeddedPwaUpdateBanner'
-import IdentityEntryPrompt from '@/components/IdentityEntryPrompt'
 import ResumeNoticeCard from '@/components/ResumeNoticeCard'
 import { CONET_RPC_SECONDARY, CONET_RPC_URL } from '@/config/chainAddresses'
 import { flushQueuedResume, hasResumeFired, clearResumeFired, hasQueuedResume, markResumeFired, registerResumeBusyProbe, requestResumeRoute, resumeCreateCheck, resumeEvidenceValid, resumeVerdictStamp, type ResumeDeps, type ResumeVerdict } from '@/services/resumeCreate'
@@ -209,6 +209,8 @@ const SHELL_SCREEN_REASONS: ReadonlySet<string> = new Set([OLD_SHELL_UPGRADE_REA
 
 export default function AppEntryGate() {
 	const { setIsInitialLoading } = useDaemonContext()
+	const location = useLocation()
+	const onChatRoute = /^\/chat(?:\/|$)/i.test(location.pathname)
 	// Passcode lock (D19): the wallet is encrypted with a passcode and not unlocked yet. No app content mounts.
 	// (items 2 and 3): the native no-key decision lives in one controller; the component forwards events.
 	const [noKeyCtl] = useState(() => new AppEntryNoKeyController())
@@ -2598,9 +2600,8 @@ export default function AppEntryGate() {
 	return (
 		<div className="flex h-full min-h-[100dvh] w-full flex-col">
 			<EmbeddedPwaUpdateBanner />
-			{/* One retry control at a time (S25 r88: the G1 page showed Try again and Retry): while any start screen of the gate is shown, the identity prompt is not mounted.
-			    The hold page (2026-11-21) shows only the gate's retry, the unlock control when locked, and the restore button below. */}
-			{!storageUnavailable && !(splashVisible && startupRetryOffered) && <IdentityEntryPrompt />}
+			{/* Keep the existing prompt on other pages; Chat mounts its own inline version inside the page. */}
+			{!onChatRoute && !storageUnavailable && !(splashVisible && startupRetryOffered) && <IdentityEntryPrompt />}
 			<ResumeNoticeCard />
 			{splashVisible && <SplashScreen />}
 			{/* 0.53.44: the loading page has no Try Again and no Restore Wallet. The

@@ -7,22 +7,21 @@ jest.mock('../services/chat', () => ({ regeneratePgpKeyByUser: jest.fn() }))
 
 afterEach(() => act(() => setFirstIdentitySetup('idle')))
 
-describe('ShellChatGate during the first identity setup (QA builds)', () => {
-	it('setting up: the notice, no button, no chat', () => {
+	describe('ShellChatGate does not depend on first_identity SDK states', () => {
+	it('setting_up: Chat page stays mounted and SDK-specific state does not replace it', () => {
 		render(<ShellChatGate><div data-testid="chat" /></ShellChatGate>)
 		expect(screen.getByTestId('chat')).toBeTruthy()
 		act(() => setFirstIdentitySetup('setting_up'))
-		expect(screen.getByTestId('first-identity-setting-up')).toBeTruthy()
-		expect(screen.queryByTestId('chat')).toBeNull()
-		expect(screen.queryAllByRole('button')).toHaveLength(0)
-		expect(screen.getByText('chat.identity_setting_up.title')).toBeTruthy()
+		expect(screen.getByTestId('chat')).toBeTruthy()
+		expect(screen.queryByTestId('chat-page-gate-status')).toBeNull()
+		expect(screen.queryByRole('dialog')).toBeNull()
 	})
-	it('failed: the failure notice, no button; idle again: the chat returns', () => {
+	it('failed: the SDK-specific state stays out of the PWA route decision', () => {
 		render(<ShellChatGate><div data-testid="chat" /></ShellChatGate>)
 		act(() => setFirstIdentitySetup('failed'))
-		expect(screen.getByTestId('first-identity-failed')).toBeTruthy()
-		expect(screen.queryAllByRole('button')).toHaveLength(0)
+		expect(screen.getByTestId('chat')).toBeTruthy()
 		act(() => setFirstIdentitySetup('idle'))
 		expect(screen.getByTestId('chat')).toBeTruthy()
+		expect(screen.queryByTestId('chat-page-gate-status')).toBeNull()
 	})
 })

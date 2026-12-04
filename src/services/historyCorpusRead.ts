@@ -81,6 +81,10 @@ export interface CorpusReadDeps {
 	backoff?: ColdStartBackoff
 	/** Reports the status the chat list shows. Default: nothing. */
 	onStatus?: (status: CorpusReadStatus) => void
+	/** Dynamic shell routes may require one bounded round and manual reload after failure. */
+	autoRetryAllowed?: () => boolean
+	/** Keep the list in loading while a valid native result waits for its same-owner page profile. */
+	deferIncomplete?: () => boolean
 	/** Delay before a retry after a failed read. Default CORPUS_READ_RETRY_MS. */
 	retryMs?: number
 	/** Attempts per account and client, including the first. Default CORPUS_READ_MAX_ATTEMPTS. */
@@ -165,6 +169,11 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 		const failed = (): void => {
 			if (myGen !== gen) return
 			inFlight = null
+			if (deps.autoRetryAllowed?.() === false) {
+				log(`[history] corpus read failed reason=${reason}: manual reload required`)
+				status('error')
+				return
+			}
 			if (deps.backoff) {
 				retryOnBackoff(myGen, 'failed')
 				return
@@ -207,6 +216,12 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 				if (outcome === 'complete') {
 					emptyReads += 1
 					if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `history read entries=0 empty_reads=${emptyReads}`)
+					if (deps.autoRetryAllowed?.() === false) {
+						doneFor = attemptKey
+						deps.backoff.reset('historyCorpus')
+						status('settled')
+						return
+					}
 					// A complete load and three empty reads: a list with no conversations is shown (a new account must not spin for the whole
 					// window); the reads continue on the backoff and any rows that arrive are applied.
 					if (emptyReads >= EMPTY_SETTLES_AFTER) status('settled')
@@ -235,6 +250,12 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 					attempts = 0
 					deps.backoff?.reset('historyCorpus')
 					status('settled')
+					return
+				}
+				if (!merged && deps.deferIncomplete?.()) {
+					inFlight = null
+					status('loading')
+					log('[history] corpus rows staged until the matching profile is ready')
 					return
 				}
 				log(`[history] corpus read not done merged=${merged} load=${outcome}`)

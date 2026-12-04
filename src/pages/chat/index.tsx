@@ -37,8 +37,13 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
   	} = useDaemonContext()
 	const { resolveTagPlain, avatarImgUrl } = useBeamioTagDatabase()
 	const previewAccount = String(profiles?.[0]?.keyID || '').trim().toLowerCase()
+	const currentOwnerRef = useRef(previewAccount)
+	currentOwnerRef.current = previewAccount
 	const warmupPreview = useSyncExternalStore(subscribeShellChatWarmupPreview, () => shellChatWarmupPreviewMatches(previewAccount), () => false)
 	const [chatData, setChatData] = useState<chatData> ()
+	const [chatDataOwner, setChatDataOwner] = useState('')
+	const activeChatData = chatData && chatDataOwner === previewAccount ? chatData : undefined
+	const previousOwnerRef = useRef(previewAccount)
 	const [autoVoiceCallAction, setAutoVoiceCallAction] = useState<'accept' | 'reject' | null>(null)
 	const [autoVoiceCallOffer, setAutoVoiceCallOffer] = useState<ChatListOpenOptions['voiceOffer']>()
 	const [voiceCallActive, setVoiceCallActive] = useState(false)
@@ -48,6 +53,17 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 	const [threadHidden, setThreadHidden] = useState(false)
 	const [privateKey, setPrivate] = useState('')
 	const didInitRef = useRef(false)
+	useEffect(() => {
+		if (previousOwnerRef.current === previewAccount) return
+		previousOwnerRef.current = previewAccount
+		setChatData(undefined)
+		setChatDataOwner('')
+		setAutoVoiceCallAction(null)
+		setAutoVoiceCallOffer(undefined)
+		setThreadHidden(false)
+		setBackgroundReject(false)
+		setPrivate(String(profiles?.[0]?.privateKeyArmor || ''))
+	}, [previewAccount, profiles])
 	const {
 		onScroll: onCapsuleScroll,
 		setRef: setScrollRef,
@@ -84,6 +100,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 		if (voiceCallActive || !threadHidden) return
 		setThreadHidden(false)
 		setChatData(undefined)
+		setChatDataOwner('')
 		setShowFooter(true)
 	}, [setShowFooter, threadHidden, voiceCallActive])
 
@@ -97,9 +114,10 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 
 	const selectedItemProcess = async (item11: searchResult) => {
 		const profile: profile = profiles?.[0]
-		if (!profile||chatData?.address) {
+		if (!profile || (chatData?.address && chatDataOwner === String(profile.keyID || '').trim().toLowerCase())) {
 			return
 		}
+		const owner = String(profile.keyID || '').trim().toLowerCase()
 
 		const { autoVoiceCallAction, autoVoiceCallOffer, ...restOfState } =
 			(location.state as ChatRouteLocationState) ?? {}
@@ -119,10 +137,12 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 			thread = await initMessage(profile, item11)
 		}
 		if (!thread) return
+		if (currentOwnerRef.current !== owner) return
 
 		setAutoVoiceCallAction(autoVoiceCallAction ?? null)
 		setAutoVoiceCallOffer(autoVoiceCallOffer)
 		setChatData({ ...thread })
+		setChatDataOwner(owner)
 		setShowFooter(false)
 	}
 
@@ -133,6 +153,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 		setAutoVoiceCallAction(null)
 		setAutoVoiceCallOffer(undefined)
 		setChatData(undefined)
+		setChatDataOwner('')
 		setShowFooter(true)
 	}
 	const finishBackgroundRejectRef = useRef(finishBackgroundReject)
@@ -160,6 +181,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 		setAutoVoiceCallAction(options?.autoVoiceCallAction ?? null)
 		setAutoVoiceCallOffer(options?.voiceOffer)
 		setChatData(item)
+		setChatDataOwner(previewAccount)
 		setThreadHidden(false)
 		if (options?.autoVoiceCallAction === 'reject') {
 			setBackgroundReject(true)
@@ -172,7 +194,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
   return (
 		<div className="w-full h-full min-h-0 h-screen bg-[#F1F8ED] overflow-hidden relative flex flex-col pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
 		{/* ✅ 当没选中聊天对象时：固定胶囊 + ChatList。通话进行中返回列表时仍保留会话，避免卸掉通话。 */}
-		{(warmupPreview || !chatData || threadHidden || backgroundReject) && (
+		{(warmupPreview || !activeChatData || threadHidden || backgroundReject) && (
 			<>
 				{/* 与 Home / Wallet / Discover：Footer 同款图标 + 胶囊样式，随滚动渐隐 */}
 				<div
@@ -207,7 +229,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 						style={{ minHeight: 'calc(max(1rem, env(safe-area-inset-top, 0px)) + 5rem)' }}
 					/>
 					<ChatList
-						title="" // 你如果不要 tu('messages') 大标题就留空
+						title="Chat"
 						onOpen={warmupPreview ? () => undefined : openChat}
 						onDeclineV4={warmupPreview ? undefined : onDeclineV4}
 						readOnlyPreview={warmupPreview}
@@ -216,14 +238,14 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 			</>
 		)}
 
-		{!warmupPreview && chatData && !threadHidden && !backgroundReject && (
-			<BrowserIncomingChatCall currentPeer={chatData.address} onOpen={openChat} onDeclineV4={onDeclineV4} />
+		{!warmupPreview && activeChatData && !threadHidden && !backgroundReject && (
+			<BrowserIncomingChatCall currentPeer={activeChatData.address} onOpen={openChat} onDeclineV4={onDeclineV4} />
 		)}
 		{/* ✅ 选中后：Chat 全屏浮层 */}
-		{!warmupPreview && chatData && (
+		{!warmupPreview && activeChatData && (
 			<div className={threadHidden || backgroundReject ? 'hidden' : 'contents'} aria-hidden={threadHidden || backgroundReject}>
 			<Chat
-				key={chatData.address.toLowerCase()}
+				key={activeChatData.address.toLowerCase()}
 				onBack={() => {
 					if (voiceCallActive) {
 						setThreadHidden(true)
@@ -236,6 +258,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 					const backCard = state?.chatBackToDiscoverMerchantCard?.trim() ?? ''
 					const returnTo = state?.discoverDetailReturnTo?.trim()
 					setChatData(undefined)
+					setChatDataOwner('')
 					setMessageCount(0)
 					if (backCard) {
 						navigate('/discover', {
@@ -257,7 +280,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 					setShowFooter(false)
 				}}
 				threadHidden={threadHidden}
-				chatData={chatData}
+				chatData={activeChatData}
 				allNodes={allNodes}
 				privateKey={privateKey}
 				autoVoiceCallAction={autoVoiceCallAction}

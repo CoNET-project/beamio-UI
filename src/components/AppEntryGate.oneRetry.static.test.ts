@@ -9,9 +9,9 @@ import { join } from 'path'
 const src = readFileSync(join(__dirname, 'AppEntryGate.tsx'), 'utf8')
 
 describe('one retry control on the start screens (S25 r88; hold page 2026-11-21)', () => {
-	it('the identity prompt is mounted only when no gate start screen is shown', () => {
-		expect(src).toContain('{!storageUnavailable && !(splashVisible && startupRetryOffered) && <IdentityEntryPrompt />}')
-		expect(src).not.toContain('<IdentityEntryPrompt />\n')
+	it('the Chat identity prompt is not mounted over the app entry gate', () => {
+		expect(src).toContain('const onChatRoute = /^\\/chat(?:\\/|$)/i.test(location.pathname)')
+		expect(src).toContain("{!onChatRoute && !storageUnavailable && !(splashVisible && startupRetryOffered) && <IdentityEntryPrompt />}")
 	})
 	it('the hold page does not open the identity prompt (no dispatch of its event from the gate)', () => {
 		expect(src).not.toContain('IDENTITY_ENTRY_PROMPT_EVENT')
