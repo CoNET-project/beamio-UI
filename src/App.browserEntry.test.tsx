@@ -82,7 +82,7 @@ jest.mock('@/services/beamio', () => ({
   endRestoreWriteWindow: () => undefined,
 	...jest.requireActual('@/services/beamio'),
 	checkStorage: async () => race.page,
-	checkStorageWithTransientRetry: async () => race.page,
+	checkStorageWithTransientRetry: async () => await race.page,
 	checkStorageWithStatusWithTimeout: async () => race.page,
 	checkStorageWithStatus: async () => race.page,
 	sendPendingProfileSync: jest.fn(),
@@ -285,6 +285,7 @@ describe('browser entry', () => {
 	const LOADED_X = { status: 'loaded', data: { profiles: [{ keyID: EOA_X, privateKeyArmor: PK_X }], mnemonicPhrase: PHRASE_X, beamio: { accountName: 'synthtag' } } }
 	const holdLogged = () => PWA_LOG.some((l) => l.includes('no key and no mnemonic — held'))
 	const onboardLogged = () => PWA_LOG.some((l) => l.includes('account judgement=no_account action=onboard'))
+	const readFailureOnboarded = () => PWA_LOG.some((l) => l.includes('browser startup read unavailable ('))
 
 	it('K1 a browser key without a valid mnemonic is not an entry: the gate judges no account and onboards; the store is kept', async () => {
 		await start({ page: WALLET_ONLY_X, nativeEoa: null, preread: null })
@@ -293,24 +294,37 @@ describe('browser entry', () => {
 		expect(storeCalls.storeSystemDataAndWait).toBe(0)
 	})
 
-	it('K2 a browser store that cannot be read stays unavailable; nothing is written or entered', async () => {
+	it('K2 browser timeout preserves the failure reason and opens onboarding without startup writes', async () => {
 		await start({ page: UNKNOWN, nativeEoa: null, preread: null })
 		expect(homeShown()).toBe(false)
 		expect(PWA_LOG.some((l) => l.includes('local wallet storage unavailable: timeout'))).toBe(true)
-		expect(onboardLogged()).toBe(false)
+		expect(readFailureOnboarded()).toBe(true)
 		expect(PWA_LOG.some((l) => l.includes('account judgement=has_account'))).toBe(false)
 		expect(storeCalls.storeSystemDataAndWait).toBe(0)
 	})
 
-	it('K2b a stored record that does not open stays unavailable; nothing is written', async () => {
+	it('K2b an unreadable stored document preserves its reason and opens onboarding without writes', async () => {
 		await start({ page: { status: 'unavailable', reason: 'invalid_document' }, nativeEoa: null, preread: null })
 		expect(homeShown()).toBe(false)
 		expect(PWA_LOG.some((l) => l.includes('local wallet storage unavailable: invalid_document'))).toBe(true)
-		expect(onboardLogged()).toBe(false)
+		expect(readFailureOnboarded()).toBe(true)
 		expect(storeCalls.storeSystemDataAndWait).toBe(0)
 	})
 
-	it('K2c a passcode-locked store is not a read failure: no onboarding', async () => {
+	it('K2e a thrown database read preserves the error and opens onboarding without writes', async () => {
+		await start({ page: Promise.reject(new Error('synthetic IndexedDB open failure')), nativeEoa: null, preread: null })
+		expect(PWA_LOG.some((l) => l.includes('init failed: synthetic IndexedDB open failure'))).toBe(true)
+		expect(readFailureOnboarded()).toBe(true)
+		expect(storeCalls.storeSystemDataAndWait).toBe(0)
+	})
+
+	it('K2c a valid readable account continues into its existing account path', async () => {
+		await start({ page: LOADED_X, nativeEoa: null, preread: null })
+		expect(PWA_LOG.some((l) => l.includes('account judgement=has_account action=enter'))).toBe(true)
+		expect(onboardLogged()).toBe(false)
+	})
+
+	it('K2d a passcode-locked store remains on the independent unlock path', async () => {
 		await start({ page: { status: 'locked' }, nativeEoa: null, preread: null })
 		expect(homeShown()).toBe(false)
 		expect(PWA_LOG.some((l) => l.includes('wallet passcode required'))).toBe(true)

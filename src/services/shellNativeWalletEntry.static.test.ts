@@ -19,7 +19,7 @@ describe('shell wallet entry on the native wallet', () => {
 		expect(read('services/accountPresence.ts')).toContain("key.split(':')[0]")
 	})
 
-	it('AppEntryGate reads the page first in a shell, then asks the native pre-read; a valid answer enters the app (boundary: no key falls to the page judgement)', () => {
+	it('AppEntryGate reads the page first, then uses one trusted native pre-read after a failed page read', () => {
 		const g = read('components/AppEntryGate.tsx')
 		// rule (a), spec r2.4 item 42(5): the explicit no_key guard lengthens init; the window is 12000 characters so the browser read stays inside it.
 		const init = g.slice(g.indexOf('const init = async (resumeArg?: ResumeArg) => {'), g.indexOf('const init = async (resumeArg?: ResumeArg) => {') + 30000)
@@ -36,6 +36,11 @@ describe('shell wallet entry on the native wallet', () => {
 		// A valid page mnemonic enters without asking the native side (no reachNativeWallet).
 		expect(init.indexOf('takePageMnemonicRead()')).toBeGreaterThan(-1)
 		expect(init.indexOf('takePageMnemonicRead()')).toBeLessThan(init.indexOf('queryNativeMnemonicPreread()'))
+		const unknownPage = init.slice(init.indexOf("if (first.kind === 'unknown') {"), init.indexOf("if (first.kind === 'confirmed_empty')"))
+		expect(unknownPage).toContain('confirmNoMnemonicOnNative(reqId)')
+		expect(g.slice(g.indexOf('const confirmNoMnemonicOnNative'), g.indexOf('const openOnboardingConfirmed'))).toContain('adoptValidPreread(real, reqId')
+		expect(unknownPage).toContain('native explicitly confirmed no usable wallet: onboarding')
+		expect(unknownPage).toContain("if (first.locked || first.reason === 'locked')")
 		// in a shell, an unknown or not_ready native answer is the startup wait (never the storage-unavailable screen, never the page read).
 		expect(init).not.toContain('showStorageUnavailable(`native_wallet_')
 	})
@@ -73,6 +78,13 @@ describe('shell wallet entry on the native wallet', () => {
 		expect(passcodeStart).toBeGreaterThan(-1)
 		expect(g.slice(passcodeStart, passcodeStart + 700)).toContain('<PrereadPasscodeUnlock')
 		expect(g.slice(passcodeStart, passcodeStart + 700)).toContain('cipher={prereadCipher.cipher}')
+	})
+
+	it('a native phrase write-back must verify before the account enters home', () => {
+		const g = read('components/AppEntryGate.tsx')
+		const adoption = g.slice(g.indexOf('const adoptPrereadMnemonic = async'), g.indexOf('const lateReadRef'))
+		expect(adoption).toContain("if (verdict !== 'verified')")
+		expect(adoption.indexOf("if (verdict !== 'verified')")).toBeLessThan(adoption.indexOf('applyLocalWallet('))
 	})
 
 	it('AppShell reads the in-memory native seed in a shell and does not treat a missing local mnemonic as a recover there', () => {

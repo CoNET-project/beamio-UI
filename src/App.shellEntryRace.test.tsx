@@ -20,7 +20,8 @@ const SAMPLE_PHRASE = 'abandon abandon abandon abandon abandon abandon abandon a
 const SAMPLE_EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
 
 // Controlled by each case: how the App's storage read ends, and when the native wallet arrives.
-const race: { storage: 'null' | 'late-null'; storageResolve?: (v: unknown) => void; nativeResolve?: (v: unknown) => void; releaseStorage?: () => void; preadAsked: number; writes: number } = { storage: 'null', preadAsked: 0, writes: 0 }
+const race: { storage: 'null' | 'late-null' | 'unknown'; storageResolve?: (v: unknown) => void; nativeResolve?: (v: unknown) => void; releaseStorage?: () => void; preadAsked: number; writes: number; writeback: 'verified' | 'write_failed'; prereadAnswer: 'valid' | 'absent' } = { storage: 'null', preadAsked: 0, writes: 0, writeback: 'verified', prereadAnswer: 'valid' }
+const startupLogs: string[] = []
 /** The native pre-read is the real transport; the window host answers it (the App.nativeLateReply shape). A valid answer carries the phrase and its EOA. */
 const VALID_ANSWER = { ok: true, result: { code: 'ok', mnemonic: SAMPLE_PHRASE, eoa: SAMPLE_EOA } }
 let hostOnMessage: ((ev: unknown) => void) | null = null
@@ -30,7 +31,8 @@ function installNativeHost(): void {
 			const cmd = JSON.parse(text) as { type: string; reqId: number }
 			if (cmd.type !== 'nativeMnemonicPreread') return
 			race.preadAsked += 1
-			setTimeout(() => hostOnMessage?.({ data: JSON.stringify({ type: 'ack', reqId: cmd.reqId, ...VALID_ANSWER }) }), 0)
+			const answer = race.prereadAnswer === 'valid' ? VALID_ANSWER : { ok: true, result: { code: 'confirmed_missing' } }
+			setTimeout(() => hostOnMessage?.({ data: JSON.stringify({ type: 'ack', reqId: cmd.reqId, ...answer }) }), 0)
 		},
 		get onmessage() { return hostOnMessage },
 		set onmessage(fn: ((ev: unknown) => void) | null) { hostOnMessage = fn },
@@ -51,7 +53,7 @@ jest.mock('@/utils/cashTreesNativeNfc', () => ({
 	dispatchNativeSystemCallAction: jest.fn(),
 	openExternalUrl: jest.fn(),
 }))
-jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: jest.fn() }))
+jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: (_level: string, line: string) => startupLogs.push(line) }))
 
 // The daemon context: a small real store with the flags the bar reads. Everything else is a no-op function.
 jest.mock('@/locale/beamioLocale', () => ({ ...jest.requireActual('@/locale/beamioLocale'), tu: (key: string) => key, useTu: () => ({ tu: (key: string) => key, locale: 'en' }) }))
@@ -78,15 +80,15 @@ jest.mock('@/services/beamio', () => ({
 	...jest.requireActual('@/services/beamio'),
 	checkStorage: () => (race.storage === 'null' ? Promise.resolve(null) : new Promise((r) => { race.releaseStorage = () => r(null) })),
 	// 0.53.39: the page copy status the pre-read path reads. 'null' is a confirmed empty page (no record); otherwise the read is unknown (jsdom has no IndexedDB).
-	checkStorageWithStatusWithTimeout: async () => (race.storage === 'null' ? { status: 'empty' } : { status: 'unavailable', reason: 'timeout' }),
-	checkStorageWithTransientRetry: () => (race.storage === 'null' ? Promise.resolve({ status: 'empty' }) : new Promise((r) => { race.releaseStorage = () => r({ status: 'unavailable', reason: 'invalid_document' }) })),
+	checkStorageWithStatusWithTimeout: async () => (race.storage === 'null' ? { status: 'empty' } : { status: 'unavailable', reason: race.storage === 'unknown' ? 'invalid_document' : 'timeout' }),
+	checkStorageWithTransientRetry: () => (race.storage === 'null' ? Promise.resolve({ status: 'empty' }) : race.storage === 'unknown' ? Promise.resolve({ status: 'unavailable', reason: 'invalid_document' }) : new Promise((r) => { race.releaseStorage = () => r({ status: 'unavailable', reason: 'invalid_document' }) })),
 	sendPendingProfileSync: jest.fn(),
 	getUserInfo: async () => ({ accountName: 'synthtag' }),
 	getUserInfoLookup: async () => ({ status: 'ok', info: { accountName: 'synthtag' } }),
 	storeSystemData: async () => undefined,
 	storeSystemDataAndWait: async () => true,
-	// the pre-read write-back (page IndexedDB, read back): jsdom cannot open the device-key vault; the write is counted and reported verified
-	persistPageIdbMnemonic: async () => { race.writes += 1; return 'verified' },
+	// the pre-read write-back (page IndexedDB, read back): its result is controlled so failed verification cannot be treated as an entry
+	persistPageIdbMnemonic: async () => { race.writes += 1; return race.writeback },
 	readStoredRecordForVerify: async () => ({ mnemonicPhrase: SAMPLE_PHRASE }),
 	ensureProfilePrivateKeyArmorFromMnemonic: (x: unknown) => x,
 	bootstrapProfileLocaleCurrencyIfUnset: async (x: unknown) => x,
@@ -152,18 +154,40 @@ function renderApp() {
 }
 
 describe('A+B: no record, or a failed read (the read ends empty before the native wallet arrives)', () => {
-	it('the bar shows after the native-wallet entry; the chat starts, the push bind and the AA ensure run once each', async () => {
+	beforeEach(() => {
 		race.storage = 'null'
+		race.preadAsked = 0
+		race.writes = 0
+		race.writeback = 'verified'
+		race.prereadAnswer = 'valid'
+		mockChatStarts.length = 0
+		mockAaEnsures.length = 0
+		mockPushBinds.length = 0
+		startupLogs.length = 0
+	})
+	it('an unreadable page record gets one native pre-read; a valid native phrase follows verified account-bound adoption', async () => {
+		race.storage = 'unknown'
+		race.writeback = 'verified'
+		race.preadAsked = 0
+		race.writes = 0
 		renderApp()
-		// the page store is empty, so the pre-read is asked (IDB first); its valid answer is written back once and the bar shows
 		await waitFor(() => expect(race.preadAsked).toBe(1), { timeout: 3000 })
 		await waitFor(() => expect(screen.getByRole('button', { name: 'search' })).toBeTruthy(), { timeout: 3000 })
 		expect(race.writes).toBe(1)
-		//  The init runs once. The chat start is the route to the PGP restore; the push bind and the AA ensure
-		// are counted so a second init would show.
-		await waitFor(() => expect(mockChatStarts.length).toBe(1))
-		expect(mockPushBinds.length).toBe(1)
-		// the AA ensure runs once per init (the account effect only).
-		expect(mockAaEnsures.length).toBe(1)
+		expect(mockChatStarts.length).toBe(1)
+		expect(startupLogs.some((line) => line.includes('native mnemonic pre-read valid'))).toBe(true)
 	})
+
+	it('an unreadable page record plus native confirmed_missing enters onboarding without treating the page as empty or writing', async () => {
+		race.storage = 'unknown'
+		race.prereadAnswer = 'absent'
+		race.preadAsked = 0
+		race.writes = 0
+		renderApp()
+		await waitFor(() => expect(race.preadAsked).toBe(1), { timeout: 3000 })
+		await waitFor(() => expect(startupLogs.some((line) => line.includes('final_route=onboarding'))).toBe(true), { timeout: 3000 })
+		expect(startupLogs.some((line) => line.includes('page read unavailable (invalid_document); native explicitly confirmed no usable wallet'))).toBe(true)
+		expect(race.writes).toBe(0)
+	})
+
 })

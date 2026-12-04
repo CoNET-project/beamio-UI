@@ -543,6 +543,15 @@ export default function AppEntryGate() {
 			markPasscodePendingSync('shell read answer', 'passcode_not_provided')
 			return
 		}
+		// A browser page-storage failure (open/read timeout, I/O failure, or an unparseable wallet/pointer record)
+		// means this start has no usable local recovery phrase. Keep the underlying reason in diagnostics and enter the
+		// existing onboarding UI. This is only a route decision: it does not declare the database empty or write/delete
+		// wallet data. Native lock, passcode-pending, and shell-specific protection states remain handled above/below.
+		if (!nativeShell) {
+			publishNativePwaLog('warn', `[AppEntryGate] browser startup read unavailable (${reason}): onboarding entry, stored data unchanged`)
+			goOnboarding(false)
+			return
+		}
 		// v4 (v159 §179, v161 §181, v162 §182): a not_ready with a bounded class re-reads at most 5 times (0.5, 1, 2, 4, 8 s), then the explicit
 		// error. A final class (zero, persistent) is the explicit error at once. Neither creates, recovers, imports or onboards.
 		// 0.53.44:
@@ -1738,17 +1747,31 @@ export default function AppEntryGate() {
 				handleStorageUnavailable('native_recovery_needed')
 				return
 			}
-			// Only a confirmed page state (absent, an invalid mnemonic, a key-only copy) makes the native pre-read eligible. A page that has not answered
-			// (timeout, locked, read failure, unknown shape, a conflict) is a wait with no pre-read call.
+			// A readable page record decides first. If page storage is unknown, a single trusted native pre-read below can still
+			// adopt an already-valid native wallet; only a confirmed native absence can route this failed page start to onboarding.
 			if (first.kind === 'unknown') {
-				publishNativePwaLog('warn', `[startup] reqId=${reqId} idb=unknown preread=not_called`)
-				// a stored record that does not open is a read failure (the stored bytes stay). A read that has not answered stays a wait.
-				if (!first.locked && (first.reason === 'invalid_document' || first.reason === 'vault_unreadable') && readFailureDue(true)) {
-					openOnboardingAfterReadFailure(reqId, `page record ${first.reason}`)
+				publishNativePwaLog('warn', `[startup] reqId=${reqId} idb=unknown native_preread=once`)
+				// A passcode-locked page record keeps its existing protection state. Other page read failures get one trusted native
+				// pre-read: valid data follows the normal account-bound adoption; cipher/locked answers keep their unlock paths;
+				// confirmed native absence proceeds to onboarding. Unknown native answers remain a real wait, never an empty verdict.
+				if (first.locked || first.reason === 'locked') {
+					logStartRoute(reqId, 'none_yet')
+					startupWait('page mnemonic is passcode locked: protected wait', shellWaitCodeOf(first.reason))
 					return
 				}
-				logStartRoute(reqId, 'none_yet')
-				startupWait('page mnemonic unknown (timeout, read failure or unreadable store)', shellWaitCodeOf(first.reason))
+				identity = await shellIdentityState()
+				setNativeIdentityCapability(identity)
+				if (identity !== 'declared') {
+					logStartRoute(reqId, 'none_yet')
+					startupWait(`page read failed (${first.reason}); native identity capability ${identity}`, bridgeTrustReasonCode(bridgeTrustState({ identity, elapsedMs: 0 }).state))
+					return
+				}
+				if ((await confirmNoMnemonicOnNative(reqId)) === 'handled') return
+				publishNativePwaLog('warn', `[startup] reqId=${reqId} page read unavailable (${first.reason}); native explicitly confirmed no usable wallet: onboarding`)
+				logStartRoute(reqId, 'onboarding')
+				setStorageUnavailable(null)
+				noKeyCtl.storageRead(false)
+				goOnboarding(false)
 				return
 			}
 			const eligibleFor = first.kind === 'confirmed_empty' && first.invalidPhrase ? 'invalid_phrase' : 'absent'
