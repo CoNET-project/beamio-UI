@@ -585,6 +585,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 	const redeemHandledByRecoveryRef = useRef(false)
 	const createUsernameRef = useRef<CreateUsernamePinScreenRef>(null)
 	const homeCalledRef = useRef(false)
+	const restoreHomeEnteredRef = useRef(false)
 	const enterHomeInFlightRef = useRef(false)
 	const homeHandoffOperationRef = useRef<HomeHandoffOperation | null>(null)
 	const merchantDeepLinkRoutingRef = useRef(false)
@@ -1577,14 +1578,12 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 											setRestoreFromUrlMasterKey('')
 											setRestoreFromUrlBeamioTag('')
 											if (!hasLocalPlaintextMnemonic(temp)) {
-												// 2026-11-17: a silent return left the user with no result; say so, and save nothing.
-												window.alert(tu('something_went_wrong_while_restoring_your_wallet'))
-												return
+												// 2026-11-17: a silent return left the user with no result; the form line says so, and nothing is saved.
+												throw new Error('restore_missing_mnemonic')
 											}
 											if (requireWalletRecover) {
 												// Same as Recovery Next: persist locally and enter the app.
 												// Do not hold Unlock on registry retries or the chat worker.
-								try {
 									await runRestoreWrite(temp, () => init(temp, {
 										dontClose: true,
 										deferChat: true,
@@ -1593,14 +1592,12 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 										handoffOperation,
 										handoffOrigin: 'import',
 									}))
-								} catch (ex) {
-									if (handoffOperation && isHomeHandoffOperationCurrent(handoffOperation)) {
-										window.alert(ex instanceof Error ? ex.message : 'Could not save your wallet locally. Please try again.')
+									// A failure is thrown back to the form line. The entry into Home runs once per mount.
+									if (!restoreHomeEnteredRef.current) {
+										restoreHomeEnteredRef.current = true
+										home()
 									}
 									return
-								}
-												home()
-												return
 											}
 											// A restored Beamio ID keeps its existing Recovery Code, so skip
 											// "Save your Recovery Code": save locally, then show You're All Set.
@@ -1609,12 +1606,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 								await runRestoreWrite(temp, () => init(temp, { dontClose: true, deferChat: true, accountName: restoredTag, explicitRecoveryOwnerOnly: true, handoffOperation, handoffOrigin: 'import' }))
 											} catch (ex) {
 												console.error('[LoadingPage] restore init persist failed:', ex)
-												window.alert(
-													ex instanceof Error
-														? ex.message
-														: 'Could not save your wallet locally. Please try again.',
-												)
-												return
+												throw ex
 											}
 											setTemp(temp)
 											setBeamioTag(restoredTag)
