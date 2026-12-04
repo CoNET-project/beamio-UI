@@ -15,7 +15,8 @@ describe('the entries that open the onboarding for "no account" are confirmed by
 	it('the confirmation reads the pre-read again, never reuses an earlier answer, and branches walletStatus on every shell (not the user agent)', () => {
 		const at = SRC.indexOf('const confirmNoMnemonicOnNative = async')
 		expect(at).toBeGreaterThan(0)
-		const body = SRC.slice(at, at + 4500)
+		// window widened 4500 -> 5500 for item 7 (2026-12-04): the unreadable branch added ~800 chars inside this same function; the assertions are unchanged
+		const body = SRC.slice(at, at + 5500)
 		// the confirming read goes through the same cap as the first read (R15): a fresh task, never a stored earlier answer
 expect(body).toContain('readPrereadCapped(reqId)')
 		expect(SRC).toContain('return queryNativeMnemonicPreread()')

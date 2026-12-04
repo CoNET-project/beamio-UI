@@ -39,7 +39,7 @@ import { ensureShellChatState } from '@/services/shellChatCapability'
 import { browserMnemonicEntrySignal, idbSignalFromRecord, judgeBrowser, judgeLocalOnly, judgeShellFromNative, type NativeWalletState, type NativeWalletStatus } from '../services/accountJudgement'
 import { queryNativeMnemonicPreread, queryNativePasscodeStatus, type MnemonicPreread } from '../services/nativeRecovery'
 import { capNativeRead } from '../services/nativeReadDeadline'
-import { bridgeTrustReasonCode, bridgeTrustState, nativeNoKeyRoute, nativeStartRoute, prereadPageRoute } from '../services/accountJudgement'
+import { bridgeTrustReasonCode, bridgeTrustState, nativeNoKeyRoute, nativeStartRoute, prereadPageRoute, startRouteAfterHome } from '../services/accountJudgement'
 import { isStartReasonCode, startReasonLine, type StartReasonCode } from '../services/startReasonCodes'
 import { queryNativeWalletStateForPreCheck } from '@/services/syncPreCheckReads'
 import { identityCapabilityFrom, identityEntryDisplay, shellEntryFor, type IdentityCapabilityState } from '@/services/shellEntryDecision'
@@ -318,6 +318,8 @@ export default function AppEntryGate() {
 	}, [storageUnavailable])
 	// 任一终态（进入 App / onboarding / recover）已确定；用于 Splash 兜底时安全降级。
 	const decisionMadeRef = useRef(false)
+	/** Item 7 (Peter 2026-12-04): true while the gate shows the Home (enterApp). Cleared wherever the gate leaves it (gateDecided false), so a lock and unlock re-run the start normally. */
+	const homeShownRef = useRef(false)
 	/** r5: counts the decisions of this gate (see markDecided). Part of the ownership of a native read. */
 	const decideEpochRef = useRef(0)
 	/** r7: the accepted entry: its account and its generation (a new entry, of any account, is a new generation). A late re-check and a queued route are bound to it. */
@@ -426,6 +428,7 @@ export default function AppEntryGate() {
 		setStartupRetryOffered(false)
 		markBootScreen('home')
 		markDecided()
+		homeShownRef.current = true
 		setGateDecided(true)
 		setSplashVisible(false)
 		if(isShellContext())window.dispatchEvent(new Event('beamio-voice-v4-ui-unlocked'))
@@ -1358,6 +1361,24 @@ export default function AppEntryGate() {
 		const prereadUnsupported = real.kind === 'unknown' && real.reason === 'unsupported'
 		const invalidAccepted = real.kind === 'invalid' && opts?.acceptInvalid === true
 		if (real.kind !== 'absent' && !invalidAccepted && !prereadUnsupported) {
+			// Item 7 (Peter 2026-12-04): a read error with walletStatus not_ready and notReadyReason 'unreadable' is the unreadable class: onboarding.
+			if (real.kind === 'unknown' && real.reason === 'read_error') {
+				const unreadableWs = await queryNativeWalletStatus()
+				if (!isOwner(read.ticket)) {
+					logNotOwner(read.ticket, reqId)
+					return 'handled'
+				}
+				if (unreadableWs.status === 'not_ready' && unreadableWs.notReadyReason === 'unreadable') {
+					if (homeShownRef.current) {
+						// Item 7: after Home the same input keeps the startup wait (2026-11-16 ruling), never onboarding.
+						publishNativePwaLog('warn', `[startup] reqId=${reqId} pre-read read_error and walletStatus not_ready unreadable after Home: startup wait, Home kept`)
+						startupWait('onboarding confirmation: unreadable after Home: retry, no onboarding', 'record_unreadable')
+						return 'handled'
+					}
+					publishNativePwaLog('warn', `[startup] reqId=${reqId} pre-read read_error and walletStatus not_ready unreadable: onboarding, stored data kept`)
+					return 'proceed'
+				}
+			}
 			if (readFailureDue(real.kind === 'unknown' && real.reason === 'read_error')) return 'proceed'
 			logStartRoute(reqId, 'none_yet')
 			startupWait(
@@ -1401,7 +1422,7 @@ export default function AppEntryGate() {
 	}
 
 	/** The entries that open the onboarding because no account was found (not the create-tag or the recovery entries): confirmed by the one real read first. */
-	const openOnboardingConfirmed = async (where: string, opts?: { reqId?: string; alreadyConfirmed?: boolean; onProceed?: () => void }): Promise<void> => {
+	const openOnboardingConfirmed = async (where: string, opts?: { reqId?: string; alreadyConfirmed?: boolean; skipExplicitEmptySignal?: boolean; onProceed?: () => void }): Promise<void> => {
 		const reqId = opts?.reqId ?? newStartReqId()
 		// r4: an onboarding request with no start of its own is a new start (it supersedes the older reads, as init does)
 		if (opts?.reqId === undefined) beginStart(reqId)
@@ -1409,6 +1430,8 @@ export default function AppEntryGate() {
 		if (!opts?.alreadyConfirmed && (await confirmNoMnemonicOnNative(reqId)) === 'handled') return
 		opts?.onProceed?.()
 		goOnboarding(false)
+		// Item 7: the unreadable start route is a route only (goOnboarding): no native command and no page read follow it.
+		if (opts?.skipExplicitEmptySignal === true) return
 		// explicit_empty only after IDB confirms no mnemonic of any form (unreadable/encrypted → no send)
 		try {
 			const stored = await checkStorageWithTransientRetry()
@@ -1657,6 +1680,7 @@ export default function AppEntryGate() {
 		setStartupRetryOffered(false)
 		markDecided()
 		setSplashVisible(false)
+		homeShownRef.current = false
 		setGateDecided(false)
 		setPrereadCipher({ cipher, reqId })
 	}
@@ -1718,6 +1742,7 @@ export default function AppEntryGate() {
 					publishNativePwaLog('info', `[AppEntryGate] page record is the v3 ciphertext and not unlocked: the lock, no /home (reqId=${reqId} idb=valid_cipher)`)
 					markDecided()
 					setSplashVisible(false)
+					homeShownRef.current = false
 					setGateDecided(false)
 					setVaultLockKind('page')
 					lockChatAccess()
@@ -1885,14 +1910,14 @@ export default function AppEntryGate() {
 			// Unit g (rev 2): passcode_not_provided is a pending sync: it does not hold the landing; the pre-read and the key guards decide.
 			const passcodePending = walletStatusAnswer.status === 'not_ready' && walletStatusAnswer.notReadyReason === 'passcode_not_provided'
 			if (passcodePending) markPasscodePendingSync('pre-read start walletStatus', 'native_passcode_not_provided')
-			const outcome = nativeStartRoute({
+			const outcome = startRouteAfterHome(nativeStartRoute({
 				pre,
 				walletState: passcode.walletState,
 				hasKey: passcode.hasKey,
 				walletStatus: status,
 				passcodePending,
 				notReadyReason: walletStatusAnswer.status === 'not_ready' ? (walletStatusAnswer.notReadyReason ?? null) : undefined,
-			})
+			}), homeShownRef.current)
 			// Unit g: a passcode account is reported and the pre-read answers absent: inconsistent. Nothing is onboarded; the wait is in the background.
 			if (passcodePending && pre.kind === 'absent') {
 				publishNativePwaLog('warn', `[AppEntryGate] ${startReasonLine('passcode_preread_inconsistent')}: no onboarding, data kept`)
@@ -1917,11 +1942,13 @@ export default function AppEntryGate() {
 			if (outcome.route === 'onboard') {
 				// One real native read confirms the absence before the onboarding opens (shared with every other onboarding entry)
 				// S25 D1: the start route alone accepts a confirmed invalid phrase as no usable phrase (acceptInvalid)
-				if ((await confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })) === 'handled') return
+				// Item 7: a native not_ready unreadable answer is the unreadable class; the confirming read would only wait on the unknown pre-read.
+				if (outcome.reason !== 'not_ready_unreadable' && (await confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })) === 'handled') return
 				// explicit gate: route === 'onboard' (nativeStartRoute) plus confirmNoMnemonicOnNative (walletStatus three-way on every shell)
 				await openOnboardingConfirmed('start route onboard', {
 					reqId,
 					alreadyConfirmed: true,
+					skipExplicitEmptySignal: outcome.reason === 'not_ready_unreadable',
 					onProceed: () => {
 						publishNativePwaLog('info', '[AppEntryGate] native mnemonic pre-read absent, page confirmed empty: onboarding')
 						logStartRoute(reqId, 'onboarding')
@@ -1962,6 +1989,7 @@ export default function AppEntryGate() {
 				publishNativePwaLog('info', '[AppEntryGate] wallet passcode required')
 				markDecided()
 				setSplashVisible(false)
+				homeShownRef.current = false
 				setGateDecided(false)
 				setVaultLockKind('page')
 				lockChatAccess() // unit e: the UI lock also refuses chat access (no bridge request)
@@ -2022,6 +2050,7 @@ export default function AppEntryGate() {
 			if (judged.action === 'unlock') {
 				markDecided()
 				setSplashVisible(false)
+				homeShownRef.current = false
 				setGateDecided(false)
 				setVaultLockKind('native')
 				lockChatAccess() // unit e: the UI lock also refuses chat access (no bridge request)
@@ -2543,6 +2572,7 @@ export default function AppEntryGate() {
 			releaseShellSessionSignerHold()
 			markDecided()
 			setSplashVisible(false)
+			homeShownRef.current = false
 			setGateDecided(false)
 			setVaultLockKind('native')
 			lockChatAccess() // unit e: the UI lock also refuses chat access (no bridge request)

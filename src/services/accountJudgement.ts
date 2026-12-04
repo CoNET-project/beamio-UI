@@ -250,6 +250,13 @@ export interface NativeStartOutcome {
 	/** A redacted reason code for the log and the retry state. */
 	reason: string
 }
+/**
+ * Item 7 (2026-12-04): before the Home is entered, the unreadable class (not_ready_unreadable) is the onboarding. Once the Home is entered, the same
+ * input keeps the startup wait (the 2026-11-16 ruling). Every other outcome is returned unchanged. The gate passes `homeShown` (homeShownRef).
+ */
+export const startRouteAfterHome = (outcome: NativeStartOutcome, homeShown: boolean): NativeStartOutcome =>
+	homeShown && outcome.route === 'onboard' && outcome.reason === 'not_ready_unreadable' ? { route: 'retry', reason: 'not_ready_unreadable' } : outcome
+
 export const nativeStartRoute = (input: {
 	pre: { kind: string; reason?: string }
 	walletState: NativeWalletState | 'not_reported' | 'unknown' | 'timeout'
@@ -273,6 +280,9 @@ export const nativeStartRoute = (input: {
 	// read goes to the onboarding). (ii) A ciphertext record or a pending passcode answer is a passcode account: the unlock page or a wait. (iii) A read
 	// that did not answer is a wait here; the caller moves it to the onboarding after the read deadline (services/mnemonicReadFailure.ts).
 	// A wallet the native side reports as unlocked or holding a phrase is not decided here: the confirmation read opens the home on it.
+	// Item 7 (Peter rule 2026-12-04, cold start): the native walletStatus says not_ready with notReadyReason 'unreadable' (the phrase cannot be read).
+	// With the pre-read unknown this is the unreadable class: onboarding. Nothing is written or cleared here. Unknown answers keep the wait.
+	if (input.pre.kind === 'unknown' && input.walletStatus === 'not_ready' && input.notReadyReason === 'unreadable' && input.passcodePending !== true) return { route: 'onboard', reason: 'not_ready_unreadable' }
 	if (input.pre.kind === 'unknown') return { route: 'retry', reason: input.hasKey === true ? 'key_marker' : 'pre_unknown' }
 	// a passcode account exists when any source reports passcode_not_provided: never a confirmed absence
 	if (input.passcodePending === true) return { route: 'retry', reason: 'passcode_not_provided' }
