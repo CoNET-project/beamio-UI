@@ -37,8 +37,9 @@ describe('PRR-01: a plaintext current mnemonic is returned as stored (no passcod
 		expect(prereadFromAnswer(ack({ code: 'ok', mnemonic: PHRASE, eoa: EOA }))).toEqual({ kind: 'valid', eoa: EOA, phrase: PHRASE })
 	})
 
-	it('ok + mnemonic that does not parse is unknown, never valid', () => {
-		expect(prereadFromAnswer(ack({ code: 'ok', mnemonic: 'not a bip39 phrase at all' }))).toEqual({ kind: 'unknown' })
+	it('ok + mnemonic that does not parse is invalid (a BIP-39 structure error), never valid', () => {
+		// S25 D1: 6 words is an ethers length error, a confirmed invalid phrase (was unknown)
+		expect(prereadFromAnswer(ack({ code: 'ok', mnemonic: 'not a bip39 phrase at all' }))).toEqual({ kind: 'invalid' })
 	})
 })
 

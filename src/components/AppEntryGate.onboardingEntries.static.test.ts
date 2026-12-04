@@ -38,7 +38,18 @@ expect(SRC).toContain('const r = await capNativeRead(task)')
 		// the browser guard comes before the native pre-read
 		expect(guard).toBeLessThan(body.indexOf('readPrereadCapped(reqId)'))
 		expect(body).toContain("const prereadUnsupported = real.kind === 'unknown' && real.reason === 'unsupported'")
-		expect(body).toContain("if (real.kind !== 'absent' && !prereadUnsupported) {")
+		// S25 D1: a confirmed invalid phrase skips the wait only when the start route passed acceptInvalid; the unsupported guard is unchanged
+		expect(body).toContain("const invalidAccepted = real.kind === 'invalid' && opts?.acceptInvalid === true")
+		expect(body).toContain("if (real.kind !== 'absent' && !invalidAccepted && !prereadUnsupported) {")
+		// S25 D1, per call site (not a substring): exactly three calls in AppEntryGate.tsx, in order: openOnboardingConfirmed, the page-unknown
+		// route, and the start route. Only the start route passes acceptInvalid, and it sits inside `if (outcome.route === 'onboard')`. A flag on any
+		// other call makes this red.
+		const calls = [...SRC.matchAll(/confirmNoMnemonicOnNative\(([^)]*)\)/g)].map((m) => m[1].replace(/\s+/g, ' ').trim())
+		expect(calls).toEqual(['reqId', 'reqId', 'reqId, { acceptInvalid: true }'])
+		const flagged = SRC.indexOf('confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })')
+		const startRoute = SRC.lastIndexOf("if (outcome.route === 'onboard') {", flagged)
+		expect(startRoute).toBeGreaterThan(0)
+		expect(flagged - startRoute).toBeLessThan(400)
 		// every shell (including iOS with a working pre-read) reads walletStatus after absent/unsupported
 		expect(body).toContain('const ws = await queryNativeWalletStatus()')
 		// Key-only and read-failure rules: not_ready (key_only included) proceeds; a pending passcode does not
@@ -54,7 +65,9 @@ expect(SRC).toContain('const r = await capNativeRead(task)')
 	})
 
 	it('the start path confirms with the same function', () => {
-		expect(SRC).toContain("if ((await confirmNoMnemonicOnNative(reqId)) === 'handled') return")
+		// S25 D1: the start route's call carries acceptInvalid (the only flagged call; per call site in the test above). Anchored on that text,
+		// not on the page-unknown route's plain call, which this check used to match after D1.
+		expect(SRC).toContain("if ((await confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })) === 'handled') return")
 	})
 
 	it('page purge helpers are abolished; no key-only local home in the shell or the browser (the onboarding, data kept)', () => {

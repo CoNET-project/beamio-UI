@@ -66,9 +66,15 @@ describe('a reply eoa is never a gate', () => {
 })
 
 describe('reverse cases: only the eoa field is relaxed, every other check holds', () => {
-	it('an invalid phrase is unknown with or without an eoa (word list, checksum, shape)', () => {
+	it('a BIP-39 structure error (checksum, length) is invalid with or without an eoa; an empty or non-string phrase is unknown', () => {
+		// S25 D1: the structure errors (checksum, length) are a confirmed invalid phrase (were unknown); the eoa field changes nothing
 		const badChecksum = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon'
-		for (const m of [badChecksum, 'not a phrase', '', 'abandon', 42 as unknown as string]) {
+		for (const m of [badChecksum, 'not a phrase', 'abandon']) {
+			expect(prereadFromAnswer(ack({ code: 'ok', mnemonic: m })).kind).toBe('invalid')
+			expect(prereadFromAnswer(ack({ code: 'ok', mnemonic: m, eoa: EOA })).kind).toBe('invalid')
+		}
+		// an empty text and a non-string are not a structure error: unknown, as before, with or without an eoa
+		for (const m of ['', 42 as unknown as string]) {
 			expect(prereadFromAnswer(ack({ code: 'ok', mnemonic: m })).kind).toBe('unknown')
 			expect(prereadFromAnswer(ack({ code: 'ok', mnemonic: m, eoa: EOA })).kind).toBe('unknown')
 		}

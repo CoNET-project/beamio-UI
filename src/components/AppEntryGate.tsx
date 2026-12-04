@@ -1329,7 +1329,9 @@ export default function AppEntryGate() {
 	 * `no_key` and `not_ready` (the recovery phrase cannot be read; nothing is deleted) → proceed to onboarding. `unlocked` / `phrase_only` → the home;
 	 * `locked` and a pending passcode → the unlock page or a wait. A status that does not answer waits up to the read deadline, then proceeds.
 	 */
-	const confirmNoMnemonicOnNative = async (reqId: string): Promise<'proceed' | 'handled'> => {
+	// S25 D1: `acceptInvalid` is passed only by the start route (:1914). A confirmed invalid BIP-39 phrase from the native side then counts as no usable
+	// phrase, and the walletStatus three-way below decides as for an absent read. Every other caller keeps the wait for an invalid answer.
+	const confirmNoMnemonicOnNative = async (reqId: string, opts?: { acceptInvalid?: boolean }): Promise<'proceed' | 'handled'> => {
 		// A page with no native bridge (an ordinary browser) has no native record to confirm against: the page store read is the only
 		// source, and it already said empty. No native command is sent there.
 		if (!isShellContext()) return 'proceed'
@@ -1354,12 +1356,15 @@ export default function AppEntryGate() {
 		// A shell that has no pre-read command at all (reason 'unsupported', an older build) cannot answer it, now or later: waiting would never end.
 		// It is confirmed by the walletStatus read below instead, and only an explicit no_key proceeds (any other answer waits).
 		const prereadUnsupported = real.kind === 'unknown' && real.reason === 'unsupported'
-		if (real.kind !== 'absent' && !prereadUnsupported) {
+		const invalidAccepted = real.kind === 'invalid' && opts?.acceptInvalid === true
+		if (real.kind !== 'absent' && !invalidAccepted && !prereadUnsupported) {
 			if (readFailureDue(real.kind === 'unknown' && real.reason === 'read_error')) return 'proceed'
 			logStartRoute(reqId, 'none_yet')
 			startupWait(
-				`onboarding confirmation read unknown (${real.reason ?? 'unknown'}): retry, no onboarding`,
-				real.reason === 'read_timeout' ? 'native_read_timeout' : real.reason === 'not_ready' ? 'pre_read_not_ready' : 'record_unreadable',
+				real.kind === 'invalid'
+					? 'onboarding confirmation read invalid (BIP-39 structure): retry, no onboarding'
+					: `onboarding confirmation read unknown (${real.reason ?? 'unknown'}): retry, no onboarding`,
+				real.kind === 'invalid' ? 'record_unreadable' : real.reason === 'read_timeout' ? 'native_read_timeout' : real.reason === 'not_ready' ? 'pre_read_not_ready' : 'record_unreadable',
 			)
 			return 'handled'
 		}
@@ -1911,7 +1916,8 @@ export default function AppEntryGate() {
 			}
 			if (outcome.route === 'onboard') {
 				// One real native read confirms the absence before the onboarding opens (shared with every other onboarding entry)
-				if ((await confirmNoMnemonicOnNative(reqId)) === 'handled') return
+				// S25 D1: the start route alone accepts a confirmed invalid phrase as no usable phrase (acceptInvalid)
+				if ((await confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })) === 'handled') return
 				// explicit gate: route === 'onboard' (nativeStartRoute) plus confirmNoMnemonicOnNative (walletStatus three-way on every shell)
 				await openOnboardingConfirmed('start route onboard', {
 					reqId,

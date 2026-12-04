@@ -135,6 +135,15 @@ export type MnemonicEoaVerdict = { kind: 'none' } | { kind: 'eoa'; eoa: string }
 
 const BIP39_STRUCTURE_ERROR = /^invalid mnemonic (length|word at index \d+|checksum)\b/
 
+/**
+ * S25 D1: true only when the error of an ethers derivation attempt is one of BIP-39's structure errors (length, word at index N, checksum).
+ * It is the one criterion for a confirmed invalid phrase, shared by the page verdict below and the native pre-read (nativeRecovery).
+ */
+export function isBip39StructureRejection(ex: unknown): boolean {
+	const e = (ex ?? {}) as { code?: unknown; shortMessage?: unknown }
+	return e.code === 'INVALID_ARGUMENT' && typeof e.shortMessage === 'string' && BIP39_STRUCTURE_ERROR.test(e.shortMessage)
+}
+
 export function mnemonicEoaVerdict(data: encrypt_keys_object | null | undefined): MnemonicEoaVerdict {
 	const phrase = typeof data?.mnemonicPhrase === 'string' ? data.mnemonicPhrase.trim() : ''
 	if (!phrase) return { kind: 'none' }
@@ -142,9 +151,7 @@ export function mnemonicEoaVerdict(data: encrypt_keys_object | null | undefined)
 	try {
 		address = ethers.Wallet.fromPhrase(phrase).address
 	} catch (ex: unknown) {
-		const e = (ex ?? {}) as { code?: unknown; shortMessage?: unknown }
-		const structural = e.code === 'INVALID_ARGUMENT' && typeof e.shortMessage === 'string' && BIP39_STRUCTURE_ERROR.test(e.shortMessage)
-		return structural ? { kind: 'invalid' } : { kind: 'undecidable' }
+		return isBip39StructureRejection(ex) ? { kind: 'invalid' } : { kind: 'undecidable' }
 	}
 	return typeof address === 'string' && /^0x[0-9a-fA-F]{40}$/.test(address) ? { kind: 'eoa', eoa: address.toLowerCase() } : { kind: 'undecidable' }
 }

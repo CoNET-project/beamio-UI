@@ -229,9 +229,11 @@ export const recoverAllowed = (source: RecoverSource, mustReuseKey: boolean): bo
  * (read failure, timeout, refused or unreadable answer) is retry, never onboarding and never a new wallet.
  */
 export type NativeNoKeyRoute = 'onboard' | 'restore' | 'native_locked' | 'retry'
-export const nativeNoKeyRoute = (pre: { kind: 'valid' } | { kind: 'absent' } | { kind: 'locked' } | { kind: 'unknown'; reason?: string } | { kind: string }): NativeNoKeyRoute => {
+export const nativeNoKeyRoute = (pre: { kind: 'valid' } | { kind: 'absent' } | { kind: 'invalid' } | { kind: 'locked' } | { kind: 'unknown'; reason?: string } | { kind: string }): NativeNoKeyRoute => {
 	if (pre.kind === 'valid') return 'restore'
 	if (pre.kind === 'absent') return 'onboard'
+	// S25 D1: a plaintext the native side read that is a confirmed invalid BIP-39 phrase holds no usable phrase here, as an absent answer does
+	if (pre.kind === 'invalid') return 'onboard'
 	if (pre.kind === 'locked') return 'native_locked'
 	return 'retry'
 }

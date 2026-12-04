@@ -17,6 +17,7 @@ import { getCashTreesNativeNfcHost } from '@/utils/cashTreesNativeNfc'
 import { parsePasscodeStatus, type NativeWalletState as NativeWalletStateReport } from './accountJudgement'
 import { parseWalletStatusResult } from './accountPresence'
 import { isMnemonicPhrase } from './walletCredential'
+import { isBip39StructureRejection } from '@/utils/consumerWalletGate'
 import { nextShellTxSeq } from './shellTxSeq'
 import { diagnosticCode } from './diagnosticCodes'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
@@ -651,6 +652,8 @@ export type MnemonicPreread =
 	| { kind: 'cipher'; cipher: unknown }
 	| { kind: 'absent' }
 	| { kind: 'locked' }
+	/** S25 D1: `ok` with a plaintext that ethers rejects with a BIP-39 structure error. Not a valid phrase, and not absent: only the start route may confirm onboarding on it. */
+	| { kind: 'invalid' }
 	| { kind: 'unknown'; reason?: 'unsupported' | 'not_ready' | 'envelope_error' | 'read_error' | 'read_timeout' | 'verify_failed'; code?: string }
 
 /**
@@ -694,6 +697,21 @@ export function prereadFromAnswer(answer: { kind: string; payload?: unknown }): 
 }
 
 /**
+ * S25 D1: a plaintext that ethers rejects with its own BIP-39 structure error (length, word, checksum) is `invalid`. Only that: an empty text,
+ * a runtime fault (undecidable) and a phrase ethers accepts (15, 18 or 21 words, upper case, double spaces) are not invalid. The value is never logged.
+ */
+function structurallyInvalidPhrase(text: string): boolean {
+	const phrase = text.trim()
+	if (phrase === '') return false
+	try {
+		ethers.Wallet.fromPhrase(phrase)
+		return false
+	} catch (ex) {
+		return isBip39StructureRejection(ex)
+	}
+}
+
+/**
  * spec §316.1–316.3: the closed `code` answers of nativeMnemonicPreread.
  * - ok + mnemonic: the plaintext current mnemonic, returned as stored; the EOA is derived here and must be a valid phrase.
  * - ok + cipher: the current v3 envelope as stored; the PWA decides it is encrypted and asks for the passcode. Presence counts as "has".
@@ -704,7 +722,7 @@ function prereadFromCode(r: Record<string, unknown>): MnemonicPreread {
 	if (r.code === 'read_error') return { kind: 'unknown', reason: 'read_error' }
 	if (r.code !== 'ok') return { kind: 'unknown' }
 	if (typeof r.mnemonic === 'string') {
-		if (!isMnemonicPhrase(r.mnemonic)) return { kind: 'unknown' }
+		if (!isMnemonicPhrase(r.mnemonic)) return structurallyInvalidPhrase(r.mnemonic) ? { kind: 'invalid' } : { kind: 'unknown' }
 		let derived: string
 		try {
 			derived = ethers.Wallet.fromPhrase(r.mnemonic.trim()).address.toLowerCase()

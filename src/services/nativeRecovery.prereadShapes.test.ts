@@ -4,7 +4,7 @@
  * Unit (b), the decision rule 4 (pre-read answer shapes, synthetic values only):
  * - not_ready is one class in both shapes: iOS ok:true with result.code 'not_ready', Android envelope ok:false error 'not_ready';
  * - an envelope refusal (untrusted_source, key_over_bridge_refused, bad_request, stale_seq) is unknown with its closed code, never absent;
- * - a valid answer must derive its own EOA; a mismatched or undecodable phrase is unknown;
+ * - a valid answer must derive its own EOA; a phrase with a BIP-39 structure error is invalid (S25 D1); any other undecodable phrase is unknown;
  * - absent and valid keep their meaning.
  */
 import { prereadFromAnswer } from './nativeRecovery'
