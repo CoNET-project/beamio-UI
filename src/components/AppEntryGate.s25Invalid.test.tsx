@@ -473,4 +473,18 @@ describe('S25 D1: both sides corrupt → onboarding (existing page only); every 
 		expect(g.__persistCalls.n).toBe(writesBefore)
 		expect(g.__passcodeRecordCalls.n).toBe(0)
 	})
+	// r2 (real entry; a guard that holds before and after the r2 fix): the native invalid answer is decided on the start route. The sealed-copy
+	// check (nativeNoKeyRoute, the other caller of an invalid answer) is not reached on this path: its judgement needs a start route that passed
+	// through, and an invalid answer never does. Two pre-reads only (the start and its confirmation); no sealed-copy log line.
+	it('A12 native invalid on the start route is decided there: two pre-reads, the sealed-copy check is not run, onboarding only via the start route', async () => {
+		g.__prereadAnswers = [{ kind: 'invalid' }]
+		g.__walletStatus = 'no_key'
+		renderAt('/home')
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 8000 })
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		expect(g.__calls.preread).toBe(2)
+		expect(g.__logs.some((l: string) => /native start route=onboard/.test(l))).toBe(true)
+		expect(g.__logs.some((l: string) => /sealed-copy check/.test(l))).toBe(false)
+		noWrites()
+	})
 })

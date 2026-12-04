@@ -1,13 +1,13 @@
 /**
- * S25 D1 (synthetic values only): a native pre-read that is a confirmed invalid phrase (`invalid`) routes the no-key judgement to onboarding,
- * as an absent answer does. The start route keeps its walletStatus and page guards (they are tested at the gate); this file pins the route
- * functions only.
+ * S25 D1 (synthetic values only), r2 correction: a native pre-read that is a confirmed invalid phrase (`invalid`) is onboarding only on the
+ * START route (nativeStartRoute, below, and the gate's acceptInvalid confirmation). The sealed-copy check (nativeNoKeyRoute, the only other
+ * caller) keeps the wait it had before D1: an invalid answer there is retry, never onboarding. This file pins the route functions only.
  */
 import { nativeNoKeyRoute, nativeStartRoute } from './accountJudgement'
 
-describe('S25 D1: nativeNoKeyRoute (the shell no_key sealed-copy check)', () => {
-	it('invalid → onboard (the same as absent)', () => {
-		expect(nativeNoKeyRoute({ kind: 'invalid' })).toBe('onboard')
+describe('S25 D1 r2: nativeNoKeyRoute (the shell no_key sealed-copy check)', () => {
+	it('invalid → retry (the sealed-copy check keeps the wait, as before D1); absent → onboard is unchanged', () => {
+		expect(nativeNoKeyRoute({ kind: 'invalid' })).toBe('retry')
 		expect(nativeNoKeyRoute({ kind: 'absent' })).toBe('onboard')
 	})
 

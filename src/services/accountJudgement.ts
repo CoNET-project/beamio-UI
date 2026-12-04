@@ -232,8 +232,9 @@ export type NativeNoKeyRoute = 'onboard' | 'restore' | 'native_locked' | 'retry'
 export const nativeNoKeyRoute = (pre: { kind: 'valid' } | { kind: 'absent' } | { kind: 'invalid' } | { kind: 'locked' } | { kind: 'unknown'; reason?: string } | { kind: string }): NativeNoKeyRoute => {
 	if (pre.kind === 'valid') return 'restore'
 	if (pre.kind === 'absent') return 'onboard'
-	// S25 D1: a plaintext the native side read that is a confirmed invalid BIP-39 phrase holds no usable phrase here, as an absent answer does
-	if (pre.kind === 'invalid') return 'onboard'
+	// S25 D1 (r2): a confirmed invalid BIP-39 phrase is onboarding only on the START route (nativeStartRoute, and the gate's acceptInvalid
+	// confirmation). This sealed-copy judgement is the other caller: it keeps the wait it had before D1, so an invalid answer here is retry.
+	if (pre.kind === 'invalid') return 'retry'
 	if (pre.kind === 'locked') return 'native_locked'
 	return 'retry'
 }

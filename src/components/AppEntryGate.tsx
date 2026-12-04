@@ -1329,7 +1329,7 @@ export default function AppEntryGate() {
 	 * `no_key` and `not_ready` (the recovery phrase cannot be read; nothing is deleted) → proceed to onboarding. `unlocked` / `phrase_only` → the home;
 	 * `locked` and a pending passcode → the unlock page or a wait. A status that does not answer waits up to the read deadline, then proceeds.
 	 */
-	// S25 D1: `acceptInvalid` is passed only by the start route (:1914). A confirmed invalid BIP-39 phrase from the native side then counts as no usable
+	// S25 D1: `acceptInvalid` is passed only by the start route (:1920). A confirmed invalid BIP-39 phrase from the native side then counts as no usable
 	// phrase, and the walletStatus three-way below decides as for an absent read. Every other caller keeps the wait for an invalid answer.
 	const confirmNoMnemonicOnNative = async (reqId: string, opts?: { acceptInvalid?: boolean }): Promise<'proceed' | 'handled'> => {
 		// A page with no native bridge (an ordinary browser) has no native record to confirm against: the page store read is the only
