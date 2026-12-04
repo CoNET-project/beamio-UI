@@ -2,7 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import { ShellChatGate } from './ShellChatUnavailableNotice'
 import { setFirstIdentitySetup } from '../services/shellFirstIdentitySetup'
 import { setShellPgpTemporary } from '../services/shellPgpTemporary'
-import { setShellRetryExhausted } from '../services/shellChatRetryCap'
+import { registerShellRetryNow, setShellRetryExhausted } from '../services/shellChatRetryCap'
 
 jest.mock('../locale/beamioLocale', () => ({ tu: (key: string) => key }))
 jest.mock('../services/chat', () => ({ regeneratePgpKeyByUser: jest.fn() }))
@@ -11,6 +11,8 @@ afterEach(() => act(() => {
 	setFirstIdentitySetup('idle')
 	setShellPgpTemporary(false)
 	setShellRetryExhausted(false)
+	registerShellRetryNow(null)
+	jest.useRealTimers()
 }))
 
 	describe('ShellChatGate does not depend on first_identity SDK states', () => {
@@ -43,5 +45,17 @@ afterEach(() => act(() => {
 		expect(screen.getByTestId('chat')).toBeTruthy()
 		expect(screen.getByTestId('chat-page-gate-status').textContent).toContain('native_not_ready_hint')
 		expect(screen.queryByText('pgp.temporary.stopped')).toBeNull()
+	})
+	it('valid empty history stays visible with no hint or 30-second poll after legacy identityPublic not_ready', async () => {
+		jest.useFakeTimers()
+		const retry = jest.fn()
+		registerShellRetryNow(retry)
+		render(<ShellChatGate><div data-testid="chat-empty">No conversations yet</div></ShellChatGate>)
+		expect(screen.getByTestId('chat-empty')).toBeTruthy()
+		await act(async () => { jest.advanceTimersByTime(180_000 + 30_000) })
+		expect(screen.getByTestId('chat-empty')).toBeTruthy()
+		expect(screen.queryByTestId('chat-page-gate-status')).toBeNull()
+		expect(screen.queryByText('native_not_ready_hint')).toBeNull()
+		expect(retry).not.toHaveBeenCalled()
 	})
 })

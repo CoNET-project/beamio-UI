@@ -12,6 +12,7 @@ export type ShellStartResult =
 	| 'started'
 	| 'initialised'
 	| 'no_key'
+	| 'identity_pending'
 	| 'not_ready'
 	| 'identity_mismatch'
 	| 'identity_source_missing'
@@ -122,33 +123,12 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 	}
 	if (id.kind === 'not_ready') {
 		deps.setGossip(false)
-		const eoa = deps.readPersistedEoa()
-		if (!eoa) {
-			//  no identity source. Nothing is guessed; the page says to retry later.
-			deps.setIdentityPending(true)
-			deps.log('warn', 'shell chat: key present, not initialised (G1), and no persisted public EOA; the chat waits')
-			// identityPublic not_ready: the cold-start schedule (1, 2, 4, 8, 16 s, then every 16 s, a 60 s window) re-reads it
-			deps.retry('identityPublic not_ready', 'not_ready')
-			return 'identity_source_missing'
-		}
-		// Held: the chain does not send the G1 init until the rules; the injected initializer is absent
-		// while SHELL_G1_INIT_ENABLED is false, so the start waits here and nothing is sent.
-		if (!deps.initWithPersistedEoa) {
-			deps.log('info', 'shell chat: key present, not initialised (G1); the G1 init is held, the start waits')
-			deps.retry('identityPublic not_ready', 'not_ready')
-			return 'not_ready'
-		}
-		const nodes = await readNodesOrUnavailable(deps)
-		if (!nodes) return 'failed'
-		const init = await deps.initWithPersistedEoa(eoa, nodes)
-		if (!init.ok) {
-			deps.log('warn', `shell chat: init with the persisted EOA did not succeed (${init.reason}); the start waits`)
-			deps.retry('identityPublic not_ready', 'not_ready')
-			return 'not_ready'
-		}
-		deps.log('info', 'shell chat: init with the persisted EOA succeeded (G2); the start is retried')
-		deps.retry('g1 init done', 'continue')
-		return 'initialised'
+		// A legacy identityPublic not_ready snapshot is neutral. It must not hold the Chat page,
+		// start a 180-second retry window, or create a user-facing notice. A later valid hello
+		// or native wallet-ready event can re-enter this start and read the current account result.
+		deps.setIdentityPending(false)
+		deps.log('info', 'shell chat: ignored legacy identityPublic not_ready; no notice or retry; a later ready event can re-enter')
+		return 'identity_pending'
 	}
 	if (id.kind !== 'ok') {
 		deps.setGossip(false)

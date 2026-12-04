@@ -39,6 +39,15 @@ const noop = () => undefined
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
 describe('the shell chat start in the same session as the restore', () => {
+	it('a later same-session ready event re-enters after neutral legacy identity_pending', async () => {
+		const { chat, start } = load(['identity_pending', 'started'])
+		await chat.initChat(noop, noop, noop, false, noop)
+		expect(start).toHaveBeenCalledTimes(1)
+		expect(chat.restartShellChatAfterWalletReady()).toBe('started')
+		await flush()
+		expect(start).toHaveBeenCalledTimes(2)
+	})
+
 	it('a start that ends with no_key (the restore session, native wallet not ready) is started again by the wallet-ready event: no cold start needed', async () => {
 		const { chat, start } = load(['no_key', 'started'])
 		await chat.initChat(noop, noop, noop, false, noop) // restore session: native answers no_key

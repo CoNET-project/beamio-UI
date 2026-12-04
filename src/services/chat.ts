@@ -858,7 +858,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 			const preview = homeHandoffContext
 				? shellChatWarmupPreviewMatches(pageAccount, homeHandoffContext.generation)
 				: shellChatWarmupPreviewMatches(pageAccount)
-			if (homeHandoffContext && result !== 'started' && result !== 'identity_closed' && !preview) {
+			if (homeHandoffContext && result !== 'started' && result !== 'identity_closed' && result !== 'identity_pending' && !preview) {
 				reportHomeHandoffInitResult(homeHandoffContext, 'failed', String(result))
 			}
 			if (homeHandoffContext && result === 'started') {

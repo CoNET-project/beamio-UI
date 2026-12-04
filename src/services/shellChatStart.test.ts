@@ -110,12 +110,23 @@ describe('shell chat start stops with a state, and never starts without the publ
 		expect(calls.retry).toBeUndefined()
 	})
 
-	it('G1 (key, not initialised): no start; the not_ready is re-read on the cold-start schedule (identityPublic needs G2)', async () => {
+	it('identityPublic kind=not_ready is neutral: no message state, automatic retry, or PGP work', async () => {
 		const { deps, calls } = fakeDeps({ kind: 'not_ready' })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('not_ready')
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
 		expect(calls.startListen).toBeUndefined()
-		// identityPublic not_ready is re-read on the cold-start schedule (not a counted failure)
-		expect(calls.retry).toEqual([['identityPublic not_ready']])
+		expect(calls.retry).toBeUndefined()
+		expect(calls.setIdentityPending).toEqual([[false]])
+		expect(calls.evaluatePgp).toBeUndefined()
+		expect(calls.restorePgp).toBeUndefined()
+	})
+
+	it('a later valid ready identity for the same account can start after an old not_ready answer', async () => {
+		const { deps, calls } = fakeDeps({ kind: 'not_ready' })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
+		deps.readIdentity = async () => OK
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('started')
+		expect(calls.startListen).toHaveLength(1)
+		expect(calls.retry).toBeUndefined()
 	})
 
 	it('G2 without a PGP record (pgpReady false): no start, no retry', async () => {
@@ -142,27 +153,8 @@ describe('shell chat start stops with a state, and never starts without the publ
 	})
 })
 
-describe('identityPublic not_ready follows the cold-start schedule; hard refusals do not', () => {
-	it('G1 with no persisted EOA, with the init held, and with a refused init: retried as not_ready (the 60 s schedule), never as a counted failure', async () => {
-		resetShellChatStartLoopGuard()
-		const a = fakeDeps({ kind: 'not_ready' }, { readPersistedEoa: () => '' })
-		await expect(startShellChatFromNativeIdentity(a.deps)).resolves.toBe('identity_source_missing')
-		expect(a.calls.retry).toEqual([['identityPublic not_ready']])
-		const b = fakeDeps({ kind: 'not_ready' }, { initWithPersistedEoa: undefined })
-		await expect(startShellChatFromNativeIdentity(b.deps)).resolves.toBe('not_ready')
-		expect(b.calls.retry).toEqual([['identityPublic not_ready']])
-		const c = fakeDeps({ kind: 'not_ready' }, { initWithPersistedEoa: async () => ({ ok: false as const, reason: 'address_mismatch' }) })
-		await expect(startShellChatFromNativeIdentity(c.deps)).resolves.toBe('not_ready')
-		expect(c.calls.retry).toEqual([['identityPublic not_ready']])
-	})
-	it('the retry carries the not_ready kind (so the page uses the cold-start schedule, not the failure cap)', async () => {
-		resetShellChatStartLoopGuard()
-		const kinds: unknown[] = []
-		const { deps } = fakeDeps({ kind: 'not_ready' }, { initWithPersistedEoa: undefined, retry: (_r, kind) => void kinds.push(kind) })
-		await startShellChatFromNativeIdentity(deps)
-		expect(kinds).toEqual(['not_ready'])
-	})
-	it('an unanswered identityPublic (unavailable: the hello or the read not answered yet) is a not_ready read: the cold-start schedule', async () => {
+describe('identityPublic not_ready is neutral; real unanswered reads keep their retry path', () => {
+	it('an unanswered identityPublic (unavailable: the hello or the read not answered yet) keeps the cold-start schedule', async () => {
 		const kinds: unknown[] = []
 		const { deps } = fakeDeps({ kind: 'unavailable' }, { retry: (_r, k) => void kinds.push(k) })
 		await startShellChatFromNativeIdentity(deps)
@@ -178,16 +170,16 @@ describe('identityPublic not_ready follows the cold-start schedule; hard refusal
 	})
 })
 
-describe('+2.6 s: identityPublic answers not_ready twice, then the snapshot is ready and the next ask is found and advanced', () => {
-	it('each not_ready schedules another ask (not_ready kind); the third answer is ok and the chat starts; nothing stops it by count', async () => {
+describe('a later positive snapshot re-enters after an old neutral not_ready answer', () => {
+	it('the old answer schedules nothing and the later valid snapshot starts normally', async () => {
 		resetShellChatStartLoopGuard()
-		const answers: NativeIdentityPublic[] = [{ kind: 'not_ready' }, { kind: 'not_ready' }, OK]
+		const answers: NativeIdentityPublic[] = [{ kind: 'not_ready' }, OK]
 		const kinds: unknown[] = []
-		const { deps, calls } = fakeDeps(OK, { readIdentity: async () => answers.shift() as NativeIdentityPublic, readPersistedEoa: () => '', retry: (_r, k) => void kinds.push(k) })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_source_missing')
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_source_missing')
+		const { deps, calls } = fakeDeps(OK, { readIdentity: async () => answers.shift() as NativeIdentityPublic, retry: (_r, k) => void kinds.push(k) })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
+		expect(calls.retry).toBeUndefined()
 		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('started')
-		expect(kinds).toEqual(['not_ready', 'not_ready'])
+		expect(kinds).toEqual([])
 		expect(calls.startListen).toHaveLength(1)
 	})
 })
@@ -373,19 +365,18 @@ describe('the start file never names the create command (creation is the user cl
 })
 
 describe('no identity source after a restart', () => {
-	it('G1 with no persisted public EOA: identity_source_missing, the retry state is set, and nothing is started or guessed', async () => {
+	it('an old not_ready answer stays neutral regardless of persisted EOA or G1 initializer', async () => {
 		const { deps, calls } = fakeDeps({ kind: 'not_ready' }, { readPersistedEoa: () => '' })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_source_missing')
-		expect(calls.setIdentityPending).toEqual([[true]])
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
+		expect(calls.setIdentityPending).toEqual([[false]])
 		expect(calls.startListen).toBeUndefined()
-		// identityPublic not_ready is re-read on the cold-start schedule (not a counted failure)
-		expect(calls.retry).toEqual([['identityPublic not_ready']])
+		expect(calls.retry).toBeUndefined()
 	})
-
-	it('G1 with a persisted EOA and a refused init: the start waits; no retry state is shown', async () => {
+	it('G1 initializer is never invoked by a not_ready snapshot', async () => {
 		const { deps, calls } = fakeDeps({ kind: 'not_ready' })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('not_ready')
-		expect(calls.setIdentityPending).toBeUndefined()
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
+		expect(calls.initWithPersistedEoa).toBeUndefined()
+		expect(calls.retry).toBeUndefined()
 	})
 
 	it('G2 identity read: the retry state is cleared', async () => {
@@ -396,21 +387,19 @@ describe('no identity source after a restart', () => {
 })
 
 describe('G1 start: identity-only init with the persisted EOA', () => {
-	it('init succeeds: the EOA alone is the input, and the start is retried (initialised)', async () => {
+	it('old not_ready does not trigger implicit identity initialization', async () => {
 		const initWithPersistedEoa = jest.fn(async (..._args: unknown[]) => ({ ok: true as const }))
 		const { deps, calls } = fakeDeps({ kind: 'not_ready' }, { initWithPersistedEoa })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('initialised')
-		expect(initWithPersistedEoa).toHaveBeenCalledTimes(1)
-		expect(initWithPersistedEoa.mock.calls[0][0]).toBe(EOA)
-		expect(calls.retry).toEqual([['g1 init done']])
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
+		expect(initWithPersistedEoa).not.toHaveBeenCalled()
+		expect(calls.retry).toBeUndefined()
 		expect(calls.startListen).toBeUndefined()
 	})
 
-	it('init refused: the start waits and the not_ready is re-read on the cold-start schedule', async () => {
+	it('explicit unavailable still retries, and the not_ready compatibility branch does not', async () => {
 		const { deps, calls } = fakeDeps({ kind: 'not_ready' }, { initWithPersistedEoa: async () => ({ ok: false as const, reason: 'address_mismatch' }) })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('not_ready')
-		// identityPublic not_ready is re-read on the cold-start schedule (not a counted failure)
-		expect(calls.retry).toEqual([['identityPublic not_ready']])
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
+		expect(calls.retry).toBeUndefined()
 	})
 })
 
@@ -419,12 +408,11 @@ describe('G1 init from the chain is on (correction 2026-11-13)', () => {
 		expect(SHELL_G1_INIT_ENABLED).toBe(false)
 	})
 
-	it('with no initializer injected, G1 with a persisted EOA waits: no init, no retry, no retry state', async () => {
+	it('with no initializer injected, a legacy not_ready answer remains neutral', async () => {
 		const { deps, calls } = fakeDeps({ kind: 'not_ready' }, { initWithPersistedEoa: undefined })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('not_ready')
-		// identityPublic not_ready is re-read on the cold-start schedule (not a counted failure)
-		expect(calls.retry).toEqual([['identityPublic not_ready']])
-		expect(calls.setIdentityPending).toBeUndefined()
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
+		expect(calls.retry).toBeUndefined()
+		expect(calls.setIdentityPending).toEqual([[false]])
 		expect(calls.startListen).toBeUndefined()
 	})
 })
