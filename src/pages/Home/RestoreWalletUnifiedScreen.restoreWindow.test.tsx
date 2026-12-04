@@ -103,6 +103,18 @@ describe('restore window: a real failure stays on the form', () => {
 		expect(onRestore).toHaveBeenCalledTimes(1)
 	})
 
+	it('a rejection whose message carries a URL shows only the fixed failure line, never the URL, and no window.alert', async () => {
+		;(restoreWithRedeemDetailed as jest.Mock).mockResolvedValue({ kind: 'ok', temp: restored() })
+		const onRestore = jest.fn().mockRejectedValue(new Error('synthetic failure at https://synthetic.invalid/path?x=1'))
+		await mountScreen(onRestore)
+		goRecovery()
+		fillCode()
+		await submitRecoveryForm()
+		await waitFor(() => expect(screen.getAllByText(KEY_FAILED).length).toBeGreaterThan(0))
+		expect(document.body.textContent ?? '').not.toContain('synthetic.invalid')
+		expect(alertSpy).not.toHaveBeenCalled()
+	})
+
 	it('after a failure the user can submit again: the retry runs and reaches onRestore', async () => {
 		;(restoreWithRedeemDetailed as jest.Mock).mockResolvedValue({ kind: 'ok', temp: restored() })
 		const onRestore = jest

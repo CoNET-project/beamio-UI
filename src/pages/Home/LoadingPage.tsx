@@ -586,6 +586,8 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 	const createUsernameRef = useRef<CreateUsernamePinScreenRef>(null)
 	const homeCalledRef = useRef(false)
 	const restoreHomeEnteredRef = useRef(false)
+	/** The handoff operation whose mnemonic handoff was staged. Staging consumes the active operation, so this is the proof that it was current. */
+	const stagedHomeOperationRef = useRef<HomeHandoffOperation | null>(null)
 	const enterHomeInFlightRef = useRef(false)
 	const homeHandoffOperationRef = useRef<HomeHandoffOperation | null>(null)
 	const merchantDeepLinkRoutingRef = useRef(false)
@@ -604,7 +606,10 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 		const phrase = String(wallet.mnemonicPhrase || '').trim()
 		const staged = setPendingHomeMnemonicHandoffFromPhrase({ phrase, tag, origin }, operation)
 		if (homeHandoffOperationRef.current === operation) homeHandoffOperationRef.current = null
-		if (staged) return true
+		if (staged) {
+			stagedHomeOperationRef.current = operation
+			return true
+		}
 		if (!isHomeHandoffOperationCurrent(operation)) throw new Error('home_handoff_operation_superseded')
 		throw new Error('home_handoff_stage_failed')
 	}
@@ -1573,52 +1578,77 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 											setRestoreFromUrlBeamioTag('')
 										}}
 						onRestore={async ({ temp, beamioTag, handoffOperation }) => {
-							homeHandoffOperationRef.current = handoffOperation ?? null
-											setHandoffOrigin('import')
-											setRestoreFromUrlMasterKey('')
-											setRestoreFromUrlBeamioTag('')
-											if (!hasLocalPlaintextMnemonic(temp)) {
-												// 2026-11-17: a silent return left the user with no result; the form line says so, and nothing is saved.
-												throw new Error('restore_missing_mnemonic')
-											}
-											if (requireWalletRecover) {
-												// Same as Recovery Next: persist locally and enter the app.
-												// Do not hold Unlock on registry retries or the chat worker.
-									await runRestoreWrite(temp, () => init(temp, {
-										dontClose: true,
-										deferChat: true,
-										accountName: beamioTag,
-										explicitRecoveryOwnerOnly: true,
-										handoffOperation,
-										handoffOrigin: 'import',
-									}))
-									// A failure is thrown back to the form line. The entry into Home runs once per mount.
-									if (!restoreHomeEnteredRef.current) {
-										restoreHomeEnteredRef.current = true
-										home()
+								// A callback is owned only while its handoff operation is the current one. A callback that is not owned (replaced by a newer user action,
+								// or without an operation) shows no popup or form line, writes no UI state, and enters neither Home nor Welcome.
+								// The local save (init) still runs for every callback, as before.
+								const owned = (): boolean => !!handoffOperation && isHomeHandoffOperationCurrent(handoffOperation)
+								// Proof that this operation staged its handoff: staging succeeds only while the operation is current.
+								const stagedForThisOperation = (): boolean => !!handoffOperation && !!stagedHomeOperationRef.current && stagedHomeOperationRef.current.id === handoffOperation.id && stagedHomeOperationRef.current.generation === handoffOperation.generation
+								if (owned()) {
+									homeHandoffOperationRef.current = handoffOperation ?? null
+									setHandoffOrigin('import')
+									setRestoreFromUrlMasterKey('')
+									setRestoreFromUrlBeamioTag('')
+								}
+								if (!hasLocalPlaintextMnemonic(temp)) {
+									if (!owned()) return
+									throw new Error('restore_missing_mnemonic')
+								}
+								if (!temp?.profiles?.length) {
+									if (!owned()) return
+									throw new Error('restore_incomplete')
+								}
+								// The form shows its fixed line for any throw. The original error (it may carry a URL or a stack) is logged by name only.
+								if (requireWalletRecover) {
+									// Same as Recovery Next: persist locally and enter the app.
+									// Do not hold Unlock on registry retries or the chat worker.
+									try {
+										await runRestoreWrite(temp, () => init(temp, {
+											dontClose: true,
+											deferChat: true,
+											accountName: beamioTag,
+											explicitRecoveryOwnerOnly: true,
+											handoffOperation,
+											handoffOrigin: 'import',
+										}))
+									} catch (ex) {
+										console.error('[LoadingPage] restore init failed:', ex instanceof Error ? ex.name : 'unknown')
+										if (!owned()) return
+										throw new Error('restore_init_failed')
 									}
+									// Home only with evidence for this operation: init returned normally and this operation's handoff was staged.
+									if (!stagedForThisOperation()) return
+									if (restoreHomeEnteredRef.current) return
+									restoreHomeEnteredRef.current = true
+									home()
 									return
-											}
-											// A restored Beamio ID keeps its existing Recovery Code, so skip
-											// "Save your Recovery Code": save locally, then show You're All Set.
-											const restoredTag = beamioTag || temp?.beamio?.accountName || ''
-											try {
-								await runRestoreWrite(temp, () => init(temp, { dontClose: true, deferChat: true, accountName: restoredTag, explicitRecoveryOwnerOnly: true, handoffOperation, handoffOrigin: 'import' }))
-											} catch (ex) {
-												console.error('[LoadingPage] restore init persist failed:', ex)
-												throw ex
-											}
-											setTemp(temp)
-											setBeamioTag(restoredTag)
-											if (peekPendingDiscoverMerchantIntent()) {
-												merchantDeepLinkRoutingRef.current = true
-												setSettingsOpen('')
-												home()
-												routePendingMerchantDeepLink()
-												return
-											}
-											setSettingsOpen('OnboardingWelcomeScreen')
-										}}
+								}
+								// A restored Beamio ID keeps its existing Recovery Code, so skip
+								// "Save your Recovery Code": save locally, then show You're All Set.
+								const restoredTag = beamioTag || temp?.beamio?.accountName || ''
+								try {
+									await runRestoreWrite(temp, () => init(temp, { dontClose: true, deferChat: true, accountName: restoredTag, explicitRecoveryOwnerOnly: true, handoffOperation, handoffOrigin: 'import' }))
+								} catch (ex) {
+									console.error('[LoadingPage] restore init persist failed:', ex instanceof Error ? ex.name : 'unknown')
+									if (!owned()) return
+									throw new Error('restore_init_failed')
+								}
+								if (!owned()) return
+								setTemp(temp)
+								setBeamioTag(restoredTag)
+								if (peekPendingDiscoverMerchantIntent()) {
+									// Enters Home: needs the same proof as the recovery branch.
+									if (!stagedForThisOperation()) return
+									merchantDeepLinkRoutingRef.current = true
+									setSettingsOpen('')
+									if (restoreHomeEnteredRef.current) return
+									restoreHomeEnteredRef.current = true
+									home()
+									routePendingMerchantDeepLink()
+									return
+								}
+								setSettingsOpen('OnboardingWelcomeScreen')
+							}}
 									/>
 								)
 							}
