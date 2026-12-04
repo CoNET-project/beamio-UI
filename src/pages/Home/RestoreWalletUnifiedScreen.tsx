@@ -137,14 +137,6 @@ export default function RestoreWalletUnifiedScreen({
 	const [gateTry, setGateTry] = useState(0)
 	/** Synchronous single-flight guard for both submit paths (React state is one render behind inside a single tick). */
 	const submitInFlightRef = useRef(false)
-	/** False once the form has unmounted: a result that returns later is not handed to onRestore. */
-	const mountedRef = useRef(true)
-	useEffect(() => {
-		mountedRef.current = true
-		return () => {
-			mountedRef.current = false
-		}
-	}, [])
 
 	// —— Login —
 	const [username, setUsername] = useState(prefillTag)
@@ -259,8 +251,6 @@ export default function RestoreWalletUnifiedScreen({
 		const handoffOperation = onHandoffOperationStart?.()
 		try {
 			const canRestore = await restoreWithUserPin(trimmed, password)
-			// A result that returns after the form has gone is not handed on (no write, no entry into Home).
-			if (!mountedRef.current) return
 			if (!canRestore || typeof canRestore === 'boolean') {
 				setLoginError(tu('something_went_wrong_while_restoring_your_wallet'))
 				return
@@ -304,8 +294,6 @@ export default function RestoreWalletUnifiedScreen({
 			// home-bridge-deferred-sdk: PWA restores with the recovery code even in shell (nativeRecoverySubmit = 0).
 			// 2026-11-17: only a wrong code says "invalid"; a failed chain read or a derivation failure is not reported as a wrong code.
 			const outcome = await restoreWithRedeemDetailed(recoveryCode, '')
-			// A result that returns after the form has gone is not handed on (no write, no entry into Home).
-			if (!mountedRef.current) return
 			if (outcome.kind === 'invalid_code') {
 				setRecoveryError(tu('invalid_recovery_code'))
 				return

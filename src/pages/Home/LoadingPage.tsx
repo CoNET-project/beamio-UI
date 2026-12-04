@@ -1633,7 +1633,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 									if (!owned()) return
 									throw new Error('restore_init_failed')
 								}
-								if (!owned()) return
+								if (!stagedForThisOperation()) return
 								setTemp(temp)
 								setBeamioTag(restoredTag)
 								if (peekPendingDiscoverMerchantIntent()) {

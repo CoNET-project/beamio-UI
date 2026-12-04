@@ -30,6 +30,7 @@ jest.mock('@/services/beamio', () => ({
 	restoreWithUserPin: jest.fn(),
 	persistAndVerifyLocalWallet: jest.fn(),
 }))
+jest.mock('./OnboardingWelcomeScreen', () => ({ __esModule: true, default: () => require('react').createElement('div', { 'data-testid': 'welcome-stub' }) }))
 jest.mock('@/utils/ensureConetAa', () => ({ ensureConetAaForProfileAndPersist: async () => null }))
 jest.mock('@/utils/cashTreesPushBind', () => ({ ensureNativePushBoundForWallet: () => undefined }))
 jest.mock('@/utils/beamioWalletReadyEvent', () => ({ dispatchBeamioWalletReady: () => undefined }))
@@ -192,6 +193,17 @@ describe('restore window, real onboarding modal: Home only for the current opera
 		await submitCode()
 		await settle()
 		expect(mockCalls.home).toBe(1)
+		expect(alertSpy).not.toHaveBeenCalled()
+		expect(screen.queryAllByText(KEY_FAILED)).toHaveLength(0)
+	})
+
+	it('an import-branch success shows the Welcome step, not Home, with no popup or failure line', async () => {
+		;(beamio().restoreWithRedeemDetailed as jest.Mock).mockResolvedValue({ kind: 'ok', temp: restoredTemp() })
+		await mountRestore(false)
+		await submitCode()
+		await settle()
+		expect(screen.queryByTestId('welcome-stub')).not.toBeNull()
+		expect(mockCalls.home).toBe(0)
 		expect(alertSpy).not.toHaveBeenCalled()
 		expect(screen.queryAllByText(KEY_FAILED)).toHaveLength(0)
 	})

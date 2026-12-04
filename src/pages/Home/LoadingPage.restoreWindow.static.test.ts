@@ -57,7 +57,7 @@ describe('LoadingPage restore handler (recovery code / password submit)', () => 
 	})
 
 	it('Home is reached only after this operation was staged: the staged check comes before each home() call', () => {
-		expect(block.match(/if \(!stagedForThisOperation\(\)\) return/g)?.length).toBe(2)
+		expect(block.match(/if \(!stagedForThisOperation\(\)\) return/g)?.length).toBe(3)
 		expect(block.indexOf('if (!stagedForThisOperation()) return')).toBeLessThan(block.indexOf('home()'))
 	})
 

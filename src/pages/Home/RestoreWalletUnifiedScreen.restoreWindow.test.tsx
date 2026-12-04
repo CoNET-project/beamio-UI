@@ -1,7 +1,7 @@
 /**
  * Restore window after a recovery-code / password submit (synthetic fixtures only, no network).
  * Covers: success hands one result to onRestore; a real failure stays on the form line (no window.alert);
- * a duplicate submit starts one restore; a result that returns after the form is gone is not handed to onRestore.
+ * a duplicate submit starts one restore; a result that returns after the form is gone is still handed to onRestore once (baseline).
  */
 const nodeUtil = require('util')
 Object.assign(globalThis, { TextEncoder: nodeUtil.TextEncoder, TextDecoder: nodeUtil.TextDecoder })
@@ -150,7 +150,7 @@ describe('restore window: duplicate and late callbacks', () => {
 		expect(alertSpy).not.toHaveBeenCalled()
 	})
 
-	it('a result that returns after the form is unmounted is not handed to onRestore', async () => {
+	it('a result that returns after the form is unmounted is still handed to onRestore once, as in the baseline', async () => {
 		let resolveRestore: (v: unknown) => void = () => undefined
 		;(restoreWithRedeemDetailed as jest.Mock).mockReturnValue(
 			new Promise((resolve) => {
@@ -167,7 +167,7 @@ describe('restore window: duplicate and late callbacks', () => {
 			resolveRestore({ kind: 'ok', temp: restored() })
 			await Promise.resolve()
 		})
-		expect(onRestore).not.toHaveBeenCalled()
+		expect(onRestore).toHaveBeenCalledTimes(1)
 		expect(alertSpy).not.toHaveBeenCalled()
 	})
 
