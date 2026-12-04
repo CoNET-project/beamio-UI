@@ -120,9 +120,14 @@ async function attempt(reason: string): Promise<void> {
 		setState(result)
 		return
 	}
-	if (result === 'not_ready' || result === 'retryable') {
-		// unknown: asked again after this answer, on the cold-start schedule; not final, so `started` stays unset
-		setState(result === 'retryable' ? 'retryable' : 'not_ready')
+	if (result === 'not_ready') {
+		// Deprecated Chat context: remain eligible for a later verified result, but do not retry or emit a page error from this status.
+		setState(result)
+		return
+	}
+	if (result === 'retryable') {
+		// A missing response is a transport timeout, separate from the native not_ready status.
+		setState(result)
 		scheduleNext()
 		return
 	}

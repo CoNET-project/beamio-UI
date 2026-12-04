@@ -21,8 +21,8 @@ describe('identityPublic (the chat start, chat.ts)', () => {
 	})
 	it('it is reset by a success, a manual retry, the foreground resume and an account switch', () => {
 		expect(chat).toMatch(/shellRetryCap\.reset\(\)\n\tcoldStartBackoff\.reset\(\)/)
-		expect(chat).toMatch(/coldStartBackoff\.reset\('identityPublic'\)\n\t\t\t\tcoldStartBackoff\.reset\('pgpRestoreEvaluate'\)\n\t\t\t\tsetFirstIdentitySetup\('idle'\)/)
-		expect(chat).toMatch(/coldStartBackoff\.reset\(\)\n\t\tnotifyPgpMigrateEvent\('foreground'\)\n\t\tawait initChat\(setProfiles, setAllNodes, setGossip, false, newMessage\)/)
+		expect(chat).toMatch(/coldStartBackoff\.reset\('identityPublic'\)/)
+		expect(chat).not.toContain('notifyPgpMigrateEvent')
 		expect(chat).toMatch(/the live client belongs to another account[^\n]*\n\t\tcoldStartBackoff\.reset\(\)/)
 	})
 	it('the log lines carry the attempt number and the elapsed time only', () => {

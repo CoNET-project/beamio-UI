@@ -7,7 +7,6 @@ import { qaLine } from '@/utils/qaLog'
 import type { NativeIdentityPublic } from './nativeIdentityPublic'
 import type { PgpEvaluation, PgpRestoreOutcome } from './nativePgpRestore'
 import type { PgpRestoreFailure } from './pgpRestore'
-import { firstIdentityConfirmed, revokePgpCreateEligibility } from './pgpIdentityEligibility'
 
 export type ShellStartResult =
 	| 'started'
@@ -59,12 +58,8 @@ export interface ShellChatStartDeps {
 	readPersistedEoa: () => string
 	/** true: no identity source, show "retry later"; false: the identity is read, clear it. */
 	setIdentityPending: (pending: boolean) => void
-	/** true: no chain record and no backup (first identity): the page shows the entry. Not set true in 0.53.52 (no click path). */
-	setFirstIdentity: (value: boolean) => void
 	/** G1: init with the persisted EOA only; route and PGP keys are not sent. A refusal leaves the start waiting. */
 	initWithPersistedEoa?: (eoa: string, nodes: nodeInfo[]) => Promise<{ ok: true } | { ok: false; reason: string }>
-	/** -6: the temporary source state is shown (true) or cleared (false). */
-	setPgpTemporary?: (value: boolean) => void
 	/** the reason of a listen start the native layer refused (read once after a start that did not start); null otherwise. */
 	listenRefusal?: () => string | null
 	/** Read-only PGP evaluation (pgpRestoreEvaluate). Run when identityPublic answers pgpReady false; never a create. */
@@ -77,28 +72,11 @@ export interface ShellChatStartDeps {
 	showChatUnavailable: () => void
 	/** Called only for the terminal `already_exists` ack, after the current public EOA has been read. */
 	onAlreadyExists?: (eoa: string) => void
-	/** the SDK sets up the first identity on its own (shell declares identity.first.status.v1); the page shows "setting up" (no button) and waits for firstIdentityStatus or the next identityPublic. */
-	setFirstIdentitySetup?: (value: boolean) => void
-	/** 0.53.52: does the shell declare identity.first.status.v1 (the SDK sets up the first identity itself)? Without it the page never shows "setting up". */
-	firstIdentityStatusDeclared?: () => Promise<boolean>
-	/** 0.53.52: starts the no-event watchdog when "setting up" is shown; it lands on the failed notice if no event follows. */
-	armFirstIdentityWatchdog?: () => void
-	/** 0.53.75: is the no-event watchdog armed already? The start runs again while "setting up" is shown; a re-entry must not restart the time. */
-	firstIdentityWatchdogArmed?: () => boolean
-	/** the chat identity is pending (not a first identity, not confirmed): its own notice, not the app-update notice. */
-	showIdentityPending: () => void
-	/**
-	 * the chat UI state is `identity_pending` after a start that read the first identity as not confirmed, and nothing set it back when the identity
-	 * became ready; the listen start refuses while the state is not `native_chat` (shellChatBlockedNow), so the start that `registered` triggered ended with "native listen did not
-	 * start" and every retry did the same until a cold start. Called when the identity is ready (pgpReady, public key and route present), before the nodes are read: it puts
-	 * the state back to `native_chat` when the shell's capability answer says native chat. Optional: a test double may leave it out.
-	 */
 	markChatUiReady?: () => Promise<void> | void
 	/**
-	 * Schedules another start. `failure`(the default) counts toward the retry limit; `continue`is a step that
-	 * succeeded and goes on (a restored PGP, a completed G1 init), and it does not count.
+	 * Schedules another start. Identity `not_ready` uses the identity backoff; `continue` does not count as a failure.
 	 */
-	retry: (reason: string, kind?: 'failure' | 'continue' | 'temporary' | 'not_ready') => void
+	retry: (reason: string, kind?: 'failure' | 'continue' | 'not_ready') => void
 	/** the closed reason of the listen start (`clear_failed`or `unregister_refused`), read once. Null otherwise. */
 	takeIdentityClosed?: () => 'clear_failed' | 'unregister_refused' | null
 	/** shows the closed notice with its button. No automatic retry follows. */
@@ -180,28 +158,22 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 		return 'failed'
 	}
 	deps.setIdentityPending(false)
-	deps.setFirstIdentity(false)
 	if (!id.pgpReady || !id.pgpPublicKeyArmored || !id.ownRouteArmoredPublicKey) {
 		deps.setGossip(false)
 		if (id.pgpReadyKnown === false) {
-			// the native side could not read its PGP vault: pgpReady false is UNKNOWN, not "no key". The temporary state (pgp.temporary.*) is
-			// shown and the start is retried on the usual ladder; no evaluate, no restore, no create.
-			deps.log('info', 'shell chat: pgpReady false with pgpReadyKnown false (unknown): the temporary state is shown; no evaluate; retried with the usual backoff')
-			deps.setPgpTemporary?.(true)
-			deps.retry('pgp ready unknown', 'temporary')
-			return 'failed'
-		}
-		if (confirmedAccounts.has(accountKeyOf(id))) {
-			// items 2 and 4: this account was confirmed to match the backup in this process. No evaluate and no restore. The route
-			// is still missing (the native identityPublic todo): the chat is unavailable, not silent, no replace prompt, no retry.
-			deps.log('warn', 'shell chat: identityPublic still reads pgpReady false after already_exists; the identity is usable, the route is missing (native todo); no evaluate, no restore; the chat is unavailable')
-			deps.showChatUnavailable()
-			return 'chat_unavailable'
+			// Deprecated context only. It must not become a page error, retry, or PGP evaluation.
+			// A positive identityPublic snapshot above still wins even if this stale false flag is attached.
+			deps.log('info', 'shell chat: ignored deprecated pgpReadyKnown=false; no PGP evaluate or retry')
+			return 'pgp_not_ready'
 		}
 		if (verifyFailedAccounts.has(accountKeyOf(id))) {
 			deps.log('warn', 'shell chat: pgpRestore already failed the native verification for this account in this process; the failure is shown, no evaluate, no restore, no retry')
 			deps.showPgpFailure('pgp_verify_failed')
 			return 'pgp_failed'
+		}
+		if (confirmedAccounts.has(accountKeyOf(id))) {
+			deps.log('info', 'shell chat: already_exists was confirmed for this account; stale pgpReady=false is neutral and does not repeat PGP commands')
+			return 'pgp_not_ready'
 		}
 		deps.log('warn', 'shell chat: pgpReady false; the state is read by pgpRestoreEvaluate (no create, no restore from this flag)')
 		return evaluateMissingPgp(deps, accountKeyOf(id), id.eoa)
@@ -295,59 +267,24 @@ function accountKeyOf(id: { accountKey?: string; eoa?: string }): string {
 async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string, eoa: string): Promise<ShellStartResult> {
 	const ev = await deps.evaluatePgp()
 	if (ev.kind === 'source_unavailable') {
-		//1: a temporary state (undetermined). It is retried; it is not counted as a failure, shows no terminal
-		// notice, and never starts the rebuild path (2 needs a confirmed absence).
-		deps.log('info', 'shell chat: pgp source unavailable (temporary): the dedicated message is shown; retried with the usual backoff, not counted')
-		deps.setPgpTemporary?.(true)
-		deps.retry('pgp source unavailable', 'temporary')
-		return 'failed'
+		deps.log('info', 'shell chat: ignored deprecated pgp_source_unavailable; no PGP notice or retry')
+		return 'pgp_not_ready'
 	}
-	deps.setPgpTemporary?.(false)
 	if (ev.kind !== 'evaluated') {
-		deps.log('warn', ev.kind === 'refused' ? `shell chat: pgpRestoreEvaluate refused (${ev.code}); the start waits` : 'shell chat: pgpRestoreEvaluate unanswered; the start waits')
+		deps.log('info', ev.kind === 'refused' && ev.code === 'not_ready' ? 'shell chat: ignored deprecated pgpRestoreEvaluate not_ready; no PGP notice or retry' : ev.kind === 'refused' ? `shell chat: pgpRestoreEvaluate refused (${ev.code}); no Chat PGP state is changed` : 'shell chat: pgpRestoreEvaluate unanswered; no Chat PGP state is changed')
 		return 'pgp_not_ready'
 	}
 	if (ev.state === 'first_identity') {
-		// first-identity rule: a first identity needs the legacy report ABSENT and an unregistered chain. Anything else (a field missing, unknown,
-		// PRESENT, UNREADABLE, registered) is not a first identity: no create entry, and the identity waits for a restore.
-		if (firstIdentityConfirmed(ev)) {
-			// 0.53.52 (frozen protocol v1 §4.1): a confirmed first identity is set up by the SDK on its own, and only a shell that declares
-			// identity.first.status.v1 does that. The page then shows "setting up" (no button, no command) and waits for the events; a watchdog lands it on
-			// the failed notice if nothing comes. A shell that does not declare the capability gets the "identity pending" notice: no button, no command
-			// (there is no click path in this release: PGP_IDENTITY_CREATE_ENABLED stays false).
-			let declared = false
-			try {
-				declared = !!deps.setFirstIdentitySetup && !!deps.firstIdentityStatusDeclared && (await deps.firstIdentityStatusDeclared())
-			} catch {
-				declared = false
-			}
-			revokePgpCreateEligibility(accountKey)
-			deps.setFirstIdentity(false)
-			if (declared) {
-				deps.setFirstIdentitySetup!(true)
-				// 0.53.75: this branch runs again while "setting up" is shown (about every 30 s). A re-entry must not restart the no-event time, so it arms
-				// only an idle watchdog. Events restart it on their own path (firstIdentityReaction).
-				if (!deps.firstIdentityWatchdogArmed?.()) deps.armFirstIdentityWatchdog?.()
-				deps.log('info', 'shell chat: first identity confirmed; the SDK sets it up (identity.first.status.v1 declared); the page waits (no create entry, no command)')
-				return 'pgp_first_identity'
-			}
-			deps.log('info', 'shell chat: first identity confirmed but the shell does not declare identity.first.status.v1: the identity is pending (no button, no command)')
-			deps.showIdentityPending()
-			return 'pgp_identity_pending'
-		}
-		revokePgpCreateEligibility(accountKey)
-		deps.setFirstIdentity(false)
-		deps.log('info', 'shell chat: first identity not confirmed (legacy, chain or a field unknown): no create entry; the identity is pending')
-		deps.showIdentityPending()
-		return 'pgp_identity_pending'
+		deps.log('info', 'shell chat: ignored deprecated first_identity evaluation state; SDK initialization proceeds independently')
+		return 'pgp_not_ready'
 	}
 	if (ev.state === 'failed') {
 		if (ev.failureCode) deps.showPgpFailure(ev.failureCode)
 		return 'pgp_failed'
 	}
 	if (ev.state === 'undetermined') {
-		deps.retry('pgp evaluate undetermined')
-		return 'failed'
+		deps.log('info', 'shell chat: ignored deprecated undetermined PGP snapshot; no PGP error or retry')
+		return 'pgp_not_ready'
 	}
 	// ok: the native layer verified the backup and the fingerprint; restore the original identity.
 	const r = await deps.restorePgp()
@@ -372,12 +309,9 @@ async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string, 
 		deps.retry('pgp already matches the backup', 'continue')
 		return 'pgp_restored'
 	}
-	// (native rule): not_ready = an inconsistent record or a locked store, nothing written. It ends this session
-	// with the notice; the user may replace explicitly (3, 類 4). No automatic retry.
 	if (r.code === 'not_ready') {
-		deps.log('warn', 'shell chat: the restore is not ready (inconsistent record or locked store); this session stops, no automatic retry; the user may replace explicitly')
-		deps.showPgpFailure('pgp_restore_not_ready')
-		return 'pgp_failed'
+		deps.log('info', 'shell chat: ignored deprecated pgpRestore not_ready; no PGP error or retry')
+		return 'pgp_not_ready'
 	}
 	deps.retry(`pgp restore ${r.code}`)
 	return 'failed'

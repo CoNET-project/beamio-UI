@@ -35,7 +35,6 @@ import { createAfterNativeRecovery } from '@/services/afterNativeRecovery'
 import { AppEntryNoKeyController } from './appEntryNoKeyController'
 import { NATIVE_WALLET_ESTABLISHED_EVENT } from '@/services/nativeWalletEstablished'
 import { NATIVE_FLOW_PENDING_EVENT } from '@/services/nativeFlowPending'
-import { startPgpMigrationOnce } from '@/services/pgpMigrationRunner'
 import { ensureShellChatState } from '@/services/shellChatCapability'
 import { browserMnemonicEntrySignal, idbSignalFromRecord, judgeBrowser, judgeLocalOnly, judgeShellFromNative, type NativeWalletState, type NativeWalletStatus } from '../services/accountJudgement'
 import { queryNativeMnemonicPreread, queryNativePasscodeStatus, type MnemonicPreread } from '../services/nativeRecovery'
@@ -250,8 +249,6 @@ export default function AppEntryGate() {
 	}
 	const markWalletEstablished = () => {
 		noKeyCtl.established()
-		// (default proposal): the shell runs the PGP migration once in the background after the wallet is ready.
-		if (nativeShellRef.current) void startPgpMigrationOnce()
 	}
 	const [vaultLocked, setVaultLocked] = useState(false)
 	// rev2 §3.2: every UI lock (including the hot-restore lock) reports uiLockState {locked:true}. The native session is not touched.

@@ -70,12 +70,11 @@ describe('the shell chat start in the same session as the restore', () => {
 		}
 	})
 
-	it('the first identity `registered` starts the chat again too (startNow keeps working after a no_key start)', async () => {
+	it('the PWA has no firstIdentityStatus re-entry handler', async () => {
 		const { chat, start } = load(['no_key', 'started'])
 		await chat.initChat(noop, noop, noop, false, noop)
-		chat.applyFirstIdentityStatus({ state: 'registered' } as never)
-		await flush()
-		expect(start).toHaveBeenCalledTimes(2)
+		expect((chat as any).applyFirstIdentityStatus).toBeUndefined()
+		expect(start).toHaveBeenCalledTimes(1)
 	})
 
 	it('without any earlier start there is nothing to restart (no chat is started by an event alone)', () => {

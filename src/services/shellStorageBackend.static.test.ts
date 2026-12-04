@@ -80,9 +80,8 @@ describe('owner-bound wallet record storage', () => {
 		expect(beamio).not.toMatch(/await storageHashData\("init", dataB64\)\s*\n\s*stored = true/)
 	})
 
-	it('the shell starts the PGP migration once after the wallet is established (background, no UI)', () => {
+	it('wallet establishment does not start the deprecated page-managed PGP migration', () => {
 		const gate = read('src/components/AppEntryGate.tsx')
-		expect(gate).toMatch(/if \(nativeShellRef\.current\) void startPgpMigrationOnce\(\)/)
-		expect(gate).toContain("import { startPgpMigrationOnce } from '@/services/pgpMigrationRunner'")
+		expect(gate).not.toContain('startPgpMigrationOnce')
 	})
 })

@@ -7,25 +7,18 @@
 import { chatCryptoAvailabilityOf, chatCryptoRetryAfter, immediateRetriesOnNetworkRestore, type ChatCryptoAvailability, type ChatCryptoInput } from './chatCryptoRetry'
 
 export type ChatCryptoPageSignals = {
-	/** pgpUpgradeState is pgp_migration_retry (Y.62). */
-	pgpUpgradeRetry: boolean
-	/** the PGP migration is retryable (pgpMigrationRunner). */
-	pgpMigrationRetry: boolean
-	/** the network is not reachable (navigator.onLine false). */
-	offline: boolean
 	/** the local history read succeeded. */
 	localHistoryReadable: boolean
 	/** the local history read succeeded and holds no item. */
 	localHistoryEmpty: boolean
 }
 
-/** The Y.82 input: the PGP waiting signals decide K_pgp and the source; the page never judges the account here. */
+/** The page leaves PGP readiness unknown; each protected operation checks its own actual credentials and capability. */
 export function cryptoInputOf(s: ChatCryptoPageSignals): ChatCryptoInput {
-	const pgpWaiting = s.pgpUpgradeRetry || s.pgpMigrationRetry
 	return {
-		kPgpVerified: !pgpWaiting,
-		pgpSource: pgpWaiting ? 'pgp_source_unavailable' : 'ok',
-		offline: s.offline,
+		kPgpVerified: null,
+		pgpSource: 'none',
+		offline: false,
 		localHistoryReadable: s.localHistoryReadable,
 		localHistoryEmpty: s.localHistoryEmpty,
 	}
@@ -34,9 +27,11 @@ export function cryptoInputOf(s: ChatCryptoPageSignals): ChatCryptoInput {
 /** The one notice the page shows (or none). `chat_crypto_still_retrying` is shown after the schedule, with a manual retry. */
 export type ChatCryptoNotice = 'chat_crypto_retrying' | 'chat_crypto_still_retrying' | 'chat_history_unavailable' | null
 
-export function cryptoNoticeOf(a: ChatCryptoAvailability, retryAttempt: number): ChatCryptoNotice {
+export function cryptoNoticeOf(a: ChatCryptoAvailability, retryAttempt: number, deprecatedPgpContext = false): ChatCryptoNotice {
 	if (a.hint === null) return null
 	if (a.hint === 'chat_history_unavailable') return 'chat_history_unavailable'
+	// The old readiness/migration flags are not a user-facing PGP failure and must not create retries or notices.
+	if (deprecatedPgpContext) return null
 	return chatCryptoRetryAfter(retryAttempt) === 'manual' ? 'chat_crypto_still_retrying' : 'chat_crypto_retrying'
 }
 

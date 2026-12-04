@@ -132,9 +132,10 @@ describe('the auto reply and the temporary state are wired', () => {
 		expect(s).toContain('auto reply not delivered: send_failed')
 		expect(s).toContain("sendError: 'send_failed'")
 	})
-	it('the temporary PGP state has its own notice, shown before the restore failure', () => {
+	it('deprecated PGP temporary state cannot render a page notice or retry button', () => {
 		const n = text('components/ShellChatUnavailableNotice.tsx')
-		expect(n).toContain('ShellPgpTemporaryNotice')
-		expect(n.indexOf('if (pgpTemporary) return <ShellPgpTemporaryNotice />')).toBeLessThan(n.indexOf('if (pgp) return <PgpRestoreFailedNotice'))
+		expect(n).not.toContain('ShellPgpTemporaryNotice')
+		expect(n).not.toContain('pgp.temporary.retry')
+		expect(n).not.toContain('pgp.temporary.stopped')
 	})
 })

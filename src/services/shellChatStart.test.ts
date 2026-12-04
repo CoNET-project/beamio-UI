@@ -57,12 +57,10 @@ function fakeDeps(identity: NativeIdentityPublic, overrides: Partial<ShellChatSt
 		readPersistedEoa: () => EOA,
 			initWithPersistedEoa: async () => ({ ok: false as const, reason: 'address_mismatch' }),
 			setIdentityPending: (p) => rec('setIdentityPending', p),
-			setFirstIdentity: (v) => rec('setFirstIdentity', v),
 			evaluatePgp: async () => ({ kind: 'unavailable' }),
 			restorePgp: async (): Promise<PgpRestoreOutcome> => ({ ok: false, code: 'unavailable', failure: null }),
 			showPgpFailure: (code) => rec('showPgpFailure', code),
 			showChatUnavailable: () => rec('showChatUnavailable'),
-			showIdentityPending: () => rec('showIdentityPending'),
 			...overrides,
 	}
 	return { deps, calls }
@@ -217,97 +215,60 @@ describe('a store account after init: identityPublic is read again; pgpReady fal
 	})
 })
 
-describe('pgpReadyKnown false: pgpReady false is unknown, not "no key"', () => {
+describe('deprecated PGP context flags do not control Chat start', () => {
 	const UNKNOWN: NativeIdentityPublic = { kind: 'ok', eoa: EOA, accountKey: `${EOA}:default`, pgpReady: false, pgpReadyKnown: false }
 
-	it('shows the temporary state, retries on the temporary ladder, and sends no evaluate, no restore and no start', async () => {
+	it('ignores cached pgpReadyKnown=false without a PGP message, retry, evaluate or restore', async () => {
 		resetShellChatStartLoopGuard()
 		const evaluatePgp = jest.fn(async () => ({ kind: 'unavailable' as const }))
 		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: true }))
-		const setPgpTemporary = jest.fn()
-		const { deps, calls } = fakeDeps(UNKNOWN, { evaluatePgp, restorePgp, setPgpTemporary })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('failed')
-		expect(setPgpTemporary).toHaveBeenCalledWith(true)
-		expect(calls.retry).toEqual([['pgp ready unknown']])
+		const { deps, calls } = fakeDeps(UNKNOWN, { evaluatePgp, restorePgp })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
+		expect(calls.retry).toBeUndefined()
 		expect(evaluatePgp).not.toHaveBeenCalled()
 		expect(restorePgp).not.toHaveBeenCalled()
 		expect(calls.startListen).toBeUndefined()
 		expect(calls.showPgpFailure).toBeUndefined()
 	})
 
-	it('reverse: pgpReady false with the field absent (or true) still goes to evaluate as before', async () => {
+	it('a stale false flag does not override a fully validated positive identity snapshot', async () => {
 		resetShellChatStartLoopGuard()
 		const evaluatePgp = jest.fn(async () => ({ kind: 'unavailable' as const }))
-		const { deps } = fakeDeps({ kind: 'ok', eoa: EOA, accountKey: `${EOA}:default`, pgpReady: false }, { evaluatePgp })
-		await startShellChatFromNativeIdentity(deps)
-		expect(evaluatePgp).toHaveBeenCalledTimes(1)
+		const { deps, calls } = fakeDeps({ ...OK, pgpReadyKnown: false }, { evaluatePgp })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('started')
+		expect(evaluatePgp).not.toHaveBeenCalled()
+		expect(calls.startListen).toHaveLength(1)
+	})
+
+	it('a delayed old-shell response stays neutral when it finally arrives', async () => {
+		let release: (id: NativeIdentityPublic) => void = () => undefined
+		const readIdentity = jest.fn(() => new Promise<NativeIdentityPublic>((resolve) => { release = resolve }))
+		const retry = jest.fn()
+		const evaluatePgp = jest.fn()
+		const { deps, calls } = fakeDeps(UNKNOWN, { readIdentity, retry, evaluatePgp })
+		const pending = startShellChatFromNativeIdentity(deps)
+		release(UNKNOWN)
+		await expect(pending).resolves.toBe('pgp_not_ready')
+		expect(retry).not.toHaveBeenCalled()
+		expect(evaluatePgp).not.toHaveBeenCalled()
+		expect(calls.showPgpFailure).toBeUndefined()
 	})
 })
 
-describe('a confirmed first identity (0.53.52: the SDK sets it up, behind identity.first.status.v1)', () => {
-	const NO_PGP2: NativeIdentityPublic = { kind: 'ok', eoa: EOA, accountKey: `${EOA}:default`, pgpReady: false }
-	const first = { kind: 'evaluated' as const, state: 'first_identity' as const, failureCode: null, offerEntry: true, legacy: 'ABSENT' as const, chain: 'unregistered' as const }
-	const noClickPath = (calls: Record<string, unknown[]>) => {
-		// the page never offers a create entry and never sends a command for a first identity
-		expect((calls.setFirstIdentity ?? []).some((a) => (a as unknown[])[0] === true)).toBe(false)
-		const { pgpCreateEligible } = require('./pgpIdentityEligibility') as typeof import('./pgpIdentityEligibility')
-		expect(pgpCreateEligible(`${EOA}:default`)).toBe(false)
-	}
-
-	it('capability declared: "setting up", the watchdog is armed, no create entry, no eligibility, no restore, no retry loop', async () => {
-		resetShellChatStartLoopGuard()
-		const setFirstIdentitySetup = jest.fn()
-		const armFirstIdentityWatchdog = jest.fn()
+describe('deprecated first_identity evaluation is not a PWA screen or retry state', () => {
+	it('returns neutral Chat state without a prompt, retry, or SDK status dependency', async () => {
+		const identity: NativeIdentityPublic = { kind: 'ok', eoa: EOA, accountKey: `${EOA}:default`, pgpReady: false }
 		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: true }))
-		const { deps, calls } = fakeDeps(NO_PGP2, { evaluatePgp: async () => first, restorePgp, setFirstIdentitySetup, firstIdentityStatusDeclared: async () => true, armFirstIdentityWatchdog })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_first_identity')
-		expect(setFirstIdentitySetup).toHaveBeenCalledWith(true)
-		expect(armFirstIdentityWatchdog).toHaveBeenCalledTimes(1)
+		const { deps, calls } = fakeDeps(identity, { evaluatePgp: async () => ({ kind: 'evaluated', state: 'first_identity', failureCode: null, offerEntry: true }) as never, restorePgp })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
 		expect(restorePgp).not.toHaveBeenCalled()
 		expect(calls.retry).toBeUndefined()
 		expect(calls.showIdentityPending).toBeUndefined()
-		noClickPath(calls)
-	})
-
-	it('capability NOT declared (an old shell with the new page): "identity pending", no "setting up", no watchdog, no button, no command', async () => {
-		resetShellChatStartLoopGuard()
-		const setFirstIdentitySetup = jest.fn()
-		const armFirstIdentityWatchdog = jest.fn()
-		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: true }))
-		const { deps, calls } = fakeDeps(NO_PGP2, { evaluatePgp: async () => first, restorePgp, setFirstIdentitySetup, firstIdentityStatusDeclared: async () => false, armFirstIdentityWatchdog })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_identity_pending')
-		expect(calls.showIdentityPending).toEqual([[]])
-		expect(setFirstIdentitySetup).not.toHaveBeenCalled()
-		expect(armFirstIdentityWatchdog).not.toHaveBeenCalled()
-		expect(restorePgp).not.toHaveBeenCalled()
-		expect(calls.retry).toBeUndefined()
-		noClickPath(calls)
-	})
-
-	it('the capability probe fails or the dependency is missing: treated as not declared (identity pending), never "setting up"', async () => {
-		resetShellChatStartLoopGuard()
-		const setFirstIdentitySetup = jest.fn()
-		const failing = fakeDeps(NO_PGP2, { evaluatePgp: async () => first, setFirstIdentitySetup, firstIdentityStatusDeclared: async () => { throw new Error('probe') } })
-		await expect(startShellChatFromNativeIdentity(failing.deps)).resolves.toBe('pgp_identity_pending')
-		const missing = fakeDeps(NO_PGP2, { evaluatePgp: async () => first, setFirstIdentitySetup })
-		await expect(startShellChatFromNativeIdentity(missing.deps)).resolves.toBe('pgp_identity_pending')
-		const noSetup = fakeDeps(NO_PGP2, { evaluatePgp: async () => first, firstIdentityStatusDeclared: async () => true })
-		await expect(startShellChatFromNativeIdentity(noSetup.deps)).resolves.toBe('pgp_identity_pending')
-		expect(setFirstIdentitySetup).not.toHaveBeenCalled()
-	})
-
-	it('a first identity that is not confirmed (legacy PRESENT, chain registered, a field missing) never reaches "setting up", even with the capability', async () => {
-		resetShellChatStartLoopGuard()
-		const setFirstIdentitySetup = jest.fn()
-		for (const c of [{ legacy: 'PRESENT', chain: 'unregistered' }, { legacy: 'ABSENT', chain: 'registered' }, { legacy: undefined, chain: 'unregistered' }, { legacy: 'ABSENT', chain: undefined }]) {
-			const { deps } = fakeDeps(NO_PGP2, { evaluatePgp: async () => ({ ...first, ...c } as never), setFirstIdentitySetup, firstIdentityStatusDeclared: async () => true })
-			await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_identity_pending')
-		}
-		expect(setFirstIdentitySetup).not.toHaveBeenCalled()
+		expect(calls.showPgpFailure).toBeUndefined()
 	})
 })
 
-describe('pgpReady false: the state is read by pgpRestoreEvaluate; a restore runs only after an ok evaluation', () => {
+	describe('pgpReady false: existing verified PGP evaluation paths remain separate from deprecated status values', () => {
 	const NO_PGP: NativeIdentityPublic = { kind: 'ok', eoa: EOA, accountKey: `${EOA}:default`, pgpReady: false }
 	const ok = { kind: 'evaluated' as const, state: 'ok' as const, failureCode: null, offerEntry: false, legacy: 'unknown' as const, chain: 'unknown' as const }
 
@@ -332,7 +293,7 @@ describe('pgpReady false: the state is read by pgpRestoreEvaluate; a restore run
 		expect(calls.retry).toBeUndefined()
 	})
 
-	it('first identity not confirmed (the fields are missing, unknown or not ABSENT/unregistered): no create entry, the identity is pending', async () => {
+	it('first_identity is ignored irrespective of legacy report fields', async () => {
 		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: true }))
 		const cases = [
 			{ legacy: 'unknown', chain: 'unknown' },
@@ -345,33 +306,31 @@ describe('pgpReady false: the state is read by pgpRestoreEvaluate; a restore run
 				evaluatePgp: async () => ({ kind: 'evaluated', state: 'first_identity', failureCode: null, offerEntry: true, legacy: c.legacy, chain: c.chain }),
 				restorePgp,
 			})
-			await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_identity_pending')
-			expect(calls.setFirstIdentity[calls.setFirstIdentity.length - 1]).toEqual([false])
-			expect(calls.showIdentityPending).toEqual([[]])
-			expect(calls.showChatUnavailable).toBeUndefined()
+			await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
+			expect(calls.showIdentityPending).toBeUndefined()
+			expect(calls.showPgpFailure).toBeUndefined()
 		}
 		expect(restorePgp).not.toHaveBeenCalled()
 	})
 
-	it('first identity confirmed (legacy ABSENT, chain unregistered), no capability dependency: identity pending, no create entry, no restore, no retry, no failure prompt', async () => {
+	it('first_identity does not create a PWA retry or restore', async () => {
 		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: true }))
 		const { deps, calls } = fakeDeps(NO_PGP, {
 			evaluatePgp: async () => ({ kind: 'evaluated', state: 'first_identity', failureCode: null, offerEntry: true, legacy: 'ABSENT', chain: 'unregistered' }),
 			restorePgp,
 		})
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_identity_pending')
-		expect(calls.setFirstIdentity[calls.setFirstIdentity.length - 1]).toEqual([false])
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
 		expect(restorePgp).not.toHaveBeenCalled()
 		expect(calls.showPgpFailure).toBeUndefined()
 		expect(calls.retry).toBeUndefined()
 	})
 
-	it('undetermined: retried, with no restore and no failure prompt', async () => {
+	it('undetermined snapshot: no restore, retry, or failure prompt', async () => {
 		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: true }))
 		const { deps, calls } = fakeDeps(NO_PGP, { evaluatePgp: async () => ({ kind: 'evaluated', state: 'undetermined', failureCode: null, offerEntry: false }), restorePgp })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('failed')
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
 		expect(restorePgp).not.toHaveBeenCalled()
-		expect(calls.retry).toEqual([['pgp evaluate undetermined']])
+		expect(calls.retry).toBeUndefined()
 	})
 
 	it('an unanswered or refused evaluation waits, with no restore and no retry', async () => {
@@ -477,7 +436,6 @@ describe('a listen refused with address_mismatch is not retried, and shows no im
 		expect(calls.retry).toBeUndefined()
 		// The G2 read clears the pending and first-identity flags as before; a refusal never sets them (no pending or first-identity page).
 		expect(calls.setIdentityPending).toEqual([[false]])
-		expect(calls.setFirstIdentity).toEqual([[false]])
 		// The gossip flag is raised for the start and lowered when the refused start ends.
 		expect(calls.setGossip).toEqual([[true], [false]])
 	})
@@ -489,15 +447,13 @@ describe('a listen refused with address_mismatch is not retried, and shows no im
 	})
 	const NO_PGP_CASE: NativeIdentityPublic = { kind: 'ok', eoa: EOA, accountKey: `${EOA}:default`, pgpReady: false }
 	const okCase = { kind: 'evaluated' as const, state: 'ok' as const, failureCode: null, offerEntry: false }
-	// (native rule): not_ready = an inconsistent record or a locked store, nothing written. The session ends: no retry;
-	// the not_ready notice (explicit replacement) is shown. already_exists ends too (above). Other codes keep the retry.
-	it('a restore not_ready ends the session: no automatic retry, and the not_ready notice is shown', async () => {
+	it('a restore not_ready stays neutral: no PGP notice or retry', async () => {
 		const { deps, calls } = fakeDeps(NO_PGP_CASE, {
 			evaluatePgp: async () => okCase,
 			restorePgp: async () => ({ ok: false, code: 'not_ready', failure: null }),
 		})
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_failed')
-		expect(calls.showPgpFailure).toEqual([['pgp_restore_not_ready']])
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
+		expect(calls.showPgpFailure).toBeUndefined()
 		expect(calls.retry).toBeUndefined()
 	})
 
@@ -531,23 +487,25 @@ describe('a listen refused with address_mismatch is not retried, and shows no im
 		expect(restorePgp).toHaveBeenCalledTimes(2)
 	})
 
-	it('the other restore codes are unchanged next to it: not_ready still ends with its own notice; an unlisted code is still retried', async () => {
+	it('not_ready stays neutral while an unlisted restore code remains a real retryable failure', async () => {
 		resetShellChatStartLoopGuard()
 		const a = fakeDeps(NO_PGP_CASE, { evaluatePgp: async () => okCase, restorePgp: async () => ({ ok: false, code: 'not_ready', failure: null }) })
 		await startShellChatFromNativeIdentity(a.deps)
-		expect(a.calls.showPgpFailure).toEqual([['pgp_restore_not_ready']])
+		expect(a.calls.showPgpFailure).toBeUndefined()
+		expect(a.calls.retry).toBeUndefined()
 		const b = fakeDeps(NO_PGP_CASE, { evaluatePgp: async () => okCase, restorePgp: async () => ({ ok: false, code: 'readback_failed', failure: null }) })
 		await expect(startShellChatFromNativeIdentity(b.deps)).resolves.toBe('failed')
 		expect(b.calls.showPgpFailure).toBeUndefined()
 		expect(b.calls.retry).toBeDefined()
 	})
 
-	it('two starts that each read not_ready both stop at not_ready: one restore per start, and no retry is scheduled', async () => {
+	it('two starts with restore not_ready stay neutral and schedule no retry', async () => {
 		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: false, code: 'not_ready', failure: null }))
 		const { deps, calls } = fakeDeps(NO_PGP_CASE, { evaluatePgp: async () => okCase, restorePgp })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_failed')
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_failed')
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
 		expect(restorePgp).toHaveBeenCalledTimes(2)
+		expect(calls.showPgpFailure).toBeUndefined()
 		expect(calls.retry).toBeUndefined()
 	})
 	it('after already_exists, a later start in this process sends no evaluate and no restore; with the route still missing the chat is unavailable (not silent)', async () => {
@@ -559,10 +517,10 @@ describe('a listen refused with address_mismatch is not retried, and shows no im
 		expect(restorePgp).toHaveBeenCalledTimes(1)
 		expect(first.calls.retry).toEqual([['pgp already matches the backup']])
 		const second = fakeDeps(NO_PGP_CASE, { evaluatePgp, restorePgp })
-		await expect(startShellChatFromNativeIdentity(second.deps)).resolves.toBe('chat_unavailable')
+		await expect(startShellChatFromNativeIdentity(second.deps)).resolves.toBe('pgp_not_ready')
 		expect(restorePgp).toHaveBeenCalledTimes(1)
 		expect(evaluatePgp).toHaveBeenCalledTimes(1)
-		expect(second.calls.showChatUnavailable).toEqual([[]])
+		expect(second.calls.showChatUnavailable).toBeUndefined()
 		expect(second.calls.retry).toBeUndefined()
 		expect(second.calls.showPgpFailure).toBeUndefined()
 	})
@@ -637,14 +595,14 @@ function rec_(calls: Record<string, unknown[]>, name: string, ...args: unknown[]
 	;(calls[name] ??= []).push(args)
 }
 
-describe('pgp_source_unavailable is a temporary state: retried, not counted, never terminal (.1)', () => {
-	it('the start retries (not counted), shows no failure, and never starts the rebuild path', async () => {
+describe('pgp_source_unavailable is ignored by the Chat UI and retry loop', () => {
+	it('the start shows no PGP notice and schedules no retry', async () => {
 		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: false, code: 'unavailable', failure: null }))
 		const retry = jest.fn()
 		const { deps, calls } = fakeDeps({ kind: 'ok', eoa: EOA, accountKey: `${EOA}:default`, pgpReady: false }, { evaluatePgp: async () => ({ kind: 'source_unavailable' }), restorePgp, retry })
 		const r = await startShellChatFromNativeIdentity(deps)
-		expect(r).toBe('failed')
-		expect(retry).toHaveBeenCalledWith('pgp source unavailable', 'temporary')
+		expect(r).toBe('pgp_not_ready')
+		expect(retry).not.toHaveBeenCalled()
 		expect(calls.showPgpFailure).toBeUndefined()
 		expect(calls.showChatUnavailable).toBeUndefined()
 		expect(restorePgp).not.toHaveBeenCalled()
@@ -680,14 +638,11 @@ describe('the node list is never an empty list at the start', () => {
 	})
 })
 
-describe('the dedicated temporary state of the PGP source (-6, .1.1)', () => {
-	it('the start shows the temporary state, and clears it when the source answers', async () => {
-		const setPgpTemporary = jest.fn()
-		const { deps } = fakeDeps({ kind: 'ok', eoa: EOA, accountKey: `${EOA}:default`, pgpReady: false }, { evaluatePgp: async () => ({ kind: 'source_unavailable' }), setPgpTemporary })
+describe('deprecated PGP source states stay out of the retry UI', () => {
+	it('the source-unavailable response clears stale temporary state and does not cause later PGP work', async () => {
+		const { deps } = fakeDeps({ kind: 'ok', eoa: EOA, accountKey: `${EOA}:default`, pgpReady: false }, { evaluatePgp: async () => ({ kind: 'source_unavailable' }) })
 		await startShellChatFromNativeIdentity(deps)
-		expect(setPgpTemporary).toHaveBeenLastCalledWith(true)
-		const next = fakeDeps({ kind: 'ok', eoa: EOA, accountKey: `${EOA}:default`, pgpReady: false }, { evaluatePgp: async () => ({ kind: 'evaluated' as const, state: 'first_identity' as const, failureCode: null, offerEntry: true }), setPgpTemporary })
+		const next = fakeDeps({ kind: 'ok', eoa: EOA, accountKey: `${EOA}:default`, pgpReady: false }, { evaluatePgp: async () => ({ kind: 'evaluated' as const, state: 'first_identity' as const, failureCode: null, offerEntry: true }) })
 		await startShellChatFromNativeIdentity(next.deps)
-		expect(setPgpTemporary).toHaveBeenLastCalledWith(false)
 	})
 })

@@ -196,9 +196,7 @@ import { getCallCapabilityState, probeCallCapabilityNow, subscribeCallCapability
 import { dialTapAction } from '@/services/callUpgradePrompt'
 import CallUpgradeDialog from '@/components/CallUpgradeDialog'
 import { callAllowed } from '@/services/callCapability'
-import { getPgpMigrationState, notifyPgpMigrateEvent, PGP_MIGRATE_POLL_MS, subscribePgpMigrationState } from '@/services/pgpMigrationRunner'
-import { installPgpUpgradeStateListener, pgpUpgradeRetryVisible, subscribePgpUpgradeState } from '@/services/pgpUpgradeState'
-import { chatCryptoDecryptGate, cryptoActionsEnabled, cryptoInputOf, cryptoNoticeOf, historyReadOf, historySignalOf, nextCryptoRetry, type LocalHistoryRead } from '@/services/chatCryptoPage'
+import { chatCryptoDecryptGate, cryptoActionsEnabled, cryptoInputOf, cryptoNoticeOf, historyReadOf, historySignalOf, type LocalHistoryRead } from '@/services/chatCryptoPage'
 import { chatCryptoAvailabilityOf } from '@/services/chatCryptoRetry'
 import {
 	decryptVoiceFragment,
@@ -2538,59 +2536,15 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const [bubbleNotes, setBubbleNotes] = useState<BubbleNotes>({})
 	const noteOnBubble = (id: string, text: string) => setBubbleNotes(prev => withBubbleNote(prev, id, text))
 	const clearBubbleNote = (id: string) => setBubbleNotes(prev => withoutBubbleNote(prev, id))
-	// the migration retry notice (approved copy) shows only in the retryable state of the shell's background run.
-	const [pgpMigrationRetry, setPgpMigrationRetry] = useState(() => getPgpMigrationState() === 'retryable')
-	const [pgpMigrationRetryDismissed, setPgpMigrationRetryDismissed] = useState(false)
-	// pgpUpgradeState: only pgp_migration_retry shows the non-blocking notice; the other codes change no screen.
-	const [pgpUpgradeRetry, setPgpUpgradeRetry] = useState(() => { installPgpUpgradeStateListener(); return pgpUpgradeRetryVisible() })
-	useEffect(() => subscribePgpUpgradeState((code) => setPgpUpgradeRetry(code === 'pgp_migration_retry')), [])
-	// (batch 2): one chat-crypto notice and an action gate. The history signal is a placeholder until the page reads it (readable, not empty).
-	const [chatOnline, setChatOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false)
-	const [cryptoAttempt, setCryptoAttempt] = useState(0)
-	const [cryptoTick, setCryptoTick] = useState(0)
+	// The local history read is reported independently. Legacy PGP readiness flags do not gate the page or start PGP retries.
 	const localHistorySignal = historySignalOf(localHistoryRead)
 	useEffect(() => () => { chatCryptoDecryptGate.enabled = false }, [])
-	const chatCryptoAvail = chatCryptoAvailabilityOf(cryptoInputOf({ pgpUpgradeRetry, pgpMigrationRetry, offline: !chatOnline, localHistoryReadable: localHistorySignal.localHistoryReadable, localHistoryEmpty: localHistorySignal.localHistoryEmpty }))
-	const chatCryptoNotice = cryptoNoticeOf(chatCryptoAvail, cryptoAttempt)
+	const chatCryptoAvail = chatCryptoAvailabilityOf(cryptoInputOf({ localHistoryReadable: localHistorySignal.localHistoryReadable, localHistoryEmpty: localHistorySignal.localHistoryEmpty }))
+	const chatCryptoNotice = cryptoNoticeOf(chatCryptoAvail, 0)
 	const chatActionsRef = useRef(true)
 	chatActionsRef.current = cryptoActionsEnabled(chatCryptoAvail)
 	chatCryptoDecryptGate.enabled = chatActionsRef.current
 	const chatCryptoActionsOn = chatActionsRef.current
-	//30 s, 2 min, 10 min; then only the manual retry. Each retry re-reads the PGP state.
-	useEffect(() => {
-		if (chatCryptoNotice === null) { setCryptoAttempt(0); return }
-		if (chatCryptoNotice === 'chat_crypto_still_retrying') return
-		const delay = nextCryptoRetry(cryptoAttempt, 'none').delayMs
-		if (delay === null) return
-		const timer = window.setTimeout(() => { setCryptoAttempt((a) => a + 1); setCryptoTick((t) => t + 1) }, delay)
-		return () => window.clearTimeout(timer)
-	}, [chatCryptoNotice, cryptoAttempt])
-	useEffect(() => {
-		if (cryptoTick === 0) return
-		setPgpUpgradeRetry(pgpUpgradeRetryVisible())
-		setPgpMigrationRetry(getPgpMigrationState() === 'retryable')
-	}, [cryptoTick])
-	// (CA-06): a network back online retries once, at once.
-	useEffect(() => {
-		const up = () => { setChatOnline(true); setCryptoTick((t) => t + 1) }
-		const down = () => setChatOnline(false)
-		window.addEventListener('online', up)
-		window.addEventListener('offline', down)
-		return () => { window.removeEventListener('online', up); window.removeEventListener('offline', down) }
-	}, [])
-	useEffect(() => subscribePgpMigrationState((st) => {
-		setPgpMigrationRetry(st === 'retryable')
-		if (st === 'retryable') setPgpMigrationRetryDismissed(false)
-	}), [])
-	// the migration is asked again every 30 s, read-only, while this page is visible and in the foreground and the state is still not_ready or
-	// retryable (the cold-start backoff window is over); a decisive result or a request in flight makes it a no-op
-	useEffect(() => {
-		const id = window.setInterval(() => {
-			if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
-			notifyPgpMigrateEvent('poll')
-		}, PGP_MIGRATE_POLL_MS)
-		return () => window.clearInterval(id)
-	}, [])
 
 	const upsertPhoneCallRecord = useCallback((patch: PhoneCallRecord) => {
 		// Also remember the answer in memory: an older copy of the profile can still be
@@ -7171,7 +7125,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}, [draftWallet, draftPeer])
 
 	const sendVoiceDraft = useCallback(async () => {
-		if (!chatActionsRef.current) return // encryption actions disabled while the chat crypto is not available
 		if (!profiles?.[0]?.privateKeyArmor) return
 		const key = profiles[0].privateKeyArmor
 		setVoiceError(null)
@@ -8043,7 +7996,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	})
 
 	const sendFileDrafts = useCallback(async () => {
-		if (!chatActionsRef.current) return // encryption actions disabled while the chat crypto is not available
 		const ready = fileJobs.filter(job => job.status === 'ready' && job.manifest)
 		if (!ready.length || (!privateKey && !isShellContext())) return
 		// a shell without entry nodes waits for the chat start; the drafts stay ready (nothing is dropped) and the user can tap again
@@ -8088,7 +8040,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}, [allNodes, chatData, fileJobs, privateKey])
 
 	async function send() {
-		if (!chatActionsRef.current) return // encryption actions disabled while the chat crypto is not available
 		const temp = CoNET_Data
 		if (!temp || !profiles?.length) return
 		if (!toAddress || !hasRoute) return
@@ -8419,7 +8370,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	deliverTextRef.current = deliverText
 
 	const sendAll = useCallback(async () => {
-		if (!chatActionsRef.current) return // encryption actions disabled while the chat crypto is not available
 		const value = (inputRef.current?.value ?? text).trim()
 		if (value) {
 			await send()
@@ -10377,9 +10327,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 						{chatCryptoNotice !== null && (
 							<div role={chatCryptoNotice === 'chat_crypto_still_retrying' ? 'alert' : 'status'} className="mb-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-800">
 								<p>{tu(chatCryptoNotice)}</p>
-								{chatCryptoNotice === 'chat_crypto_still_retrying' && (
-									<button type="button" className="mt-1 underline" onClick={() => { setCryptoAttempt(0); setCryptoTick((t) => t + 1) }}>{tu('chat_crypto_retry_action')}</button>
-								)}
 							</div>
 						)}
 						{verifyPrompt && (

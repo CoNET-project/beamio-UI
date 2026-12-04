@@ -3,7 +3,8 @@
  * and the gate call them (their wiring is a separate change). PGP is a chat capability only (Y.94); the account is not judged here.
  */
 export type ChatCryptoInput = {
-	kPgpVerified: boolean
+	/** null: no PWA-level PGP readiness assertion is made. */
+	kPgpVerified: boolean | null
 	pgpSource: 'ok' | 'pgp_source_unavailable' | 'none'
 	offline: boolean
 	/** the local history read (R_db) succeeded. */
@@ -33,26 +34,16 @@ export type ChatCryptoAvailability = {
 
 /**
  * CA-01 to CA-04 (Y.81 1) and Y.102. The keys are never read from L (useL is always false, Y.81 1 and §25.52.3).
- * - crypto complete, history readable (empty or not): no notice, no retry (CA-01; Y.102 1 and 2).
- * - crypto complete, history not readable: the history notice and the schedule, separate from the crypto notice (Y.102 3).
- * - crypto not complete: read only when the history is readable (CA-02, CA-03), the crypto notice and the schedule; actions disabled.
- * - crypto not complete and history not readable: never shown as "no session" (CA-04): the crypto notice and the schedule.
+ * PGP readiness and migration flags are legacy context, not a page-wide history or action gate. Individual send/decrypt operations validate
+ * their actual credentials and capabilities. This model reports the independent local-history read only.
  */
 export function chatCryptoAvailabilityOf(input: ChatCryptoInput): ChatCryptoAvailability {
-	const full = input.kPgpVerified && input.pgpSource === 'ok'
 	const readable = input.localHistoryReadable
 	const emptySession = readable && input.localHistoryEmpty
-	if (full) {
-		if (!readable) {
-			return { history: 'hidden_with_retry', encryptActions: 'enabled', hint: 'chat_history_unavailable', retry: 'schedule', emptySession: false, useL: false }
-		}
-		return { history: 'readwrite', encryptActions: 'enabled', hint: null, retry: null, emptySession, useL: false }
-	}
 	if (!readable) {
-		// CA-04: no local history is never shown as "no session".
-		return { history: 'hidden_with_retry', encryptActions: 'disabled', hint: 'chat_crypto_retrying', retry: 'schedule', emptySession: false, useL: false }
+		return { history: 'hidden_with_retry', encryptActions: 'enabled', hint: 'chat_history_unavailable', retry: 'schedule', emptySession: false, useL: false }
 	}
-	return { history: 'readonly', encryptActions: 'disabled', hint: 'chat_crypto_retrying', retry: 'schedule', emptySession, useL: false }
+	return { history: 'readwrite', encryptActions: 'enabled', hint: null, retry: null, emptySession, useL: false }
 }
 
 /** The retry delays (Y.81 2, §25.52PR.1.1): 30 seconds, 2 minutes, 10 minutes; then the user retries by hand (CA-05). */

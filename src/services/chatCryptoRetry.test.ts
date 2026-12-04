@@ -14,21 +14,21 @@ describe('Y.81 chat crypto availability (CA-01 to CA-06)', () => {
 		})
 	})
 
-	it('CA-02: pgp_source_unavailable with local history: read only, actions disabled, the retry notice, the schedule runs', () => {
+	it('CA-02: pgp_source_unavailable cannot gate real actions or readable history', () => {
 		expect(chatCryptoAvailabilityOf({ kPgpVerified: false, pgpSource: 'pgp_source_unavailable', offline: false, ...READABLE_WITH_ITEMS })).toEqual({
-			history: 'readonly', encryptActions: 'disabled', hint: 'chat_crypto_retrying', retry: 'schedule', emptySession: false, useL: false,
+			history: 'readwrite', encryptActions: 'enabled', hint: null, retry: null, emptySession: false, useL: false,
 		})
 	})
 
-	it('CA-03: offline cold start with an old L present: L is not used, history read only', () => {
+	it('CA-03: offline plus an old PGP flag does not gate readable history', () => {
 		expect(chatCryptoAvailabilityOf({ kPgpVerified: false, pgpSource: 'none', offline: true, ...READABLE_WITH_ITEMS })).toEqual({
-			history: 'readonly', encryptActions: 'disabled', hint: 'chat_crypto_retrying', retry: 'schedule', emptySession: false, useL: false,
+			history: 'readwrite', encryptActions: 'enabled', hint: null, retry: null, emptySession: false, useL: false,
 		})
 	})
 
-	it('CA-04: no local history: never shown as "no session"; the retry notice and the schedule, actions disabled', () => {
+	it('CA-04: no local history produces only the independent history notice', () => {
 		expect(chatCryptoAvailabilityOf({ kPgpVerified: false, pgpSource: 'pgp_source_unavailable', offline: true, ...UNREADABLE })).toEqual({
-			history: 'hidden_with_retry', encryptActions: 'disabled', hint: 'chat_crypto_retrying', retry: 'schedule', emptySession: false, useL: false,
+			history: 'hidden_with_retry', encryptActions: 'enabled', hint: 'chat_history_unavailable', retry: 'schedule', emptySession: false, useL: false,
 		})
 	})
 
@@ -63,27 +63,25 @@ describe('Y.102: crypto complete, the three history cases', () => {
 	})
 
 	it('Y.102: the empty-session flag is never set when the history is not readable, whatever the crypto state', () => {
-		for (const kPgpVerified of [true, false]) {
-			for (const pgpSource of ['ok', 'pgp_source_unavailable', 'none'] as const) {
-				const out = chatCryptoAvailabilityOf({ kPgpVerified, pgpSource, offline: false, localHistoryReadable: false, localHistoryEmpty: true })
-				expect(out.emptySession).toBe(false)
-				expect(out.hint).not.toBeNull()
-			}
+		for (const kPgpVerified of [true, false, null]) for (const pgpSource of ['ok', 'pgp_source_unavailable', 'none'] as const) {
+			const out = chatCryptoAvailabilityOf({ kPgpVerified, pgpSource, offline: false, localHistoryReadable: false, localHistoryEmpty: true })
+			expect(out.emptySession).toBe(false)
+			expect(out.hint).toBe('chat_history_unavailable')
 		}
 	})
 
-	it('Y.102: the crypto notice and the history notice are different keys', () => {
+	it('Y.102: a PGP source status cannot replace or rename the history notice', () => {
 		const crypto = chatCryptoAvailabilityOf({ kPgpVerified: false, pgpSource: 'none', offline: false, ...UNREADABLE }).hint
 		const history = chatCryptoAvailabilityOf({ kPgpVerified: true, pgpSource: 'ok', offline: false, ...UNREADABLE }).hint
-		expect(crypto).toBe('chat_crypto_retrying')
+		expect(crypto).toBe('chat_history_unavailable')
 		expect(history).toBe('chat_history_unavailable')
-		expect(crypto).not.toBe(history)
+		expect(crypto).toBe(history)
 	})
 })
 
 describe('CA-04 (R35): every input without readable history shows a notice and the schedule', () => {
 	it('every crypto state without readable history is hidden_with_retry with a notice and the schedule, never a "no session" state', () => {
-		for (const kPgpVerified of [true, false]) {
+		for (const kPgpVerified of [true, false, null]) {
 			for (const pgpSource of ['ok', 'pgp_source_unavailable', 'none'] as const) {
 				for (const offline of [true, false]) {
 					const out = chatCryptoAvailabilityOf({ kPgpVerified, pgpSource, offline, ...UNREADABLE })

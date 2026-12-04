@@ -14,7 +14,6 @@ import PgpRestoreFailedNotice from './PgpRestoreFailedNotice'
 import { getShellFirstIdentity, getShellIdentityPending, subscribeShellFirstIdentity, subscribeShellIdentityPending } from '../services/shellIdentitySource'
 import PgpFirstIdentityNotice from './PgpFirstIdentityNotice'
 import { ShellIdentityClosedNotice, ShellRetryExhaustedNotice, useIdentityClosedState, useShellRetryExhausted } from './ShellIdentityClosedNotice'
-import { getShellPgpTemporary, getShellPgpTemporaryStopped, subscribeShellPgpTemporary } from '../services/shellPgpTemporary'
 import { requestShellRetryNow } from '../services/shellChatRetryCap'
 import { getFirstIdentitySetup, subscribeFirstIdentitySetup, type FirstIdentitySetup } from '../services/shellFirstIdentitySetup'
 import { useHelloWindowOpen, useVisibleReadPoll } from '../hooks/useHelloWait'
@@ -36,32 +35,6 @@ type LocalFirstHandshake = 'checking' | 'update' | 'ready'
 function localFirstHandshakeOf(answer: { answered: boolean; capabilities: string[] } | null): LocalFirstHandshake {
 	if (!answer) return 'checking'
 	return answer.answered && answer.capabilities.includes(LOCAL_FIRST_CHAT_CAPABILITY) ? 'ready' : 'update'
-}
-
-function usePgpTemporary(): boolean {
-	return useSyncExternalStore(subscribeShellPgpTemporary, getShellPgpTemporary, getShellPgpTemporary)
-}
-
-/**
- * -6 / (1.1): the PGP source is temporarily unavailable. The chat retries on its own on the 30 s, 2 min, 10 min ladder;
- * when that is spent the notice stays and offers a manual retry. The copy is locale keys.
- */
-export function ShellPgpTemporaryNotice() {
-	const stopped = useSyncExternalStore(subscribeShellPgpTemporary, getShellPgpTemporaryStopped, getShellPgpTemporaryStopped)
-	// the window is used up: a read-only ask every 30 s while this notice is visible and the app is in the foreground
-	useVisibleReadPoll(stopped, undefined, requestShellRetryNow)
-	return (
-		<div role="status" className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[#071126] px-6 text-center text-white">
-			<div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/10 p-6 shadow-2xl backdrop-blur-xl">
-				<p className="mt-3 text-sm leading-6 text-white/75">{tu(stopped ? 'pgp.temporary.stopped' : 'pgp.temporary.body')}</p>
-				{stopped && (
-					<button type="button" onClick={() => requestShellRetryNow()} className="mt-5 rounded-xl bg-[#2f80ed] px-4 py-2 text-sm font-medium text-white">
-						{tu('pgp.temporary.retry')}
-					</button>
-				)}
-			</div>
-		</div>
-	)
 }
 
 /**
@@ -199,19 +172,16 @@ export function ShellChatGate({ children }: { children: ReactNode }) {
 	const homeHandoff = useHomeHandoffView()
 	const state = useShellChatUiState()
 	const pgp = usePgpRestoreFailure()
-	const pgpTemporary = usePgpTemporary()
-	const pgpTemporaryStopped = useSyncExternalStore(subscribeShellPgpTemporary, getShellPgpTemporaryStopped, getShellPgpTemporaryStopped)
 	const closed = useIdentityClosedState()
 	const retriesStopped = useShellRetryExhausted()
 	useVisibleReadPoll(retriesStopped, undefined, requestShellRetryNow)
-	useVisibleReadPoll(pgpTemporaryStopped, undefined, requestShellRetryNow)
 	const handoffOwner = homeHandoff.kind === 'pending' || homeHandoff.kind === 'syncing' || homeHandoff.kind === 'failed' || homeHandoff.kind === 'awaiting_init'
 	const warmupOwner = handoffOwner ? homeHandoff.eoa : shellPublicEoaOrEmpty()
 	const warmupGeneration = handoffOwner ? homeHandoff.generation : getHomeHandoffGeneration()
 	const warmupPreview = shellChatWarmupPreviewMatches(warmupOwner, warmupGeneration)
-	const gateState = handoffOwner ? 'handoff' : closed ? 'identity_closed' : retriesStopped ? 'retry_exhausted' : pgp ? 'pgp_failed' : pgpTemporary ? 'pgp_temporary' : state === 'chat_unavailable' ? 'chat_unavailable' : null
+	const gateState = handoffOwner ? 'handoff' : closed ? 'identity_closed' : retriesStopped ? 'retry_exhausted' : pgp ? 'pgp_failed' : state === 'chat_unavailable' ? 'chat_unavailable' : null
 	const showGateStatus = !!gateState && gateState !== 'handoff' && gateState !== 'identity_closed' && (!warmupPreview || ['retry_exhausted', 'pgp_failed'].includes(gateState))
-	const retryAllowed = gateState === 'pgp_temporary' || gateState === 'retry_exhausted' || (gateState === 'chat_unavailable' && getNativeIdentityCapability() !== 'missing')
+	const retryAllowed = gateState === 'retry_exhausted' || (gateState === 'chat_unavailable' && getNativeIdentityCapability() !== 'missing')
 	return (
 		<>
 			{isShellContext() && onChatRoute && localFirst === 'update' && (
@@ -227,7 +197,7 @@ export function ShellChatGate({ children }: { children: ReactNode }) {
 			{closed && <ShellIdentityClosedNotice inline />}
 			{showGateStatus && (
 				<div role="status" aria-live="polite" data-testid="chat-page-gate-status" data-state={gateState} data-warmup-preview={warmupPreview ? 'true' : 'false'} className="mx-auto w-full max-w-3xl px-4 py-2 text-sm text-slate-700">
-					<span>{gateState === 'pgp_temporary' ? tu('pgp.temporary.body') : gateState === 'pgp_failed' ? tu('chat.restore_retry.body') : gateState === 'chat_unavailable' ? tu('native_not_ready_hint') : tu('pgp.temporary.stopped')}</span>
+					<span>{gateState === 'pgp_failed' ? tu('chat.restore_retry.body') : tu('native_not_ready_hint')}</span>
 					{retryAllowed && <button type="button" className="ml-3 underline" onClick={() => gateState === 'chat_unavailable' ? requestNativeIdentityRetry() : requestShellRetryNow()}>{tu('native_not_ready_retry_action')}</button>}
 				</div>
 			)}

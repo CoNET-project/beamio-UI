@@ -1,5 +1,5 @@
 import { conetNodeUrl, postWithTimeout } from '../../vendor/conet-chat-sdk/dist/nodes.js'
-import { recordPgpUpgradeState, subscribePgpUpgradeState } from './pgpUpgradeState'
+import { recordPgpUpgradeState } from './pgpUpgradeState'
 import { readStoredKeyFingerprint } from '@/utils/pgpFingerprint'
 import { sharedOfferGate } from '@/services/routeOfferGate'
 import { setTrustDecisionObserver, resolveTrustedRoute, setFirstPinRecorder, type FirstPinned } from '@/utils/recipientPublicKey'
@@ -9,15 +9,8 @@ import { qaSendStage, qaLine } from '@/utils/qaLog'
 import { QA_BROWSER_SEND_TRACE, qaFinishBrowserEntryRequest, qaStartBrowserEntryRequest, qaTraceBrowserSendCallsite } from '@/utils/qaAckOrder'
 import { QA_FUTURE_SAMPLE_TRACE, qaSampleBeginAttempt, qaSampleEntryPostFinish, qaSampleEntryPostStart, qaSampleFinishAttempt, qaSampleBeginChatInit, qaSampleBindChatInitScope, qaSampleChatInitRetryLink, qaSampleChatInitRetryLinkIsLive, qaSampleClearPendingChatInitRetry, qaSampleChatInitStage, qaSampleFinishChatInit, type QaChatInitAttempt, type QaChatInitRetryLink } from '@/utils/qaFutureSampleTrace'
 import { NATIVE_WALLET_READY_EVENT } from './nativeWallet'
-import { FIRST_IDENTITY_STATUS_ENABLED } from '@/utils/accountCreateRegisterFlag'
-import { createFirstIdentityWatchdog } from './firstIdentityWatchdog'
-import { watchFirstIdentityFailed } from './firstIdentityFailedRecheck'
-import { FIRST_IDENTITY_NO_EVENT_TIMEOUT_MS, FIRST_IDENTITY_STATUS_CAPABILITY, getFirstIdentityStatus, subscribeFirstIdentityStatus, type FirstIdentityStatus } from './firstIdentityStatus'
-import { createFirstIdentityReaction } from './firstIdentityReaction'
 import { createColdStartBackoff } from './coldStartBackoff'
-import { notifyPgpMigrateEvent } from './pgpMigrationRunner'
 import { getCachedHello, probeNativeCapabilities } from './nativeChatRouteRegister'
-import { setFirstIdentitySetup } from './shellFirstIdentitySetup'
 import { diagnosticCode } from './diagnosticCodes'
 import { abortAfter, BOOT_REQUEST_TIMEOUT_MS } from '@/utils/bootTimeout'
 import {generateKey, readKey, createMessage, enums, encrypt} from 'openpgp'
@@ -57,7 +50,7 @@ import { createReceiptRouteTrust, createStoredTrustReader } from '@/services/rec
 import { gossipStartDecision, listenParamsFitAccount } from '@/services/historyClientBinding'
 import { readRecipientRecord, isRecipientReadError, RecipientReadError, RecipientInternalError, type RecipientLookup } from './recipientRecord'
 import { resolveSigningPrivateKeyArmor } from '@/utils/resolveSigningPrivateKeyArmor'
-import { readPersistedShellEoa, setShellFirstIdentity, setShellIdentityPending } from './shellIdentitySource'
+import { readPersistedShellEoa, setShellIdentityPending } from './shellIdentitySource'
 import { identityClosedSource, setIdentityClosed } from './shellIdentityClosed'
 import { captureHomeHandoffInitContext, clearReadyHandoffForActiveAccount, getHomeHandoffGeneration, getHomeHandoffView, homeHandoffFailureCameFromImport, reportHomeHandoffInitResult, type HomeHandoffInitContext } from './homeBridgeHandoff'
 import { grantShellChatWarmupPreviewForOwner, shellChatWarmupOwnerFromProfile, shellChatWarmupPreviewMatches } from './shellChatWarmupPreview'
@@ -78,7 +71,6 @@ import { submitBrowserChatRouteRegister, submitNativeChatRouteRegister, type Rou
 import { ensureShellChatState, isShellContext, onShellChatCapabilityResolved, shellChatBlockedNow } from '@/services/shellChatCapability'
 import { getShellChatUiState, setShellChatUiState } from '@/services/shellChatUiState'
 import { setShellChatLive } from '@/services/shellChatLive'
-import { setShellPgpTemporary, setShellPgpTemporaryStopped } from '@/services/shellPgpTemporary'
 import { accountAddressOf } from '@/services/shellProfile'
 import { accountEoaFor } from '@/services/gossipAckSign'
 import { nativeMailboxProbeSign, type MailboxProbeCommand } from '@/services/nativeMailboxProbe'
@@ -498,7 +490,6 @@ const shellRetryCap = createShellRetryCap(SHELL_CHAT_RETRY_LIMIT)
 /** the cold-start schedule of an identityPublic not_ready (1, 2, 4, 8, 16 s, then every 16 s; a 60 s window; no attempt-count stop) */
 const coldStartBackoff = createColdStartBackoff()
 /** -6: the temporary PGP source retries so far (the backoff index); reset when the start succeeds. */
-let pgpTemporaryAttempt = 0
 /** Own-mailbox registrations that failed in a row; spaces out the next one (chatOwnRoutePlan.ts). */
 const ownRegisterBackoff = createOwnRegisterBackoff()
 let chatRetryTimer: ReturnType<typeof setTimeout> | undefined
@@ -581,8 +572,6 @@ export function retryShellChatNow(): void {
 	shellRetryCap.reset()
 	coldStartBackoff.reset()
 	setShellRetryExhausted(false)
-	pgpTemporaryAttempt = 0
-	setShellPgpTemporaryStopped(false)
 	const args = chatRetryArgs
 	if (!args) return
 	const [setProfiles, setAllNodes, setGossip, , newMessage] = args
@@ -601,8 +590,6 @@ registerShellRetryNow(retryShellChatNow)
 const REASK_DEBOUNCE_MS = 1_000
 let lastWalletReadyAskAt = 0
 let lastShellStartResult = ''
-let evaluateEntered = false
-let upgradeRetryTriggered = false
 let shellReentryInstalled = false
 /** The shell chat start succeeded (identity ready, listen started): the page's full history read runs once more on this event. */
 const shellChatStartedListeners = new Set<() => void>()
@@ -665,91 +652,18 @@ export function askShellChatStartForSend(): 'started' | 'running' | 'live' | 'sk
 	void initChat(setProfiles, setAllNodes, setGossip, false, newMessage)
 	return 'started'
 }
-export function restartShellChatAfterMigrationRetry(): 'started' | 'skipped' {
-	if (!isShellContext() || !chatRetryArgs || initChatInProgress || evaluateEntered || upgradeRetryTriggered) return 'skipped'
-	upgradeRetryTriggered = true
-	chatBootLog('shell chat: pgpUpgradeState pgp_migration_retry before any evaluation; one start', 'info')
-	const [setProfiles, setAllNodes, setGossip, , newMessage] = chatRetryArgs
-	void initChat(setProfiles, setAllNodes, setGossip, false, newMessage)
-	return 'started'
-}
 /** Test hook: a cold start of this module's re-entry state. */
 export function resetShellReentryForTest(): void {
 	lastWalletReadyAskAt = 0
 	walletReadyWhileRunning = false
-	registeredShortRetriesLeft = 0
 	lastSendAskAt = 0
 	lastShellStartResult = ''
-	evaluateEntered = false
-	upgradeRetryTriggered = false
 }
-/**
- * firstIdentityStatus (frozen protocol v1 §4; every build since 0.53.52, behind the shell capability identity.first.status.v1): the page shows "setting up", waits, and re-reads identityPublic; it never sends a create command.
- * retry_later waits retryAfterMs (1 s to 5 min) or the page's own ladder, and every retry_later counts against the shell retry cap; at the cap the
- * existing retry-stopped notice takes over. registered re-reads at once. identity_pending shows the pending notice. failed shows a failure that says the next
- * start retries (no button); the SDK latches failed, so while it is shown the page reads identityPublic again (not faster than once a minute) and leaves it when the
- * identity is ready (firstIdentityFailedRecheck.ts). No event for FIRST_IDENTITY_NO_EVENT_TIMEOUT_MS lands on "identity pending".
- */
-let firstIdentityRetryTimer: ReturnType<typeof setTimeout> | undefined
-/** The no-event watchdog of "setting up" (0.53.52): see firstIdentityWatchdog.ts. At its end the page lands on "identity pending". */
-const firstIdentityWatchdog = createFirstIdentityWatchdog(() => {
-	// silence is not a failure (a lock, a missing passcode or another run sends no event): "identity pending", and a later event is still taken
-	chatBootLog('shell chat: first identity setup: no event within the watchdog; the identity is pending', 'warn')
-	setFirstIdentitySetup('idle')
-	setShellChatUiState('identity_pending', 'first_identity_watchdog')
-})
-const clearFirstIdentityWatchdog = (): void => firstIdentityWatchdog.clear()
-// the SDK sends no `registered` after a latched `failed`: re-read identityPublic at a low rate while the failed notice is shown
-watchFirstIdentityFailed({
-	readReady: async () => {
-		const id = await readNativeIdentityPublic()
-		return id.kind === 'ok' && id.pgpReady === true
-	},
-	onReady: () => {
-		setFirstIdentitySetup('idle')
-		startShellChatNow()
-	},
-	log: (m) => chatBootLog(m, 'info'),
-})
-const armFirstIdentityWatchdog = (ms: number): void => firstIdentityWatchdog.arm(ms)
 const startShellChatNow = (): void => {
 	if (!isShellContext() || !chatRetryArgs || initChatInProgress) return
 	const [setProfiles, setAllNodes, setGossip, , newMessage] = chatRetryArgs
 	void initChat(setProfiles, setAllNodes, setGossip, false, newMessage)
 }
-const reactToFirstIdentity = createFirstIdentityReaction({
-	setSetup: setFirstIdentitySetup,
-	capFailed: () => shellRetryCap.failed(),
-	ladderDelayMs: () => CHAT_RETRY_DELAYS_MS[Math.min(Math.max(shellRetryCap.count() - 1, 0), CHAT_RETRY_DELAYS_MS.length - 1)],
-	setTimer: (delay, fn) => {
-		firstIdentityRetryTimer = setTimeout(() => {
-			firstIdentityRetryTimer = undefined
-			fn()
-		}, delay)
-	},
-	clearTimer: () => {
-		if (firstIdentityRetryTimer !== undefined) clearTimeout(firstIdentityRetryTimer)
-		firstIdentityRetryTimer = undefined
-	},
-	hasTimer: () => firstIdentityRetryTimer !== undefined,
-	startNow: startShellChatNow,
-	showPending: () => setShellChatUiState('identity_pending', 'first_identity_event'),
-	retryExhausted: () => setShellRetryExhausted(true),
-	setWatchdog: (ms) => armFirstIdentityWatchdog(ms),
-	clearWatchdog: () => clearFirstIdentityWatchdog(),
-	log: (m) => chatBootLog(m, 'info'),
-})
-/** short retries of an identityPublic not_ready right after the first identity registered (see the retry in shellChatStartDeps). */
-const REGISTERED_SHORT_RETRY_MS = 300
-const REGISTERED_SHORT_RETRIES = 3
-let registeredShortRetriesLeft = 0
-export const applyFirstIdentityStatus = (s: FirstIdentityStatus): void => {
-	if (s.state === 'registered') registeredShortRetriesLeft = REGISTERED_SHORT_RETRIES
-	reactToFirstIdentity(s)
-	// a registered first identity is also an event that asks the migration again
-	if (s.state === 'registered') notifyPgpMigrateEvent('first_identity_done')
-}
-
 const installShellReentry = (): void => {
 	if (shellReentryInstalled || typeof window === 'undefined') return
 	shellReentryInstalled = true
@@ -757,16 +671,8 @@ const installShellReentry = (): void => {
 	onShellChatCapabilityResolved((state) => {
 		if (state === 'native_chat') startShellChatNow()
 	})
-	if (FIRST_IDENTITY_STATUS_ENABLED) {
-		subscribeFirstIdentityStatus(applyFirstIdentityStatus)
-		const earlier = getFirstIdentityStatus()
-		if (earlier) applyFirstIdentityStatus(earlier)
-	}
 	window.addEventListener(NATIVE_WALLET_READY_EVENT, () => {
 		restartShellChatAfterWalletReady()
-	})
-	subscribePgpUpgradeState((code) => {
-		if (code === 'pgp_migration_retry') restartShellChatAfterMigrationRetry()
 	})
 }
 
@@ -791,9 +697,7 @@ const shellChatStartDeps = (ctx: {
 		? (eoa, nodes) => initShellIdentityOnly(eoa, nodes as unknown as Parameters<typeof initShellIdentityOnly>[1])
 		: undefined,
 	setIdentityPending: setShellIdentityPending,
-	setFirstIdentity: setShellFirstIdentity,
 	evaluatePgp: () => {
-		evaluateEntered = true
 		return evaluateNativePgpRestore(shellAccountKeyOrEmpty())
 	},
 	restorePgp: () => restoreNativePgp(shellAccountKeyOrEmpty()),
@@ -802,22 +706,12 @@ const shellChatStartDeps = (ctx: {
 	onAlreadyExists: (eoa) => {
 		grantShellChatWarmupPreviewForOwner(eoa, ctx.pageAccount, CoNET_Data?.profiles?.[0]?.keyID, ctx.warmupGeneration)
 	},
-	showIdentityPending: () => setShellChatUiState('identity_pending', 'start_identity_pending'),
 	// see ShellChatStartDeps.markChatUiReady. Only a resolved native-chat capability puts the state back; a shell without the capability stays unavailable.
 	// 0.53.75: the identity is ready, so the no-event watchdog of "setting up" is cleared here (no time is left to run out later).
 	markChatUiReady: async () => {
-		clearFirstIdentityWatchdog()
 		if (getShellChatUiState() === 'native_chat') return
 		if ((await ensureShellChatState()) === 'native_chat') setShellChatUiState('native_chat', 'identity_ready')
 	},
-	setPgpTemporary: (value: boolean) => setShellPgpTemporary(value),
-	setFirstIdentitySetup: FIRST_IDENTITY_STATUS_ENABLED ? (value: boolean) => setFirstIdentitySetup(value ? 'setting_up' : 'idle') : undefined,
-	firstIdentityStatusDeclared: async () => {
-		const probe = await probeNativeCapabilities()
-		return !!probe.answered && probe.capabilities.includes(FIRST_IDENTITY_STATUS_CAPABILITY)
-	},
-	armFirstIdentityWatchdog: () => armFirstIdentityWatchdog(FIRST_IDENTITY_NO_EVENT_TIMEOUT_MS),
-	firstIdentityWatchdogArmed: () => firstIdentityWatchdog.armed(),
 	getNodes: async () => (await getCoNETNodesOrThrow()) as unknown as Array<{ domain: string; armoredPublicKey?: string }>,
 	setAllNodes: (n) => {
 		// The native chat module chooses its own voice relay from this list, as the browser path does.
@@ -851,31 +745,7 @@ const shellChatStartDeps = (ctx: {
 	log: (level, message) => chatBootLog(message, level),
 	retry: (reason, kind = 'failure') => {
 		const args: Parameters<typeof initChat> = [ctx.setProfiles, ctx.setAllNodes, ctx.setGossip, false, ctx.newMessage]
-		// -6 (5a): a temporary source state is retried with the 30 s, 2 min, 10 min backoff; it does not count as a failure.
-		if (kind === 'temporary') {
-			// pgpRestoreEvaluate not_ready / source unavailable (a snapshot not ready): the cold-start schedule (1, 2, 4, 8, 16 s, then every 16 s, a 180 s
-			// window, no count limit). The window used up: the notice stays, polls read-only every 30 s while visible, and offers the manual retry.
-			const step = coldStartBackoff.next('pgpRestoreEvaluate')
-			if (step.kind === 'exhausted') {
-				setShellPgpTemporaryStopped(true)
-				chatBootLog(`pgp source not ready: the 180 s window is used up after ${step.attempt} attempts (${step.elapsedMs} ms); the visible 30 s poll and the manual retry go on`, 'warn')
-				return
-			}
-			chatBootLog(`pgp source not ready: attempt ${step.attempt} in ${step.delayMs} ms, ${step.elapsedMs} ms since the first`, 'info')
-			scheduleChatRetry(reason, args, step.delayMs)
-			return
-		}
 		if (kind === 'not_ready') {
-			// the start that the first identity's `registered` triggered can read identityPublic a few ms before the native public snapshot is refreshed (Android:
-			// read at +7 ms, refreshed at +13 ms) and get not_ready. The first reads after `registered` retry after 300 ms, not after the 1 to 2 s ladder step. At most
-			// REGISTERED_SHORT_RETRIES of them; then the ladder goes on as before (and is not advanced by them).
-			if (registeredShortRetriesLeft > 0) {
-				registeredShortRetriesLeft -= 1
-				chatBootLog(`shell chat: the identity read was not ready right after the first identity registered; short retry in ${REGISTERED_SHORT_RETRY_MS} ms (${registeredShortRetriesLeft} left)`, 'info')
-				clearChatRetry(false)
-				scheduleChatRetry(reason, args, REGISTERED_SHORT_RETRY_MS)
-				return
-			}
 			const step = coldStartBackoff.next('identityPublic')
 			if (step.kind === 'wait') {
 				chatBootLog(`identityPublic not_ready: attempt ${step.attempt} in ${step.delayMs} ms, ${step.elapsedMs} ms since the first`, 'warn')
@@ -960,7 +830,6 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 	if (decision === 'restart') {
 		chatBootLog('initChat: the live client belongs to another account; stopping it before the start for the current account', 'warn')
 		coldStartBackoff.reset()
-		notifyPgpMigrateEvent('account_switch')
 		clearGossipListenSession('account_changed')
 		setGossip(false)
 	}
@@ -1007,19 +876,11 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 			setShellChatLive(result === 'started')
 			if (result === 'started') setShellChatUiState('native_chat', 'start_started')
 			if (result === 'started') {
-				registeredShortRetriesLeft = 0
 				coldStartBackoff.reset('identityPublic')
-				coldStartBackoff.reset('pgpRestoreEvaluate')
-				setFirstIdentitySetup('idle')
 				for (const cb of [...shellChatStartedListeners]) cb()
-				// the identity is ready and the chat started: the migration is asked again (once each, after its window)
-				notifyPgpMigrateEvent('identity_ready')
-				notifyPgpMigrateEvent('chat_started')
 			}
 			if (result === 'started') {
 				// a start that succeeds clears the temporary state (it does not linger on the success path).
-				pgpTemporaryAttempt = 0
-				setShellPgpTemporary(false)
 				shellRetryCap.reset()
 				setShellRetryExhausted(false)
 				setIdentityClosed(null)
@@ -2214,7 +2075,6 @@ export const pauseGossipListenOnBackground = (
 	clearChatRetry(false)
 	chatRetryArgs = null
 	walletReadyWhileRunning = false
-	registeredShortRetriesLeft = 0
 	// Native shells: pause the module's listen (it stays up while a call rings
 	// or is up) instead of destroying it.
 	if (pauseNativeChatListen()) {
@@ -2274,7 +2134,6 @@ export const resumeGossipListenOnForeground = async (
 		prepareGossipListenResume(force ? 'native_mailbox_wake' : 'foreground_resume')
 		setGossip(false)
 		coldStartBackoff.reset()
-		notifyPgpMigrateEvent('foreground')
 		await initChat(setProfiles, setAllNodes, setGossip, false, newMessage)
 	} finally {
 		gossipResumeInFlight = false

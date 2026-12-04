@@ -1,5 +1,5 @@
 /**
- * pgpMigrate not_ready: not_ready is unknown and asked again on the cold-start schedule; `started` is set only by a
+ * pgpMigrate not_ready is ignored by the PWA retry loop; `started` is set only by a
  * decisive result; after the 180 s window the events ask once each; no_key is asked again once after the identity is ready; a late result for
  * the latest request is taken. SYNTHETIC values.
  */
@@ -53,37 +53,21 @@ describe('the ack mapping', () => {
 	})
 })
 
-describe('not_ready is asked again', () => {
-	it('after a not_ready answer: 1, 2, 4, 8, 16 s, then every 16 s, one request at a time; not_ready is never "started"', async () => {
+describe('not_ready is ignored and a valid late result remains eligible', () => {
+	it('a not_ready answer does not schedule another request', async () => {
 		await startPgpMigrationOnce()
 		expect(getPgpMigrationState()).toBe('not_ready')
 		expect(migrates()).toHaveLength(1)
-		const times = [1000, 2000, 4000, 8000, 16000, 16000]
-		for (let i = 0; i < times.length; i++) {
-			jest.advanceTimersByTime(times[i] - 1)
-			await flush()
-			expect(migrates()).toHaveLength(i + 1)
-			jest.advanceTimersByTime(1)
-			await flush()
-			expect(migrates()).toHaveLength(i + 2)
-		}
-		expect(getPgpMigrationState()).toBe('not_ready')
+		jest.advanceTimersByTime(180_000)
+		await flush()
+		expect(migrates()).toHaveLength(1)
 	})
-	it('+2.6 s: two not_ready answers, then the snapshot is ready and the next ask gets a decisive result; the run stops asking', async () => {
-		answers = ['not_ready', 'not_ready', 'accepted']
+	it('a valid success for the same request after not_ready is accepted and clears the old status', async () => {
 		await startPgpMigrationOnce()
-		jest.advanceTimersByTime(1000)
-		await flush()
-		jest.advanceTimersByTime(2000)
-		await flush()
-		expect(migrates()).toHaveLength(3)
-		const last = migrates()[2].reqId as number
-		result(last, 'ok')
+		const reqId = migrates()[0].reqId as number
+		result(reqId, 'ok')
 		await flush()
 		expect(getPgpMigrationState()).toBe('verified')
-		jest.advanceTimersByTime(120_000)
-		await flush()
-		expect(migrates()).toHaveLength(3)
 	})
 	it('a second start while a request is in flight sends nothing (single flight)', async () => {
 		answers = ['none']
@@ -97,36 +81,6 @@ describe('not_ready is asked again', () => {
 })
 
 describe('the window used up, and the events', () => {
-	async function exhaust() {
-		await startPgpMigrationOnce()
-		for (let i = 0; i < 40; i++) {
-			jest.advanceTimersByTime(16_000)
-			await flush()
-		}
-	}
-	it('with the 180 s window used up the schedule stops; identity ready, chat started and the foreground each ask once; the visible poll may always ask', async () => {
-		await exhaust()
-		const base = migrates().length
-		jest.advanceTimersByTime(120_000)
-		await flush()
-		expect(migrates()).toHaveLength(base)
-		notifyPgpMigrateEvent('identity_ready')
-		await flush()
-		expect(migrates()).toHaveLength(base + 1)
-		notifyPgpMigrateEvent('identity_ready')
-		await flush()
-		expect(migrates()).toHaveLength(base + 1)
-		notifyPgpMigrateEvent('chat_started')
-		await flush()
-		notifyPgpMigrateEvent('foreground')
-		await flush()
-		expect(migrates()).toHaveLength(base + 3)
-		notifyPgpMigrateEvent('poll')
-		await flush()
-		notifyPgpMigrateEvent('poll')
-		await flush()
-		expect(migrates()).toHaveLength(base + 5)
-	})
 	it('a decisive result ends it: later events ask nothing', async () => {
 		answers = ['accepted']
 		void startPgpMigrationOnce()

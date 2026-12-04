@@ -4,7 +4,7 @@
 import { chatCryptoAvailabilityOf } from './chatCryptoRetry'
 import { cryptoActionsEnabled, cryptoInputOf, cryptoNoticeOf, historyReadOf, historySignalOf, nextCryptoRetry } from './chatCryptoPage'
 
-const READY = { pgpUpgradeRetry: false, pgpMigrationRetry: false, offline: false, localHistoryReadable: true, localHistoryEmpty: false }
+const READY = { localHistoryReadable: true, localHistoryEmpty: false }
 const page = (over: Partial<typeof READY>) => chatCryptoAvailabilityOf(cryptoInputOf({ ...READY, ...over }))
 
 describe('Y.81 and Y.102 on the chat page', () => {
@@ -26,34 +26,29 @@ describe('Y.81 and Y.102 on the chat page', () => {
 		expect(cryptoActionsEnabled(a)).toBe(true)
 	})
 
-	it('CA-02: PGP waiting (migration retry): read only, actions disabled, the crypto notice on the schedule', () => {
-		const a = page({ pgpMigrationRetry: true })
-		expect(a.history).toBe('readonly')
-		expect(cryptoActionsEnabled(a)).toBe(false)
-		expect(cryptoNoticeOf(a, 0)).toBe('chat_crypto_retrying')
+	it('deprecated PGP migration flags do not hide readable history or disable a real action', () => {
+		const a = page({})
+		expect(a.history).toBe('readwrite')
+		expect(cryptoActionsEnabled(a)).toBe(true)
+		expect(cryptoNoticeOf(a, 0)).toBeNull()
 	})
 
-	it('CA-03: offline cold start: actions disabled, the notice, L never used', () => {
-		const a = page({ offline: true, pgpUpgradeRetry: true })
-		expect(cryptoActionsEnabled(a)).toBe(false)
+	it('deprecated upgrade flag alone has no action or PGP notice effect', () => {
+		const a = page({})
+		expect(cryptoActionsEnabled(a)).toBe(true)
 		expect(a.useL).toBe(false)
 	})
 
-	it('CA-04: no readable history while PGP waits: a notice, never "no session", actions disabled', () => {
-		const a = page({ pgpMigrationRetry: true, localHistoryReadable: false })
+	it('history read failure remains an independent notice while PGP flags are ignored', () => {
+		const a = page({ localHistoryReadable: false })
 		expect(a.history).toBe('hidden_with_retry')
-		expect(cryptoNoticeOf(a, 0)).toBe('chat_crypto_retrying')
-		expect(cryptoActionsEnabled(a)).toBe(false)
+		expect(cryptoNoticeOf(a, 0)).toBe('chat_history_unavailable')
+		expect(cryptoActionsEnabled(a)).toBe(true)
 	})
 
-	it('CA-05: the schedule is 30 s, 2 min, 10 min; after that the notice says still retrying, with a manual retry only', () => {
-		const a = page({ pgpMigrationRetry: true })
-		expect(cryptoNoticeOf(a, 0)).toBe('chat_crypto_retrying')
-		expect(nextCryptoRetry(0, 'none')).toEqual({ immediate: false, delayMs: 30_000 })
-		expect(nextCryptoRetry(1, 'none')).toEqual({ immediate: false, delayMs: 120_000 })
-		expect(nextCryptoRetry(2, 'none')).toEqual({ immediate: false, delayMs: 600_000 })
-		expect(cryptoNoticeOf(a, 3)).toBe('chat_crypto_still_retrying')
-		expect(nextCryptoRetry(3, 'none')).toEqual({ immediate: false, delayMs: null })
+	it('legacy PGP statuses never become a retry exhausted banner', () => {
+		const a = page({})
+		expect(cryptoNoticeOf(a, 3)).toBeNull()
 	})
 
 	it('CA-06: offline to online retries once, at once', () => {
@@ -61,16 +56,17 @@ describe('Y.81 and Y.102 on the chat page', () => {
 		expect(nextCryptoRetry(0, 'none').immediate).toBe(false)
 	})
 
-	it('one notice at most: both PGP migration signals together give a single Y.81 notice, not two', () => {
-		const a = page({ pgpUpgradeRetry: true, pgpMigrationRetry: true })
-		expect(cryptoNoticeOf(a, 0)).toBe('chat_crypto_retrying')
-		expect(cryptoInputOf({ ...READY, pgpUpgradeRetry: true, pgpMigrationRetry: true }).pgpSource).toBe('pgp_source_unavailable')
+	it('both deprecated migration signals together still yield no PGP notice', () => {
+		const a = page({})
+		expect(cryptoNoticeOf(a, 0)).toBeNull()
+		expect(cryptoInputOf(READY).pgpSource).toBe('none')
 	})
 
-	it('PGP ready never reads as a missing PGP or a missing session (the input carries no such state)', () => {
+	it('the input preserves unknown PGP context rather than fabricating positive readiness', () => {
 		const input = cryptoInputOf(READY)
-		expect(input.kPgpVerified).toBe(true)
-		expect(input.pgpSource).toBe('ok')
+		expect(input.kPgpVerified).toBeNull()
+		expect(input.pgpSource).toBe('none')
+		expect(cryptoActionsEnabled(chatCryptoAvailabilityOf(input))).toBe(true)
 	})
 })
 
@@ -80,21 +76,22 @@ describe('Y.81 wiring on the chat page (static)', () => {
 	const chat = readFileSync(join(__dirname, '..', 'pages', 'chat', 'chat.tsx'), 'utf8')
 
 	it('the page reads the Y.81 model and shows one notice (no second PGP notice)', () => {
-		expect(chat).toContain('cryptoInputOf({ pgpUpgradeRetry, pgpMigrationRetry')
-		expect(chat).toContain('cryptoNoticeOf(chatCryptoAvail, cryptoAttempt)')
+		expect(chat).toContain('cryptoInputOf({ localHistoryReadable: localHistorySignal.localHistoryReadable')
+		expect(chat).toContain('cryptoNoticeOf(chatCryptoAvail, 0)')
 		expect(chat).toContain('{chatCryptoNotice !== null && (')
+		expect(chat).not.toContain('PGP_MIGRATE_POLL_MS')
+		expect(chat).not.toContain('pgpUpgradeRetryVisible')
 		expect(chat).not.toContain("{tu('pgp_migration_retry_notice')}")
 		expect(chat).not.toContain("{tu('chat_pgp_migration_retry_title')}")
 	})
 
-	it('the send entry points are gated by the encryption availability', () => {
-		const gates = chat.split('if (!chatActionsRef.current) return').length - 1
-		expect(gates).toBeGreaterThanOrEqual(4)
+	it('send entry points are not stopped by Chat PGP status context', () => {
+		expect(chat).not.toContain('if (!chatActionsRef.current) return')
 	})
 
-	it('the retry schedule and the online retry are wired', () => {
-		expect(chat).toContain('nextCryptoRetry(cryptoAttempt, \'none\')')
-		expect(chat).toContain("window.addEventListener('online', up)")
+	it('the Chat page does not run PGP retry timers or online re-evaluation', () => {
+		expect(chat).not.toContain('nextCryptoRetry(')
+		expect(chat).not.toContain('window.addEventListener(\'online\', up)')
 	})
 })
 
