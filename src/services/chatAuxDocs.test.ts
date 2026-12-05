@@ -79,13 +79,13 @@ describe('the explicit local wallet reset wipes the receipt and delivered docume
 })
 
 describe('the other flows that could clear these documents', () => {
-	it('the only wipe of the device wallet is wipeLocalWalletForRestore (PasscodeLockScreen reset); sign-out ("Lock") and the library switch / purge delete no chat document: a sign-out must keep the queue, the receipts and the delivered marks', () => {
+	it('no UI path wipes the device wallet any more (D phase 1: the lock screen deletes nothing); sign-out ("Lock") and the library switch / purge delete no chat document: a sign-out must keep the queue, the receipts and the delivered marks', () => {
 		for (const rel of ['signOutLocal.ts', 'chatLocalMigration.ts', 'chatLocalMigrationCore.ts', 'chatLocalPurge.ts', 'recordBodyCleanup.ts']) {
 			const text = src(rel).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
 			expect(text).not.toMatch(/removeChatAuxDoc|chatDraftDocAdapter|chat-(queue|receipt|delivered|draft)-v1|wipeChatAuxDocs/)
 		}
 		const callers = ['../components/PasscodeLockScreen.tsx'].map((rel) => src(rel))
-		expect(callers[0]).toMatch(/await wipeLocalWalletForRestore\(\{ includeUnsent:/)
+		expect(callers[0]).not.toMatch(/wipeLocalWalletForRestore/)
 	})
 	it('the receipt and delivered documents are reachable by no other path that deletes a wallet: nothing but wipeLocalWalletForRestore removes `init`', () => {
 		const beamio = src('beamio.ts')
@@ -147,11 +147,11 @@ describe('the reset and the messages never sent: count, effect, cancel, delete o
 		await wipeChatAuxDocs(confirmed.adapter, resetPrefixes(true))
 		expect([...confirmed.docs].sort()).toEqual(['init', 'meta'])
 	})
-	it('beamio.ts only removes the unsent classes when the caller passes includeUnsent, and the lock screen passes it only after the extra confirmation', () => {
+	it('beamio.ts keeps the includeUnsent option; the lock screen no longer calls the reset wipe or its confirmation (D phase 1, 89d4f00e)', () => {
 		const beamio = src('beamio.ts')
 		expect(beamio).toMatch(/wipeLocalWalletForRestore = async \(options\?: \{ includeUnsent\?: boolean \}\)/)
 		const screen = src('../components/PasscodeLockScreen.tsx')
-		expect(screen).toMatch(/await wipeLocalWalletForRestore\(\{ includeUnsent: unsent !== null && hasUnsent\(unsent\) && confirmUnsent \}\)/)
-		expect(screen).toMatch(/if \(!canConfirmReset\(\{ confirmGeneric: confirmReset, confirmUnsent, summary: unsent, busy \}\)\) return/)
+		expect(screen).not.toMatch(/wipeLocalWalletForRestore/)
+		expect(screen).not.toMatch(/canConfirmReset/)
 	})
 })
