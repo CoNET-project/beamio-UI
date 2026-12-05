@@ -442,7 +442,10 @@ class NativeHistoryBridge implements BeamioChatHistory {
 		const key = JSON.stringify(options ?? {})
 		const running = this.loadsInFlight.get(key)
 		if (running) return running
-		const run = this.waitReady()
+		// J71 (PM 2026-12-05, Q-J71-a): a history load of a shell that negotiated history.v2 does not wait for the key. The module parks the command until the
+		// key and the wallet are ready and then answers it, so the page-side wait (90 s / 15 s) and the 'trying anyway' guess are not needed. Only a legacy shell
+		// (iOS <= 0.1.4: it drops a load before the key exists) keeps the wait.
+		const run = (this.legacy ? this.waitReady() : Promise.resolve(true))
 			.then(() => (this.legacy ? this.loadLegacy(options) : this.loadNative(options)))
 			.finally(() => {
 				if (this.loadsInFlight.get(key) === run) this.loadsInFlight.delete(key)
@@ -601,7 +604,7 @@ class NativeHistoryBridge implements BeamioChatHistory {
 	}
 
 	async read(options?: HistoryReadOptions): Promise<HistoryEntry[]> {
-		await this.waitReady()
+		if (this.legacy) await this.waitReady() // J71: a read of a history.v2 shell is parked by the module, not waited for here
 		if (!this.legacy) {
 			const startedAt = Date.now()
 			// J71-4: no limit of the page's own (see loadNative); J71-3: every failure is a fixed code

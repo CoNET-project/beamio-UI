@@ -127,16 +127,6 @@ describe('history key after an init that the module answers idempotent', () => {
 		expect(loads()).toBe(1)
 	})
 
-	it('a fresh session (no earlier init of this page) with no ready log waits for the iOS limit of 15 s, then goes anyway (was 90 s)', async () => {
-		installShell()
-		const client = await initClient()
-		void client.history.load().catch(() => undefined)
-		await advance(14_000, 500)
-		expect(loads()).toBe(0)
-		await advance(2_000, 500)
-		expect(loads()).toBe(1)
-	})
-
 	it('J71-5: a load that went out without the module announcing the key is NOT repeated (the module parks it and answers); the module\'s own log changes nothing', async () => {
 		installShell()
 		const client = await initClient()
@@ -167,43 +157,25 @@ describe('history key after an init that the module answers idempotent', () => {
 		expect(loads()).toBe(1)
 	})
 
-	it('another account is a new session: it keeps the wait', async () => {
+	it('J71 (Q-J71-a): whatever the key state (fresh session, other account, after the global teardown), a history.v2 load is sent at once: the module parks it, the page does not wait 15 s / 90 s', async () => {
 		installShell()
-		const p = initNativeIdentityOnly(config(OTHER))
+		const fresh = await initClient()
+		void fresh.history.load().catch(() => undefined)
 		await advance(500)
-		await p
-		const client = await initClient(EOA)
-		void client.history.load().catch(() => undefined)
-		await advance(HISTORY_ASSUMED_READY_SETTLE_MS + 1000)
-		expect(loads()).toBe(0)
-	})
-
-	it('after the global teardown (logout, lock) the next init is a new session: it keeps the wait', async () => {
-		installShell()
-		const p = initNativeIdentityOnly(config())
-		await advance(500)
-		await p
-		forgetNativeSessionReady()
-		const client = await initClient()
-		void client.history.load().catch(() => undefined)
-		await advance(HISTORY_ASSUMED_READY_SETTLE_MS + 1000)
-		expect(loads()).toBe(0)
-	})
-
-	it('the settle time counts from the earlier init: a chat start right behind it waits only for the rest', async () => {
-		installShell()
-		const p = initNativeIdentityOnly(config())
-		await advance(500)
-		await p
-		const client = createNativeConetChatClient(config())
-		const init = client.init()
-		await advance(500)
-		await init
-		void client.history.load().catch(() => undefined)
-		await advance(250)
-		expect(loads()).toBe(0) // still inside the settle time of the earlier init
-		await advance(HISTORY_ASSUMED_READY_SETTLE_MS)
 		expect(loads()).toBe(1)
+		forgetNativeSessionReady()
+		const again = await initClient(OTHER)
+		void again.history.load().catch(() => undefined)
+		await advance(500)
+		expect(loads()).toBe(2)
+	})
+
+	it('J71: a read of a history.v2 shell is sent at once as well (no wait for the key log)', async () => {
+		installShell()
+		const client = await initClient()
+		void client.history.read().catch(() => undefined)
+		await advance(500)
+		expect(sent.filter((c) => c.type === 'historyRead').length).toBe(1)
 	})
 })
 
