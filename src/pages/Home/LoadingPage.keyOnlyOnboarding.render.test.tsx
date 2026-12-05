@@ -117,7 +117,8 @@ describe.each([['with a completed BeamioTag', true], ['without a BeamioTag', fal
 		await settle(12)
 		expect(mockCalls.createRecover).toHaveLength(1)
 		expect(mockCalls.createRecover[0]![0]).toBe('synthbob')
-		expect(mockCalls.createRecover[0]![2]).toEqual({ mustReuseKey: false })
+		// D stage 2: this create comes from the onboarding modal (the hold page's restore is not in this flow), so it carries onboardingScope
+		expect(mockCalls.createRecover[0]![2]).toEqual({ mustReuseKey: false, onboardingScope: true })
 		expect(mockCalls.home).toBe(0)
 	})
 })

@@ -105,6 +105,8 @@ const CreateUsernamePinScreen = forwardRef<
 		onCreatingWalletChange?: (creating: boolean) => void,
 		/** the account has a key without a BeamioTag. This page reuses that key, has no back step and never creates a wallet. */
 		reuseExistingKey?: boolean,
+			/** D (DESIGN-D-r1 §二, REVIEW-D-r2 §二 条件 a): set only by the onboarding modal's create, never by the hold page. Lets createRecover take over a locked or unavailable store for a passable reason. */
+			onboardingScope?: boolean,
 		/** an already-bound account: the parent opens the PWA restore page with this tag. */
 		onRequestRestore?: (tag: string) => void,
 		/** 0.53.51: resume of an interrupted create: the wallet and the tag the gate found (the tag is locked, the wallet is checked at step 1) */
@@ -112,7 +114,7 @@ const CreateUsernamePinScreen = forwardRef<
 		resumeTag?: string,
 	}
 >(function CreateUsernamePinScreen(
-	{ close, onHandoffOperationStart, isRedeemFlow = false, onRequestClose, onCreatingWalletChange, reuseExistingKey = false, onRequestRestore, resumeEoa, resumeTag },
+	{ close, onHandoffOperationStart, isRedeemFlow = false, onRequestClose, onCreatingWalletChange, reuseExistingKey = false, onRequestRestore, resumeEoa, resumeTag, onboardingScope },
 	ref
 ) {
 	const { tu } = useTu()
@@ -476,7 +478,7 @@ const CreateUsernamePinScreen = forwardRef<
 		// the failure of THIS call, kept in a local: never read from the state of an earlier render (a stale createError hid the second failure)
 		let failureCopy = ''
 		try {
-			kks = await createRecover(trimmedTag, pwd, { mustReuseKey: reuseExistingKey })
+			kks = await createRecover(trimmedTag, pwd, { mustReuseKey: reuseExistingKey, onboardingScope })
 		} catch (ex) {
 			failureCopy = tu(
 				ex instanceof LocalCreateError

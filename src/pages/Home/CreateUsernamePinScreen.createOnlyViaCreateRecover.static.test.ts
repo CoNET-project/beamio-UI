@@ -22,7 +22,7 @@ describe('create goes only through createRecover; the native create is gone from
 	it('createRecover is called in exactly one place: handleCreateWallet, with the typed tag and password', () => {
 		expect(page.match(/createRecover\(/g) ?? []).toHaveLength(1)
 		const create = page.slice(page.indexOf('const handleCreateWallet'))
-		expect(create).toContain('kks = await createRecover(trimmedTag, pwd, { mustReuseKey: reuseExistingKey })')
+		expect(create).toContain('kks = await createRecover(trimmedTag, pwd, { mustReuseKey: reuseExistingKey, onboardingScope })')
 	})
 
 	it('nothing else in the page code path sends a native create command (no NATIVE_ACCOUNT_CREATE_OPEN_COMMAND outside the bridge file)', () => {

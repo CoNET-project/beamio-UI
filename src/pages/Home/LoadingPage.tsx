@@ -56,6 +56,8 @@ import {AppButton} from '@/components/button/AppButton'
 import {motion, AnimatePresence } from "framer-motion"
 import BeamioNavBack from '@/components/Setting/BeamioNavBack'
 import CreateUsernamePinScreen, { type CreateUsernamePinScreenRef } from './CreateUsernamePinScreen'
+import { runOnboardingWriteScope } from '@/services/onboardingWriteScope'
+import { ownerOfRecord } from '@/services/walletRecordGroups'
 import RecoveryQRScreen from './RecoveryQRScreen'
 import RestoreWalletUnifiedScreen from './RestoreWalletUnifiedScreen'
 import WalletReadyScreen from './WalletReadyScreen'
@@ -543,12 +545,15 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 	const assertRestoreWriteGateOpen = (): void => {
 		if (!pageWriteGateStatus().open) throw new Error('restore_gate_not_open')
 	}
+	/** D (DESIGN-D-r1 §四, REVIEW-D-r2 §五 改法 3): the hold page's restore never gets the onboarding scope. Read at call time. */
+	const openRestoreFromHoldRef = useRef(openRestoreFromHold)
+	openRestoreFromHoldRef.current = openRestoreFromHold
 	/** 0.53.44: the restore write runs inside the restore window; AppEntryGate opens the page gate only after its read-back. */
 	const runRestoreWrite = async (temp: encrypt_keys_object | null | undefined, write: () => Promise<unknown>): Promise<void> => {
 		onRestoreWriteStart?.()
 		let ok = false
 		try {
-			await write()
+			await runOnboardingWriteScope(openRestoreFromHoldRef.current || !temp ? null : ownerOfRecord(temp), () => write())
 			ok = true
 		} finally {
 			await onRestoreWriteEnd?.(ok, temp)
@@ -1448,7 +1453,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 						>
 							
 							{
-							settingsOpen === 'CreateUsernamePinScreen' && <CreateUsernamePinScreen ref={createUsernameRef} isRedeemFlow={!!redeemFromUrl} resumeEoa={resumeCreate?.eoa} resumeTag={resumeCreate?.tag} onHandoffOperationStart={beginHomeHandoffOperation} onRequestRestore={(tag) => { setRestoreFromUrlBeamioTag(tag.trim().replace(/^@+/, '')); setSettingsOpen('RestoreWalletScreen') }} onRequestClose={requireBeamioTagCreate ? undefined : () => setSettingsOpen('')} reuseExistingKey={requireBeamioTagCreate} onCreatingWalletChange={setCreateWalletLoading} close={qr => {
+							settingsOpen === 'CreateUsernamePinScreen' && <CreateUsernamePinScreen ref={createUsernameRef} isRedeemFlow={!!redeemFromUrl} resumeEoa={resumeCreate?.eoa} resumeTag={resumeCreate?.tag} onHandoffOperationStart={beginHomeHandoffOperation} onRequestRestore={(tag) => { setRestoreFromUrlBeamioTag(tag.trim().replace(/^@+/, '')); setSettingsOpen('RestoreWalletScreen') }} onRequestClose={requireBeamioTagCreate ? undefined : () => setSettingsOpen('')} reuseExistingKey={requireBeamioTagCreate} onboardingScope={!openRestoreFromHold} onCreatingWalletChange={setCreateWalletLoading} close={qr => {
 											homeHandoffOperationRef.current = qr.handoffOperation ?? null
 											// 0.53.44: the account creation is complete: the page write gate opens before any onboarding save (persistAndVerifyLocalWallet, init).
 											setHandoffOrigin('create')

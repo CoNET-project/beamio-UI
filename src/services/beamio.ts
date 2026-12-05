@@ -67,6 +67,7 @@ import {ethers, FetchRequest, keccak256, Network, toUtf8Bytes} from 'ethers'
 import { isAccountNotFoundError } from './accountLookupErrors'
 import usdc_abi from './ABI/usdc_abi.json'
 import { encodeInitRaw, parseInitRaw } from './initRecordCodec'
+import { inOnboardingScopeFor, nativeRecordIsOtherAccount, onboardingCreatePassable, runOnboardingWriteScope } from './onboardingWriteScope'
 import { decideLegacyInit, stripLegacyChatContainers } from './shellLegacyIdbInit'
 import { runAuthorizationSign } from './authorizationSign'
 import { readWalletEoaAddress } from './walletEoaAddress'
@@ -1700,7 +1701,11 @@ export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void
     }
     qaPersistStage('overwrite_guard')
     const byPage = await assertPageRecordNotOverwritten(temp, pageState.status === 'valid' ? pageState.data : null)
-    const merged = await assertPageRecordNotOverwritten(byPage, nativeExisting)
+    // D (DESIGN-D-r1 §二): inside the onboarding scope of this record's owner, a native record of another account does not refuse the save.
+    // The page copy's own rules (byPage) and the same-account merge still apply; a native record of the same owner is checked as before.
+    const onboardingOverNative = inOnboardingScopeFor(temp) && nativeRecordIsOtherAccount(temp, nativeExisting)
+    if (onboardingOverNative) publishNativePwaLog('info', '[persistInitRecord] onboarding scope: the native record of another account does not refuse this save')
+    const merged = onboardingOverNative ? byPage : await assertPageRecordNotOverwritten(byPage, nativeExisting)
     // The shell write whitelist refuses a copy whose chat rows carry the peer's PGP public armor (TR-37), so the persisted copy drops exactly that
     // field (memory is not touched; verifiedFingerprint and every other field stay). The chats floor: the stored rows (page copy and native copy)
     // are kept, a copy never makes them fewer (refused with chats_floor when they cannot be merged safely).
@@ -3997,7 +4002,7 @@ export async function assertUnregisteredBeforeCreate(
  */
 export type CreateRecoverDeps = { checkStatus: typeof checkStorageWithStatus; createWallet: typeof createOrGetWallet; persist: typeof persistAndVerifyLocalWallet }
 
-export const createRecover = async (BeamioName: string, pin: string, options: { mustReuseKey?: boolean; createNewAlongside?: boolean; deps?: Partial<CreateRecoverDeps> } = {}) => {
+export const createRecover = async (BeamioName: string, pin: string, options: { mustReuseKey?: boolean; createNewAlongside?: boolean; onboardingScope?: boolean; deps?: Partial<CreateRecoverDeps> } = {}) => {
 	// The test seam is honoured only under the test runner: NODE_ENV is fixed at build time, so a production page cannot pass deps (R78 2.2 (d)).
 	const testSeam = process.env.NODE_ENV === 'test' ? options.deps : undefined
 	const deps: CreateRecoverDeps = { checkStatus: checkStorageWithStatus, createWallet: createOrGetWallet, persist: persistAndVerifyLocalWallet, ...testSeam }
@@ -4015,12 +4020,16 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 		// wallet gets its own record (walletRecordGroups.ts). A locked store, or a store that cannot be reached, is still refused.
 		const mnemonicSignal = browserMnemonicEntrySignal(local)
 		const keptBeside = local.status === 'loaded' && mnemonicSignal === 'absent'
-		creatingBeside = creatingBeside || keptBeside
+		// D F1 (DESIGN-D-r1 §一、REVIEW-D-r2 §二 条件 a–d): inside the onboarding scope, a locked store, or an unavailable one for a passable
+		// reason, is created as a new wallet with its own record: nothing of the store is reused or overwritten. mustReuseKey still refuses it
+		// (below), and this is not the createNewAlongside path (that one needs a kept mnemonic account).
+		const onboardingPass = onboardingCreatePassable(local, options.onboardingScope === true)
+		creatingBeside = creatingBeside || keptBeside || onboardingPass
 		// The old second-create action cannot displace a qualifying mnemonic account. A confirmed
 		// key-only or invalid-phrase leftover already takes the separate-wallet path without a prompt.
 		if (options.createNewAlongside && (!keptBeside || options.mustReuseKey)) throw new LocalCreateError('local_wallet_unconfirmed')
 		if (local.status === 'loaded' && mnemonicSignal !== 'absent' && mnemonicSignal !== 'valid_mnemonic') throw new LocalCreateError('local_wallet_unconfirmed')
-		const source = options.createNewAlongside || keptBeside ? 'create_new' : recoverSourceOf({
+		const source = options.createNewAlongside || keptBeside || onboardingPass ? 'create_new' : recoverSourceOf({
 			status: local.status === 'unavailable' ? 'unavailable' : local.status,
 			keyPresent: local.status === 'loaded' && hasLocalSigningMaterial(local.data),
 		})
@@ -4029,7 +4038,7 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 		if (!recoverAllowed(source, options.mustReuseKey === true)) throw new LocalCreateError('existing_key_required')
 		const temp = source === 'reuse_local' && local.status === 'loaded'
 			? ensureProfilePrivateKeyArmorFromMnemonic(local.data)
-			: await deps.createWallet('', keptBeside || options.createNewAlongside === true)
+			: await deps.createWallet('', keptBeside || options.createNewAlongside === true || onboardingPass)
 		// / A reviewed rule: the reuse keeps the EOA and the private key, or nothing is written (fail closed).
 		if (source === 'reuse_local' && !reuseKeepsKey(local.status === 'loaded' ? local.data : null, temp)) {
 			logRecoverStep('reuse_key_changed', 'fail')
@@ -4088,14 +4097,17 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 		let persistFailed = false
 		allowRestoreWrite()
 		try {
-			if (tag) {
-				temp.beamio = buildMinimalBeamioFromAccountName(tag)
-				setCoNET_Data(temp)
-				await deps.persist(tag)
-			} else {
-				setCoNET_Data(temp)
-				await deps.persist()
-			}
+			// D (DESIGN-D-r1 §四): the onboarding scope names this new record's owner for this one save only (cleared in finally).
+			await runOnboardingWriteScope(options.onboardingScope === true ? ownerOfRecord(temp) : null, async () => {
+				if (tag) {
+					temp.beamio = buildMinimalBeamioFromAccountName(tag)
+					setCoNET_Data(temp)
+					await deps.persist(tag)
+				} else {
+					setCoNET_Data(temp)
+					await deps.persist()
+				}
+			})
 			logRecoverStep('persist', 'ok')
 		} catch (persistErr) {
 			// The account is registered already (newUser answered ok): the user gets the recovery code in any case. The local copy is written

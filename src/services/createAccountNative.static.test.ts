@@ -39,8 +39,8 @@ describe('new account in a shell: native create, typed local errors (S25)', () =
 
 	it('a shell creates the account in the page: create goes only through createRecover, the native create is gone from the create screen', () => {
 		const create = screen.slice(screen.indexOf('const handleCreateWallet'))
-		const beforePageCreate = create.slice(0, create.indexOf('kks = await createRecover(trimmedTag, pwd, { mustReuseKey: reuseExistingKey }'))
-		expect(create).toContain('kks = await createRecover(trimmedTag, pwd, { mustReuseKey: reuseExistingKey })')
+		const beforePageCreate = create.slice(0, create.indexOf('kks = await createRecover(trimmedTag, pwd, { mustReuseKey: reuseExistingKey, onboardingScope }'))
+		expect(create).toContain('kks = await createRecover(trimmedTag, pwd, { mustReuseKey: reuseExistingKey, onboardingScope })')
 		expect(beforePageCreate.length).toBeGreaterThan(0)
 		expect(beforePageCreate).not.toMatch(/isShellContext\(\)|handleShellCreate\(|nativeAccountCreateOpen\(/)
 		// the shell create, its register step, its failure copy and the result listener are deleted, not just unreferenced

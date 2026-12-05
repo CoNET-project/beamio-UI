@@ -31,7 +31,7 @@ describe('wiring', () => {
 
 	it('CreateUsernamePinScreen passes the reuse requirement to createRecover and has no create or restore branch', () => {
 		const src = read('pages/Home/CreateUsernamePinScreen.tsx')
-		expect(src).toContain('createRecover(trimmedTag, pwd, { mustReuseKey: reuseExistingKey })')
+		expect(src).toContain('createRecover(trimmedTag, pwd, { mustReuseKey: reuseExistingKey, onboardingScope })')
 		expect(src).toContain('hideBack={reuseExistingKey}')
 		// The shell comment names createOrGetWallet without a call; the page never calls it.
 		expect(src).not.toContain('createOrGetWallet(')
@@ -50,7 +50,7 @@ describe('wiring', () => {
 		const body = src.slice(start, src.indexOf('export const', start + 10))
 		const guard = body.indexOf('recoverAllowed(source, options.mustReuseKey === true)')
 		// createRecover creates through deps.createWallet (default: createOrGetWallet, the test seam of createRecover); the order is the same.
-		const create = body.indexOf("deps.createWallet('', keptBeside || options.createNewAlongside === true)")
+		const create = body.indexOf("deps.createWallet('', keptBeside || options.createNewAlongside === true || onboardingPass)")
 		expect(guard).toBeGreaterThan(0)
 		expect(create).toBeGreaterThan(guard)
 	})

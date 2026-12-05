@@ -58,7 +58,7 @@ describe('the account creation page keeps a confirmed local key', () => {
 	it('createRecover asks the local store first; a confirmed wallet needs the explicit alongside action', () => {
 		// Key-only rule: a record with no readable phrase is kept and the new wallet is made beside it (walletRecordGroups.ts)
 		expect(beamio).toContain("if (options.createNewAlongside && (!keptBeside || options.mustReuseKey)) throw new LocalCreateError('local_wallet_unconfirmed')")
-		expect(beamio).toContain("const source = options.createNewAlongside || keptBeside ? 'create_new' : recoverSourceOf({")
+		expect(beamio).toContain("const source = options.createNewAlongside || keptBeside || onboardingPass ? 'create_new' : recoverSourceOf({")
 		expect(beamio).toContain("const keptBeside = local.status === 'loaded' && mnemonicSignal === 'absent'")
 		expect(beamio).toContain("if (source === 'refuse') throw new LocalCreateError('local_wallet_unconfirmed')")
 		expect(beamio).toContain("const temp = source === 'reuse_local' && local.status === 'loaded'")
