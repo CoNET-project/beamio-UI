@@ -138,7 +138,7 @@ describe('item 7 r2: the wiring in AppEntryGate and accountJudgement (static, ga
 		expect(callAt).toBeGreaterThan(preUnknownAt)
 		expect(waitAt).toBeGreaterThan(callAt)
 		expect(gate.indexOf('quickPrereadRetryRef.current = true')).toBeLessThan(callAt)
-		expect(gate.indexOf("if (readFailureDue(pre.reason === 'read_error')) {")).toBeGreaterThan(callAt)
+		expect(gate.indexOf("if (readFailureDue(false)) {")).toBeGreaterThan(callAt)
 	})
 	it('the gate imports the one predicate and no longer the old per-gate rule', () => {
 		expect(gate).toContain('isColdStartReadFailure } from')

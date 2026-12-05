@@ -471,7 +471,9 @@ export default function AppEntryGate() {
 		if (sessionSawValidRef.current) return false
 		return readFailureStep({ definite, firstFailureAt: readFailedAtRef.current, now }) === 'onboarding'
 	}
-	/** A failed or unknown read never establishes absence. Keep the retry state and the existing bytes. */
+	/** The read deadline has passed (services/mnemonicReadFailure.ts: 12 s; a definite read error at once). The start goes to the onboarding
+	 *  as an unreadable record: nothing is written, deleted or overwritten, and no explicit-empty signal is sent. A confirming native read
+	 *  runs first (openOnboardingConfirmed); a valid phrase it finds is used instead. J47 (2026-12-05); J48: no qualifying phrase goes to onboarding. */
 	const openOnboardingAfterReadFailure = (reqId: string, cause: string): void => {
 		if (startupRetryRef.current !== undefined) {
 			window.clearTimeout(startupRetryRef.current)
@@ -479,9 +481,16 @@ export default function AppEntryGate() {
 		}
 		nativeWaitRef.current = false
 		setWritePermit(null, `read failure: ${cause}`)
-		publishNativePwaLog('warn', `[startup] reqId=${reqId} local mnemonic read unknown (${cause}): retry, stored data kept`)
-		logStartRoute(reqId, 'none_yet')
-		startupWait(`local mnemonic read unknown (${cause})`, 'read_failed')
+		publishNativePwaLog('warn', `[startup] reqId=${reqId} local mnemonic unreadable after the read deadline (${cause}): onboarding, stored data kept`)
+		void openOnboardingConfirmed(`read deadline: ${cause}`, {
+			reqId,
+			skipExplicitEmptySignal: true,
+			onProceed: () => {
+				logStartRoute(reqId, 'onboarding')
+				resolveShellChatCapability()
+				setStorageUnavailable(null)
+			},
+		})
 	}
 
 	/** 2026-11-21: the hold page's restore button enters the existing restore screen only. It never opens the onboarding entry
@@ -1940,7 +1949,8 @@ export default function AppEntryGate() {
 					})
 					return
 				}
-				if (readFailureDue(pre.reason === 'read_error')) {
+				// J47 (2026-12-05): the 12 s read deadline; item 7 r3 keeps an unreadable without a checked category waiting until it, so no immediate onboarding here
+				if (readFailureDue(false)) {
 					openOnboardingAfterReadFailure(reqId, `pre-read ${pre.reason ?? 'unknown'}`)
 					return
 				}
@@ -2015,9 +2025,12 @@ export default function AppEntryGate() {
 				})
 				return
 			}
-			readFailedAtRef.current = outcome.route === 'retry' && outcome.reason === 'read_failed' ? readFailedAtRef.current : null
-			if (outcome.route === 'retry' && outcome.reason === 'read_failed' && readFailureDue(false)) {
-				openOnboardingAfterReadFailure(reqId, 'native status not read')
+			// J47 (2026-12-05): every retry of the native start is a read that did not answer, except the pending passcode (a legitimate wait for
+			// the unlock, not a read failure). native_locked returned above. The read deadline applies to all the others.
+			const readRetry = outcome.route === 'retry' && outcome.reason !== 'passcode_not_provided'
+			readFailedAtRef.current = readRetry ? readFailedAtRef.current : null
+			if (readRetry && readFailureDue(false)) {
+				openOnboardingAfterReadFailure(reqId, `native start ${outcome.reason}`)
 				return
 			}
 			if (outcome.route === 'retry') {
@@ -2182,6 +2195,11 @@ export default function AppEntryGate() {
 				}
 				if (route === 'native_locked') {
 					waitNativeLocked('sealed-copy check locked')
+					return
+				}
+				// J47 (2026-12-05): the page copy did not answer and the native side has no key: the read deadline decides (data kept); until then a wait
+				if (readFailureDue(false)) {
+					openOnboardingAfterReadFailure(reqId, 'shell no_key: sealed-copy check unknown')
 					return
 				}
 				startupWait('shell no_key: sealed-copy check unknown', 'sealed_copy_unknown')
