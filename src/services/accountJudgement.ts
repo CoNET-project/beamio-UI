@@ -284,22 +284,34 @@ export const nativeStartRoute = (input: {
 }
 
 /**
- * Item 7 (Peter rule 2026-12-04, cold start): the pre-read is unknown and the native walletStatus says the recovery phrase cannot be read
- * (`not_ready` with `unreadable`). Before the Home is entered this is the onboarding: nothing is written, cleared or deleted, and the gate sends
- * no explicit-empty signal on it. After the Home is entered the same input keeps the startup wait (the 2026-11-16 ruling). A pending passcode answer,
- * any other walletStatus or reason, and the unsupported pre-read keep their routes: `wait` here. The gate calls this in its unknown pre-read branch,
- * before the startup wait, and only for an unknown pre-read.
+ * Item 7 (Peter rule 2026-12-04, cold start; PM r2 and r3 2026-12-04): the one predicate for "the local wallet cannot be read at cold start".
+ * The start route and the onboarding confirmation both call it, so they never disagree. It is true only when every condition holds:
+ *   1. the pre-read is unknown with reason `read_error` (the stored mnemonic cannot be read; not not_ready, not unsupported, not a timeout);
+ *   2. walletStatus is `not_ready` and the native answer was explicitly `unreadable` (`unreadableExplicit`, the raw value before the
+ *      normalisation of R-29, so a missing or unknown reason never counts), with a checked `reasonCategory` (the G1 class: the record account
+ *      exists and the local wallet cannot be read). No reason means no decision here: the startup wait (the baseline);
+ *   3. the reason category is not `mnemonic_unverified` (r3: that category appears only under a passcode lock, and it hides the real cause);
+ *   4. no passcode answer is pending (`passcodePending`);
+ *   5. no Home in this page session (`homeSeen`: homeShownRef, or the non-clearing homeSeenInSessionRef, so an unlock is not a cold start);
+ *   6. the page holds no usable mnemonic and no mismatch to hold (`pageHold`, computed by the caller from its page evidence and session).
+ * The rule writes nothing: the onboarding it opens is a route only (goOnboarding), with no explicit-empty signal. It only narrows the answer
+ * of the startup wait; it never widens any other route.
  */
-export const unreadablePreStartRoute = (input: {
+export const isColdStartReadFailure = (input: {
 	pre: { kind: string; reason?: string }
 	walletStatus: string
-	notReadyReason?: string | null
+	unreadableExplicit: boolean
+	reasonCategory: string | null
 	passcodePending: boolean
-	homeShown: boolean
-}): 'onboard' | 'wait' => {
-	if (input.pre.kind !== 'unknown' || input.pre.reason === 'unsupported') return 'wait'
-	if (input.homeShown || input.passcodePending) return 'wait'
-	return input.walletStatus === 'not_ready' && input.notReadyReason === 'unreadable' ? 'onboard' : 'wait'
+	homeSeen: boolean
+	pageHold: boolean
+}): boolean => {
+	if (input.pre.kind !== 'unknown' || input.pre.reason !== 'read_error') return false
+	if (input.walletStatus !== 'not_ready' || input.unreadableExplicit !== true) return false
+	if (typeof input.reasonCategory !== 'string' || input.reasonCategory === '') return false
+	if (input.reasonCategory === 'mnemonic_unverified') return false
+	if (input.passcodePending || input.homeSeen || input.pageHold) return false
+	return true
 }
 
 /**

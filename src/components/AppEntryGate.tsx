@@ -39,7 +39,7 @@ import { ensureShellChatState } from '@/services/shellChatCapability'
 import { browserMnemonicEntrySignal, idbSignalFromRecord, judgeBrowser, judgeLocalOnly, judgeShellFromNative, type NativeWalletState, type NativeWalletStatus } from '../services/accountJudgement'
 import { queryNativeMnemonicPreread, queryNativePasscodeStatus, type MnemonicPreread } from '../services/nativeRecovery'
 import { capNativeRead } from '../services/nativeReadDeadline'
-import { bridgeTrustReasonCode, bridgeTrustState, nativeNoKeyRoute, nativeStartRoute, prereadPageRoute, unreadablePreStartRoute } from '../services/accountJudgement'
+import { bridgeTrustReasonCode, bridgeTrustState, nativeNoKeyRoute, nativeStartRoute, prereadPageRoute, isColdStartReadFailure } from '../services/accountJudgement'
 import { isStartReasonCode, startReasonLine, type StartReasonCode } from '../services/startReasonCodes'
 import { queryNativeWalletStateForPreCheck } from '@/services/syncPreCheckReads'
 import { identityCapabilityFrom, identityEntryDisplay, shellEntryFor, type IdentityCapabilityState } from '@/services/shellEntryDecision'
@@ -320,6 +320,8 @@ export default function AppEntryGate() {
 	const decisionMadeRef = useRef(false)
 	/** Item 7 (Peter 2026-12-04): true while the gate shows the Home (enterApp). Cleared wherever the gate leaves it (gateDecided false), so a lock and unlock re-run the start normally. */
 	const homeShownRef = useRef(false)
+	/** Item 7 (PM r2, 2026-12-04): a Home was shown in this page session. Never cleared: an unlock or a lock re-run is not a cold start. */
+	const homeSeenInSessionRef = useRef(false)
 	/** r5: counts the decisions of this gate (see markDecided). Part of the ownership of a native read. */
 	const decideEpochRef = useRef(0)
 	/** r7: the accepted entry: its account and its generation (a new entry, of any account, is a new generation). A late re-check and a queued route are bound to it. */
@@ -429,6 +431,7 @@ export default function AppEntryGate() {
 		markBootScreen('home')
 		markDecided()
 		homeShownRef.current = true
+		homeSeenInSessionRef.current = true
 		setGateDecided(true)
 		setSplashVisible(false)
 		if(isShellContext())window.dispatchEvent(new Event('beamio-voice-v4-ui-unlocked'))
@@ -1321,6 +1324,44 @@ export default function AppEntryGate() {
 		}
 	}, [])
 
+	/** Item 7 (PM r2, 2026-12-04): the page evidence that holds the cold-start route. A valid page mnemonic (or a session that read one), a valid
+	 * cipher record, a recovery or terminal answer, a locked page and a page mnemonic for another EOA all hold it: never onboarding. */
+	const pageHoldsColdStart = (ev: PageMnemonicEvidence | null): boolean => {
+		if (sessionSawValidRef.current) return true
+		if (ev === null) return false
+		if (ev.kind === 'valid' || ev.kind === 'valid_cipher' || ev.kind === 'recovery' || ev.kind === 'terminal') return true
+		if (ev.kind === 'unknown') return ev.locked === true
+		return ev.kind === 'confirmed_empty' && ev.keyIdMismatch === true
+	}
+	/** Item 7 (PM r2): the log category of a native reason: a short snake_case word, or `unlisted`. A value is never logged. */
+	const coldStartReasonCategory = (reason: string | null): string => (reason === null ? 'none' : /^[a-z0-9_]{1,64}$/.test(reason) ? reason : 'unlisted')
+	/** Item 7 (PM r2, 2026-12-04): the one cold-start decision for an unknown pre-read, shared by the start route and the onboarding confirmation.
+	 * walletStatus is read only for a read_error, with no Home and no page hold in this page session (no read otherwise). 'stale': not the owner's read. */
+	const coldStartReadFailure = async (reqId: string, ticket: ReadTicket, pre: { kind: string; reason?: string }, pageEv: PageMnemonicEvidence | null): Promise<'onboard' | 'wait' | 'stale'> => {
+		const homeSeen = homeShownRef.current || homeSeenInSessionRef.current
+		const pageHold = pageHoldsColdStart(pageEv)
+		if (pre.kind !== 'unknown' || pre.reason !== 'read_error' || homeSeen || pageHold) return 'wait'
+		const ws = await capStatusRead(reqId, queryNativeWalletStatus, { status: 'unknown' })
+		if (!isOwner(ticket)) {
+			logNotOwner(ticket, reqId)
+			return 'stale'
+		}
+		// PM r3 F1: the explicit 'unreadable' (raw value) and the checked category, never the normalised notReadyReason alone.
+		const explicit = ws.status === 'not_ready' && ws.unreadableExplicit === true
+		const category = explicit ? (ws.reasonCategory ?? null) : null
+		const verdict = isColdStartReadFailure({
+			pre: { kind: pre.kind, reason: pre.reason },
+			walletStatus: ws.status,
+			unreadableExplicit: explicit,
+			reasonCategory: category,
+			passcodePending: ws.status === 'not_ready' && ws.notReadyReason === 'passcode_not_provided',
+			homeSeen,
+			pageHold,
+		})
+		publishNativePwaLog('info', `[startup] reqId=${reqId} cold-start read check: pre=${pre.reason ?? 'unknown'} walletStatus=${ws.status}${explicit ? ' unreadable(explicit)' : ''} reason=${coldStartReasonCategory(category)} verdict=${verdict ? 'onboard' : 'wait'}`)
+		return verdict ? 'onboard' : 'wait'
+	}
+
 	/**
 	 * Onboarding confirmation: before an account is opened because no account was found (page absent, native no_key), one real native read decides it. A valid mnemonic is
 	 * the home (the page record is written from it, the sync follows in the background); a ciphertext is the unlock page; a lock waits; an unavailable or
@@ -1361,21 +1402,14 @@ export default function AppEntryGate() {
 		const prereadUnsupported = real.kind === 'unknown' && real.reason === 'unsupported'
 		const invalidAccepted = real.kind === 'invalid' && opts?.acceptInvalid === true
 		if (real.kind !== 'absent' && !invalidAccepted && !prereadUnsupported) {
-			// Item 7 (Peter 2026-12-04): a read error with walletStatus not_ready and notReadyReason 'unreadable' is the unreadable class: onboarding.
+			// Item 7 (Peter 2026-12-04; PM r2): a read error is the cold-start unreadable class only on the predicate of the start route
+			// (coldStartReadFailure, the same one). Otherwise the baseline below applies: readFailureDue, then the startup wait.
 			if (real.kind === 'unknown' && real.reason === 'read_error') {
-				const unreadableWs = await queryNativeWalletStatus()
-				if (!isOwner(read.ticket)) {
-					logNotOwner(read.ticket, reqId)
-					return 'handled'
-				}
-				if (unreadableWs.status === 'not_ready' && unreadableWs.notReadyReason === 'unreadable') {
-					if (homeShownRef.current) {
-						// Item 7: after Home the same input keeps the startup wait (2026-11-16 ruling), never onboarding.
-						publishNativePwaLog('warn', `[startup] reqId=${reqId} pre-read read_error and walletStatus not_ready unreadable after Home: startup wait, Home kept`)
-						startupWait('onboarding confirmation: unreadable after Home: retry, no onboarding', 'record_unreadable')
-						return 'handled'
-					}
-					publishNativePwaLog('warn', `[startup] reqId=${reqId} pre-read read_error and walletStatus not_ready unreadable: onboarding, stored data kept`)
+				const pageEv = homeShownRef.current || homeSeenInSessionRef.current ? null : await takePageMnemonicRead()
+				const cold = await coldStartReadFailure(reqId, read.ticket, { kind: real.kind, reason: real.reason }, pageEv)
+				if (cold === 'stale') return 'handled'
+				if (cold === 'onboard') {
+					publishNativePwaLog('warn', `[startup] reqId=${reqId} onboarding confirmation: pre-read read_error and walletStatus not_ready unreadable with a reason before Home: onboarding, stored data kept`)
 					// 'proceed_unreadable': the onboarding opened on it sends no explicit-empty signal (openOnboardingConfirmed)
 					return 'proceed_unreadable'
 				}
@@ -1887,28 +1921,12 @@ export default function AppEntryGate() {
 					}
 					return
 				}
-				// Item 7 (Peter rule 2026-12-04): before the Home is shown, a walletStatus not_ready with notReadyReason 'unreadable' is the onboarding
-				// (the pure rule: unreadablePreStartRoute). It is read here, once per unknown round, and it is answered before the startup wait below.
-				// Nothing is written, cleared or deleted; the onboarding sends no explicit-empty signal.
-				const unreadableWs = await capStatusRead(reqId, queryNativeWalletStatus, { status: 'unknown' })
-				if (!isOwner(read.ticket)) {
-					logNotOwner(read.ticket, reqId)
-					return
-				}
-				const unreadableRoute = unreadablePreStartRoute({
-					pre,
-					walletStatus: unreadableWs.status,
-					notReadyReason: unreadableWs.status === 'not_ready' ? (unreadableWs.notReadyReason ?? null) : null,
-					passcodePending: unreadableWs.status === 'not_ready' && unreadableWs.notReadyReason === 'passcode_not_provided',
-					homeShown: homeShownRef.current,
-				})
-				// the same holds as the start route: a session that read a valid mnemonic, or a page mnemonic for another EOA, is never onboarded here
-				const unreadableHeld = sessionSawValidRef.current || (pageEvidence?.kind === 'confirmed_empty' && pageEvidence.keyIdMismatch)
-				if (unreadableRoute === 'onboard' && unreadableHeld) {
-					publishNativePwaLog('warn', `[startup] reqId=${reqId} native pre-read unknown and walletStatus not_ready unreadable: held (valid mnemonic in this session or page mnemonic for another EOA), no onboarding`)
-				}
-				if (unreadableRoute === 'onboard' && !unreadableHeld) {
-					publishNativePwaLog('warn', `[startup] reqId=${reqId} native pre-read unknown (${pre.reason ?? 'unknown'}) and walletStatus not_ready unreadable before Home: onboarding, stored data kept`)
+				// Item 7 (Peter rule 2026-12-04; PM r2): before the Home is shown, the unreadable class is the onboarding, decided by the one predicate
+				// (coldStartReadFailure, shared with the onboarding confirmation). Nothing is written, cleared or deleted; no explicit-empty signal is sent.
+				const coldStart = await coldStartReadFailure(reqId, read.ticket, { kind: pre.kind, reason: pre.reason }, pageEvidence)
+				if (coldStart === 'stale') return
+				if (coldStart === 'onboard') {
+					publishNativePwaLog('warn', `[startup] reqId=${reqId} native pre-read read_error and walletStatus not_ready unreadable with a reason before Home: onboarding, stored data kept`)
 					await openOnboardingConfirmed('pre-read unknown, walletStatus unreadable', {
 						reqId,
 						alreadyConfirmed: true,
@@ -1979,11 +1997,14 @@ export default function AppEntryGate() {
 			if (outcome.route === 'onboard') {
 				// One real native read confirms the absence before the onboarding opens (shared with every other onboarding entry)
 				// S25 D1: the start route alone accepts a confirmed invalid phrase as no usable phrase (acceptInvalid)
-				if ((await confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })) === 'handled') return
+				// PM r3 F2: the confirmation's verdict is kept. An unreadable proceed sends no explicit-empty signal on this route either.
+				const startConfirm = await confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })
+				if (startConfirm === 'handled') return
 				// explicit gate: route === 'onboard' (nativeStartRoute) plus confirmNoMnemonicOnNative (walletStatus three-way on every shell)
 				await openOnboardingConfirmed('start route onboard', {
 					reqId,
 					alreadyConfirmed: true,
+					skipExplicitEmptySignal: startConfirm === 'proceed_unreadable',
 					onProceed: () => {
 						publishNativePwaLog('info', '[AppEntryGate] native mnemonic pre-read absent, page confirmed empty: onboarding')
 						logStartRoute(reqId, 'onboarding')
@@ -2847,6 +2868,7 @@ export default function AppEntryGate() {
 						if (!isShellContext()) setIsInitialLoading(false)
 						// onboarding / recover 成功后允许进入主 App。
 						markBootScreen('home')
+						homeSeenInSessionRef.current = true
 						setGateDecided(true)
 						// Per spec 44(1)(c): onboarding success enters the home, then the page mnemonic is synced to the shell
 						syncPageMnemonicToShell()

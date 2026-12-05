@@ -76,7 +76,7 @@ export function nativePresenceOfState(native: NativeWalletStatusAnswer, kPresent
 /** The walletStatus answer shape the presence reads (queryNativeWalletStatus). Structural, so no native module is imported. */
 export type NativeWalletStatusAnswer =
 	| { status: 'no_key' | 'unknown' }
-	| { status: 'not_ready'; notReadyReason?: 'g1_uninitialized' | 'key_only' | 'unreadable' | 'passcode_not_provided' }
+	| { status: 'not_ready'; notReadyReason?: 'g1_uninitialized' | 'key_only' | 'unreadable' | 'passcode_not_provided'; unreadableExplicit?: true; reasonCategory?: string }
 	| { status: 'locked' | 'unlocked' | 'phrase_only'; eoa: string }
 
 /**
@@ -123,15 +123,29 @@ export function shellTierOf(input: { shell: boolean; nativeKeys: boolean; kprese
  */
 export function parseWalletStatusResult(result: unknown, isAddress: (value: string) => boolean): NativeWalletStatusAnswer {
 	if (!result || typeof result !== 'object' || Array.isArray(result)) return { status: 'unknown' }
-	const r = result as { status?: unknown; accountKey?: unknown; notReadyReason?: unknown }
+	const r = result as { status?: unknown; accountKey?: unknown; notReadyReason?: unknown; reason?: unknown }
 	const st = r.status
 	if (st === 'no_key') return { status: 'no_key' }
 	// `notReadyReason` is read only on a not_ready answer. An unknown reason, or none, is normalised to unreadable (unknown; R-29).
 	if (st === 'not_ready') {
 		const reason = r.notReadyReason
+		// The normalised notReadyReason is unchanged (R-29): every answer that is not an explicit 'unreadable' returns exactly as before.
+		if (reason !== 'unreadable') {
+			return {
+				status: 'not_ready',
+				notReadyReason: reason === 'g1_uninitialized' || reason === 'key_only' || reason === 'passcode_not_provided' ? reason : 'unreadable',
+			}
+		}
+		// PM r3 F1 (2026-12-04): additive fields for an explicit unreadable answer only. `unreadableExplicit` is the raw value 'unreadable' (before
+		// the normalisation above can make a missing or unknown reason look the same). `reasonCategory` is kept only for a non-empty category of
+		// at most 64 characters from [a-z0-9_]; anything else is not kept (the gate then waits). The category is never logged as a value.
+		const category = typeof r.reason === 'string' ? r.reason : ''
+		const kept = category.length > 0 && category.length <= 64 && /^[a-z0-9_]+$/.test(category)
 		return {
 			status: 'not_ready',
-			notReadyReason: reason === 'g1_uninitialized' || reason === 'key_only' || reason === 'unreadable' || reason === 'passcode_not_provided' ? reason : 'unreadable',
+			notReadyReason: 'unreadable',
+			unreadableExplicit: true,
+			...(kept ? { reasonCategory: category } : {}),
 		}
 	}
 	if (st === 'phrase_only') {
