@@ -23,9 +23,9 @@ describe('LoadingPage restore handler (recovery code / password submit)', () => 
 		expect(block).not.toContain('window.alert')
 	})
 
-	it('hands the form a fixed failure name only: the original error text (URL, stack) is never thrown on', () => {
-		expect(block).toContain("throw new Error('restore_init_failed')")
-		expect(block).not.toMatch(/throw ex\b/)
+	it('rethrows the original error to the form; the form decides the line (browser: its text, shell: the fixed line)', () => {
+		expect(block).toContain('throw ex')
+		expect(block).not.toContain("throw new Error('restore_init_failed')")
 		expect(block).not.toMatch(/ex\.message/)
 	})
 
@@ -46,7 +46,7 @@ describe('LoadingPage restore handler (recovery code / password submit)', () => 
 		expect(catches.length).toBe(2)
 		for (const c of catches) {
 			expect(c.indexOf('if (!owned()) return')).toBeGreaterThan(-1)
-			expect(c.indexOf('if (!owned()) return')).toBeLessThan(c.indexOf("throw new Error('restore_init_failed')"))
+			expect(c.indexOf('if (!owned()) return')).toBeLessThan(c.indexOf('throw ex'))
 		}
 	})
 

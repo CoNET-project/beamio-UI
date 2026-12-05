@@ -231,6 +231,7 @@
     "use_3_26_letters_numbers_dots_underscore_or_hyphen": "Use 3–26 letters, numbers, dots, _ or -",
     "password_must_be_at_least_6_characters": "Password must be at least 6 characters",
     "something_went_wrong_while_restoring_your_wallet": "Something went wrong while restoring your wallet.",
+    "restore_storage_full_hint": "Not enough storage space. Clear disk space and try again.",
     "restored_wallet_is_incomplete": "Restored wallet is incomplete. Please try again.",
     "failed_to_prepare_security_backup": "Failed to prepare Security Backup. Please try again.",
     "please_enter_your_recovery_code": "Please enter your recovery code.",

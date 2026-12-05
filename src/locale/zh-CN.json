@@ -214,6 +214,7 @@
     "use_3_26_letters_numbers_dots_underscore_or_hyphen": "请使用 3–26 个字母、数字、点、下划线或连字符",
     "password_must_be_at_least_6_characters": "密码至少需要 6 个字符",
     "something_went_wrong_while_restoring_your_wallet": "恢复钱包时出错。",
+    "restore_storage_full_hint": "存储空间不足，请清理磁盘空间后重试",
     "restored_wallet_is_incomplete": "恢复的钱包不完整，请重试。",
     "failed_to_prepare_security_backup": "无法准备安全备份，请重试。",
     "please_enter_your_recovery_code": "请输入您的恢复码。",

@@ -5,6 +5,7 @@ import { AppButton } from '@/components/button/AppButton'
 import { onWalletEvent, restoreWithRedeemDetailed, restoreWithUserPin } from '@/services/beamio'
 import { isRecoveryCodeFormat } from '@/services/recoveryCodeFormat'
 import { isShellContext } from '@/services/shellContext'
+import { restoreFailureLine } from '@/services/restoreFailureText'
 import {
 	isTopFrameForRecovery,
 	isTrustedRecoveryOrigin,
@@ -249,6 +250,8 @@ export default function RestoreWalletUnifiedScreen({
 		submitInFlightRef.current = true
 		setLoginLoading(true)
 		const handoffOperation = onHandoffOperationStart?.()
+		// The failure line tells a local write failure from a failed read (restoreFailureLine): true once onRestore starts.
+		let reachedRestore = false
 		try {
 			const canRestore = await restoreWithUserPin(trimmed, password)
 			if (!canRestore || typeof canRestore === 'boolean') {
@@ -265,13 +268,15 @@ export default function RestoreWalletUnifiedScreen({
 			}
 
 			setRestoreStep(1)
+			reachedRestore = true
 			await onRestore({
 				temp: canRestore,
 				beamioTag: beamioProfile.accountName || trimmed,
 				handoffOperation,
 			})
-		} catch {
-			setLoginError(tu('something_went_wrong_while_restoring_your_wallet'))
+		} catch (ex) {
+			// Browser: the system text and, for a failed local write, the storage hint (P3). The shell keeps its fixed line (P4 = (a)).
+			setLoginError(shell ? tu('something_went_wrong_while_restoring_your_wallet') : restoreFailureLine(ex, { localWrite: reachedRestore }, tu))
 		} finally {
 			submitInFlightRef.current = false
 			setLoginLoading(false)
@@ -290,6 +295,7 @@ export default function RestoreWalletUnifiedScreen({
 		submitInFlightRef.current = true
 		setRecoveryLoading(true)
 		const handoffOperation = onHandoffOperationStart?.()
+		let reachedRestore = false
 		try {
 			// home-bridge-deferred-sdk: PWA restores with the recovery code even in shell (nativeRecoverySubmit = 0).
 			// 2026-11-17: only a wrong code says "invalid"; a failed chain read or a derivation failure is not reported as a wrong code.
@@ -304,13 +310,15 @@ export default function RestoreWalletUnifiedScreen({
 			}
 			const canRestore = outcome.temp
 			setRestoreStep(1)
+			reachedRestore = true
 			await onRestore({
 				temp: canRestore,
 				beamioTag: canRestore?.beamio?.accountName || '',
 				handoffOperation,
 			})
-		} catch {
-			setRecoveryError(tu('something_went_wrong_while_restoring_your_wallet'))
+		} catch (ex) {
+			// Browser: the system text and, for a failed local write, the storage hint (P3). The shell keeps its fixed line (P4 = (a)).
+			setRecoveryError(shell ? tu('something_went_wrong_while_restoring_your_wallet') : restoreFailureLine(ex, { localWrite: reachedRestore }, tu))
 		} finally {
 			submitInFlightRef.current = false
 			setRecoveryLoading(false)

@@ -1598,7 +1598,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 									if (!owned()) return
 									throw new Error('restore_incomplete')
 								}
-								// The form shows its fixed line for any throw. The original error (it may carry a URL or a stack) is logged by name only.
+								// The original error is rethrown: the form shows its text in the browser (restoreFailureLine) and its fixed line in the shell. Only the name is logged here.
 								if (requireWalletRecover) {
 									// Same as Recovery Next: persist locally and enter the app.
 									// Do not hold Unlock on registry retries or the chat worker.
@@ -1614,7 +1614,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 									} catch (ex) {
 										console.error('[LoadingPage] restore init failed:', ex instanceof Error ? ex.name : 'unknown')
 										if (!owned()) return
-										throw new Error('restore_init_failed')
+										throw ex
 									}
 									// Home only with evidence for this operation: init returned normally and this operation's handoff was staged.
 									if (!stagedForThisOperation()) return
@@ -1631,7 +1631,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 								} catch (ex) {
 									console.error('[LoadingPage] restore init persist failed:', ex instanceof Error ? ex.name : 'unknown')
 									if (!owned()) return
-									throw new Error('restore_init_failed')
+									throw ex
 								}
 								if (!stagedForThisOperation()) return
 								setTemp(temp)
