@@ -93,15 +93,25 @@ expect(SRC).toContain('const r = await capNativeRead(task)')
 		expect(o).toContain('Untrusted failure: do not emit empty')
 	})
 
-	it('the only direct goOnboarding(false) calls are the helper itself and the sealed-copy check (pre-read plus walletStatus no_key)', () => {
-		const direct: string[] = []
-		let i = SRC.indexOf('goOnboarding(false)')
-		while (i !== -1) {
-			direct.push(SRC.slice(Math.max(0, i - 160), i).replace(/\s+/g, ' ').slice(-120))
-			i = SRC.indexOf('goOnboarding(false)', i + 1)
-		}
-		// helper (also the start path), sealed-copy check, and the read-failure entry (a read failure opens the onboarding with the write gate closed)
-		expect(direct.length).toBe(3)
+	it('every direct goOnboarding(false) call sits in a listed gate function (the forgot helper, the read-failure and unavailable entries, the confirmed entry, init)', () => {
+		// Each call is attributed to its enclosing component-level function (one tab of indent). A new direct call elsewhere fails this list on purpose.
+		const lines = SRC.split('\n')
+		const owners: string[] = []
+		lines.forEach((line, idx) => {
+			if (!line.includes('goOnboarding(false)')) return
+			let k = idx
+			while (k >= 0 && !/^\t(?:const|function) [A-Za-z_]+/.test(lines[k])) k -= 1
+			owners.push(lines[k]?.match(/^\t(?:const|function) ([A-Za-z_]+)/)?.[1] ?? '?')
+		})
+		expect(owners.sort()).toEqual([
+			'forgotPasscodeToOnboarding',
+			'handleStorageUnavailable',
+			'init',
+			'init',
+			'init',
+			'openOnboardingAfterReadFailure',
+			'openOnboardingConfirmed',
+		])
 		expect(SRC).toMatch(/const openOnboardingAfterReadFailure = [\s\S]{0,800}setWritePermit\(null[\s\S]{0,500}goOnboarding\(false\)/)
 	})
 })
