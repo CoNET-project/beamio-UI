@@ -1488,16 +1488,25 @@ const readRecordDoc = async (docId: string): Promise<Loose | null> => {
  * canonical owner group, and the record there is treated as empty (treatAsEmpty, M-2). A read that throws still propagates: nothing is written.
  * An absent record and an owned record keep the existing target.
  */
+/**
+ * R3 (PM 2026-12-05): a record that reads here and is this owner's, or reads here and names no owner, is never an empty base: its stored
+ * secrets stay guarded by the write. Only another owner's readable record, or one this version cannot read, can be an empty base, and only
+ * on the canonical group. An unreadable route target is not emptied itself: the canonical group is judged the same way before it is used.
+ */
 const explicitRestoreTargetForOwner = async (owner: string): Promise<{ target: string; treatAsEmpty: boolean }> => {
   const canonical = groupDocId(owner)
+  const keepsGuard = (record: Loose | null): boolean => !!record && (!ownerOfRecord(record) || ownerOfRecord(record) === owner)
   const raw = await readDocTitle(ownerRouteDocId(owner))
   const routed = raw === null ? canonical : trustedOwnerRouteTarget(raw, owner)
   const target = routed ?? canonical
   const recordRaw = await readDocTitle(target)
   if (recordRaw === null) return { target, treatAsEmpty: false }
-  const record = parseInitRaw(recordRaw)
-  const ownedHere = !!record && ownerOfRecord(record) === owner
-  return ownedHere ? { target, treatAsEmpty: false } : { target: canonical, treatAsEmpty: true }
+  if (keepsGuard(parseInitRaw(recordRaw))) return { target, treatAsEmpty: false }
+  if (target === canonical) return { target, treatAsEmpty: true }
+  // the route target is not this owner's: the write goes to the canonical group, and its own record is judged the same way first
+  const canonicalRaw = await readDocTitle(canonical)
+  if (canonicalRaw === null) return { target: canonical, treatAsEmpty: false }
+  return { target: canonical, treatAsEmpty: !keepsGuard(parseInitRaw(canonicalRaw)) }
 }
 /** Register a route only after the active record was decrypted and its mnemonic-derived EOA matched its stored profile. */
 const registerVerifiedOwnerRoute = async (owner: string, docId: string): Promise<void> => {
