@@ -285,3 +285,81 @@ describe('a module without history.v2', () => {
 		expect(history.loadOutcome()).toBe('incomplete')
 	})
 })
+
+/**
+ * 89c7665 (chat-sdk-android) answers, consumed by the PWA (receipt: AUDIT-chat-sdk-android-89c7665-response-shapes-20261205-r1.md, J65 item 2):
+ * - historyRead ok:false (history_read_unavailable / history_read_failed / history_owner_changed) is ONE failed request: the read rejects with
+ *   the module code and nothing re-requests it on its own (no high-frequency resend);
+ * - historyLoad ok:true {source:'not_ready'} is accepted without a failure: the outcome stays unknown, the load resolves, no sync_failed retry;
+ * - historyLoad ok:false history_load_incomplete is an incomplete load, not a sync_failed: no automatic re-send.
+ */
+describe('89c7665 answers: a refused history read is one request, never re-sent on its own', () => {
+	for (const code of ['history_read_unavailable', 'history_read_failed', 'history_owner_changed'] as const) {
+		it(`historyRead ok:false ${code}: one request, the read rejects with the code, nothing is re-requested in 10 min`, async () => {
+			const client = await startedClient()
+			log('[history] ready genesis=abc')
+			jest.useFakeTimers('modern')
+			let reads = 0
+			answerFor = (cmd) => {
+				if (cmd.type === 'historyLoad') return { type: 'ack', ok: true, result: {} }
+				if (cmd.type === 'historyRead') {
+					reads += 1
+					return { type: 'ack', ok: false, error: code }
+				}
+				return null
+			}
+			const history = client.history as any
+			await settle(history.load())
+			const ended = await settle(history.read())
+			expect(ended.error).toBe(code)
+			await advance(600_000)
+			expect(reads).toBe(1)
+		})
+	}
+})
+
+describe('89c7665 answers: historyLoad not_ready and history_load_incomplete', () => {
+	it('historyLoad ok:true source not_ready: accepted, not a failure; the outcome stays unknown, the load resolves, no sync_failed retry', async () => {
+		const client = await startedClient()
+		log('[history] ready genesis=abc')
+		jest.useFakeTimers('modern')
+		let loads = 0
+		answerFor = (cmd) => {
+			if (cmd.type === 'historyLoad') {
+				loads += 1
+				return { type: 'ack', ok: true, result: { source: 'not_ready' } }
+			}
+			return null
+		}
+		const history = client.history as any
+		const seen: string[] = []
+		history.onLoadOutcome((o: string) => seen.push(o))
+		const ended = await settle(history.load())
+		expect(ended.error).toBeUndefined()
+		expect(history.loadOutcome()).toBe('unknown')
+		expect(seen).not.toContain('complete')
+		expect(seen).not.toContain('incomplete')
+		await advance(600_000)
+		expect(loads).toBe(1)
+	})
+
+	it('historyLoad ok:false history_load_incomplete: the load rejects with the code, the outcome is incomplete, and nothing re-sends it on its own', async () => {
+		const client = await startedClient()
+		log('[history] ready genesis=abc')
+		jest.useFakeTimers('modern')
+		let loads = 0
+		answerFor = (cmd) => {
+			if (cmd.type === 'historyLoad') {
+				loads += 1
+				return { type: 'ack', ok: false, error: 'history_load_incomplete' }
+			}
+			return null
+		}
+		const history = client.history as any
+		const ended = await settle(history.load())
+		expect(ended.error).toBe('history_load_incomplete')
+		expect(history.loadOutcome()).toBe('incomplete')
+		await advance(600_000)
+		expect(loads).toBe(1)
+	})
+})
