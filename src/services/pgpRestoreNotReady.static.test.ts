@@ -39,9 +39,10 @@ describe('pgp restore not_ready', () => {
 	it('the shell start ends on already_exists and not_ready, and only other codes retry', () => {
 		const start = read('services/shellChatStart.ts')
 		expect(start).toContain("if (r.code === 'not_ready') {")
-		expect(start).toContain("deps.showPgpFailure('pgp_restore_not_ready')")
+		expect(start).toContain("if (r.code === 'cancelled') {")
+		expect(start).not.toContain("deps.showPgpFailure('pgp_restore_not_ready')")
 		const tail = start.slice(start.indexOf("if (r.code === 'not_ready') {"))
-		expect(tail.indexOf('deps.retry(`pgp restore ${r.code}`)')).toBeGreaterThan(tail.indexOf("deps.showPgpFailure('pgp_restore_not_ready')"))
+		expect(start.slice(start.indexOf("if (r.code === 'cancelled') {"), start.indexOf('deps.retry(`pgp restore ${r.code}`)'))).not.toContain('showPgpFailure')
 	})
 
 	it('the replacement not_supported notice and its locale key exist in both locales', () => {

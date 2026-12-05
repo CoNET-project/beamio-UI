@@ -290,6 +290,13 @@ async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string):
 		deps.log('info', 'shell chat: ignored deprecated pgpRestore not_ready; no PGP error or retry')
 		return 'pgp_not_ready'
 	}
+	// J75 (PM 2026-12-05; PWA-internal, native interface unchanged): cancelled = the wallet is locked (J58/J41): not an error and not a failure.
+	// No counted retry, no error shown, no failure path. The restore is sent again when the unlock event re-enters the start.
+	// Behaviour change: before J75, cancelled was a counted retry (deps.retry, returned 'failed').
+	if (r.code === 'cancelled') {
+		deps.log('info', 'shell chat: pgpRestore cancelled (the wallet is locked); no error, no counted retry; the unlock event re-enters the start')
+		return 'pgp_not_ready'
+	}
 	deps.retry(`pgp restore ${r.code}`)
 	return 'failed'
 }

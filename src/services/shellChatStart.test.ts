@@ -354,6 +354,14 @@ describe('deprecated first_identity evaluation is not a PWA screen or retry stat
 		expect(b.calls.retry).toEqual([['pgp restore readback_failed']])
 	})
 
+	it('J75: a restore cancelled (the wallet is locked) is neutral: no counted retry, no error shown, not a failure', async () => {
+		resetShellChatStartLoopGuard()
+		const c = fakeDeps(NO_PGP, { evaluatePgp: async () => ok, restorePgp: async () => ({ ok: false, code: 'cancelled', failure: null }) })
+		await expect(startShellChatFromNativeIdentity(c.deps)).resolves.toBe('pgp_not_ready')
+		expect(c.calls.retry ?? []).toEqual([])
+		expect(c.calls.showPgpFailure).toBeUndefined()
+	})
+
 	// r4 §3.5 (replaces the removed preview case of ChatList.voiceV4.test.tsx): already_exists → pgp_restored → continue → started.
 	// No preview branch: the continue start reads the ready identity and starts the native listen once.
 	it('§3.5 chain: already_exists → pgp_restored; the continue start (identityPublic now ready) reaches started with one listen and no second PGP work', async () => {
