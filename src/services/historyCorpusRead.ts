@@ -20,7 +20,9 @@
  * - the read is done only when the history is whole AND merged: `apply` says whether every entry is in the page's conversations, and
  *   (shell) `loadOutcome` says whether the client's full history load was complete. Anything else is not done. When the load failed, or
  *   the retries are used up without both, the status is 'error' (not an empty history); retry(), a load that completes, or the page
- *   getting its account record starts the read again. An empty read is "no history" only after a complete load.
+ *   getting its account record starts the read again. An empty read is "no history" only after a complete load. In the shell a read that
+ *   failed (historyRead ok:false, or an answer that cannot be read) shows 'error' at once (J70); the retries go on behind it, and a read
+ *   that answers clears it.
  *
  * The log line carries the reason and the number of entries only, never an address. SYNTHETIC values only.
  */
@@ -164,6 +166,10 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 			if (myGen !== gen) return
 			inFlight = null
 			if (deps.backoff) {
+				// J70: a read that failed (historyRead ok:false, or an answer that cannot be read) is shown at once as the list's error. It is
+				// never an empty history, and it breaks the run of answered empty reads. The retries go on behind it.
+				emptyReads = 0
+				status('error')
 				retryOnBackoff(myGen, 'failed')
 				return
 			}
