@@ -18,7 +18,10 @@
  *   for the same account does not clear it, so entries the user deleted in this session are not merged back.
  * - a result is applied only while the account is still the current one (isCurrent), and only if it was read for that account.
  * - the read is done only when the history is whole AND merged: `apply` says whether every entry is in the page's conversations, and
- *   (shell) `loadOutcome` says whether the client's full history load was complete. Anything else is not done. When the load failed, or
+ *   `loadOutcome` says whether the client's full history load was complete, in the shell and in the browser. Anything else is not done.
+ *   A read that merged while the load has not answered ('unknown', browser) waits for the load's outcome: it counts no attempt and sets
+ *   no timer; a complete load reads again, and a failed load ('incomplete', e.g. the SDK's IO timeout) shows 'error' at once. Only real
+ *   failures count toward the browser's three attempts. When the load failed, or
  *   the retries are used up without both, the status is 'error' (not an empty history); retry(), a load that completes, or the page
  *   getting its account record starts the read again. An empty read is "no history" only after a complete load. In the shell a read that
  *   failed (historyRead ok:false, or an answer that cannot be read) shows 'error' at once (J70); the retries go on behind it, and a read
@@ -83,7 +86,8 @@ export interface CorpusReadDeps {
 	/**
 	 * Shell mode: a failed read (null) and an EMPTY read are not final while the cold-start window lasts. They are retried on this backoff
 	 * (1, 2, 4, 8, 16 s, then every 16 s, until the cold-start window ends; an attempt count is not a stop condition). Used up: the read settles when the history is
-	 * confirmed empty, and is an error otherwise. Without it (the browser): three attempts, and an empty read is done.
+	 * confirmed empty, and is an error otherwise. Without it (the browser): three attempts for real failures only; an empty read is done only after a
+	 * complete load (a read answered while the load has not answered waits for the load's outcome: no attempt, no timer).
 	 */
 	backoff?: ColdStartBackoff
 	/** Reports the status the chat list shows. Default: nothing. */
@@ -123,6 +127,11 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 	let attempts = 0
 	/** The key whose retries are used up without a whole, merged history: a profile update does not start them again. */
 	let gaveUp: string | null = null
+	/**
+	 * The key whose read merged but whose full load had not answered (browser): it waits for loadOutcomeChanged. No attempt is counted and no
+	 * timer is set, and a profile update does not read again. Cleared by a restart, a new key, a run, and an empty account or client.
+	 */
+	let awaitingLoad: string | null = null
 	/** Once 'error' is shown, a retry does not flip the list back to "loading". */
 	let errorShown = false
 	/** Bumped when the state no longer matches the read in flight, so a late result is dropped. */
@@ -166,6 +175,7 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 	}
 
 	const run = (account: string, key: string, reason: CorpusReadReason): void => {
+		awaitingLoad = null
 		const myGen = gen
 		inFlight = key
 		if (emptyReads < EMPTY_SETTLES_AFTER && !errorShown) status('loading')
@@ -190,12 +200,12 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 				status('error')
 			}
 		}
-		// shell: a read asked for before the load was whole may hold only part of it, whatever the load says when the read answers.
-		// browser: only a failed load ('incomplete') is not whole (J72); 'unknown' counts as whole, as before.
+		// a read asked for before the load was whole may hold only part of it (shell and browser alike): a load that completes only when
+		// the read answers is 'unknown' for this read, so the read is not done and is read again.
 		const outcomeAtStart = loadOutcome()
 		const outcomeNow = (): HistoryLoadOutcome => {
 			const now = loadOutcome()
-			return deps.backoff && now === 'complete' && outcomeAtStart !== 'complete' ? 'unknown' : now
+			return now === 'complete' && outcomeAtStart !== 'complete' ? 'unknown' : now
 		}
 		let pending: Promise<HistoryEntry[]>
 		try {
@@ -237,7 +247,7 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 				if (myGen !== gen) return
 				inFlight = null
 				const outcome = outcomeNow()
-				if (merged && (deps.backoff ? outcome === 'complete' : outcome !== 'incomplete')) {
+				if (merged && outcome === 'complete') {
 					doneFor = key
 					attempts = 0
 					deps.backoff?.reset('historyCorpus')
@@ -246,6 +256,16 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 				}
 				log(`[history] corpus read not done merged=${merged} load=${outcome}`)
 				if (!deps.backoff) {
+					// browser: a read that merged while the load has not answered waits for the load's outcome (no attempt, no timer). The load
+					// may have answered between the read's start and its answer (outcomeNow): then the read is made once more, at once.
+					if (merged && outcome === 'unknown') {
+						awaitingLoad = key
+						if (loadOutcome() === 'complete') {
+							awaitingLoad = null
+							if (last) sync(last)
+						}
+						return
+					}
 					failed()
 					return
 				}
@@ -290,6 +310,7 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 			attempts = 0
 			emptyReads = 0
 			gaveUp = null
+			awaitingLoad = null
 			errorShown = false
 			return
 		}
@@ -304,6 +325,7 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 			inFlight = null
 			status('loading')
 			gaveUp = null
+			awaitingLoad = null
 			// QA builds only (REACT_APP_QA_BRIDGE_COUNTER, a build-time constant): why the full read did not start. Booleans and an integer only;
 			// no address, key or content. It changes nothing else, and it is logged once per distinct state.
 			if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') {
@@ -328,13 +350,14 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 				inFlight = null
 			}
 		}
-		if (key === doneFor || key === inFlight || key === gaveUp) return
+		if (key === doneFor || key === inFlight || key === gaveUp || key === awaitingLoad) return
 		if (inFlight !== null && inFlight !== key) {
 			// A read for another key is in flight: its result is dropped.
 			gen += 1
 			inFlight = null
 		}
 		if (key !== attemptKey) {
+			awaitingLoad = null
 			attemptKey = key
 			attempts = 0
 			deps.backoff?.reset('historyCorpus')
@@ -356,6 +379,7 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 		inFlight = null
 		doneFor = null
 		gaveUp = null
+		awaitingLoad = null
 		attempts = 0
 		emptyReads = 0
 		deps.backoff?.reset('historyCorpus')

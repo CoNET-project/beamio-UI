@@ -21,11 +21,18 @@ describe('the chat list status', () => {
 		expect(getHistoryListStatus()).toBe('settled')
 		expect(seen).toEqual(['settled'])
 	})
-	it('a browser is always settled: its list and its empty state are unchanged', () => {
+	// Q-4 (J67/J71/J72, already ruled): the browser shows the status it is given, as a shell does. This replaces the former pin
+	// "a browser is always settled", which hid the loading and the error lines in the browser (not a new ruling).
+	it('a browser shows the status it is given, as a shell does: loading, error, settled; listeners hear each change', () => {
 		mockShell = false
+		const seen: string[] = []
+		subscribeHistoryListStatus((s) => seen.push(s))
+		expect(getHistoryListStatus()).toBe('loading')
+		setHistoryListStatus('error')
+		expect(getHistoryListStatus()).toBe('error')
+		setHistoryListStatus('settled')
 		expect(getHistoryListStatus()).toBe('settled')
-		setHistoryListStatus('loading')
-		expect(getHistoryListStatus()).toBe('settled')
+		expect(seen).toEqual(['error', 'settled'])
 	})
 })
 

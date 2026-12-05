@@ -1,17 +1,16 @@
 /**
- * What the chat list shows while the full history read of a shell settles. 'loading' until the read has settled; 'settled' when the whole
- * history is merged or confirmed empty; 'error' when it could not be read or merged in full (the list offers a retry; it is not an empty
- * history). A browser is always 'settled' (its list is unchanged).
+ * What the chat list shows while the full history read settles, in the shell and in the browser alike (the same status, J72). 'loading' until
+ * the read has settled; 'settled' when the whole history is merged or confirmed empty; 'error' when it could not be read or merged in full
+ * (the list offers a retry; it is not an empty history).
  */
 import type { CorpusReadStatus } from './historyCorpusRead'
-import { isShellContext } from './shellContext'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 
 let status: CorpusReadStatus = 'loading'
 const listeners = new Set<(s: CorpusReadStatus) => void>()
 
 export function getHistoryListStatus(): CorpusReadStatus {
-	return isShellContext() ? status : 'settled'
+	return status
 }
 export function setHistoryListStatus(next: CorpusReadStatus): void {
 	if (next === status) return
