@@ -354,7 +354,10 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 			if (!last || !deps.backoff) return
 			const outcome = loadOutcome()
 			if (outcome === 'complete') {
-				if (doneFor === null) restart()
+				// PM 2026-12-05 (J66 item 4): a read in flight notes the outcome itself before it answers (nativeConetChatTransport.read → noteOutcome).
+				// Restarting on that echo started a new read at once, which noted the outcome again: an unbounded loop of historyRead requests. The read
+				// in flight decides (finish: not done when the load was not whole when it started, and then the bounded backoff retries it).
+				if (doneFor === null && inFlight === null) restart()
 				return
 			}
 			if (outcome !== 'incomplete') return

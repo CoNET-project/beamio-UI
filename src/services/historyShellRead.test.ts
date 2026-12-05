@@ -210,3 +210,33 @@ describe('a merge keeps the stored row', () => {
 		expect(out.messages.length).toBe(2)
 	})
 })
+
+describe('a history read that notes the load outcome while it is in flight does not restart itself (89c7665 historyRead noteOutcome echo)', () => {
+	it('one read; the outcome change raised during that read does not start another read, and the read completes once', async () => {
+		let t = 1_000_000
+		const timers: Array<{ fn: () => void; ms: number }> = []
+		let sched: ReturnType<typeof createCorpusReadScheduler> | null = null
+		let reads = 0
+		const read = jest.fn(async () => {
+			reads += 1
+			// the native read notes the load outcome before it answers (nativeConetChatTransport read → noteOutcome → onLoadOutcome)
+			sched?.loadOutcomeChanged()
+			return [entry(1), entry(2), entry(3)]
+		})
+		const applied: HistoryEntry[][] = []
+		sched = createCorpusReadScheduler({
+			read,
+			apply: (e) => void applied.push(e),
+			boundAccount: () => X,
+			backoff: createColdStartBackoff(() => t),
+			loadOutcome: () => 'complete',
+			schedule: (fn, ms) => void timers.push({ fn, ms }),
+		})
+		sched.sync(st())
+		await flush()
+		await flush()
+		expect(reads).toBe(1)
+		expect(applied).toHaveLength(1)
+		expect(sched.state().doneFor).toBe(`${X.toLowerCase()}#1`)
+	})
+})
