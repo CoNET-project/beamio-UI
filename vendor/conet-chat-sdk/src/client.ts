@@ -85,6 +85,8 @@ class ChatHistoryBridge implements BeamioChatHistory {
 	private outcomeListeners = new Set<(outcome: HistoryLoadOutcome) => void>()
 	/** the full load in flight (a load of one peer says nothing about the whole history): its tail batch makes it complete */
 	private fullLoad: { tailSeen: boolean } | null = null
+	/** R4-04: the last full load ended incomplete for a reason other than a replaced owner: a tail that arrives late, with no newer full load, completes it (the outcome is not sticky) */
+	private lateTailMayComplete = false
 
 	constructor(private readonly client: BeamioChatClientImpl) {}
 
@@ -97,6 +99,7 @@ class ChatHistoryBridge implements BeamioChatHistory {
 		if (options?.peer) return this.call<void>('load', command)
 		const token = { tailSeen: false }
 		this.fullLoad = token
+		this.lateTailMayComplete = false
 		this.settleOutcome('unknown')
 		return this.call<void>('load', command).then(
 			() => {
@@ -104,11 +107,11 @@ class ChatHistoryBridge implements BeamioChatHistory {
 					this.finishFullLoad(token, 'complete')
 					return
 				}
-				this.finishFullLoad(token, 'incomplete')
+				this.finishFullLoad(token, 'incomplete', true)
 				throw new Error('history_load_incomplete')
 			},
 			(error: Error) => {
-				this.finishFullLoad(token, 'incomplete')
+				this.finishFullLoad(token, 'incomplete', error?.message !== 'history_owner_changed')
 				throw error
 			},
 		)
@@ -124,9 +127,10 @@ class ChatHistoryBridge implements BeamioChatHistory {
 			})
 	}
 
-	private finishFullLoad(token: { tailSeen: boolean }, outcome: HistoryLoadOutcome): void {
+	private finishFullLoad(token: { tailSeen: boolean }, outcome: HistoryLoadOutcome, lateMayComplete = false): void {
 		if (this.fullLoad !== token) return
 		this.fullLoad = null
+		this.lateTailMayComplete = outcome === 'incomplete' && lateMayComplete
 		this.settleOutcome(outcome)
 	}
 
@@ -215,6 +219,11 @@ class ChatHistoryBridge implements BeamioChatHistory {
 	_emit(batch: HistoryBufferEvent): void {
 		// a full load's tail batch is addressed to 'all' (history.ts load: peerFilter ?? 'all')
 		if (batch.isTail && batch.peer === 'all' && this.fullLoad) this.fullLoad.tailSeen = true
+		else if (batch.isTail && batch.peer === 'all' && this.lateTailMayComplete && this.outcome === 'incomplete') {
+			// R4-04: the data did arrive after the load gave up (a slow IPFS read): the outcome follows the data
+			this.lateTailMayComplete = false
+			this.settleOutcome('complete')
+		}
 		for (const cb of this.bufferListeners) {
 			try {
 				cb(batch)

@@ -178,6 +178,41 @@ async function main(): Promise<void> {
 		client.destroy()
 	}
 
+	// --- R4-04: a tail that arrives after the load gave up completes it (not sticky incomplete) ---
+	{
+		const w = new FakeWorker()
+		w.answer = (msg, fw) => {
+			if (readyOn(msg, fw)) return
+			if (msg.type === 'historyLoad') ackOk(fw, msg, null) // acknowledged, no tail yet
+		}
+		const client = createBeamioChatClient(config, { workerFactory: () => w as unknown as Worker })
+		await client.init()
+		const seen: string[] = []
+		client.history.onLoadOutcome?.((o) => seen.push(o))
+		const r = await fail(client.history.load({}))
+		check('R4-04: an acknowledged load without its tail is incomplete first', r === 'history_load_incomplete' && client.history.loadOutcome?.() === 'incomplete')
+		w.emit({ type: 'event:historyBuffer', payload: { peer: 'all', entries: [], isTail: true } })
+		check('R4-04: the late tail completes the outcome', client.history.loadOutcome?.() === 'complete' && seen.join() === 'incomplete,complete')
+		w.emit({ type: 'event:historyBuffer', payload: { peer: 'all', entries: [], isTail: true } })
+		check('R4-04: a further tail changes nothing', seen.join() === 'incomplete,complete')
+		client.destroy()
+	}
+
+	// --- R4-04: a late tail does not complete a load that ended because the owner changed ---
+	{
+		const w = new FakeWorker()
+		w.answer = (msg, fw) => {
+			if (readyOn(msg, fw)) return
+			if (msg.type === 'historyLoad') ackErr(fw, msg, 'history_owner_changed')
+		}
+		const client = createBeamioChatClient(config, { workerFactory: () => w as unknown as Worker })
+		await client.init()
+		const r = await fail(client.history.load({}))
+		w.emit({ type: 'event:historyBuffer', payload: { peer: 'all', entries: [], isTail: true } })
+		check('R4-04: owner changed stays incomplete when a tail arrives later', r === 'history_owner_changed' && client.history.loadOutcome?.() === 'incomplete')
+		client.destroy()
+	}
+
 	// --- destroy ends a pending command with history_owner_changed --------------
 	{
 		const w = new FakeWorker()
