@@ -467,12 +467,9 @@ class NativeHistoryBridge implements BeamioChatHistory {
 		this.nativeLoadIsFull = !options?.peer
 		this.noteOutcome(options, 'unknown')
 		try {
-			const result = await this.client.request<unknown>({ type: 'historyLoad', reqId: 0, options }, HISTORY_LOAD_TIMEOUT_MS)
-			if (result && typeof result === 'object' && (result as { source?: unknown }).source === 'not_ready') {
-				this.nativeLoadPending = false
-				this.client.log('info', '[chatHistory] native history.load is not ready yet')
-				return
-			}
+			// J67: no separate "not ready" branch. The SDK warms up and answers with data; a load that answers without
+			// data simply waits for the history batches, exactly like any other answered load.
+			await this.client.request<unknown>({ type: 'historyLoad', reqId: 0, options }, HISTORY_LOAD_TIMEOUT_MS)
 			this.client.log('info', `[chatHistory] native history.load answered ms=${Date.now() - startedAt}; waiting for history data`)
 			this.syncFailedRetries = 0
 		} catch (ex) {
