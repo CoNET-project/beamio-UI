@@ -137,28 +137,24 @@ describe('history key after an init that the module answers idempotent', () => {
 		expect(loads()).toBe(1)
 	})
 
-	it('a load that went out without the module announcing the key is repeated ONCE, 8 s later (it may have been dropped); a load after the module\'s own log is not', async () => {
+	it('J71-5: a load that went out without the module announcing the key is NOT repeated (the module parks it and answers); the module\'s own log changes nothing', async () => {
 		installShell()
 		const client = await initClient()
 		void client.history.load().catch(() => undefined)
 		await advance(16_000, 500)
 		expect(loads()).toBe(1)
-		await advance(7_000, 500)
-		expect(loads()).toBe(1)
-		await advance(2_000, 500)
-		expect(loads()).toBe(2) // the one repeat
 		await advance(60_000, 1000)
-		expect(loads()).toBe(2) // and no more
+		expect(loads()).toBe(1) // no repeat, however long it stays quiet
 		forgetNativeSessionReady()
 		logReadyAfterInit = true
 		const announced = await initClient()
 		const before = loads()
 		void announced.history.load().catch(() => undefined)
 		await advance(20_000, 500)
-		expect(loads()).toBe(before + 1) // the key was announced by the module: no repeat
+		expect(loads()).toBe(before + 1)
 	})
 
-	it('the key taken as ready by the page (idempotent init) also gets the one repeat', async () => {
+	it('J71-5: the key taken as ready by the page (idempotent init) is sent once and not repeated', async () => {
 		installShell()
 		const p = initNativeIdentityOnly(config())
 		await advance(500)
@@ -167,8 +163,8 @@ describe('history key after an init that the module answers idempotent', () => {
 		void client.history.load().catch(() => undefined)
 		await advance(HISTORY_ASSUMED_READY_SETTLE_MS + 1000)
 		expect(loads()).toBe(1)
-		await advance(9_000, 500)
-		expect(loads()).toBe(2)
+		await advance(30_000, 500)
+		expect(loads()).toBe(1)
 	})
 
 	it('another account is a new session: it keeps the wait', async () => {

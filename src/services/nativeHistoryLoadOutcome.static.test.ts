@@ -11,8 +11,8 @@ const bridge = fs.readFileSync(path.join(__dirname, 'chatWorkerBridge.ts'), 'utf
 
 describe('the history load outcome', () => {
 	it('the native client reports complete after an answered load and incomplete after a failed one', () => {
-		expect(transport).toContain("this.syncFailedRetries = 0\n			this.noteOutcome(options, 'complete')")
-		expect(transport).toContain("} catch (ex) {\n			this.noteOutcome(options, 'incomplete')")
+		expect(transport).toContain("this.noteOutcome(options, answer.entries.length < answer.rows ? 'incomplete' : 'complete')") // J71-1: the answered list is the completion
+		expect(transport).toContain("} catch (ex) {\n			this.nativeLoadPending = false\n			this.noteOutcome(options, 'incomplete')")
 		expect(transport).toContain("this.noteOutcome(options, trusted && !unreadableRows ? 'complete' : 'incomplete')")
 		expect(transport).toContain("if (!options?.peer) this.outcome.note(this.readyState === 'failed' ? 'incomplete' : outcome)")
 	})

@@ -120,7 +120,7 @@ describe('history load answered with sync_failed', () => {
 		;(client.history as any).onLoadOutcome((o: string) => outcomes.push(o))
 		expect((client.history as any).loadOutcome()).toBe('unknown')
 		const first = client.history.load()
-		const firstFailed = expect(first).rejects.toThrow('sync_failed')
+		const firstFailed = expect(first).rejects.toThrow('history_load_incomplete') // J71-3: the fixed code (the sync_failed retry still runs from the native text)
 		await advance(READY_WAIT_MS)
 		await firstFailed
 		expect(loads).toBe(1)
@@ -143,7 +143,7 @@ describe('history load answered with sync_failed', () => {
 			loads += 1
 			return { type: 'ack', ok: false, error: 'sync_failed' }
 		}
-		const failed = expect(client.history.load()).rejects.toThrow('sync_failed')
+		const failed = expect(client.history.load()).rejects.toThrow('history_load_incomplete') // J71-3: the fixed code (the sync_failed retry still runs from the native text)
 		await advance(READY_WAIT_MS)
 		await failed
 		await until(() => loads >= 11, 4_000_000)
@@ -216,7 +216,7 @@ describe('what a history read answers', () => {
 	for (const [name, result] of [['nothing', undefined], ['an object without entries', {}], ['a text', 'none'], ['only rows that cannot be read', [{ seq: 1 }, null]]] as const) {
 		it(`${name}: a failed read, not an empty history`, async () => {
 			const { ended } = await reading(result)
-			expect(ended.error).toBe('history_read_unreadable')
+			expect(ended.error).toBe('history_read_failed') // J71-3: the fixed code (was history_read_unreadable)
 		})
 	}
 	it('a successful historyLoad ack alone is accepted, not complete; an explicit historyRead array confirms it', async () => {
@@ -311,7 +311,7 @@ describe('89c7665 answers: a refused history read is one request, never re-sent 
 			const history = client.history as any
 			await settle(history.load())
 			const ended = await settle(history.read())
-			expect(ended.error).toBe(code)
+			expect(ended.error).toBe(code === 'history_read_unavailable' ? 'history_read_failed' : code) // J71-3: the retired code is the fixed one
 			await advance(600_000)
 			expect(reads).toBe(1)
 		})

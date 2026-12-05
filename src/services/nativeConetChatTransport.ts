@@ -74,7 +74,8 @@ type ListenerBag<K extends ChatEventName> = Set<ChatEventListener<K>>
 type Pending = {
 	resolve: (v: unknown) => void
 	reject: (e: Error) => void
-	timer: ReturnType<typeof setTimeout>
+	/** null: the request waits for its answer without a limit (J71-4: native history commands park while locked or without a session) */
+	timer: ReturnType<typeof setTimeout> | null
 }
 
 const DEFAULT_RUNTIME = {
@@ -185,8 +186,6 @@ const IOS_NATIVE_CHAT_BRIDGE: NativeChatBridge = {
 
 /** How long load/append wait for the native history key (two PWA signatures) before trying anyway. */
 const HISTORY_READY_WAIT_MS = 90_000
-/** one repeat of the first load when the key was taken as ready without its log, or the wait ran out (a load before the key exists is dropped without an answer) */
-const HISTORY_ASSUMED_REPEAT_MS = 8_000
 /** A native restore downloads every fragment; iOS 0.1.4 does it one by one. */
 const HISTORY_LOAD_TIMEOUT_MS = 300_000
 /** An append uploads a fragment + the index, then relays the head pointer. */
@@ -244,6 +243,24 @@ function normalizeHistoryEntries(result: unknown): HistoryEntry[] | null {
 	return out
 }
 
+/** J71-2: the one reading of a history answer. null = the answer holds no list of rows; rows = what the answer held, readable or not. */
+type HistoryAnswer = { entries: HistoryEntry[]; rows: number }
+function readHistoryAnswer(result: unknown): HistoryAnswer | null {
+	const entries = normalizeHistoryEntries(result)
+	return entries ? { entries, rows: historyRowCount(result) } : null
+}
+
+/** J71-3: the fixed failure codes of the history commands (the unified return table). Anything else is mapped to the command's own code. */
+const HISTORY_FIXED_CODES: ReadonlySet<string> = new Set(['history_read_failed', 'history_owner_changed', 'history_load_incomplete', 'bad_request'])
+const NATIVE_DESTROYED_MESSAGE = 'native chat destroyed'
+function historyFailure(ex: unknown, own: 'history_read_failed' | 'history_load_incomplete'): Error {
+	const message = ex instanceof Error ? ex.message : String(ex)
+	if (HISTORY_FIXED_CODES.has(message)) return ex instanceof Error ? ex : new Error(message)
+	// a client that is torn down ends the request: the owner of the request is gone (teardown rule of the table)
+	if (message === NATIVE_DESTROYED_MESSAGE) return new Error('history_owner_changed')
+	return new Error(own)
+}
+
 /**
  * History over the native module (`historyLoad` / `historyAppend` / `historyRead`).
  *
@@ -265,8 +282,6 @@ class NativeHistoryBridge implements BeamioChatHistory {
 	private assumeTimer: ReturnType<typeof setTimeout> | null = null
 	/** how the key became ready, for the log and for the one repeat: the module's log, the page's assumption, or the wait that ran out */
 	private readyBy: 'log' | 'assumed' | 'timeout' | null = null
-	private repeatTimer: ReturnType<typeof setTimeout> | null = null
-	private repeatDone = false
 	private loadsInFlight = new Map<string, Promise<void>>()
 	/** whether the last full load handed over the whole history (historyLoadOutcome.ts) */
 	private outcome = createLoadOutcomeTracker()
@@ -334,8 +349,6 @@ class NativeHistoryBridge implements BeamioChatHistory {
 	/** A new native session (init) derives the key again. */
 	_resetSession(): void {
 		this.clearAssume()
-		this.clearRepeat()
-		this.repeatDone = false
 		this.readyBy = null
 		this.readyState = 'pending'
 		this.nativeLoadPending = false
@@ -363,11 +376,6 @@ class NativeHistoryBridge implements BeamioChatHistory {
 		}, delayMs)
 	}
 
-	private clearRepeat(): void {
-		if (this.repeatTimer) clearTimeout(this.repeatTimer)
-		this.repeatTimer = null
-	}
-
 	private clearAssume(): void {
 		if (this.assumeTimer) clearTimeout(this.assumeTimer)
 		this.assumeTimer = null
@@ -375,7 +383,6 @@ class NativeHistoryBridge implements BeamioChatHistory {
 
 	_destroy(): void {
 		this.clearAssume()
-		this.clearRepeat()
 		this.clearRetry()
 		this.setReady('failed')
 		for (const item of this.appendQueue.splice(0)) item.fail('history_session_closed')
@@ -437,7 +444,6 @@ class NativeHistoryBridge implements BeamioChatHistory {
 		if (running) return running
 		const run = this.waitReady()
 			.then(() => (this.legacy ? this.loadLegacy(options) : this.loadNative(options)))
-			.then(() => this.scheduleAssumedRepeat(options))
 			.finally(() => {
 				if (this.loadsInFlight.get(key) === run) this.loadsInFlight.delete(key)
 			})
@@ -445,20 +451,9 @@ class NativeHistoryBridge implements BeamioChatHistory {
 		return run
 	}
 
-	/**
-	 * A load that went out when the key was not confirmed by the module's own log (taken as ready by the page, or the wait ran out) may have been dropped by the module without an
-	 * answer (the module declines a load before its key exists). One repeat, a few seconds later, once per session; a load is idempotent (the module syncs from the chain head and
-	 * the page merges by sendId), so a repeat after a load that did work only costs a read.
-	 */
-	private scheduleAssumedRepeat(options?: HistoryLoadOptions): void {
-		if (this.legacy || this.repeatDone || this.readyBy === 'log' || this.readyBy === null || this.repeatTimer) return
-		this.repeatDone = true
-		this.repeatTimer = setTimeout(() => {
-			this.repeatTimer = null
-			this.client.log('info', `[chatHistory] one repeat of the first history.load (the key was ${this.readyBy === 'assumed' ? 'taken as ready' : 'not confirmed'}, not announced)`)
-			void this.load(options).catch(() => undefined)
-		}, HISTORY_ASSUMED_REPEAT_MS)
-	}
+	// J71-5: the repeat of the first load that was sent while the key was not confirmed (scheduleAssumedRepeat) is gone. It existed because a load before
+	// the key was dropped without an answer; the module now parks such a load and answers it (no not_ready, no drop), so a repeat only costs a second read.
+	// A real failure is still shown and still retried (sync_failed, legacy index retry).
 
 	private async loadNative(options?: HistoryLoadOptions): Promise<void> {
 		this.client.log('info', '[chatHistory] native history.load → on-chain pointer / IPFS index')
@@ -469,16 +464,29 @@ class NativeHistoryBridge implements BeamioChatHistory {
 		try {
 			// J67: no separate "not ready" branch. The SDK warms up and answers with data; a load that answers without
 			// data simply waits for the history batches, exactly like any other answered load.
-			await this.client.request<unknown>({ type: 'historyLoad', reqId: 0, options }, HISTORY_LOAD_TIMEOUT_MS)
-			this.client.log('info', `[chatHistory] native history.load answered ms=${Date.now() - startedAt}; waiting for history data`)
+			// J71-4: no limit of the page's own. The module parks a load while the wallet is locked or no session exists (a locked wallet is not an error),
+			// so a clock here would turn a lock into a timeout error. Teardown ends the request (rejectPending); an answer ends it otherwise.
+			const result = await this.client.request<unknown>({ type: 'historyLoad', reqId: 0, options }, null)
 			this.syncFailedRetries = 0
+			// J71-1: an answer that holds the list IS the data and the completion signal (it does not wait for a batch with isTail). An answer without a list
+			// (null, {}) keeps the batch path: the data and the completion come as historyBuffer events.
+			const answer = readHistoryAnswer(result)
+			if (answer) {
+				this.nativeLoadPending = false
+				if (answer.rows > 0 && answer.entries.length === 0) throw new Error('history_load_incomplete')
+				this.client.log('info', `[chatHistory] native history.load answered with the list entries=${answer.entries.length} ms=${Date.now() - startedAt}`)
+				if (answer.entries.length) this._emit({ peer: options?.peer?.toLowerCase() || 'all', entries: answer.entries, isTail: true })
+				this.noteOutcome(options, answer.entries.length < answer.rows ? 'incomplete' : 'complete')
+			} else {
+				this.client.log('info', `[chatHistory] native history.load answered ms=${Date.now() - startedAt}; waiting for history data`)
+			}
 		} catch (ex) {
 			this.nativeLoadPending = false
 			this.noteOutcome(options, 'incomplete')
 			// sync_failed (syncState=error) is retryable: never "synced" and never "no history". The load still rejects (the caller logs it);
 			// the next load is scheduled here, bounded. Any other failure is unchanged.
 			if ((ex as Error)?.message === SYNC_FAILED_CODE) this.scheduleSyncFailedRetry(options)
-			throw ex
+			throw historyFailure(ex, 'history_load_incomplete')
 		}
 	}
 
@@ -507,9 +515,9 @@ class NativeHistoryBridge implements BeamioChatHistory {
 					},
 					HISTORY_LOAD_TIMEOUT_MS,
 				)
-				const rows = normalizeHistoryEntries(result)
-				unreadableRows = !!rows && rows.length < historyRowCount(result)
-				return rows
+				const answer = readHistoryAnswer(result)
+				unreadableRows = !!answer && answer.entries.length < answer.rows
+				return answer ? answer.entries : null
 			} catch (ex) {
 				this.client.log('warn', `[chatHistory] native history.load failed: ${(ex as Error)?.message ?? String(ex)}`)
 				return null
@@ -596,11 +604,17 @@ class NativeHistoryBridge implements BeamioChatHistory {
 		await this.waitReady()
 		if (!this.legacy) {
 			const startedAt = Date.now()
-			const result = await this.client.request<unknown>({ type: 'historyRead', reqId: 0, options }, 60_000)
-			const entries = normalizeHistoryEntries(result)
-			const rows = historyRowCount(result)
+			// J71-4: no limit of the page's own (see loadNative); J71-3: every failure is a fixed code
+			let result: unknown
+			try {
+				result = await this.client.request<unknown>({ type: 'historyRead', reqId: 0, options }, null)
+			} catch (ex) {
+				throw historyFailure(ex, 'history_read_failed')
+			}
+			const answer = readHistoryAnswer(result)
 			// an answer without a list, or with rows none of which can be read, is a failed read and not an empty history
-			if (!entries || (rows > 0 && entries.length === 0)) throw new Error('history_read_unreadable')
+			if (!answer || (answer.rows > 0 && answer.entries.length === 0)) throw new Error('history_read_failed')
+			const { entries, rows } = answer
 			// some rows could not be read: what could be is returned, and the history does not count as whole
 			if (!options?.peer && !options?.query) {
 				this.nativeLoadPending = false
@@ -1104,20 +1118,23 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 	}
 
 	/** Exposed for history bridge / internal request helper. */
-	request<T>(cmd: Record<string, unknown>, timeoutMs = 20_000): Promise<T> {
+	request<T>(cmd: Record<string, unknown>, timeoutMs: number | null = 20_000): Promise<T> {
 		if (this.destroyed) return Promise.reject(new Error('native chat destroyed'))
 		const reqId = nextChatTransportReqId()
 		const body = { ...cmd, reqId }
 		// Correlation (PWA side only): the log carries the command type and the reqId, never the payload.
 		const type = String(cmd.type)
 		const startedAt = Date.now()
-		this.log('info', `native chat request sent: type=${type} reqId=${reqId} limit=${timeoutMs}ms`)
+		this.log('info', `native chat request sent: type=${type} reqId=${reqId} limit=${timeoutMs === null ? 'none' : `${timeoutMs}ms`}`)
 		return new Promise<T>((resolve, reject) => {
-			const timer = setTimeout(() => {
-				this.pending.delete(reqId)
-				this.log('warn', `native chat request timeout: type=${type} reqId=${reqId} after=${Date.now() - startedAt}ms`)
-				reject(new Error(`native chat request timeout (${type})`))
-			}, timeoutMs)
+			const timer =
+				timeoutMs === null
+					? null
+					: setTimeout(() => {
+							this.pending.delete(reqId)
+							this.log('warn', `native chat request timeout: type=${type} reqId=${reqId} after=${Date.now() - startedAt}ms`)
+							reject(new Error(`native chat request timeout (${type})`))
+						}, timeoutMs)
 			this.pending.set(reqId, {
 				resolve: (v) => {
 					this.log('info', `native chat request answered: type=${type} reqId=${reqId} ms=${Date.now() - startedAt}`)
@@ -1129,7 +1146,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 			try {
 				this.postCommand(body)
 			} catch (e) {
-				clearTimeout(timer)
+				if (timer) clearTimeout(timer)
 				this.pending.delete(reqId)
 				reject(e instanceof Error ? e : new Error(String(e)))
 			}
@@ -1206,7 +1223,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 
 	private rejectPending(err: Error): void {
 		for (const [, p] of this.pending) {
-			clearTimeout(p.timer)
+			if (p.timer) clearTimeout(p.timer)
 			p.reject(err)
 		}
 		this.pending.clear()
@@ -1326,7 +1343,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 				this.log('warn', `native chat reply with no pending request: type=${type} reqId=${String(msg.reqId)} (late or unknown)`)
 				return
 			}
-			clearTimeout(pending.timer)
+			if (pending.timer) clearTimeout(pending.timer)
 			this.pending.delete(reqId)
 			if (type === 'ready' || msg.ok === true) {
 				pending.resolve(msg.result)
