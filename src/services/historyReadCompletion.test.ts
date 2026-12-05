@@ -52,7 +52,11 @@ function page(options: { hasRecord?: boolean } = {}) {
 		afterCommit: async () => {},
 	})
 	const scheduler = createCorpusReadScheduler({
-		read: async () => { native.reads += 1; return native.entries },
+		read: async () => {
+			native.reads += 1
+			if (native.entries === null) throw new Error('history_read_failed')
+			return native.entries
+		},
 		apply: async (entries) => {
 			applier.enqueue(entries)
 			await applier.idle()

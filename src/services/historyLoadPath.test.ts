@@ -35,9 +35,24 @@ function setup(opts: { runLoad?: (o?: Opts) => Promise<void> } = {}) {
 }
 
 describe('before the worker client is ready', () => {
+	it('a queued request settles only when the request that flushes it has run (J72: it waits for the client)', async () => {
+		const t = setup()
+		let settled = false
+		const queued = t.path.load(undefined, 'other', false).then(() => {
+			settled = true
+		})
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(settled).toBe(false)
+		await t.path.load(undefined, 'listen_start', true)
+		await queued
+		expect(settled).toBe(true)
+		expect(t.calls).toHaveLength(1)
+	})
+
 	it('a request is queued, nothing runs, and the queue note is raised once per request', async () => {
 		const t = setup()
-		await t.path.load(undefined, 'other', false)
+		void t.path.load(undefined, 'other', false)
 		expect(t.calls).toEqual([])
 		expect(t.path.pending()).toEqual({ caller: 'other', hasOptions: false })
 		expect(t.queuedNotes).toHaveLength(1)
@@ -45,7 +60,7 @@ describe('before the worker client is ready', () => {
 
 	it('the first ready request flushes the queue exactly once and clears it', async () => {
 		const t = setup()
-		await t.path.load(undefined, 'other', false)
+		void t.path.load(undefined, 'other', false)
 		await t.path.load(undefined, 'listen_start', true)
 		expect(t.calls).toHaveLength(1)
 		expect(t.path.pending()).toBeNull()
@@ -57,22 +72,22 @@ describe('before the worker client is ready', () => {
 
 	it('queued options are kept when the flushing request gives none; explicit options win when given', async () => {
 		const t = setup()
-		await t.path.load({ tailCount: 5 }, 'other', false)
-		await t.path.load(undefined, 'other', false)
+		void t.path.load({ tailCount: 5 }, 'other', false)
+		void t.path.load(undefined, 'other', false)
 		expect(t.path.pending()).toEqual({ caller: 'other', hasOptions: true })
 		await t.path.load(undefined, 'other', true)
 		expect(t.calls[0]).toEqual({ tailCount: 5 })
 
 		const u = setup()
-		await u.path.load({ tailCount: 5 }, 'other', false)
+		void u.path.load({ tailCount: 5 }, 'other', false)
 		await u.path.load({ tailCount: 9 }, 'other', true)
 		expect(u.calls[0]).toEqual({ tailCount: 9 })
 	})
 
 	it('a bypass caller is not hidden by an ordinary one queued before it: the flush runs as historyEoa_change', async () => {
 		const t = setup()
-		await t.path.load(undefined, 'other', false)
-		await t.path.load(undefined, 'historyEoa_change', false)
+		void t.path.load(undefined, 'other', false)
+		void t.path.load(undefined, 'historyEoa_change', false)
 		expect(t.path.pending()).toEqual({ caller: 'historyEoa_change', hasOptions: false })
 		await t.path.load(undefined, 'listen_start', true)
 		expect(t.lines.some((l) => l.startsWith('[history] load caller=historyEoa_change '))).toBe(true)
@@ -80,8 +95,8 @@ describe('before the worker client is ready', () => {
 
 	it('a later ordinary request does not downgrade a queued account change', async () => {
 		const t = setup()
-		await t.path.load(undefined, 'historyEoa_change', false)
-		await t.path.load(undefined, 'other', false)
+		void t.path.load(undefined, 'historyEoa_change', false)
+		void t.path.load(undefined, 'other', false)
 		expect(t.path.pending()?.caller).toBe('historyEoa_change')
 	})
 })
@@ -124,7 +139,7 @@ describe('when ready: the gate decides (single-flight and interval through the p
 		const t = setup()
 		await t.path.load(undefined, 'listen_start', true)
 		t.advance(5_000)
-		await t.path.load(undefined, 'other', false)
+		void t.path.load(undefined, 'other', false)
 		await t.path.load(undefined, 'other', true)
 		expect(t.calls).toHaveLength(1)
 		expect(t.lines.join('\n')).not.toMatch(/0x[0-9a-fA-F]{40}/)

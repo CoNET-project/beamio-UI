@@ -322,15 +322,22 @@ describe('chat bridge access guard (real chatWorkerBridge, counting client)', ()
 		mockBridgeRequests.length = 0
 		signAccount.mockClear()
 
-		expect(await bridge.readDecryptedChatHistory({})).toBeNull()
-		expect(await bridge.searchDecryptedChatHistory('needle')).toBeNull()
-		expect(await bridge.openLocalChatPage('0xpeer', { rootFontSizePx: 16, innerWidth: 400, innerHeight: 800 })).toBeNull()
-		expect(await bridge.readLocalChatHistory('0xpeer', { rootFontSizePx: 16, innerWidth: 400, innerHeight: 800 })).toEqual({ kind: 'not_ready' })
-		expect(await bridge.loadOlderLocalChatPage('0xpeer', 'c', { rootFontSizePx: 16, innerWidth: 400, innerHeight: 800 })).toBeNull()
-		await expect(bridge.loadWorkerHistory({})).resolves.toBeUndefined()
+		// J72: a history read or load waits for the unlock: it sends no request and gives no null or not-ready answer while the chat is locked
+		const viewport = { rootFontSizePx: 16, innerWidth: 400, innerHeight: 800 }
+		const waiting = [
+			bridge.readDecryptedChatHistory({}),
+			bridge.searchDecryptedChatHistory('needle'),
+			bridge.openLocalChatPage('0xpeer', viewport),
+			bridge.readLocalChatHistory('0xpeer', viewport),
+			bridge.loadOlderLocalChatPage('0xpeer', 'c', viewport),
+			bridge.loadWorkerHistory({}),
+		]
+		let answered = 0
+		for (const p of waiting) void p.then(() => (answered += 1), () => (answered += 1))
 		await expect(bridge.sendWorkerGroupMessage({} as never)).rejects.toThrow('group_chat_disabled')
 		expect(await bridge.sendChatViaNativeDaemon({ address: '', userPublicKeyArmored: 'x', routerArmoredPublicKey: 'y' } as never, 'hi')).toBe(false)
 		await flush(30)
+		expect(answered).toBe(0)
 
 		expect(mockBridgeRequests).toEqual([])
 		expect(signAccount).not.toHaveBeenCalled()
@@ -365,11 +372,14 @@ describe('chat bridge access guard (real chatWorkerBridge, counting client)', ()
 		guard.unlockChatAccess(ACCT_A)
 		await startBridge(bridge, jest.fn(async () => '0xsig'))
 		guard.lockChatAccess()
-		expect(await bridge.readDecryptedChatHistory({})).toBeNull()
 		mockBridgeRequests.length = 0
+		// J72: a read while locked waits for the unlock: no request is sent, and the unlock answers it
+		const waiting = bridge.readDecryptedChatHistory({})
+		await flush(5)
+		expect(mockBridgeRequests).toEqual([])
 
 		guard.unlockChatAccess(ACCT_A)
-		const entries = await bridge.readDecryptedChatHistory({})
+		const entries = await waiting
 		expect(entries).toEqual([{ id: 'h1' }])
 		expect(mockBridgeRequests).toEqual(['history.read'])
 	})
@@ -382,12 +392,14 @@ describe('chat bridge access guard (real chatWorkerBridge, counting client)', ()
 		await startBridge(bridge, jest.fn(async () => '0xsig'))
 		guard.clearChatAccessState(true)
 		mockBridgeRequests.length = 0
-		expect(await bridge.readDecryptedChatHistory({})).toBeNull()
+		// J72: the read waits while the chat is locked; it sends nothing meanwhile
+		const waiting = bridge.readDecryptedChatHistory({})
+		await flush(5)
 		expect(mockBridgeRequests).toEqual([])
 
 		guard.unlockChatAccess(ACCT_B)
 		expect(guard.getChatAccessState().unlockedAccount).toBe(ACCT_B)
-		expect(await bridge.readDecryptedChatHistory({})).toEqual([{ id: 'h1' }])
+		expect(await waiting).toEqual([{ id: 'h1' }])
 	})
 
 	test('native shell: active A has zero send bridge calls once restored B is pending', async () => {

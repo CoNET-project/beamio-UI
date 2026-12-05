@@ -32,7 +32,11 @@ function shellScheduler(reads: Array<HistoryEntry[] | null>) {
 	const timers: Array<{ fn: () => void; ms: number }> = []
 	const statuses: CorpusReadStatus[] = []
 	const applied: HistoryEntry[][] = []
-	const read = jest.fn(async () => (reads.length > 1 ? (reads.shift() as HistoryEntry[] | null) : reads[0]))
+	const read = jest.fn(async () => {
+		const next = reads.length > 1 ? reads.shift() : reads[0]
+		if (next === null) throw new Error('history_read_failed')
+		return next as HistoryEntry[]
+	})
 	const s = createCorpusReadScheduler({
 		read,
 		apply: (e) => void applied.push(e),

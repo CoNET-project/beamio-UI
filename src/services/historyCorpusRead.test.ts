@@ -41,8 +41,8 @@ function setup(opts: { maxAttempts?: number; isCurrent?: (a: string) => boolean 
 	const retries: Array<{ fn: () => void; ms: number }> = []
 	const sched = createCorpusReadScheduler({
 		read: () =>
-			new Promise<HistoryEntry[] | null>((resolve) => {
-				reads.push({ resolve })
+			new Promise<HistoryEntry[]>((resolve, reject) => {
+				reads.push({ resolve: (v) => (v === null ? reject(new Error('history_read_failed')) : resolve(v)) })
 			}),
 		apply: (entries, account) => applied.push({ entries, account }),
 		boundAccount: () => bound,
@@ -196,8 +196,8 @@ describe('an old client that is still bound to another account feeds nothing', (
 		const reads: Array<{ resolve: (v: HistoryEntry[] | null) => void }> = []
 		const sched = createCorpusReadScheduler({
 			read: () =>
-				new Promise<HistoryEntry[] | null>((resolve) => {
-					reads.push({ resolve })
+				new Promise<HistoryEntry[]>((resolve, reject) => {
+					reads.push({ resolve: (v) => (v === null ? reject(new Error('history_read_failed')) : resolve(v)) })
 				}),
 			apply: (entries, account) => {
 				const fresh = unseenHistoryEntries(account, seen, entries)
@@ -307,8 +307,8 @@ describe('the seen set is cleared only when the account goes empty or changes', 
 		const reads: Array<{ resolve: (v: HistoryEntry[] | null) => void }> = []
 		const sched = createCorpusReadScheduler({
 			read: () =>
-				new Promise<HistoryEntry[] | null>((resolve) => {
-					reads.push({ resolve })
+				new Promise<HistoryEntry[]>((resolve, reject) => {
+					reads.push({ resolve: (v) => (v === null ? reject(new Error('history_read_failed')) : resolve(v)) })
 				}),
 			apply: (entries, account) => {
 				const fresh = unseenHistoryEntries(account, seen, entries)
@@ -383,5 +383,47 @@ describe('the log carries numbers and reasons only', () => {
 		t.sched.sync(st({ account: '', keyReady: false }))
 		expect(t.lines.join('\n')).not.toMatch(/0x[0-9a-fA-F]{40}/)
 		expect(t.lines.join('\n')).not.toContain(ACCOUNT_X)
+	})
+})
+
+describe('a rejected read (J72: the fixed code decides)', () => {
+	const make = (code: string, statuses: string[], lines: string[]) => {
+		let reads = 0
+		const sched = createCorpusReadScheduler({
+			read: () => {
+				reads += 1
+				return Promise.reject(new Error(code))
+			},
+			apply: () => undefined,
+			boundAccount: () => ACCOUNT_X,
+			onStatus: (s) => statuses.push(s),
+			log: (l) => lines.push(l),
+			retryMs: 1,
+			maxAttempts: 3,
+			schedule: (fn) => void setTimeout(fn, 0),
+		})
+		return { sched, reads: () => reads }
+	}
+
+	it('history_owner_changed drops the read with no error row and no retry', async () => {
+		const statuses: string[] = []
+		const lines: string[] = []
+		const t = make('history_owner_changed', statuses, lines)
+		t.sched.sync(st())
+		await flush()
+		await flush()
+		expect(statuses).not.toContain('error')
+		expect(t.reads()).toBe(1)
+		expect(lines.some((l) => l.includes('dropped') && l.includes('replaced'))).toBe(true)
+	})
+
+	it('any other fixed code is a failed read: the error row shows once the retries are used up', async () => {
+		const statuses: string[] = []
+		const t = make('history_read_failed', statuses, [])
+		t.sched.sync(st())
+		for (let i = 0; i < 10; i += 1) await flush()
+		expect(statuses).toContain('error')
+		expect(statuses).not.toContain('settled')
+		expect(t.reads()).toBe(3)
 	})
 })
