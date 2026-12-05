@@ -119,9 +119,9 @@ describe('static pins: the visible retry button and no permanent skip', () => {
 		expect(gate.slice(term, term + 120)).toContain("{tu('retry')}")
 	})
 
-	it('packaged bundle: the terminal markers are single (scripts/check-shell-terminal-single-copy.js runs in both shell builds)', () => {
+	it('packaged bundle: the terminal markers are single (scripts/check-shell-terminal-single-copy.js runs in the formal shell build)', () => {
 		const pkg = readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf8')
-		expect(pkg.match(/check-shell-terminal-single-copy\.js build/g)?.length).toBe(2)
+		expect(pkg.match(/check-shell-terminal-single-copy\.js build/g)?.length).toBe(1)
 		const script = readFileSync(join(__dirname, '..', '..', 'scripts', 'check-shell-terminal-single-copy.js'), 'utf8')
 		expect(script).toContain("'terminal update prompt; no read, no retry'")
 		expect(script).toContain('count === 1')

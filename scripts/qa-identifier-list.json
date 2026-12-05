@@ -1,0 +1,202 @@
+{
+ "listVersion": "qa-identifier-list/v4 (2026-12-05, B1；G12 收窄为 QA 相关键)",
+ "gates": [
+  {
+   "id": "G01_QA_PREFIX_IDENT",
+   "pattern": "\\bqa[A-Z][A-Za-z0-9_]*",
+   "what": "qa 前缀标识符（qaSendId、qaAttemptToken、qaChatInitAttempt、qaSampleSendId、qaNet 等）"
+  },
+  {
+   "id": "G02_QA_UPPER_CONST",
+   "pattern": "\\bQA_[A-Z0-9_]{2,}",
+   "what": "QA_* 常量名（QA_ACK_ORDER_HOOK、QA_BROWSER_SEND_TRACE、QA_FUTURE_SAMPLE_TRACE 等）"
+  },
+  {
+   "id": "G03_QA_CAMEL_INFIX",
+   "pattern": "(?<![A-Za-z0-9])(?:[a-z_][a-z0-9_]*)?Qa[A-Z][a-z][A-Za-z0-9_]*",
+   "what": "中段或首段 Qa 驼峰标识符（installQaChainReadCounter、QaPlainCacheClear、setQaFaultMode 等）"
+  },
+  {
+   "id": "G04_BEAMIO_QA_GLOBAL",
+   "pattern": "__beamioQa[A-Za-z0-9_]*",
+   "what": "window 钩子 __beamioQa*（__beamioQaAckOrder、__beamioQaBrowserSendTrace、__beamioQaFutureSampleTrace、__beamioQaBridgeCounts）"
+  },
+  {
+   "id": "G05_QA_FLAGS_GLOBAL",
+   "pattern": "__BEAMIO_QA_FLAGS__",
+   "what": "运行期注入点 window.__BEAMIO_QA_FLAGS__（trustedRuntime.ts readQaFlag 读取）"
+  },
+  {
+   "id": "G06_VERIFY_TRACE_GLOBAL",
+   "pattern": "__beamioVerifyTrace",
+   "what": "window 钩子 __beamioVerifyTrace（services/verifyTrace.ts）"
+  },
+  {
+   "id": "G07_BOOT_MARKER",
+   "pattern": "\\[BeamioBoot\\]",
+   "what": "启动标记日志前缀（services/bootTrace.ts）"
+  },
+  {
+   "id": "G08_BOOT_TRACE_SWITCH",
+   "pattern": "BOOT_TRACE",
+   "what": "REACT_APP_BEAMIO_BOOT_TRACE 及其字面量"
+  },
+  {
+   "id": "G09_QA_STATE_TAG",
+   "pattern": "\\[QA-STATE\\]",
+   "what": "QA 状态行标记（qaAckOrder.ts qaEmitStateLine）"
+  },
+  {
+   "id": "G10_QA_LOCALSTORAGE_KEY",
+   "pattern": "beamio\\.qa\\.",
+   "what": "localStorage 键 beamio.qa.*（beamio.qa.skipAppHistory）"
+  },
+  {
+   "id": "G12_REACT_APP_KEYS",
+   "pattern": "REACT_APP_(?:QA_[A-Z0-9_]+|BEAMIO_BOOT_TRACE|NEW_ACCOUNT_REGISTRATION)",
+   "what": "QA 相关构建期键名（PM 裁定：REACT_APP_QA_*、REACT_APP_BEAMIO_BOOT_TRACE、REACT_APP_NEW_ACCOUNT_REGISTRATION 计门禁；REACT_APP_PGP_IDENTITY_CREATE_ENABLED 为 advisory A04）"
+  },
+  {
+   "id": "G13_READ_QA_FLAG",
+   "pattern": "readQaFlag",
+   "what": "运行期 QA 标志读取函数（trustedRuntime.ts，当前无调用方）"
+  }
+ ],
+ "advisory": [
+  {
+   "id": "A01_QA_LOG_PREFIX",
+   "pattern": "\\[(?:send|persist|net)\\] ",
+   "what": "qaLine 日志前缀；可能与产品日志重名，需人工复核"
+  },
+  {
+   "id": "A02_NONQA_GLOBALS",
+   "pattern": "__beamioWsProbe|__BEAMIO_RUN_TESTS__|__beamioLegacyRestoreLink|__beamioCallTiming|__voicePlayFail|__voiceDecodeFail",
+   "what": "非 QA 命名的诊断或产品全局，须项目方分类，不计门禁"
+  },
+  {
+   "id": "A04_PGP_IDENTITY_KEY",
+   "pattern": "REACT_APP_PGP_IDENTITY_CREATE_ENABLED",
+   "what": "PGP 身份创建开关键名（J122/PM 裁定：advisory，formal 取值须为显式 \"false\"，由检查器核对）"
+  },
+  {
+   "id": "A05_PLAIN_CACHE_PREFIX_PRODUCT",
+   "pattern": "beamio\\.chat\\.history\\.plain:",
+   "what": "产品明文缓存键前缀（PM 裁定：非 QA，移出门禁；vendor worker/history.ts 产品缓存键）"
+  },
+  {
+   "id": "A06_OTHER_REACT_APP_KEYS",
+   "pattern": "REACT_APP_(?!QA_|BEAMIO_BOOT_TRACE|NEW_ACCOUNT_REGISTRATION|PGP_IDENTITY_CREATE_ENABLED)[A-Z0-9_]+",
+   "what": "非 QA 构建期键名（不计门禁，仅列清单）"
+  }
+ ],
+ "exportNames": [
+  "bootLaunchNumber",
+  "clearQaGateOwnership",
+  "createLazyStartFlow",
+  "createOneShotStarter",
+  "installQaChainReadCounter",
+  "markBootScreen",
+  "markBootSync",
+  "mountFutureSampleGate",
+  "mountFutureSampleKeyUi",
+  "noteBridgeCommand",
+  "onQaFaultChange",
+  "onQaRemoteFaultChange",
+  "qaActiveAttemptTokenForSend",
+  "qaBrowserReceiptKind",
+  "qaBrowserSendTraceList",
+  "qaClassifyCopies",
+  "qaClassifyCopyNames",
+  "qaClearPlainCache",
+  "qaClearPlainCacheForOwner",
+  "qaCurrentBrowserListenerGeneration",
+  "qaEmitStateLine",
+  "qaEndSendAttempt",
+  "qaErrorCode",
+  "qaErrorName",
+  "qaEvent",
+  "qaEventList",
+  "qaExportState",
+  "qaFaultHits",
+  "qaFaultMode",
+  "qaFinishBrowserEntryRequest",
+  "qaFirstCopySourceOf",
+  "qaFutureSampleDocumentAllowed",
+  "qaFutureSampleOriginAllowed",
+  "qaFutureSamplePathAllowed",
+  "qaHoldAck",
+  "qaInvalidateBrowserListener",
+  "qaLine",
+  "qaNativeReceiptClassification",
+  "qaNativeReceiptKind",
+  "qaNoteCopy",
+  "qaOwnerEoaOf",
+  "qaPersistExport",
+  "qaPersistStage",
+  "qaPersistStageNow",
+  "qaPlainCacheKeyCount",
+  "qaPlainPurgeEventsOf",
+  "qaQueueReadbackOutcome",
+  "qaRegisterProbe",
+  "qaRemoteFaultForAppend",
+  "qaRemoteFaultHits",
+  "qaRemoteFaultMode",
+  "qaSampleBeginAttempt",
+  "qaSampleBeginChatInit",
+  "qaSampleBindChatInitScope",
+  "qaSampleCaseEpoch",
+  "qaSampleChatInitRetryLink",
+  "qaSampleChatInitRetryLinkIsLive",
+  "qaSampleChatInitStage",
+  "qaSampleClear",
+  "qaSampleClearPairChallenge",
+  "qaSampleClearPendingChatInitRetry",
+  "qaSampleCreatePairChallenge",
+  "qaSampleEntryPostFinish",
+  "qaSampleEntryPostStart",
+  "qaSampleExpirePairChallenge",
+  "qaSampleFinishAttempt",
+  "qaSampleFinishChatInit",
+  "qaSampleImportCaseKeyBytes",
+  "qaSampleListenerListening",
+  "qaSampleReceiverSdkEvent",
+  "qaSampleSdkFactory",
+  "qaSampleSelectBrowserListener",
+  "qaSampleStopListener",
+  "qaSampleVerifyPairChallenge",
+  "qaSampleWorkerCreated",
+  "qaSampleWorkerReady",
+  "qaSendIdOfEntry",
+  "qaSendStage",
+  "qaSendTraceList",
+  "qaSetFirstCopySource",
+  "qaSetPlainCacheOwner",
+  "qaSkipAppHistoryOn",
+  "qaStartBrowserEntryRequest",
+  "qaStartSendAttempt",
+  "qaStateLine",
+  "qaTakeSendStage",
+  "qaTraceBridgeAnswer",
+  "qaTraceBridgeRequest",
+  "qaTraceBridgeResult",
+  "qaTraceBrowserMailboxAck",
+  "qaTraceBrowserMode",
+  "qaTraceBrowserQueue",
+  "qaTraceBrowserSendCallsite",
+  "qaTraceBrowserSendComplete",
+  "qaTraceClick",
+  "qaTraceSend",
+  "qaTransportFaultGate",
+  "recordVerifyTrace",
+  "resetQaCopySourceForTest",
+  "resetQaRemoteFaultForTest",
+  "resetQaTransportFaultForTest",
+  "resetReceiveCountersForTest",
+  "rxNote",
+  "rxSnapshot",
+  "setQaFaultMode",
+  "setQaRemoteFaultMode",
+  "setQaSkipAppHistory",
+  "startExistingPwaOnce"
+ ]
+}

@@ -93,28 +93,15 @@ module.exports = {
             webpackConfig.cache = { type: 'filesystem' };
             // A future-sample QA build starts in a separate, inert setup entry.
             // The default and every non-QA build keep CRA's original index.tsx entry untouched.
-            if (process.env.REACT_APP_QA_FUTURE_SAMPLE_TRACE === 'true') {
-                webpackConfig.entry = path.resolve(__dirname, 'src/index.futureSampleQA.ts');
-            }
             webpackConfig.plugins = webpackConfig.plugins || [];
             webpackConfig.plugins.push(new BuildProgressPlugin());
             webpackConfig.plugins.push(new WholeChatWorkerPlugin());
             webpackConfig.plugins.push(new ForceAsyncSplitPlugin());
             // QA boot markers: the switch is a build-time constant, so a Release bundle folds the marker branch away
             // and the "[BeamioBoot]" literal is not shipped. Only a build with REACT_APP_BEAMIO_BOOT_TRACE=true keeps it.
+            // 正式构建的 QA 相关构建期常量已随 QA 代码删除（B1 路线）；PGP 身份创建开关显式关闭（J122 裁定）
             webpackConfig.plugins.push(new webpack.DefinePlugin({
-                'process.env.REACT_APP_BEAMIO_BOOT_TRACE': JSON.stringify(process.env.REACT_APP_BEAMIO_BOOT_TRACE === 'true' ? 'true' : 'false'),
-                // New-account registration (accountCreateRegister) and first-identity status: QA builds only until accepted.
-                'process.env.REACT_APP_NEW_ACCOUNT_REGISTRATION': JSON.stringify(process.env.REACT_APP_NEW_ACCOUNT_REGISTRATION === 'true' ? 'true' : 'false'),
-                // QA-only bridge command counter (utils/qaBridgeCounter.ts): a build-time constant, so every other build folds the counter away.
-                'process.env.REACT_APP_QA_BRIDGE_COUNTER': JSON.stringify(process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true' ? 'true' : 'false'),
-                // QA-only receipt-order hook (utils/qaAckOrder.ts): a build-time constant, so every other build folds the hook, its global name and its text away.
-                'process.env.REACT_APP_QA_ACK_ORDER_HOOK': JSON.stringify(process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' ? 'true' : 'false'),
-                // Browser-only send trace: no legacy state exporter / timer / native debug bridge is activated by this flag.
-                'process.env.REACT_APP_QA_BROWSER_SEND_TRACE': JSON.stringify(process.env.REACT_APP_QA_BROWSER_SEND_TRACE === 'true' ? 'true' : 'false'),
-                // Future-sample QA trace: volatile alias-only events, disabled unless explicitly compiled for QA.
-                'process.env.REACT_APP_QA_FUTURE_SAMPLE_TRACE': JSON.stringify(process.env.REACT_APP_QA_FUTURE_SAMPLE_TRACE === 'true' ? 'true' : 'false'),
-                'process.env.REACT_APP_QA_FUTURE_SAMPLE_ORIGIN': JSON.stringify(process.env.REACT_APP_QA_FUTURE_SAMPLE_ORIGIN || ''),
+                'process.env.REACT_APP_PGP_IDENTITY_CREATE_ENABLED': '"false"',
             }));
             // reproducibility: ethers and openpgp are peer dependencies of the chat SDK. A clean install (npm ci in vendor/conet-chat-sdk, then the app) puts a SECOND copy of each under
             // vendor/conet-chat-sdk/node_modules, and the SDK's imports would then bundle a second ethers and a second openpgp (+0.58 MB in the entry, and two copies whose classes do not

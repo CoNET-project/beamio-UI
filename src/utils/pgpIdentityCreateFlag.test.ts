@@ -1,6 +1,6 @@
 /**
- * the chain write of a new chat identity is a build-time switch. Only the QA build sets it to true; the production and store
- * builds keep it false. Tests read the decision function, the package.json build scripts, and the re-export the command path uses.
+ * the chain write of a new chat identity is a build-time switch. No build script sets it to true any more (the QA build scripts
+ * were removed in B1); the production and store builds keep it false. Tests read the decision function, the package.json build scripts, and the re-export the command path uses.
  */
 import fs from 'fs'
 import path from 'path'
@@ -25,15 +25,10 @@ describe('the decision (pgpIdentityCreateEnabledFor)', () => {
 	})
 })
 
-describe('the build scripts (production stays false, QA sets it)', () => {
+describe('the build scripts (production stays false)', () => {
 	it.each(['build:react', 'build:embedded', 'build'])('%s (production) does not set the flag', (name) => {
 		expect(scripts[name]).toBeDefined()
 		expect(scripts[name]).not.toContain(FLAG)
-	})
-
-	it('build:qa-embedded sets the flag to true and builds the same embedded bundle as build:embedded', () => {
-		expect(scripts['build:qa-embedded']).toContain(`${FLAG}=true`)
-		expect(scripts['build:qa-embedded']).toContain('npm run build:embedded')
 	})
 
 	it('no script sets the flag to anything but true (no false or other value is set anywhere)', () => {
