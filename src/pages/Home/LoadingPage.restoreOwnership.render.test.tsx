@@ -1,7 +1,7 @@
 /**
  * The real onboarding modal (LoadingPage, with the real restore page and the real handoff operation module) for a recovery-code submit.
  * Synthetic fixtures only: a public BIP-39 test phrase, a reserved .invalid host in the error text, no network, no device.
- * Covers: a failure whose text carries a URL (both the requireWalletRecover branch and the import branch) stays inside the form as the fixed line,
+ * Covers: a failure whose text carries a URL (both the requireWalletRecover branch and the import branch) stays inside the form as the system text with the URL removed, plus the storage hint (P-POPUP 甲),
  * with no window.alert; an old operation that fails or succeeds after a newer operation started does nothing (no popup, no line, no Home, no Welcome);
  * a current success enters Home once; a double submit starts one restore.
  */
@@ -115,26 +115,30 @@ async function submitCode() {
 const bodyText = () => document.body.textContent || ''
 
 describe('restore window, real onboarding modal: failures stay on the form', () => {
-	it('requireWalletRecover branch: a failure whose text carries a URL shows the fixed line only, no window.alert, no Home', async () => {
+	it('requireWalletRecover branch: a failure whose text carries a URL shows the system text without the URL and the storage hint, no window.alert, no Home', async () => {
 		;(beamio().restoreWithRedeemDetailed as jest.Mock).mockResolvedValue({ kind: 'ok', temp: restoredTemp() })
 		;(beamio().persistAndVerifyLocalWallet as jest.Mock).mockRejectedValue(new Error(URL_ERROR))
 		await mountRestore(true)
 		await submitCode()
 		await settle()
-		expect(screen.getAllByText(KEY_FAILED).length).toBeGreaterThan(0)
+		expect(screen.queryAllByText(KEY_FAILED)).toHaveLength(0)
+		expect(bodyText()).toContain('synthetic persist failure at')
+		expect(bodyText()).toContain('restore_storage_full_hint')
 		expect(alertSpy).not.toHaveBeenCalled()
 		expect(bodyText()).not.toContain('synthetic.invalid')
 		expect(bodyText()).not.toContain(URL_ERROR)
 		expect(mockCalls.home).toBe(0)
 	})
 
-	it('import branch: a failure whose text carries a URL shows the fixed line only, no window.alert, no Welcome, no Home', async () => {
+	it('import branch: a failure whose text carries a URL shows the system text without the URL and the storage hint, no window.alert, no Welcome, no Home', async () => {
 		;(beamio().restoreWithRedeemDetailed as jest.Mock).mockResolvedValue({ kind: 'ok', temp: restoredTemp() })
 		;(beamio().persistAndVerifyLocalWallet as jest.Mock).mockRejectedValue(new Error(URL_ERROR))
 		await mountRestore(false)
 		await submitCode()
 		await settle()
-		expect(screen.getAllByText(KEY_FAILED).length).toBeGreaterThan(0)
+		expect(screen.queryAllByText(KEY_FAILED)).toHaveLength(0)
+		expect(bodyText()).toContain('synthetic persist failure at')
+		expect(bodyText()).toContain('restore_storage_full_hint')
 		expect(alertSpy).not.toHaveBeenCalled()
 		expect(bodyText()).not.toContain('synthetic.invalid')
 		expect(mockCalls.home).toBe(0)
