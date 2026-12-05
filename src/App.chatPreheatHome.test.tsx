@@ -163,7 +163,7 @@ jest.mock('@/services/chatWorkerBridge', () => new Proxy({
 		if (!mockTail.pending) return Promise.resolve(mockTail.ok)
 		return new Promise<boolean>((r) => { mockTailWaiters.push(r) })
 	},
-	readDecryptedChatHistory: async () => null,
+	readDecryptedChatHistory: async () => [],
 }, { get: (t: any, k: string) => (k in t ? t[k] : mockDeepStub()) }))
 jest.mock('@/services/argon2WorkerBridge', () => mockDeepStub())
 jest.mock('@/services/chatMediaWorkerBridge', () => mockDeepStub())
