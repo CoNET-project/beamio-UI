@@ -263,9 +263,9 @@ describe('a shell with a pre-read that answers unknown: the start keeps waiting 
 	})
 })
 
-// A failed confirming read remains unknown and retains the existing records.
+// A failed confirming read is unknown: it waits inside the 12 s read deadline and keeps the existing records (PM 2026-12-05, J58).
 describe('a shell whose confirming read fails (read_error)', () => {
-	it('retry, never the onboarding or home, nothing written', async () => {
+	it('inside the 12 s read deadline: a wait, never the home, nothing written', async () => {
 		const g = globalThis as Record<string, any>
 		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'unknown', reason: 'read_error' }]
 		renderAt('/settings')
@@ -274,6 +274,15 @@ describe('a shell whose confirming read fails (read_error)', () => {
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
 		expect(g.__persistCalls.n).toBe(0)
 	})
+
+	it('12 s after the first failure: the onboarding opens, the records are kept, nothing written', async () => {
+		const g = globalThis as Record<string, any>
+		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'unknown', reason: 'read_error' }]
+		renderAt('/settings')
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 16_000 })
+		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
+		expect(g.__persistCalls.n).toBe(0)
+	}, 20_000)
 })
 
 describe('a shell with no pre-read command (unsupported, an older build): walletStatus confirms, only an explicit no_key opens the create page', () => {

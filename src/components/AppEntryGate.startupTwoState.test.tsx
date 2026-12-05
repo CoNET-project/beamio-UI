@@ -438,7 +438,7 @@ describe('the onboarding is confirmed by one real native read (SR-10 .. SR-16, S
 	})
 
 	// An unknown confirming read is never absence evidence.
-	it('SR-15: the confirming read fails (read_error): retry, no home or write', async () => {
+	it('SR-15: the confirming read fails (read_error): a wait inside the 12 s read deadline, no home or write', async () => {
 		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'unknown', reason: 'read_error' }]
 		renderAt('/home')
 		await waitFor(() => expect(g.__logs.some((l: string) => /onboarding confirmation read=unknown/.test(l))).toBe(true), { timeout: 8000 })
@@ -446,6 +446,14 @@ describe('the onboarding is confirmed by one real native read (SR-10 .. SR-16, S
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 		expect(g.__persistCalls.n).toBe(0)
 	})
+
+	it('SR-15 at 12 s: the confirming read_error past the read deadline goes to the onboarding, the records kept, nothing written', async () => {
+		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'unknown', reason: 'read_error' }]
+		renderAt('/home')
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 16_000 })
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		expect(g.__persistCalls.n).toBe(0)
+	}, 20_000)
 
 	it('SR-12/13: both reads say there is no mnemonic (an address or an old key may still exist): the onboarding, as before', async () => {
 		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'absent' }]
@@ -534,7 +542,7 @@ describe('③ empty and read failure: empty is onboarding; a read failure is hel
 		expect(g.__persistCalls.n).toBe(0)
 	})
 
-	it('③b read_error: retry with data kept, nothing written', async () => {
+	it('③b read_error: a wait inside the 12 s read deadline, data kept, nothing written', async () => {
 		g.__prereadAnswers = [{ kind: 'unknown', reason: 'read_error' }]
 		renderAt('/home')
 		await settle(1500)
@@ -544,6 +552,14 @@ describe('③ empty and read failure: empty is onboarding; a read failure is hel
 		expect(g.__logs.some((l: string) => /read_error|record_unreadable/.test(l))).toBe(true)
 		expect(g.__logs.some((l: string) => /confirmed_absent|reason=pre_read_unsupported/.test(l))).toBe(false)
 	})
+
+	it('③b at 12 s: the read_error past the read deadline goes to the onboarding, data kept, nothing written', async () => {
+		g.__prereadAnswers = [{ kind: 'unknown', reason: 'read_error' }]
+		renderAt('/home')
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 16_000 })
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		expect(g.__persistCalls.n).toBe(0)
+	}, 20_000)
 })
 
 describe('R4 (PM 2026-12-05): a pending passcode sync ends at the next read answer that is not passcode_not_provided', () => {
