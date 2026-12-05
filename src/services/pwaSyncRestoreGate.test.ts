@@ -108,6 +108,30 @@ describe('the gate: a sync waits while a restore is pending', () => {
 	})
 })
 
+describe('U-8: failed and overlapping restores', () => {
+	it('a restore that fails while another is pending does not open the gate; the sync is sent only after the last one ends', async () => {
+		const log: string[] = []
+		let finishB: () => void = () => undefined
+		const a = withPgpRestoreGate(async () => {
+			log.push('A-fail')
+			throw new Error('A failed')
+		})
+		const b = withPgpRestoreGate(() => new Promise<void>((resolve) => {
+			log.push('B')
+			finishB = resolve
+		}))
+		const sync = throughPwaSyncGate(async () => {
+			log.push('sync')
+		})
+		await expect(a).rejects.toThrow('A failed')
+		await tick()
+		expect(log).toEqual(['A-fail', 'B'])
+		finishB()
+		await Promise.all([b, sync])
+		expect(log).toEqual(['A-fail', 'B', 'sync'])
+	})
+})
+
 describe('the cipher sync sender: a request made during a restore reaches the shell only after it', () => {
 	it('is held until the restore ends; the request keeps its reqId and seq and its reply is mapped as before', async () => {
 		let finishRestore: () => void = () => undefined
