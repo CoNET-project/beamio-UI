@@ -31,7 +31,7 @@
     "test:voice": "tsx scripts/testVoiceReorder.ts && tsx scripts/testVoiceEntryPool.ts && tsx scripts/testVoicePeerWait.ts && tsx scripts/testInboundArmor.ts",
     "test:local": "tsx scripts/testLocalChatStore.ts",
     "test:history": "tsx scripts/testHistorySyncAdopt.ts",
-    "test:history-return": "tsx scripts/testHistoryReturnFormat.ts && tsx scripts/testHistoryBridge.ts",
+    "test:history-return": "tsx scripts/testHistoryReturnFormat.ts && tsx scripts/testHistoryBridge.ts && tsx scripts/testHistoryParkEpoch.ts",
     "test:plaincache": "tsx scripts/testPlainCacheLegacy.ts",
     "test:libraryrow": "tsx scripts/testLibraryRowConfirm.ts",
     "test:remotecommit": "tsx scripts/testRemoteCommit.ts",
