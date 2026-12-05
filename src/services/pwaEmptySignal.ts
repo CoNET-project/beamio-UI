@@ -10,6 +10,7 @@
  */
 import { sendShellWalletSyncCommand, shellRecordTransportKind } from './shellRecordTransport'
 import { pwaWalletSyncReqIdFor } from './reqIdSpaces'
+import { throughPwaSyncGate } from './pwaSyncRestoreGate'
 import { nextShellTxSeq } from './shellTxSeq'
 import { pageMnemonicField } from './pageMnemonicField'
 import { isShellContext } from './shellContext'
@@ -55,7 +56,8 @@ export async function sendPwaEmptySignalIfExplicitEmpty(input: {
 		pwaState: PWA_EMPTY_SIGNAL_STATE,
 	}
 	try {
-		const answer = await sendShellWalletSyncCommand(cmd)
+		// H-3 (PWA review R3 §三): the empty signal is a pwaWalletSync command (the same reqId and seq space, the same transport), so it waits for a restore in progress
+const answer = await throughPwaSyncGate(() => sendShellWalletSyncCommand(cmd))
 		if (answer.kind === 'payload') {
 			publishNativePwaLog('info', `[pwaEmptySignal] sent seq=${seq} pwaState=${PWA_EMPTY_SIGNAL_STATE}`)
 			return 'sent'
