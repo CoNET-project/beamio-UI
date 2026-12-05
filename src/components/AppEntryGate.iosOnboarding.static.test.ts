@@ -138,7 +138,7 @@ describe('item 7 r2: the wiring in AppEntryGate and accountJudgement (static, ga
 		expect(callAt).toBeGreaterThan(preUnknownAt)
 		expect(waitAt).toBeGreaterThan(callAt)
 		expect(gate.indexOf('quickPrereadRetryRef.current = true')).toBeLessThan(callAt)
-		expect(gate.indexOf("if (readFailureDue(pre.reason === 'read_error')) {")).toBeGreaterThan(callAt)
+		expect(gate.indexOf("if (readFailureDue(false)) {")).toBeGreaterThan(callAt)
 	})
 	it('the gate imports the one predicate and no longer the old per-gate rule', () => {
 		expect(gate).toContain('isColdStartReadFailure } from')
@@ -206,7 +206,7 @@ describe('item 7 r2: the wiring in AppEntryGate and accountJudgement (static, ga
 	it('the confirmation uses the same predicate on the same read_error class: proceed_unreadable only on onboard, the page is not read after Home', () => {
 		const at = gate.indexOf("if (real.kind === 'unknown' && real.reason === 'read_error') {")
 		expect(at).toBeGreaterThan(0)
-		const confirm = gate.slice(at, gate.indexOf('if (readFailureDue(real.kind', at))
+		const confirm = gate.slice(at, gate.indexOf('if (readFailureDue(false)) return', at))
 		expect(confirm).toContain('const pageEv = homeShownRef.current || homeSeenInSessionRef.current ? null : await takePageMnemonicRead()')
 		expect(confirm).toContain('const cold = await coldStartReadFailure(reqId, read.ticket, { kind: real.kind, reason: real.reason }, pageEv)')
 		expect(confirm).toContain("if (cold === 'stale') return 'handled'")

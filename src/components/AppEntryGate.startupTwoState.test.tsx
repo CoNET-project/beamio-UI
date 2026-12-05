@@ -437,11 +437,11 @@ describe('the onboarding is confirmed by one real native read (SR-10 .. SR-16, S
 	})
 
 	// An unknown confirming read is never absence evidence.
-	it('SR-15: the confirming read fails (read_error): the onboarding at once (PM J58), no home or write', async () => {
+	it('SR-15: the confirming read fails (read_error): retry, no home or write', async () => {
 		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'unknown', reason: 'read_error' }]
 		renderAt('/home')
 		await waitFor(() => expect(g.__logs.some((l: string) => /onboarding confirmation read=unknown/.test(l))).toBe(true), { timeout: 8000 })
-		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 8000 })
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 		expect(g.__persistCalls.n).toBe(0)
 	})
@@ -533,11 +533,11 @@ describe('③ empty and read failure: empty is onboarding; a read failure is hel
 		expect(g.__persistCalls.n).toBe(0)
 	})
 
-	it('③b read_error: a definite read error goes to the onboarding at once (J58), data kept, nothing written', async () => {
+	it('③b read_error: retry with data kept, nothing written', async () => {
 		g.__prereadAnswers = [{ kind: 'unknown', reason: 'read_error' }]
 		renderAt('/home')
 		await settle(1500)
-		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 		expect(g.__persistCalls.n).toBe(0)
 		expect(g.__logs.some((l: string) => /read_error|record_unreadable/.test(l))).toBe(true)

@@ -1,8 +1,8 @@
 /**
  * Commit A follow-up (PM J47, 2026-12-05; J48 final rule): the read deadline (12 s) ends in the onboarding, and no read-failure wait skips it.
  * - J58 1 (supersedes J47 1): the deadline path opens the onboarding directly (goOnboarding; no confirming read; no explicit-empty signal).
- * - J58 beta (supersedes J47 2): the pre-read unknown path asks readFailureDue(pre.reason === 'read_error'): a definite read error goes to the
- *   onboarding at once; any other unknown waits for the 12 s deadline.
+ * - J47 2 (kept; PM J58 beta not applied, item 7 r3 conflict): the pre-read unknown path asks readFailureDue(false): a read_error stays a wait
+ *   until the 12 s deadline, except the cold-start predicate above it.
  * - J47 3: every native start retry except the pending passcode is bounded; native_locked stays a wait and is not judged by the deadline.
  * - J48: no qualifying phrase (a private key alone included) goes to the onboarding; no compatibility path for it.
  * - S25 D1 (decided): acceptInvalid is passed only by the start route. The deadline path passes none, so a confirmed invalid phrase there still
@@ -40,16 +40,16 @@ describe('J58 1: the read deadline ends in the onboarding, not in a wait (direct
 		expect(SRC).toContain("const verdict = opts?.alreadyConfirmed === true ? 'proceed' : await confirmNoMnemonicOnNative(reqId)")
 	})
 
-	it('the pre-read unknown path asks readFailureDue(pre.reason === \'read_error\') before it opens the onboarding or waits (J58 beta)', () => {
-		const anchor = indexOrFail('a definite read error (read_error) goes to the onboarding at once')
-		const due = SRC.indexOf("if (readFailureDue(pre.reason === 'read_error')) {", anchor)
+	it('the pre-read unknown path asks readFailureDue(false) before it opens the onboarding or waits (J47 2; item 7 r3)', () => {
+		const anchor = indexOrFail('item 7 r3 (Peter 2026-12-04): a read_error without a checked category stays a wait')
+		const due = SRC.indexOf('if (readFailureDue(false)) {', anchor)
 		expect(due).toBeGreaterThan(anchor)
 		const open = SRC.indexOf('openOnboardingAfterReadFailure(reqId, `pre-read ${pre.reason ?? \'unknown\'}`)', due)
 		const wait = SRC.indexOf("`native pre-read unknown (${pre.reason ?? 'unknown'}): retry, no verdict`", due)
 		expect(open).toBeGreaterThan(due)
 		expect(wait).toBeGreaterThan(open)
-		// J58 beta: the definite form is the pre-read rule again
-		expect(SRC).toContain("if (readFailureDue(pre.reason === 'read_error')) {")
+		// item 7 r3: the definite form is not the pre-read rule
+		expect(SRC).not.toContain("if (readFailureDue(pre.reason === 'read_error')) {")
 	})
 })
 

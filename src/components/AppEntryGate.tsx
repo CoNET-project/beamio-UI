@@ -1458,7 +1458,7 @@ export default function AppEntryGate() {
 					return 'proceed_unreadable'
 				}
 			}
-			if (readFailureDue(real.kind === 'unknown' && real.reason === 'read_error')) return 'proceed_unreadable'
+			if (readFailureDue(false)) return 'proceed_unreadable'
 			logStartRoute(reqId, 'none_yet')
 			startupWait(
 				real.kind === 'invalid'
@@ -1985,8 +1985,8 @@ export default function AppEntryGate() {
 					})
 					return
 				}
-				// J58 (2026-12-05): a definite read error (read_error) goes to the onboarding at once; any other unknown waits for the 12 s read deadline (readFailureStep)
-				if (readFailureDue(pre.reason === 'read_error')) {
+				// item 7 r3 (Peter 2026-12-04): a read_error without a checked category stays a wait; only the cold-start predicate above goes to the onboarding at once. The 12 s read deadline decides the rest (readFailureStep, definite=false). PM J58 beta is not applied here: it conflicts with item 7 r3.
+				if (readFailureDue(false)) {
 					openOnboardingAfterReadFailure(reqId, `pre-read ${pre.reason ?? 'unknown'}`)
 					return
 				}
