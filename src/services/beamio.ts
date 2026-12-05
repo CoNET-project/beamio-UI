@@ -1493,7 +1493,8 @@ const readRecordDoc = async (docId: string): Promise<Loose | null> => {
  * secrets stay guarded by the write. Only another owner's readable record, or one this version cannot read, can be an empty base, and only
  * on the canonical group. An unreadable route target is not emptied itself: the canonical group is judged the same way before it is used.
  */
-const explicitRestoreTargetForOwner = async (owner: string): Promise<{ target: string; treatAsEmpty: boolean }> => {
+// exported for the R3 unit test (explicitRestoreTargetForOwner.r3.test.ts); no other module uses it
+export const explicitRestoreTargetForOwner = async (owner: string): Promise<{ target: string; treatAsEmpty: boolean }> => {
   const canonical = groupDocId(owner)
   const keepsGuard = (record: Loose | null): boolean => !!record && (!ownerOfRecord(record) || ownerOfRecord(record) === owner)
   const raw = await readDocTitle(ownerRouteDocId(owner))
