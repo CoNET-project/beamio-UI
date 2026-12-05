@@ -48,7 +48,8 @@ describe('walletStatus and the pre-read (the entry gate, AppEntryGate.tsx)', () 
 		expect(wait).toMatch(/step\.kind === 'exhausted'[\s\S]{0,400}return\n/)
 	})
 	it('it is reset by a success (markDecided) and by the return to the foreground', () => {
-		expect(gate).toMatch(/const markDecided = \(\) => \{\n\t\tboundedNotReadyRef\.current = 0\n\t\tcoldBackoffRef\.current\.reset\(\)/)
+		// markDecided starts by clearing the read deadline timer (PM 2026-12-05 forward fix); the reset lines follow it
+		expect(gate).toMatch(/const markDecided = \(\) => \{[\s\S]{0,400}?\n\t\tboundedNotReadyRef\.current = 0\n\t\tcoldBackoffRef\.current\.reset\(\)/)
 		expect(gate).toMatch(/startupRetryRef\.current = undefined\n\t\t\tcoldBackoffRef\.current\.reset\(\)\n\t\t\tpublishNativePwaLog\('info', `\[reread\]/)
 	})
 	it('the log lines carry the command, the attempt number and the elapsed time only', () => {

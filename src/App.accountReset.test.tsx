@@ -609,8 +609,8 @@ describe('Y.163: silent entry, no picker, no popup, data kept (iOS)', () => {
 		expect(screen.queryByText('ONBOARDING_MARK')).toBeNull()
 		expect(snapshot()).toBe(before)
 	}, 15000)
-	// Rewritten for the current rule: the startup wait re-reads on its interval until a definite answer. The re-read is a read: 60 s of
-	// fake time writes nothing, shows no popup and never onboards.
+	// Rewritten for the current rule (PM 2026-12-05, J39/J58): the startup wait re-reads on its interval; 12 s after the first read failure
+	// it goes to onboarding, and the stored records are kept. The re-reads write nothing and show no popup.
 	/** Moves the fake clock in 100 ms steps; each step settles the microtask queue first (the gate awaits before it sends a request). */
 	const tick = async (ms: number) => {
 		for (let i = 0; i < ms / 100; i += 1) {
@@ -620,7 +620,7 @@ describe('Y.163: silent entry, no picker, no popup, data kept (iOS)', () => {
 			})
 		}
 	}
-	it('8. a failed startup read keeps re-reading after the old deadline; no onboarding or write', async () => {
+	it('8. a failed startup read waits for the 12 s read deadline, then goes to onboarding with the records kept (no write, no wipe)', async () => {
 		race.answered = true
 		race.caps = [...BOTH_CAPS]
 		race.native = { status: 'not_ready', notReadyReason: 'unreadable' }
@@ -636,21 +636,21 @@ describe('Y.163: silent entry, no picker, no popup, data kept (iOS)', () => {
 			expect(publishNativePwaLog).toHaveBeenCalledWith('warn', expect.stringContaining('startup wait'))
 			const before = snapshot()
 			const reachBefore = race.reachCalls
-			for (let i = 0; i < 12; i += 1) {
+			// 2 s + 9 s = 11 s after the first read failure (the 12 s deadline starts there, at about 0 s): still a wait with re-reads
+			for (let i = 0; i < 9; i += 1) {
 				await tick(1_000)
 			}
-			// before the deadline: a wait with re-reads
 			expect(race.reachCalls).toBeGreaterThan(reachBefore)
 			expect(snapshot()).toBe(before)
 			expect(screen.queryByText('ONBOARDING_MARK')).toBeNull()
-			for (let i = 0; i < 48; i += 1) {
+			// 17 s: past the 12 s read deadline (PM J39/J58). The read failure goes to onboarding; the stored records are kept, nothing written or wiped
+			for (let i = 0; i < 6; i += 1) {
 				await tick(1_000)
 			}
 			await act(async () => {
 				await Promise.resolve()
 			})
-			// An unknown read never becomes a confirmed absence after a timer expires.
-			expect(screen.queryByText('ONBOARDING_MARK')).toBeNull()
+			expect(screen.queryByText('ONBOARDING_MARK')).toBeTruthy()
 			expect(snapshot()).toBe(before)
 			expect(race.wipes).toBe(0)
 		} finally {
