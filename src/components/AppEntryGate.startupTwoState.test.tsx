@@ -553,6 +553,20 @@ describe('③ empty and read failure: empty is onboarding; a read failure is hel
 		expect(g.__logs.some((l: string) => /confirmed_absent|reason=pre_read_unsupported/.test(l))).toBe(false)
 	})
 
+	it('J66 storage_locked (a native storage-class lock, not a passcode or vault unlock): a wait before 12 s; past the read deadline the onboarding, data kept, nothing written', async () => {
+		// Source (2026-12-05): iOS BeamioNativeWallet.storageDerivedLocked (key record present but unreadable) and Android ShellRecord.resolveAccount Locked
+		// (no account resolved; passcode accounts are answered earlier as passcode_not_provided). Storage class: the 12 s deadline applies.
+		g.__prereadAnswers = [{ kind: 'unknown', reason: 'storage_locked' }]
+		renderAt('/home')
+		await settle(1500)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		expect(g.__persistCalls.n).toBe(0)
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 16_000 })
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		expect(g.__persistCalls.n).toBe(0)
+	}, 25_000)
+
 	it('③b at 12 s: the read_error past the read deadline goes to the onboarding, data kept, nothing written', async () => {
 		g.__prereadAnswers = [{ kind: 'unknown', reason: 'read_error' }]
 		renderAt('/home')
