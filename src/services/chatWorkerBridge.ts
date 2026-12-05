@@ -22,7 +22,7 @@ import { sharedOfferGate } from './routeOfferGate'
 import { invalidateStoredTrust } from './receiptRouteTrust'
 import { createRouteTable, applyRouteEligibility, type RouteTable, type RouteEligibility } from './nativeRouteTable'
 import { onShellPublicEoaChange, shellPublicEoaOrEmpty } from './nativeIdentityPublic'
-import { qaSendStage, qaLine, qaErrorName, qaErrorCode } from '@/utils/qaLog'
+import { qaSendStage, qaLine, qaErrorName } from '@/utils/qaLog'
 import { QA_BROWSER_SEND_TRACE, qaEvent, qaTraceBrowserMode, qaTraceSend, qaTraceBrowserMailboxAck, qaInvalidateBrowserListener } from '@/utils/qaAckOrder'
 import { QA_FUTURE_SAMPLE_TRACE, qaSampleChatInitStage, qaSampleListenerListening, qaSampleReceiverSdkEvent, qaSampleSdkFactory, qaSampleSelectBrowserListener, qaSampleStopListener, qaSampleWorkerCreated, qaSampleWorkerReady, type QaChatInitAttempt, type QaSampleGeneration } from '@/utils/qaFutureSampleTrace'
 import { qaPlainPurgeEventsOf } from '@/utils/qaPlainCache'
@@ -102,7 +102,7 @@ import { NATIVE_WALLET_ESTABLISHED_EVENT } from './nativeWalletEstablished'
 import { createInitRefusalLatch, type IdentityClosedInitReason } from './nativeInitRefusal'
 import { isMailboxAckSent, noteMailboxAckSent } from '../utils/chatDeliveryReceipt'
 import { WORKER_READY_TIMEOUT, WorkerReadyTimeout, withWorkerReadyWatchdog } from './workerReadyWatchdog'
-import { chatAccessRefused } from './passcode/chatAccessGuard'
+import { chatAccessRefused, getChatAccessState, subscribeChatAccess } from './passcode/chatAccessGuard'
 /** how long a simulated `timeout` holds one native send attempt (hook variant only) */
 const NATIVE_FAULT_TIMEOUT_MS = 8_000
 
@@ -529,11 +529,15 @@ export const loadWorkerHistory = async (
 	options?: HistoryLoadOptions,
 	caller: HistoryLoadCaller = 'other',
 ): Promise<void> => {
-	// unit e: no history load while the UI is locked (no bridge request).
-	if (chatAccessRefused('history_load')) return
-	// the load's new entries reach the page through the history buffer (see the buffer handler below). Nothing is read back and
-	// re-sent to the listeners after a load: that replayed the whole history on every gossip restart.
-	await historyLoadPath.load(options, caller, activeClient !== null)
+	try {
+		// J72: a locked load waits for the unlock (it is not dropped and no request is sent while the chat is locked). The load's new entries
+		// reach the page through the history buffer (see the buffer handler below). Nothing is read back and re-sent to the listeners after a
+		// load: that replayed the whole history on every gossip restart.
+		await whenChatUnlocked()
+		await historyLoadPath.load(options, caller, activeClient !== null)
+	} catch (ex) {
+		publishNativePwaLog('warn', `[chatHistory] history.load ended: ${historyCodeOf(ex)}`)
+	}
 }
 
 /**
@@ -588,16 +592,63 @@ export const onHistoryLoadOutcome = (cb: () => void): (() => void) => {
 /** The active client's outcome (historyLoadOutcome.ts). */
 export const historyLoadOutcome = (): HistoryLoadOutcome => loadOutcomeOfClient(activeClient)
 
-export const readDecryptedChatHistory = async (
-	options?: HistoryReadOptions,
-): Promise<HistoryEntry[] | null> => {
-	if (chatAccessRefused('history_read')) return null
-	if (!activeClient) return null
-	try {
-		return await activeClient.history.read(options)
-	} catch {
-		return null
+/**
+ * J72 (TABLE-history-return-format-j71-20261205-r2, section 3): a history read or load waits while there is no worker client (SESSION)
+ * and while the chat is locked (LOCKED). A wait is not an error, and no "not ready" answer is given. A wait ends with the client's answer,
+ * when the client it waits for is replaced (history_owner_changed), or at teardown (history_owner_changed). No timer is set here: the
+ * client's own IO timeouts turn a wait into an error.
+ */
+type HistoryWait = { resolve: () => void; reject: (error: Error) => void }
+const historyWaits = new Set<HistoryWait>()
+/** A session or an unlock happened: every wait looks again. */
+const wakeHistoryWaits = (): void => {
+	for (const wait of [...historyWaits]) {
+		historyWaits.delete(wait)
+		wait.resolve()
 	}
+}
+/** Teardown: every wait ends with `code`. */
+const endHistoryWaits = (code: string): void => {
+	for (const wait of [...historyWaits]) {
+		historyWaits.delete(wait)
+		wait.reject(new Error(code))
+	}
+}
+const nextHistoryWake = (): Promise<void> =>
+	new Promise<void>((resolve, reject) => {
+		historyWaits.add({ resolve, reject })
+	})
+subscribeChatAccess(() => {
+	if (!getChatAccessState().locked) wakeHistoryWaits()
+})
+/** The fixed code of a failed call (its message), or the text of anything else. */
+const historyCodeOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+/**
+ * Resolves with the worker client once there is one and the chat is not locked. A client that is replaced while the wait lasts ends it
+ * with history_owner_changed (a wait that began with no client takes the first client).
+ */
+const whenHistoryReady = async (): Promise<ChatWorkerClient> => {
+	const owner = activeClient
+	for (;;) {
+		const client = activeClient
+		if (client && !getChatAccessState().locked) return client
+		await nextHistoryWake()
+		if (owner && activeClient !== owner) throw new Error('history_owner_changed')
+	}
+}
+/** A load waits for the unlock (LOCKED); it does not need a client, the load queue waits for that (historyLoadPath.ts). */
+const whenChatUnlocked = async (): Promise<void> => {
+	const owner = activeClient
+	while (getChatAccessState().locked) {
+		await nextHistoryWake()
+		if (owner && activeClient !== owner) throw new Error('history_owner_changed')
+	}
+}
+
+export const readDecryptedChatHistory = async (options?: HistoryReadOptions): Promise<HistoryEntry[]> => {
+	// the answer is the entries, or the fixed code of the failure (the caller decides what a failure shows)
+	const client = await whenHistoryReady()
+	return client.history.read(options)
 }
 
 /**
@@ -609,8 +660,13 @@ export const openLocalChatPage = async (
 	convKey: string,
 	viewport: ChatLocalViewport,
 ): Promise<ChatLocalPageResult | null> => {
-	if (chatAccessRefused('local_read')) return null
-	const h = activeClient?.history
+	let client: ChatWorkerClient
+	try {
+		client = await whenHistoryReady()
+	} catch {
+		return null
+	}
+	const h = client.history
 	if (!h || typeof h.openConversation !== 'function') return null
 	try {
 		return await h.openConversation(convKey, viewport)
@@ -621,14 +677,24 @@ export const openLocalChatPage = async (
 
 /**
  * The page's read result for the signal. A chat with no local library or no record answers `no_library` (a normal empty session,
- * never a notice); a read that fails or cannot be opened answers `read_error` (unreadable). openLocalChatPage keeps its null for the merge.
+ * never a notice); a read that fails or cannot be opened answers `read_error` with the fixed code (unreadable). A read replaced by a
+ * new session answers `read_error` with history_owner_changed, which the page does not show as unreadable.
  */
-export type LocalChatHistoryRead = { kind: 'page'; source: string; items: number } | { kind: 'no_library' } | { kind: 'not_ready' } | { kind: 'read_error' }
+export type LocalChatHistoryRead =
+	| { kind: 'page'; source: string; items: number }
+	| { kind: 'no_library' }
+	| { kind: 'not_ready' }
+	| { kind: 'read_error'; code: string }
 export const readLocalChatHistory = async (convKey: string, viewport: ChatLocalViewport): Promise<LocalChatHistoryRead> => {
-	// unit e: locked is not judged as a result (the page shows nothing); no bridge request.
-	if (chatAccessRefused('local_read')) return { kind: 'not_ready' }
-	const h = activeClient?.history
-	// no history client yet: not ready, nothing is judged
+	// J72: waits for the client and for the unlock; no answer is given while it waits
+	let client: ChatWorkerClient
+	try {
+		client = await whenHistoryReady()
+	} catch (e) {
+		return { kind: 'read_error', code: historyCodeOf(e) }
+	}
+	const h = client.history
+	// no history client with a local library: not ready, nothing is judged
 	if (!h || typeof h.openConversation !== 'function') return { kind: 'not_ready' }
 	// a native shell client has no page-side local library (its openConversation is a stub): no judgement, no notice
 	if (activeClientIsNative && !NATIVE_CLIENT_HAS_LOCAL_LIBRARY) {
@@ -646,8 +712,9 @@ export const readLocalChatHistory = async (convKey: string, viewport: ChatLocalV
 		if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `local_read kind=page source=${String(page.source)} items=${page.items.length}`)
 		return { kind: 'page', source: page.source, items: page.items.length }
 	} catch (e) {
-		if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `local_read kind=read_error name=${qaErrorName(e)} code=${qaErrorCode(e)} op=openConversation`)
-		return { kind: 'read_error' }
+		const code = historyCodeOf(e)
+		if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `local_read kind=read_error name=${qaErrorName(e)} code=${code} op=openConversation`)
+		return { kind: 'read_error', code }
 	}
 }
 
@@ -656,13 +723,18 @@ export const loadOlderLocalChatPage = async (
 	cursor: string,
 	viewport: ChatLocalViewport,
 ): Promise<ChatLocalPageResult | null> => {
-	if (chatAccessRefused('local_read')) return null
-	const h = activeClient?.history
+	let client: ChatWorkerClient
+	try {
+		client = await whenHistoryReady()
+	} catch {
+		return null
+	}
+	const h = client.history
 	if (!h || typeof h.loadOlder !== 'function') return null
 	try {
 		return await h.loadOlder(convKey, cursor, viewport)
 	} catch {
-		// `cursor_invalid` and other failures: the caller reopens the conversation
+		// `cursor_invalid` (bad_request) and other failures: the caller reopens the conversation
 		return null
 	}
 }
@@ -890,6 +962,7 @@ export interface StartWorkerGossipParams {
 
 /** Tear down the active worker listen client (idempotent). */
 export const stopWorkerGossip = (): void => {
+	endHistoryWaits('history_owner_changed')
 	qaInvalidateBrowserListener()
 	if (QA_FUTURE_SAMPLE_TRACE) qaSampleStopListener()
 	if (activeClient) {
@@ -1095,6 +1168,7 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 		p.onLog?.('info', 'chat listen: TypeScript gossip Worker (browser)')
 	}
 	activeClient = client
+	wakeHistoryWaits()
 	if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('chat_client_created')
 	activeClientEoa = eoaAddress.toLowerCase()
 	activeClientIsNative = useIosNative || useAndroidNative
@@ -1217,6 +1291,7 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 			}
 		}
 		if (activeClient === client) {
+			endHistoryWaits('history_owner_changed')
 			if (!activeClientIsNative && activeClientEoa) closeBrowserVoiceCall('transport_stopped', activeClientEoa)
 			try {
 				client.destroy()

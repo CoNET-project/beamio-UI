@@ -65,10 +65,11 @@ export type LocalHistoryRead = { kind: 'read'; items: number } | { kind: 'no_lib
  * Maps the page's read result. `no_library` (a chat with no local library or no record) and an empty local page are both a normal empty session.
  * A read error, or a page that cannot be trusted (not local, with items), is unreadable: it is never shown as an empty history.
  */
-export function historyReadOf(raw: { kind: 'page'; source: string; items: number } | { kind: 'no_library' } | { kind: 'not_ready' } | { kind: 'read_error' }): LocalHistoryRead {
+export function historyReadOf(raw: { kind: 'page'; source: string; items: number } | { kind: 'no_library' } | { kind: 'not_ready' } | { kind: 'read_error'; code?: string }): LocalHistoryRead {
 	if (raw.kind === 'no_library') return { kind: 'no_library' }
 	if (raw.kind === 'not_ready') return { kind: 'not_read' }
-	if (raw.kind === 'read_error') return { kind: 'unreadable' }
+	// J72: a read replaced by a new session is not a failure (no notice), as the corpus read
+	if (raw.kind === 'read_error') return raw.code === 'history_owner_changed' ? { kind: 'not_read' } : { kind: 'unreadable' }
 	// a page that is not from the local library is a read error (Y.102 3), whatever it holds
 	if (raw.source !== 'local') return { kind: 'unreadable' }
 	return { kind: 'read', items: raw.items }

@@ -22,8 +22,9 @@ export interface HistoryLoadPathDeps<O> {
 
 export interface HistoryLoadPath<O> {
 	/**
-	 * A load request. `ready` is false while no worker client exists: the request is queued and resolves at once. When ready, the queued
-	 * request (if any) is merged into this one and the result goes through the gate.
+	 * A load request. `ready` is false while no worker client exists: the request is queued, and its promise settles only when the
+	 * queued request has run (J72: a load waits for the client; it does not resolve at once). When ready, the queued request (if any) is
+	 * merged into this one and the result goes through the gate; the queued waiters settle with it.
 	 */
 	load(options: O | undefined, caller: HistoryLoadCaller, ready: boolean): Promise<void>
 	/** Counts the batch's entries in the gate, then forwards the same batch object. */
@@ -33,24 +34,30 @@ export interface HistoryLoadPath<O> {
 }
 
 export function createHistoryLoadPath<O>(deps: HistoryLoadPathDeps<O>): HistoryLoadPath<O> {
-	let queued: { options?: O; caller: HistoryLoadCaller } | null = null
+	/** The callers that wait for the queued request: each settles with the run that carries its request. */
+	type Waiter = { resolve: () => void; reject: (error: unknown) => void }
+	let queued: { options?: O; caller: HistoryLoadCaller; waiters: Waiter[] } | null = null
 
 	return {
 		load(options, caller, ready) {
 			if (!ready) {
 				const prev = queued
-				queued = {
-					options: options ?? prev?.options,
-					caller: prev ? strongerHistoryCaller(prev.caller, caller) : caller,
-				}
-				deps.onQueued?.()
-				return Promise.resolve()
+				return new Promise<void>((resolve, reject) => {
+					queued = {
+						options: options ?? prev?.options,
+						caller: prev ? strongerHistoryCaller(prev.caller, caller) : caller,
+						waiters: [...(prev?.waiters ?? []), { resolve, reject }],
+					}
+					deps.onQueued?.()
+				})
 			}
 			const flushed = queued
 			queued = null
 			const opts = options ?? flushed?.options
 			const effective = flushed ? strongerHistoryCaller(flushed.caller, caller) : caller
-			return deps.gate.request(effective, () => deps.runLoad(opts))
+			const run = deps.gate.request(effective, () => deps.runLoad(opts))
+			for (const waiter of flushed?.waiters ?? []) void run.then(waiter.resolve, waiter.reject)
+			return run
 		},
 		deliverBuffer(batch, forward) {
 			deps.gate.noteDelivered(Array.isArray(batch?.entries) ? batch!.entries.length : 0)

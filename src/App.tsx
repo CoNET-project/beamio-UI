@@ -2291,15 +2291,16 @@ function AppShell() {
 				await applyNow(entries)
 				return waitForHistoryMerge(() => unmergedHistoryEntries(account, restoredHistoryKeysRef.current, entries).length === 0)
 			},
-			loadOutcome: isShellContext() ? () => historyLoadOutcome() : undefined,
+			// J72: the outcome of the client's full load is read in both modes (a failed load is not whole; 'unknown' counts as whole in the browser)
+			loadOutcome: () => historyLoadOutcome(),
 			isCurrent: (account) => historyAccountNow() === account,
 			boundAccount: () => boundAccountOfActiveClient(),
 			// The seen set is cleared only when the account goes empty or changes; a key that is briefly missing does not clear it.
 			onReset: () => restoredHistoryKeysRef.current.clear(),
 			// shell: a failed or empty read is retried on the cold-start backoff (a 60 s window, no attempt-count stop), and the chat list says
-			// "loading" until the read settles. The browser keeps its rules.
+			// "loading" until the read settles. The browser shows the same status (J72); its retries stay at three attempts.
 			backoff: isShellContext() ? createColdStartBackoff() : undefined,
-			onStatus: isShellContext() ? setHistoryListStatus : undefined,
+			onStatus: setHistoryListStatus,
 			// also to the native log (a production build strips console.info): each corpus read, its entries and its settle reach a device capture
 			log: (line) => publishNativePwaLog('info', line),
 		})

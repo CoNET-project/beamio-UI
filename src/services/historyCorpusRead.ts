@@ -45,6 +45,9 @@ export const CORPUS_READ_MAX_ATTEMPTS = 3
 
 export type CorpusReadReason = 'mount' | 'key_ready' | 'account_changed' | 'worker_ready'
 
+/** The fixed code of a rejected read (its message), or the text of anything else. */
+const errorMessageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
 export interface CorpusReadState {
 	/** The account (accountEoaFor of the signing key). Empty when there is no account yet. */
 	account: string
@@ -57,8 +60,12 @@ export interface CorpusReadState {
 }
 
 export interface CorpusReadDeps {
-	/** Reads the full corpus. Resolves null when the read is not possible (a failure). Called only when the client is bound to the account. */
-	read: () => Promise<HistoryEntry[] | null>
+	/**
+	 * Reads the full corpus. A failure rejects with its fixed code (TABLE-history-return-format-j71-20261205-r2): history_owner_changed
+	 * drops the read with no notice (the next client syncs again); any other rejection is a failed read. Called only when the client is
+	 * bound to the account.
+	 */
+	read: () => Promise<HistoryEntry[]>
 	/** Applies the entries for `account` to the page (the App's merge). Resolving false means that not every entry is in the page yet. */
 	apply: (entries: HistoryEntry[], account: string) => void | Promise<boolean>
 	/** Whether the client's full history load was whole. Default: 'complete' (no such signal). */
@@ -183,13 +190,14 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 				status('error')
 			}
 		}
-		// a read asked for before the load was whole may hold only part of it, whatever the load says when the read answers
-		const outcomeAtStart: HistoryLoadOutcome = deps.backoff ? loadOutcome() : 'complete'
+		// shell: a read asked for before the load was whole may hold only part of it, whatever the load says when the read answers.
+		// browser: only a failed load ('incomplete') is not whole (J72); 'unknown' counts as whole, as before.
+		const outcomeAtStart = loadOutcome()
 		const outcomeNow = (): HistoryLoadOutcome => {
-			const now = deps.backoff ? loadOutcome() : 'complete'
-			return now === 'complete' && outcomeAtStart !== 'complete' ? 'unknown' : now
+			const now = loadOutcome()
+			return deps.backoff && now === 'complete' && outcomeAtStart !== 'complete' ? 'unknown' : now
 		}
-		let pending: Promise<HistoryEntry[] | null>
+		let pending: Promise<HistoryEntry[]>
 		try {
 			pending = deps.read()
 		} catch {
@@ -198,10 +206,6 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 		}
 		pending.then((entries) => {
 			if (myGen !== gen) return
-			if (entries === null) {
-				failed()
-				return
-			}
 			if (!entries.length && deps.backoff) {
 				inFlight = null
 				// an empty read from a client that has just become ready is not "no history": it is read again on the backoff
@@ -233,7 +237,7 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 				if (myGen !== gen) return
 				inFlight = null
 				const outcome = outcomeNow()
-				if (merged && outcome === 'complete') {
+				if (merged && (deps.backoff ? outcome === 'complete' : outcome !== 'incomplete')) {
 					doneFor = key
 					attempts = 0
 					deps.backoff?.reset('historyCorpus')
@@ -261,7 +265,16 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 			}
 			if (applied && typeof applied.then === 'function') applied.then((ok) => finish(ok !== false), () => finish(false))
 			else finish(true)
-		}, failed)
+		}, (error: unknown) => {
+			if (myGen !== gen) return
+			// J72: the client was replaced (history_owner_changed): this read is dropped with no notice; the next client's sync reads again
+			if (errorMessageOf(error) === 'history_owner_changed') {
+				inFlight = null
+				log(`[history] corpus read dropped reason=${reason}: the worker client was replaced`)
+				return
+			}
+			failed()
+		})
 	}
 
 	const sync = (state: CorpusReadState): void => {
@@ -357,7 +370,7 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 			restart()
 		},
 		loadOutcomeChanged() {
-			if (!last || !deps.backoff) return
+			if (!last) return
 			const outcome = loadOutcome()
 			if (outcome === 'complete') {
 				// PM 2026-12-05 (J66 item 4): a read in flight notes the outcome itself before it answers (nativeConetChatTransport.read → noteOutcome).
