@@ -243,6 +243,17 @@ function normalizeHistoryEntries(result: unknown): HistoryEntry[] | null {
 	return out
 }
 
+/**
+ * J77 (ruling 2026-12-05, R4-01; option A, no capability or version field): three page-side guards of the shell history commands are gone because the shell parks
+ * historyRead / historyLoad (r5): the 60 s / 300 s page timeout (J71-4), the 8 s repeat of the first load (J71-5) and the waitReady wait of a history.v2 load / read.
+ * They hold on these premises:
+ *  1. the public OTA stays at 0.52.933, and an already published old shell runs only its embedded ZIP or that OTA, so it never loads PWA >= 0.53.80;
+ *  2. the website build runs in a browser, where history goes through the in-page JS SDK and not through shell commands;
+ *  3. a new PWA ships only embedded in a new shell, and the new shell parks per r5.
+ * Constraints: (a) before a PWA >= 0.53.80 is ever put on the OTA, the old shells that do not park must be handled first, preferably with the existing hello
+ * voiceCallV4 classification (callCapability.ts old_shell / compatible; no protocol change); if that is not enough it goes to Peter, written into the website release
+ * authorisation; (b) an old QA shell on a QA device that is not aligned must be reinstalled with the new shell before history is tested; that is not a defect.
+ */
 /** J71-2: the one reading of a history answer. null = the answer holds no list of rows; rows = what the answer held, readable or not. */
 type HistoryAnswer = { entries: HistoryEntry[]; rows: number }
 function readHistoryAnswer(result: unknown): HistoryAnswer | null {
