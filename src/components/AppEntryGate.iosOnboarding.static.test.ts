@@ -186,7 +186,7 @@ describe('item 7 r2: the wiring in AppEntryGate and accountJudgement (static, ga
 		expect(block.indexOf('return', open)).toBeGreaterThan(open)
 	})
 	it('F2 (r3): the start route keeps the confirmation verdict and forwards an unreadable proceed as skipExplicitEmptySignal', () => {
-		const at = gate.indexOf("const startConfirm = await confirmNoMnemonicOnNative(reqId)")
+		const at = gate.indexOf("const startConfirm = await confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })")
 		expect(at).toBeGreaterThan(0)
 		const route = gate.slice(at, gate.indexOf("\n\t\t\t\treturn\n", at))
 		expect(route).toContain("if (startConfirm === 'handled') return")

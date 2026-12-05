@@ -1997,7 +1997,7 @@ export default function AppEntryGate() {
 			if (outcome.route === 'onboard') {
 				// One real native read confirms the absence before the onboarding opens (shared with every other onboarding entry)
 				// S25 D1: the start route alone accepts a confirmed invalid phrase as no usable phrase (acceptInvalid)
-				// PM r3 F2: the confirmation's verdict is kept. An unreadable proceed sends no explicit-empty signal on this route either.
+				// PM r3 F2: the verdict is kept; an unreadable proceed sends no explicit-empty signal.
 				const startConfirm = await confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })
 				if (startConfirm === 'handled') return
 				// explicit gate: route === 'onboard' (nativeStartRoute) plus confirmNoMnemonicOnNative (walletStatus three-way on every shell)

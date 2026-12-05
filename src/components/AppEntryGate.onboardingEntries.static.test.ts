@@ -68,7 +68,9 @@ expect(SRC).toContain('const r = await capNativeRead(task)')
 	it('the start path confirms with the same function', () => {
 		// S25 D1: the start route's call carries acceptInvalid (the only flagged call; per call site in the test above). Anchored on that text,
 		// not on the page-unknown route's plain call, which this check used to match after D1.
-		expect(SRC).toContain("if ((await confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })) === 'handled') return")
+		// Merge (S25 D1 + item 7 verdict, 2026-12-05): the same call, its verdict kept in startConfirm for skipExplicitEmptySignal.
+		expect(SRC).toContain("const startConfirm = await confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })")
+		expect(SRC).toContain("if (startConfirm === 'handled') return")
 	})
 
 	it('page purge helpers are abolished; no key-only local home in the shell or the browser (the onboarding, data kept)', () => {
