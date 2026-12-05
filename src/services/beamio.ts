@@ -67,7 +67,7 @@ import {ethers, FetchRequest, keccak256, Network, toUtf8Bytes} from 'ethers'
 import { isAccountNotFoundError } from './accountLookupErrors'
 import usdc_abi from './ABI/usdc_abi.json'
 import { encodeInitRaw, parseInitRaw } from './initRecordCodec'
-import { inOnboardingScopeFor, nativeRecordIsOtherAccount, onboardingCreatePassable, runOnboardingWriteScope } from './onboardingWriteScope'
+import { inOnboardingScopeFor, nativeRecordIsOtherAccount, ONBOARDING_PASSABLE_UNAVAILABLE, onboardingCreatePassable, runOnboardingWriteScope } from './onboardingWriteScope'
 import { decideLegacyInit, stripLegacyChatContainers } from './shellLegacyIdbInit'
 import { runAuthorizationSign } from './authorizationSign'
 import { readWalletEoaAddress } from './walletEoaAddress'
@@ -1535,7 +1535,7 @@ const setActiveRecordDoc = async (docId: string, canCommit?: () => boolean): Pro
   return 'announced'
 }
 
-const writeInitObject = async (data: Loose, browserTargetDoc?: string): Promise<void> => {
+const writeInitObject = async (data: Loose, browserTargetDoc?: string, options: { replaceRetained?: boolean } = {}): Promise<void> => {
   // 0.53.39 (independent review item 2): the one persistence writer refuses a record that would lose a stored secret, on both
   // the shell and the browser path. The records built by wrapForDisk already keep the stored secrets; this is the last check before the write.
   // a read that fails throws here: nothing is written and the stored record stays as it is. Only a confirmed absence (null) is an empty record.
@@ -1552,7 +1552,8 @@ const writeInitObject = async (data: Loose, browserTargetDoc?: string): Promise<
   }
   const docId = browserTargetDoc ?? await docForRecord(data)
   // M-2: a target classified as empty (explicit restore) has no stored record to keep.
-  const emptyBase = !!browserTargetDoc && explicitRestoreTreatAsEmpty && browserTargetDoc === explicitRestoreTargetDoc
+  // D F2/F5: a locked copy retained by the caller (byte-equal) is replaced as absent, so the stored record is not read for the keep check
+  const emptyBase = options.replaceRetained === true || (!!browserTargetDoc && explicitRestoreTreatAsEmpty && browserTargetDoc === explicitRestoreTargetDoc)
   assertStoredSecretsKept((emptyBase ? {} : ((await readRecordDoc(docId)) ?? {})) as Loose, data)
   await storageHashData(docId, encodeInitRaw(data))
   await activateAfterRestoreWrite(docId)
@@ -1631,11 +1632,45 @@ export const flushShellNativeSync = async (): Promise<void> => {
 }
 
 /**
+ * D F2 (DESIGN-D-r1 §二, REVIEW-D-r2 §一 F2): the name of a retained copy of a locked page record: wallet-retained-<owner>-<UTC digits>.
+ * Never a wallet record group, an owner route or a chat document (onboardingRetainedCopy.test.ts). The owner is lower case.
+ */
+export const retainedDocIdFor = (owner: string, at: Date = new Date()): string =>
+  `wallet-retained-${owner.trim().toLowerCase()}-${at.toISOString().replace(/[-:.]/g, '')}`
+
+/**
+ * D F2: keeps a locked page record in a new document, with its exact bytes (read back equal). A locked record only: any other record is refused.
+ * The name is checked as absent: a taken name is refused and the existing copy is not touched. Any failure throws page_idb_retain_failed,
+ * and the caller writes nothing.
+ */
+export const retainLockedPageCopy = async (raw: string, owner: string): Promise<string> => {
+  const state = await classifyPageIdbRaw(raw)
+  if (!(state.status === 'unknown' && state.reason === 'locked')) throw new Error('page_idb_retain_failed')
+  const docId = retainedDocIdFor(owner)
+  try {
+    await putDocDurable(docId, raw, { rev: null })
+  } catch {
+    throw new Error('page_idb_retain_failed')
+  }
+  const back = await readDocTitleWithRev(docId)
+  if (back.title !== raw) throw new Error('page_idb_retain_failed')
+  return docId
+}
+
+/** D F2 (shell and browser): the exact bytes of this owner's locked page document, or null when it is not locked or cannot be read. */
+const lockedOwnPageRaw = async (docId: string): Promise<string | null> => {
+  const read = await readCappedTitle(() => readDocTitleWithRev(docId))
+  if ('error' in read || read.title === null) return null
+  const state = await classifyPageIdbRaw(read.title)
+  return state.status === 'unknown' && state.reason === 'locked' ? read.title : null
+}
+
+/**
  * Unit (b) item 1 (the decision): a shell save writes the page's own IndexedDB first (existing wrap format, the same merge and refusal
  * rules as before), then reads the mnemonic back from it. The save resolves on that verified write. The native copy is synced in the background
  * through the trusted bridge; its failure is a pending sync, never a failed save and never a change of the page copy.
  */
-const persistPageIdbCopy = async (written: encrypt_keys_object): Promise<void> => {
+const persistPageIdbCopy = async (written: encrypt_keys_object, options: { replaceRetained?: { raw: string } } = {}): Promise<void> => {
   let read: { title: string | null; rev: string | null }
   let docId: string
   qaPersistStage('page_idb_read')
@@ -1646,7 +1681,9 @@ const persistPageIdbCopy = async (written: encrypt_keys_object): Promise<void> =
     if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `page_idb read_failed name=${qaErrorName(err)} store=init`)
     throw new Error('page_idb_unknown')
   }
-  const existing = read.title ? parseInitRaw(read.title) : null
+  // D F2: a retained locked copy is replaced only while the document still holds the exact bytes that were retained; the record is then written as absent
+  if (options.replaceRetained && read.title !== options.replaceRetained.raw) throw new Error('page_idb_target_changed')
+  const existing = options.replaceRetained ? null : read.title ? parseInitRaw(read.title) : null
   qaPersistStage('page_idb_wrap')
   const record = (await wrapForDisk(pageIdbWalletStores(existing), written as unknown as Loose)) as Loose
   qaPersistStage('page_idb_put')
@@ -1684,7 +1721,17 @@ export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void
       throw new Error('page_idb_unknown')
     }
     const pageState = await readPageIdbInit(ownDoc)
-    if (pageState.status === 'unknown') throw new Error('page_idb_unknown')
+    // D F2 (DESIGN-D-r1 §二 ①②): inside the onboarding scope, a locked copy of this owner is kept aside first (its exact bytes, read back equal);
+    // this record then replaces it as absent. A failed retention writes nothing.
+    let replaceRetained: { raw: string } | null = null
+    if (pageState.status === 'unknown' && pageState.reason === 'locked' && inOnboardingScopeFor(temp)) {
+      const raw = await lockedOwnPageRaw(ownDoc)
+      if (raw === null) throw new Error('page_idb_unknown')
+      await retainLockedPageCopy(raw, ownerOfRecord(temp))
+      replaceRetained = { raw }
+    } else if (pageState.status === 'unknown') {
+      throw new Error('page_idb_unknown')
+    }
     // an invalid mnemonic in the page record is refused here too (fail-closed): nothing is written over it
     if (pageState.status === 'invalid') throw new Error('page_idb_unknown')
     qaPersistStage('read_native_probe')
@@ -1719,7 +1766,7 @@ export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void
     // the shell write whitelist (PGP private and public fields, size) is checked here, synchronously, as before the save resolves
     qaPersistStage('shell_write_check')
     buildShellRecordWriteCommand(0, written as unknown as Loose, 0)
-    await persistPageIdbCopy(written)
+    await persistPageIdbCopy(written, replaceRetained ? { replaceRetained } : {})
     qaRecordCounts('saved', written)
     const sync = syncShellNativeCopy(written)
     shellNativeSyncs.add(sync)
@@ -1765,13 +1812,17 @@ const persistInitRecordBrowser = async (temp: encrypt_keys_object): Promise<void
   const ownDoc = explicitRestoreOwnerOnly ? explicitRestoreTargetDoc : await docForRecord(temp)
   if (!ownDoc) throw new Error('explicit_restore_owner_scope_missing')
   // M-2 (PM c): a target classified as empty is the base of this write: its stored record is neither read, merged nor kept.
-  const emptyBase = !!explicitRestoreOwnerOnly && explicitRestoreTreatAsEmpty
+  // D F2/F5 (browser): inside the onboarding scope, a locked copy of this owner is kept aside first (its exact bytes, read back equal); this record
+  // then replaces it as absent, and nothing of the locked copy is merged or kept here. A failed retention writes nothing.
+  const retainedRaw = !explicitRestoreOwnerOnly && inOnboardingScopeFor(temp) ? await lockedOwnPageRaw(ownDoc) : null
+  if (retainedRaw !== null) await retainLockedPageCopy(retainedRaw, owner)
+  const emptyBase = (!!explicitRestoreOwnerOnly && explicitRestoreTreatAsEmpty) || retainedRaw !== null
   const own = emptyBase ? emptyBaseStores(walletStores(ownDoc)) : walletStores(ownDoc)
   const plan = planBrowserWrite(await readPlainForFloor(own))
   if (plan.action === 'refuse') throw new Error(plan.code)
   const floored = keepStoredChats(temp, plan.floorFrom, floorOptionsFor(temp))
   const record = (await wrapForDisk(own, floored as unknown as Loose)) as Loose
-  await writeInitObject(record, explicitRestoreOwnerOnly ? ownDoc : undefined)
+  await writeInitObject(record, explicitRestoreOwnerOnly ? ownDoc : undefined, retainedRaw !== null ? { replaceRetained: true } : undefined)
   qaRecordCounts('saved', floored)
 }
 
@@ -3056,6 +3107,21 @@ export const commitForChat = async () => (await commitDurableReal()).result
  */
 export const flushStoreSystemData = async (): Promise<boolean> => flushContract(await commitDurableReal())
 
+/** D F4: this owner's page copy as it reads back now, when it is valid and holds the phrase of the record being checked; otherwise null. */
+const pageReadBackForOwner = async (record: encrypt_keys_object): Promise<encrypt_keys_object | null> => {
+  const phrase = typeof (record as Loose).mnemonicPhrase === 'string' ? ((record as Loose).mnemonicPhrase as string).trim() : ''
+  const owner = ownerOfRecord(record)
+  if (!phrase || !owner) return null
+  try {
+    const page = await readPageIdbInit(await docForRecord(record))
+    if (page.status !== 'valid' || page.phrase !== phrase) return null
+    if (ownerOfRecord(page.data) !== owner) return null
+    return page.data as unknown as encrypt_keys_object
+  } catch {
+    return null
+  }
+}
+
 /**
  * Flush mnemonic + privateKeyArmor + beamio.accountName to IndexedDB `"conet"`,
  * then re-read and verify. Call after Create Beamio ID / before Welcome so
@@ -3104,14 +3170,23 @@ export const persistAndVerifyLocalWallet = async (
   checkStorageInFlight = null
   // the re-read checks the write; it does not move the copy basis (a probe in the shell).
   const result = await readStorageWithStatus(true, { probe: true })
-  if (result.status !== 'loaded' || !result.data) {
+  // D F4 (DESIGN-D-r1 §三 F4): inside the onboarding scope, a native read that is unavailable for a passable reason does not refuse the check when
+  // the page copy just written reads back as this owner's valid record of the same phrase. Nothing is written here.
+  const pageCopy = result.status === 'unavailable' && inOnboardingScopeFor(CoNET_Data) && ONBOARDING_PASSABLE_UNAVAILABLE.has(result.reason)
+    ? await pageReadBackForOwner(CoNET_Data)
+    : null
+  let loaded: encrypt_keys_object
+  if (pageCopy) {
+    loaded = pageCopy
+  } else if (result.status === 'loaded' && result.data) {
+    loaded = result.data
+  } else {
     throw new Error(
       `[persistAndVerifyLocalWallet] re-read failed: ${result.status}${
         result.status === 'unavailable' ? `:${result.reason}` : ''
       }`,
     )
   }
-  const loaded = result.data
   if (!hasLocalPlaintextMnemonic(loaded)) {
     throw new Error('[persistAndVerifyLocalWallet] IndexedDB missing mnemonicPhrase')
   }

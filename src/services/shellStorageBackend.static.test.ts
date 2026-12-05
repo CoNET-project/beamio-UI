@@ -52,11 +52,14 @@ describe('owner-bound wallet record storage', () => {
 
 	it('a shell saves and verifies its page wallet before starting native sync; browser writes target the owner document', () => {
 		const persist = between(beamio, 'export const persistInitRecord = async', '/** The native copy of a shell save')
-		const pageWrite = persist.indexOf('await persistPageIdbCopy(written)')
+		// D F2 realigned (stage 3): an unknown page record still throws, except a locked copy of this owner inside the onboarding scope, which is
+		// retained first (retainLockedPageCopy) and then replaced as absent (replaceRetained). The write is the same call with that option.
+		const pageWrite = persist.indexOf('await persistPageIdbCopy(written')
 		const nativeSync = persist.indexOf('const sync = syncShellNativeCopy(written)')
 		expect(persist).toContain('let ownDoc: string')
 		expect(persist).toContain('const pageState = await readPageIdbInit(ownDoc)')
-		expect(persist).toContain("if (pageState.status === 'unknown') throw new Error('page_idb_unknown')")
+		expect(persist).toContain("} else if (pageState.status === 'unknown') {\n      throw new Error('page_idb_unknown')")
+		expect(persist).toContain('await retainLockedPageCopy(raw, ownerOfRecord(temp))')
 		expect(pageWrite).toBeGreaterThan(-1)
 		expect(nativeSync).toBeGreaterThan(pageWrite)
 
@@ -67,7 +70,8 @@ describe('owner-bound wallet record storage', () => {
 		expect(browser).toContain('const plan = planBrowserWrite(await readPlainForFloor(own))')
 		expect(browser).toContain("if (plan.action === 'refuse') throw new Error(plan.code)")
 		expect(browser.indexOf('await readPlainForFloor(own)')).toBeLessThan(browser.indexOf('await writeInitObject(record'))
-		expect(browser).toContain('await writeInitObject(record, explicitRestoreOwnerOnly ? ownDoc : undefined)')
+		// D F2/F5 realigned (stage 3): the write names the retained option only when a locked copy was retained first
+		expect(browser).toContain('await writeInitObject(record, explicitRestoreOwnerOnly ? ownDoc : undefined, retainedRaw !== null ? { replaceRetained: true } : undefined)')
 	})
 
 	it('a Cache API backup is written only for the legacy init record and only after durable read-back', () => {
