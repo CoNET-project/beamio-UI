@@ -328,7 +328,7 @@ export default function AppEntryGate() {
 	}, [storageUnavailable])
 	// 任一终态（进入 App / onboarding / recover）已确定；用于 Splash 兜底时安全降级。
 	const decisionMadeRef = useRef(false)
-	/** Item 7 (Peter 2026-12-04): true while the gate shows the Home (enterApp). Cleared wherever the gate leaves it (gateDecided false), so a lock and unlock re-run the start normally. */
+	/** Item 7 (据已裁推定（协议第 7 条原话＋J58 12 秒计时器）): true while the gate shows the Home (enterApp). Cleared wherever the gate leaves it (gateDecided false), so a lock and unlock re-run the start normally. */
 	const homeShownRef = useRef(false)
 	/** Item 7 (PM r2, 2026-12-04): a Home was shown in this page session. Never cleared: an unlock or a lock re-run is not a cold start. */
 	const homeSeenInSessionRef = useRef(false)
@@ -1446,7 +1446,7 @@ export default function AppEntryGate() {
 		const prereadUnsupported = real.kind === 'unknown' && real.reason === 'unsupported'
 		const invalidAccepted = real.kind === 'invalid' && opts?.acceptInvalid === true
 		if (real.kind !== 'absent' && !invalidAccepted && !prereadUnsupported) {
-			// Item 7 (Peter 2026-12-04; PM r2): a read error is the cold-start unreadable class only on the predicate of the start route
+			// Item 7 (据已裁推定（协议第 7 条原话＋J58 12 秒计时器）; PM r2): a read error is the cold-start unreadable class only on the predicate of the start route
 			// (coldStartReadFailure, the same one). Otherwise the baseline below applies: readFailureDue, then the startup wait.
 			if (real.kind === 'unknown' && real.reason === 'read_error') {
 				const pageEv = homeShownRef.current || homeSeenInSessionRef.current ? null : await takePageMnemonicRead()
@@ -1985,7 +1985,7 @@ export default function AppEntryGate() {
 					})
 					return
 				}
-				// item 7 r3 (Peter 2026-12-04): a read_error without a checked category stays a wait; only the cold-start predicate above goes to the onboarding at once. The 12 s read deadline decides the rest (readFailureStep, definite=false). PM J58 beta is not applied here: it conflicts with item 7 r3.
+				// item 7 r3 (据已裁推定（协议第 7 条原话＋J58 12 秒计时器）): a read_error without a checked category stays a wait; only the cold-start predicate above goes to the onboarding at once. The 12 s read deadline decides the rest (readFailureStep, definite=false). PM J58 beta is not applied here: it conflicts with item 7 r3.
 				if (readFailureDue(false)) {
 					openOnboardingAfterReadFailure(reqId, `pre-read ${pre.reason ?? 'unknown'}`)
 					return

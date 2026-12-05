@@ -41,7 +41,7 @@ describe('J58 1: the read deadline ends in the onboarding, not in a wait (direct
 	})
 
 	it('the pre-read unknown path asks readFailureDue(false) before it opens the onboarding or waits (J47 2; item 7 r3)', () => {
-		const anchor = indexOrFail('item 7 r3 (Peter 2026-12-04): a read_error without a checked category stays a wait')
+		const anchor = indexOrFail('item 7 r3 (据已裁推定（协议第 7 条原话＋J58 12 秒计时器）): a read_error without a checked category stays a wait')
 		const due = SRC.indexOf('if (readFailureDue(false)) {', anchor)
 		expect(due).toBeGreaterThan(anchor)
 		const open = SRC.indexOf('openOnboardingAfterReadFailure(reqId, `pre-read ${pre.reason ?? \'unknown\'}`)', due)
