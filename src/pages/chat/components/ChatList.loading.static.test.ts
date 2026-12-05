@@ -37,7 +37,8 @@ describe('App: the shell reads the history without a page key', () => {
 	})
 	it('the shell scheduler uses the cold-start backoff and reports the list status; the browser gets neither', () => {
 		expect(app).toMatch(/backoff: isShellContext\(\) \? createColdStartBackoff\(\) : undefined/)
-		expect(app).toMatch(/onStatus: isShellContext\(\) \? setHistoryListStatus : undefined/)
+		// J72 ruling: the status callback is passed in both modes (the browser and the shell)
+		expect(app).toMatch(/onStatus: setHistoryListStatus,/)
 	})
 	it('the account-change and history-load effects still use the page-key account (unchanged for the browser and for key-holding shells)', () => {
 		expect(app).toMatch(/const historyEoa = historyAccountOf\(profiles\?\.\[0\]\)/)

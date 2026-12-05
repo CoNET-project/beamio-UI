@@ -73,7 +73,8 @@ describe('hook variant only: every call site is behind the compile-time switch',
 	it('the sites exist where the start window is split', () => {
 		expect(src('../services/chatPreheat.ts')).toMatch(/if \(process\.env\.REACT_APP_QA_ACK_ORDER_HOOK === 'true'\) qaEvent\(`preheat_\$\{state\}`\)/)
 		const b = src('../services/chatWorkerBridge.ts')
-		expect(b).toMatch(/activeClient = client\n\tif \(process\.env\.REACT_APP_QA_ACK_ORDER_HOOK === 'true'\) qaEvent\('chat_client_created'\)/)
+		// J72: wakeHistoryWaits() sits between the client assignment and the hook (history waits are woken on the new client)
+		expect(b).toMatch(/activeClient = client\n\twakeHistoryWaits\(\)\n\tif \(process\.env\.REACT_APP_QA_ACK_ORDER_HOOK === 'true'\) qaEvent\('chat_client_created'\)/)
 		expect(b).toMatch(/await h\.unlockLocal\(keys\)\n\t\tif \(process\.env\.REACT_APP_QA_ACK_ORDER_HOOK === 'true'\) qaEvent\('local_keys_delivered'\)/)
 		expect(b).toMatch(/if \(process\.env\.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && batch\?\.isTail\) qaEvent\('history_tail_noted'/)
 		const c = src('../pages/chat/chat.tsx')

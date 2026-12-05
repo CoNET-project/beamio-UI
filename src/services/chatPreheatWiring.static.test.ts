@@ -49,9 +49,9 @@ describe('chat preheat is wired (SDR-08, SDR-09, SDR-12..14)', () => {
 	it('the decrypted-history read passes the passcode gate and the bridge exposes the tail completion', () => {
 		const bridge = fs.readFileSync(bridgePath, 'utf8')
 		const fn = bridge.indexOf('export const readDecryptedChatHistory')
-		const gate = bridge.indexOf("chatAccessRefused('history_read')")
+		const gate = bridge.indexOf('whenChatUnlocked()', fn) // J72: the read waits for the unlock instead of answering locked
 		expect(gate).toBeGreaterThan(fn)
-		expect(bridge).toMatch(/historyTail\.noteTail\(client, batch\?\.isTail\)/)
+		expect(bridge).toMatch(/whenHistoryReady/)
 		expect(bridge).toMatch(/export const awaitWorkerHistoryTail/)
 	})
 	it('G1-b: chat.tsx reads the library state FIRST, joins the in-flight preheat only for a bounded time (and not at all for a library that already answers), and only then reads the library', () => {
