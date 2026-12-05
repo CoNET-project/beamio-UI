@@ -19,6 +19,7 @@ import { mnemonicEoa } from './shellLegacyIdbInit'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { prereadReqIdFor, pwaWalletSyncReqIdFor } from './reqIdSpaces'
 import { isMnemonicCipherEnvelope } from './pageMnemonicField'
+import { throughPwaSyncGate } from './pwaSyncRestoreGate'
 
 const ERROR_CODES: ReadonlySet<string> = new Set(['untrusted_source', 'key_over_bridge_refused', 'bad_request', 'stale_seq', 'write_failed', 'locked'])
 const WRITE_FAILED_REASONS: ReadonlySet<string> = new Set(['internal_state', 'storage_write', 'rollback_pending', 'old_copy_unverified'])
@@ -74,7 +75,7 @@ export async function sendPwaWalletSync(command: string, seq: number, phrase: st
 	const cmd = { type: command, reqId: reqIdFor(seq), eoa: e, phrase: canon, seq }
 	let answer
 	try {
-		answer = await sendShellWalletSyncCommand(cmd)
+		answer = await throughPwaSyncGate(() => sendShellWalletSyncCommand(cmd))
 	} catch {
 		return { code: 'no_answer' }
 	}
@@ -100,7 +101,7 @@ export async function sendPwaWalletSyncCipher(command: string, seq: number, ciph
 	if (passcode !== undefined) cmd.passcode = passcode
 	let answer
 	try {
-		answer = await sendShellWalletSyncCommand(cmd as never)
+		answer = await throughPwaSyncGate(() => sendShellWalletSyncCommand(cmd as never))
 	} catch {
 		return { code: 'no_answer' }
 	}

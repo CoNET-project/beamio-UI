@@ -17,6 +17,7 @@ import { eventPayloadOf, NATIVE_EVENT_NAMES, NATIVE_QUERY_REQ_BASE } from './nat
 import type { PgpRestoreFailure } from './pgpRestore'
 import { PGP_IDENTITY_CREATE_ENABLED } from '../utils/pgpIdentityCreateFlag'
 import { CHAIN_REGISTRATION_STATES, LEGACY_REPORT_STATES, pgpCreateEligible, type ChainRegistrationState, type LegacyReportState } from './pgpIdentityEligibility'
+import { withPgpRestoreGate } from './pwaSyncRestoreGate'
 
 export const NATIVE_PGP_EVALUATE_COMMAND = 'pgpRestoreEvaluate'
 export const NATIVE_PGP_RESTORE_COMMAND = 'pgpRestore'
@@ -183,7 +184,12 @@ export type PgpRestoreOutcome = { ok: true } | { ok: false; code: string; failur
  * Restores the original identity (`pgpRestore`) and waits for `pgpRestoreResult`. The page calls it only after an evaluation of
  * `ok`; a `pgpReady: false` answer alone never starts it.
  */
-export async function restoreNativePgp(accountKey: string): Promise<PgpRestoreOutcome> {
+export function restoreNativePgp(accountKey: string): Promise<PgpRestoreOutcome> {
+	// H-3: no pwaWalletSync is in flight while the restore is pending (pwaSyncRestoreGate.ts); the outcome is unchanged.
+	return withPgpRestoreGate(() => restoreNativePgpNow(accountKey))
+}
+
+async function restoreNativePgpNow(accountKey: string): Promise<PgpRestoreOutcome> {
 	if (typeof window === 'undefined' || !accountKey) return { ok: false, code: 'unavailable', failure: null }
 	const probe = await probeNativeCapabilities()
 	if (!probe.answered || !probe.capabilities.includes(NATIVE_KEYS_CAPABILITY)) return { ok: false, code: 'unavailable', failure: null }
