@@ -157,6 +157,12 @@ export interface ChatLogEvent {
 	message: string
 }
 
+/**
+ * Outcome of the client's full history load. 'unknown' while it is in flight or before any; 'complete' once its tail batch
+ * has arrived; 'incomplete' when it failed. A load of one peer says nothing about the whole history.
+ */
+export type HistoryLoadOutcome = 'unknown' | 'complete' | 'incomplete'
+
 /** History buffer increment fed to the UI during restore / append. */
 export interface HistoryBufferEvent {
 	/** Contact EOA (lower) this batch belongs to, or 'all' when global. */
@@ -455,6 +461,9 @@ export interface BeamioChatHistory {
 	read(options?: HistoryReadOptions): Promise<HistoryEntry[]>
 	/** Subscribe to incremental buffer batches during restore/append. */
 	onBuffer(cb: (batch: HistoryBufferEvent) => void): Unsubscribe
+	/** Outcome of the last full load (see {@link HistoryLoadOutcome}). */
+	loadOutcome?(): HistoryLoadOutcome
+	onLoadOutcome?(cb: (outcome: HistoryLoadOutcome) => void): Unsubscribe
 	/** Local library first screen. Local only; never waits for sync. */
 	openConversation(convKey: string, viewport: LocalViewport): Promise<LocalPageResult>
 	/** Older page strictly before `cursor`. Throws `cursor_invalid` for stale cursors. */

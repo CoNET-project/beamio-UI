@@ -869,7 +869,8 @@ export class HistoryStore {
 				'info',
 				`[history] corpus ${isTail ? 'tail' : 'backfill'} records=${recordsToOpen.length} fresh=${freshCount} emitted=${entries.length}`,
 			)
-			if (entries.length) this.emit.buffer(peerFilter ?? 'all', entries, isTail)
+			// the tail batch always goes out, even empty: it is the completion signal of a load (types.ts HistoryLoadOutcome, historyTailWaiter)
+			if (entries.length || isTail) this.emit.buffer(peerFilter ?? 'all', entries, isTail)
 		}
 
 		await publish(tail, true)

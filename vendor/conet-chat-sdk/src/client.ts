@@ -26,6 +26,7 @@ import type {
 	HistoryBufferEvent,
 	HistoryEntry,
 	HistoryLoadOptions,
+	HistoryLoadOutcome,
 	HistoryReadOptions,
 	NodeInfo,
 	Unsubscribe,
@@ -47,6 +48,7 @@ import type {
 import type { VoiceCallV3Config } from './voice-v3.js'
 import type { VoiceCallV4Config, VoiceV4NodesRequest, VoiceV4NodesResponse } from './voice-v4-runtime.js'
 import { negotiateChatDaemon } from './daemon.js'
+import { historyFailureCode, type HistoryOp } from './history-codes.js'
 
 export interface BeamioChatClientOptions {
 	/**
@@ -67,13 +69,89 @@ type Emitter = {
 	[K in ChatEventName]: Set<ChatEventListener<K>>
 }
 
+/**
+ * The code a failed history command leaves the page with (TABLE-history-return-format-j71-20261205-r2). A destroyed client ends
+ * its waits with history_owner_changed; everything else is a fixed code from the worker, or the operation's own failure code.
+ */
+function historyErrorCode(op: HistoryOp, error: unknown): string {
+	const message = error instanceof Error ? error.message : String(error)
+	if (message === 'client destroyed') return 'history_owner_changed'
+	return historyFailureCode(op, error)
+}
+
 class ChatHistoryBridge implements BeamioChatHistory {
 	private bufferListeners = new Set<(batch: HistoryBufferEvent) => void>()
+	private outcome: HistoryLoadOutcome = 'unknown'
+	private outcomeListeners = new Set<(outcome: HistoryLoadOutcome) => void>()
+	/** the full load in flight (a load of one peer says nothing about the whole history): its tail batch makes it complete */
+	private fullLoad: { tailSeen: boolean } | null = null
 
 	constructor(private readonly client: BeamioChatClientImpl) {}
 
+	/**
+	 * `ok:true` with `result: null`: the data went through historyBuffer. A full load is complete only once its tail batch has
+	 * arrived; an acknowledged load without the tail is `history_load_incomplete`.
+	 */
 	load(options?: HistoryLoadOptions): Promise<void> {
-		return this.client.request<void>({ type: 'historyLoad', reqId: 0, options })
+		const command = { type: 'historyLoad' as const, reqId: 0, options }
+		if (options?.peer) return this.call<void>('load', command)
+		const token = { tailSeen: false }
+		this.fullLoad = token
+		this.settleOutcome('unknown')
+		return this.call<void>('load', command).then(
+			() => {
+				if (token.tailSeen) {
+					this.finishFullLoad(token, 'complete')
+					return
+				}
+				this.finishFullLoad(token, 'incomplete')
+				throw new Error('history_load_incomplete')
+			},
+			(error: Error) => {
+				this.finishFullLoad(token, 'incomplete')
+				throw error
+			},
+		)
+	}
+
+	/** A history command waits for the worker to exist; its request timer starts only then. Failures leave as fixed codes. */
+	private call<T>(op: HistoryOp, cmd: WorkerInbound & { reqId: number }, timeoutMs?: number): Promise<T> {
+		return this.client
+			.whenWorker()
+			.then(() => this.client.request<T>(cmd, timeoutMs))
+			.catch((error: unknown) => {
+				throw new Error(historyErrorCode(op, error))
+			})
+	}
+
+	private finishFullLoad(token: { tailSeen: boolean }, outcome: HistoryLoadOutcome): void {
+		if (this.fullLoad !== token) return
+		this.fullLoad = null
+		this.settleOutcome(outcome)
+	}
+
+	private settleOutcome(outcome: HistoryLoadOutcome): void {
+		if (this.outcome === outcome) return
+		this.outcome = outcome
+		for (const cb of [...this.outcomeListeners]) {
+			try {
+				cb(outcome)
+			} catch {
+				/* one subscriber's failure does not stop the others */
+			}
+		}
+	}
+
+	/** 'unknown' while a full load is in flight or before any; 'complete' once its tail arrived; 'incomplete' on failure. */
+	loadOutcome(): HistoryLoadOutcome {
+		return this.outcome
+	}
+
+	onLoadOutcome(cb: (outcome: HistoryLoadOutcome) => void): Unsubscribe {
+		this.outcomeListeners.add(cb)
+		return () => {
+			this.outcomeListeners.delete(cb)
+		}
 	}
 
 	append(entry: Omit<HistoryEntry, 'seq'>, opts?: { qaRemoteFault?: 'upload' | 'pointer' | 'timeout' }): Promise<void> {
@@ -82,15 +160,15 @@ class ChatHistoryBridge implements BeamioChatHistory {
 	}
 
 	read(options?: HistoryReadOptions): Promise<HistoryEntry[]> {
-		return this.client.request<HistoryEntry[]>({ type: 'historyRead', reqId: 0, options }, 60_000)
+		return this.call<HistoryEntry[]>('read', { type: 'historyRead', reqId: 0, options }, 60_000)
 	}
 
 	openConversation(convKey: string, viewport: LocalViewport): Promise<LocalPageResult> {
-		return this.client.request<LocalPageResult>({ type: 'historyLocalOpen', reqId: 0, convKey, viewport }, 60_000)
+		return this.call<LocalPageResult>('page', { type: 'historyLocalOpen', reqId: 0, convKey, viewport }, 60_000)
 	}
 
 	loadOlder(convKey: string, cursor: string, viewport: LocalViewport): Promise<LocalPageResult> {
-		return this.client.request<LocalPageResult>({ type: 'historyLocalLoadOlder', reqId: 0, convKey, cursor, viewport }, 60_000)
+		return this.call<LocalPageResult>('page', { type: 'historyLocalLoadOlder', reqId: 0, convKey, cursor, viewport }, 60_000)
 	}
 
 	reportLayout(convKey: string, stableId: string, viewport: LocalViewport, wPt: number, hPt: number): Promise<{ written: boolean }> {
@@ -135,6 +213,8 @@ class ChatHistoryBridge implements BeamioChatHistory {
 	}
 
 	_emit(batch: HistoryBufferEvent): void {
+		// a full load's tail batch is addressed to 'all' (history.ts load: peerFilter ?? 'all')
+		if (batch.isTail && batch.peer === 'all' && this.fullLoad) this.fullLoad.tailSeen = true
 		for (const cb of this.bufferListeners) {
 			try {
 				cb(batch)
@@ -166,6 +246,7 @@ class BeamioChatClientImpl implements BeamioChatClient {
 	private routes: ChatRoute[] = []
 	private nodes: NodeInfo[] = []
 	private destroyed = false
+	private workerWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
 
 	constructor(
 		private readonly config: BeamioChatConfig,
@@ -185,9 +266,22 @@ class BeamioChatClientImpl implements BeamioChatClient {
 		return this.startStepName
 	}
 
+	/**
+	 * Resolves once the worker exists: a history command sent before `init` waits here, and the worker then parks it until the
+	 * session is established. Rejects with `client destroyed` when the client is torn down first. No timer is set here.
+	 */
+	whenWorker(): Promise<void> {
+		if (this.worker) return Promise.resolve()
+		if (this.destroyed) return Promise.reject(new Error('client destroyed'))
+		return new Promise<void>((resolve, reject) => {
+			this.workerWaiters.push({ resolve, reject })
+		})
+	}
+
 	async init(): Promise<void> {
 		if (this.worker) return
 		this.worker = this.options.workerFactory()
+		for (const waiter of this.workerWaiters.splice(0)) waiter.resolve()
 		this.startStepName = 'worker_created'
 		const worker = this.worker
 		worker.addEventListener('message', (ev: MessageEvent<WorkerOutbound | WorkerSignRequest | VoiceV4NodesRequest>) => {
@@ -358,6 +452,7 @@ class BeamioChatClientImpl implements BeamioChatClient {
 	destroy(): void {
 		if (this.destroyed) return
 		this.destroyed = true
+		for (const waiter of this.workerWaiters.splice(0)) waiter.reject(new Error('client destroyed'))
 		this.postCommand({ type: 'destroy' })
 		for (const { reject } of this.pending.values()) reject(new Error('client destroyed'))
 		this.pending.clear()
