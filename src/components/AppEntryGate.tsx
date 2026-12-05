@@ -230,9 +230,19 @@ export default function AppEntryGate() {
 	}
 	/** Unit g (rev): a native passcode_not_provided answer marks a pending sync. It never changes the landing, the splash or the counters. */
 	const passcodePendingSyncRef = useRef(false)
+	/** PM 2026-12-05 (3): the latest answer was a native lock (waitNativeLocked, or a locked pre-read). A legitimate unlock wait: no read deadline applies. */
+	const nativeLockedWaitRef = useRef(false)
+	/** PM 2026-12-05 forward fix: the 12 s read deadline timer of the current start (scheduleReadDeadline). Cleared by any decision (markDecided). */
+	const readDeadlineTimerRef = useRef<number | undefined>(undefined)
+	const readDeadlineFireRef = useRef<(() => void) | null>(null)
 	/** Unit (b) item 3: the first unknown pre-read of a start sequence was re-requested at once (not a verdict). Once per sequence: cleared only by a decision. */
 	const quickPrereadRetryRef = useRef(false)
 	const markDecided = () => {
+		// PM 2026-12-05: a decision makes the read deadline moot (home, onboarding, lock, unavailable); the timer is cleared here
+		if (readDeadlineTimerRef.current !== undefined) {
+			window.clearTimeout(readDeadlineTimerRef.current)
+			readDeadlineTimerRef.current = undefined
+		}
 		boundedNotReadyRef.current = 0
 		coldBackoffRef.current.reset()
 		stopVisiblePoll()
@@ -242,6 +252,7 @@ export default function AppEntryGate() {
 			startupRetryRef.current = undefined
 		}
 		decisionMadeRef.current = true
+		nativeLockedWaitRef.current = false
 		// r5: every decision is a new epoch; a read issued before it is no longer owned by the start that issued it (retryTerminalOnce resets the flag, not the epoch)
 		decideEpochRef.current += 1
 		noKeyCtl.decide()
@@ -465,13 +476,27 @@ export default function AppEntryGate() {
 	/** True once a read failure goes to the onboarding (services/mnemonicReadFailure.ts). A session that already read a valid phrase never does. */
 	const readFailureDue = (definite: boolean): boolean => {
 		const now = Date.now()
-		if (readFailedAtRef.current === null) readFailedAtRef.current = now
-		if (sessionSawValidRef.current) return false
+		// PM 2026-12-05 (3): a legitimate wait is not a read failure. No clock starts for it: a passcode sync pending, a native lock, or a session
+		// that has read a valid phrase.
+		if (sessionSawValidRef.current || passcodePendingSyncRef.current || nativeLockedWaitRef.current) return false
+		if (readFailedAtRef.current === null) {
+			readFailedAtRef.current = now
+			scheduleReadDeadline()
+		}
 		return readFailureStep({ definite, firstFailureAt: readFailedAtRef.current, now }) === 'onboarding'
 	}
-	/** The read deadline has passed (services/mnemonicReadFailure.ts: 12 s; a definite read error at once). The start goes to the onboarding
-	 *  as an unreadable record: nothing is written, deleted or overwritten, and no explicit-empty signal is sent. A confirming native read
-	 *  runs first (openOnboardingConfirmed); a valid phrase it finds is used instead. J47 (2026-12-05); J48: no qualifying phrase goes to onboarding. */
+	/** PM 2026-12-05 (2): the 12 s deadline runs from the first read failure of the start by a timer, not by the next retry (on the 2/4/8 s
+	 *  backoff that check would land at about 14 s). Cleared by any decision (markDecided); checked again when it fires (readDeadlineFireRef). */
+	const scheduleReadDeadline = (): void => {
+		if (readDeadlineTimerRef.current !== undefined) window.clearTimeout(readDeadlineTimerRef.current)
+		readDeadlineTimerRef.current = window.setTimeout(() => {
+			readDeadlineTimerRef.current = undefined
+			readDeadlineFireRef.current?.()
+		}, MNEMONIC_READ_DEADLINE_MS)
+	}
+	/** The read deadline has passed, or a definite read error came (services/mnemonicReadFailure.ts: 12 s; a definite read error at once). The start
+	 *  goes to the onboarding as an unreadable record: nothing is written, deleted or overwritten, and no explicit-empty signal is sent. Direct: no
+	 *  confirming read first (PM J58, 2026-12-05). A valid phrase read later never opens the write permit or the Home (the decision epoch discards it). */
 	const openOnboardingAfterReadFailure = (reqId: string, cause: string): void => {
 		if (startupRetryRef.current !== undefined) {
 			window.clearTimeout(startupRetryRef.current)
@@ -479,18 +504,24 @@ export default function AppEntryGate() {
 		}
 		nativeWaitRef.current = false
 		setWritePermit(null, `read failure: ${cause}`)
-		publishNativePwaLog('warn', `[startup] reqId=${reqId} local mnemonic unreadable after the read deadline (${cause}): onboarding, stored data kept`)
-		void openOnboardingConfirmed(`read deadline: ${cause}`, {
-			reqId,
-			skipExplicitEmptySignal: true,
-			onProceed: () => {
-				logStartRoute(reqId, 'onboarding')
-				resolveShellChatCapability()
-				setStorageUnavailable(null)
-			},
-		})
+		publishNativePwaLog('warn', `[startup] reqId=${reqId} no readable account (${cause}): onboarding, stored data kept`)
+		logStartRoute(reqId, 'onboarding')
+		if (isShellContext()) resolveShellChatCapability()
+		setStorageUnavailable(null)
+		goOnboarding(false)
 	}
 
+	// PM 2026-12-05 (2): the 12 s timer's callback. The state at the firing decides: no read failure, a valid phrase, a pending passcode sync,
+	// Home already shown, or no start means nothing to do. Otherwise the start goes to the onboarding as an unreadable record (data kept).
+	readDeadlineFireRef.current = () => {
+		if (readFailedAtRef.current === null) return
+		if (sessionSawValidRef.current || passcodePendingSyncRef.current || nativeLockedWaitRef.current) return
+		if (homeShownRef.current || homeSeenInSessionRef.current) return
+		const reqId = lateReadRef.current.startReqId
+		if (!reqId) return
+		publishNativePwaLog('warn', `[startup] reqId=${reqId} read deadline (12 s timer) reached without an answer: onboarding, stored data kept`)
+		openOnboardingAfterReadFailure(reqId, 'read deadline timer (12 s)')
+	}
 	/** 2026-11-21: the hold page's restore button enters the existing restore screen only. It never opens the onboarding entry
 	 *  (no create, no Get started). Nothing is written here; the restore screen writes only on a completed restore (open point b). */
 	// 0.53.44: Restore Wallet is not a startup button any more.
@@ -1230,6 +1261,10 @@ export default function AppEntryGate() {
 		})
 	})
 	useEffect(() => () => setShellSyncRetry(null), [])
+	// PM 2026-12-05: the read deadline timer does not outlive the gate
+	useEffect(() => () => {
+		if (readDeadlineTimerRef.current !== undefined) window.clearTimeout(readDeadlineTimerRef.current)
+	}, [])
 
 	/** The EOA of the page's valid mnemonic, or '' for any other answer. For the routes that need only the EOA. Never a hint. */
 	const readPageMnemonicEoa = async (): Promise<string> => {
@@ -1244,6 +1279,7 @@ export default function AppEntryGate() {
 	 */
 	/** 0.53.39 (rule 2026-11-20): a native lock with no PWA mnemonic: retry with the unlock entry. Never onboarding, never the passcode page. */
 	const waitNativeLocked = (reason: string) => {
+		nativeLockedWaitRef.current = true
 		publishNativePwaLog('warn', `[AppEntryGate] native locked: retry with the unlock entry (never onboarding): ${reason}`)
 		setNativeLockedOffered(true)
 		startupWait(`native locked: ${reason}`, 'native_locked')
@@ -1422,7 +1458,7 @@ export default function AppEntryGate() {
 					return 'proceed_unreadable'
 				}
 			}
-			if (readFailureDue(real.kind === 'unknown' && real.reason === 'read_error')) return 'proceed'
+			if (readFailureDue(real.kind === 'unknown' && real.reason === 'read_error')) return 'proceed_unreadable'
 			logStartRoute(reqId, 'none_yet')
 			startupWait(
 				real.kind === 'invalid'
@@ -1456,7 +1492,7 @@ export default function AppEntryGate() {
 			return 'handled'
 		}
 		if (ws.status !== 'no_key') {
-			if (ws.status !== 'not_ready' && readFailureDue(false)) return 'proceed'
+			if (ws.status !== 'not_ready' && readFailureDue(false)) return 'proceed_unreadable'
 			logStartRoute(reqId, 'none_yet')
 			startupWait(`onboarding confirmation walletStatus ${ws.status}: retry, no onboarding`, 'status_not_no_key')
 			return 'handled'
@@ -1900,6 +1936,8 @@ export default function AppEntryGate() {
 			// r3: a newer read was issued while this read was out (or it is stale on arrival): this round stops here, nothing is scheduled or routed
 			if (read === null) return
 			const pre = read.pre
+			// PM 2026-12-05 (3): a locked pre-read is a legitimate unlock wait; any other pre-read answer ends it
+			nativeLockedWaitRef.current = pre.kind === 'locked'
 			publishNativePwaLog('info', `[startup] reqId=${reqId} preread=${pre.kind}${pre.kind === 'unknown' && pre.reason ? ` reason=${pre.reason}` : ''}${pre.kind === 'unknown' && pre.code ? ` code=${pre.code}` : ''}`)
 			if (pre.kind === 'cipher') {
 				// the spec: a passcode-protected record is unlocked by the PWA page; it is never onboarding and never a native unlock.
@@ -1947,8 +1985,8 @@ export default function AppEntryGate() {
 					})
 					return
 				}
-				// J47 (2026-12-05): the 12 s read deadline; item 7 r3 keeps an unreadable without a checked category waiting until it, so no immediate onboarding here
-				if (readFailureDue(false)) {
+				// J58 (2026-12-05): a definite read error (read_error) goes to the onboarding at once; any other unknown waits for the 12 s read deadline (readFailureStep)
+				if (readFailureDue(pre.reason === 'read_error')) {
 					openOnboardingAfterReadFailure(reqId, `pre-read ${pre.reason ?? 'unknown'}`)
 					return
 				}
@@ -2607,10 +2645,10 @@ export default function AppEntryGate() {
 			}
 			publishNativePwaLog(
 				'warn',
-				`[AppEntryGate] splash force-dismiss after ${SPLASH_FORCE_DISMISS_MS}ms → storage unavailable (retry; never onboarding)`,
+				`[AppEntryGate] splash force-dismiss after ${SPLASH_FORCE_DISMISS_MS}ms → storage unavailable (retry; the splash deadline never onboards: a read failure goes to the onboarding by the read deadline timer)`,
 			)
 			// S25 (2026-11-15): an undecided start at the deadline is a startup in progress, not an unreadable store. It shows the
-			// retryable state (never onboarding, no record is judged, nothing is written). The retry re-runs the identity probe and the init.
+			// retryable state (the splash deadline never onboards, no record is judged, nothing is written). The retry re-runs the identity probe and the init.
 			if (nativeShellRef.current || isCashTreesNativeWebView()) {
 				publishNativePwaLog('warn', `[AppEntryGate] splash deadline ${SPLASH_FORCE_DISMISS_MS}ms, start undecided: retryable state`)
 				startupWait('splash deadline: start undecided (shell background, no screen)', 'native_retry_deadline')

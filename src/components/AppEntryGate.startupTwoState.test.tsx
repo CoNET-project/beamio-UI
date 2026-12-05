@@ -437,11 +437,11 @@ describe('the onboarding is confirmed by one real native read (SR-10 .. SR-16, S
 	})
 
 	// An unknown confirming read is never absence evidence.
-	it('SR-15: the confirming read fails (read_error): retry, no home or write', async () => {
+	it('SR-15: the confirming read fails (read_error): the onboarding at once (PM J58), no home or write', async () => {
 		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'unknown', reason: 'read_error' }]
 		renderAt('/home')
 		await waitFor(() => expect(g.__logs.some((l: string) => /onboarding confirmation read=unknown/.test(l))).toBe(true), { timeout: 8000 })
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 8000 })
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 		expect(g.__persistCalls.n).toBe(0)
 	})
@@ -533,11 +533,11 @@ describe('③ empty and read failure: empty is onboarding; a read failure is hel
 		expect(g.__persistCalls.n).toBe(0)
 	})
 
-	it('③b read_error: retry with data kept, nothing written', async () => {
+	it('③b read_error: a definite read error goes to the onboarding at once (J58), data kept, nothing written', async () => {
 		g.__prereadAnswers = [{ kind: 'unknown', reason: 'read_error' }]
 		renderAt('/home')
 		await settle(1500)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 		expect(g.__persistCalls.n).toBe(0)
 		expect(g.__logs.some((l: string) => /read_error|record_unreadable/.test(l))).toBe(true)
@@ -689,7 +689,7 @@ describe('no stuck shell screens: each class re-enters on its own and reaches a 
 		expect(g.__persistCalls.n).toBe(0)
 	}, 25_000)
 
-	it('shell storage unavailable: repeated background re-reads keep failing and never reach onboarding; once the store answers with a valid mnemonic, the home', async () => {
+	it('shell storage unavailable: repeated background re-reads keep failing; the 12 s read deadline lands on the onboarding, and a valid answer later never opens the home (PM J58)', async () => {
 		// 2026-11-22 (review requirement): the storage-unavailable cause, not only the locked/ambiguous classes. Four failing reads (2, 4, 8, 16 s
 		// schedule), then the store answers with the valid local record: the start lands on HOME. Nothing is onboarded before that answer.
 		g.__pageSeq = [1, 2, 3, 4].map(() => ({ status: 'unavailable', reason: 'storage_locked' }))
@@ -698,13 +698,12 @@ describe('no stuck shell screens: each class re-enters on its own and reaches a 
 		g.__prereadAnswers = []
 		renderAt('/home')
 		await settle(14_000)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 4_000 })
 		expect(g.__logs.some((l: string) => /startup retry: attempt \d+, next in \d+ ms/.test(l))).toBe(true)
-		await waitFor(() => expect(screen.getByText('HOME-PAGE')).toBeTruthy(), { timeout: 60_000 })
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 	}, 90_000)
 
-	it('shell storage unavailable (read_error, a real storage-unavailable reason): repeated re-reads fail and never reach onboarding; the valid local record reaches HOME', async () => {
+	it('shell storage unavailable (read_error, a real storage-unavailable reason): repeated re-reads fail; the 12 s read deadline lands on the onboarding, and the valid local record never opens the home afterwards (PM J58)', async () => {
 		// also use the real storage-unavailable reason code read_error（BROWSER_UNAVAILABLE_REASONS，storageRoute.ts），storage_locked 用例保留。
 		g.__pageSeq = [1, 2, 3, 4].map(() => ({ status: 'unavailable', reason: 'read_error' }))
 		g.__idbPage = pageLocal()
@@ -712,10 +711,9 @@ describe('no stuck shell screens: each class re-enters on its own and reaches a 
 		g.__prereadAnswers = []
 		renderAt('/home')
 		await settle(14_000)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 4_000 })
 		expect(g.__logs.some((l: string) => /startup retry: attempt \d+, next in \d+ ms/.test(l))).toBe(true)
-		await waitFor(() => expect(screen.getByText('HOME-PAGE')).toBeTruthy(), { timeout: 60_000 })
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 	}, 90_000)
 
 	it('a stalled page read past the splash deadline: the start keeps waiting (no screen, no button), then the home when the read ends', async () => {

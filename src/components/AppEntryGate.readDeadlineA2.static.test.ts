@@ -1,7 +1,8 @@
 /**
  * Commit A follow-up (PM J47, 2026-12-05; J48 final rule): the read deadline (12 s) ends in the onboarding, and no read-failure wait skips it.
- * - J47 1: the deadline path opens the onboarding through openOnboardingConfirmed (one confirming read first, no explicit-empty signal).
- * - J47 2: the pre-read unknown path is bounded by readFailureDue(false) before any wait (a definite read error no longer skips the deadline there).
+ * - J58 1 (supersedes J47 1): the deadline path opens the onboarding directly (goOnboarding; no confirming read; no explicit-empty signal).
+ * - J58 beta (supersedes J47 2): the pre-read unknown path asks readFailureDue(pre.reason === 'read_error'): a definite read error goes to the
+ *   onboarding at once; any other unknown waits for the 12 s deadline.
  * - J47 3: every native start retry except the pending passcode is bounded; native_locked stays a wait and is not judged by the deadline.
  * - J48: no qualifying phrase (a private key alone included) goes to the onboarding; no compatibility path for it.
  * - S25 D1 (decided): acceptInvalid is passed only by the start route. The deadline path passes none, so a confirmed invalid phrase there still
@@ -20,12 +21,13 @@ function indexOrFail(needle: string): number {
 	return at
 }
 
-describe('J47 1: the read deadline ends in the onboarding, not in a wait', () => {
-	it('openOnboardingAfterReadFailure opens the onboarding through openOnboardingConfirmed (no startupWait, no acceptInvalid)', () => {
+describe('J58 1: the read deadline ends in the onboarding, not in a wait (direct, no confirming read)', () => {
+	it('openOnboardingAfterReadFailure closes the write permit and calls goOnboarding directly (no startupWait, no acceptInvalid)', () => {
 		const at = indexOrFail('const openOnboardingAfterReadFailure = (')
 		const body = SRC.slice(at, at + 1200)
-		expect(body).toContain('void openOnboardingConfirmed(')
-		expect(body).toContain('skipExplicitEmptySignal: true')
+		expect(body).toContain('setWritePermit(null')
+		expect(body).toContain('goOnboarding(false)')
+		expect(body).not.toContain('openOnboardingConfirmed(')
 		expect(body).not.toContain('startupWait(')
 		// S25 D1: only the start route passes acceptInvalid; the deadline path keeps the wait for a confirmed invalid phrase
 		expect(body).not.toContain('acceptInvalid')
@@ -38,16 +40,16 @@ describe('J47 1: the read deadline ends in the onboarding, not in a wait', () =>
 		expect(SRC).toContain("const verdict = opts?.alreadyConfirmed === true ? 'proceed' : await confirmNoMnemonicOnNative(reqId)")
 	})
 
-	it('the pre-read unknown path asks readFailureDue(false) before it opens the onboarding or waits (J47 2)', () => {
-		const anchor = indexOrFail('the 12 s read deadline; item 7 r3 keeps an unreadable')
-		const due = SRC.indexOf('if (readFailureDue(false)) {', anchor)
+	it('the pre-read unknown path asks readFailureDue(pre.reason === \'read_error\') before it opens the onboarding or waits (J58 beta)', () => {
+		const anchor = indexOrFail('a definite read error (read_error) goes to the onboarding at once')
+		const due = SRC.indexOf("if (readFailureDue(pre.reason === 'read_error')) {", anchor)
 		expect(due).toBeGreaterThan(anchor)
 		const open = SRC.indexOf('openOnboardingAfterReadFailure(reqId, `pre-read ${pre.reason ?? \'unknown\'}`)', due)
 		const wait = SRC.indexOf("`native pre-read unknown (${pre.reason ?? 'unknown'}): retry, no verdict`", due)
 		expect(open).toBeGreaterThan(due)
 		expect(wait).toBeGreaterThan(open)
-		// the definite form is gone from the pre-read branch (HEAD dd1cbb67 had readFailureDue(pre.reason === 'read_error') there)
-		expect(SRC).not.toContain("if (readFailureDue(pre.reason === 'read_error')) {")
+		// J58 beta: the definite form is the pre-read rule again
+		expect(SRC).toContain("if (readFailureDue(pre.reason === 'read_error')) {")
 	})
 })
 
@@ -85,5 +87,35 @@ describe('J48: no qualifying phrase, a private key alone included, goes to the o
 
 	it('the gate has no key-only hold route for the start (the compatibility route is closed)', () => {
 		expect(SRC).not.toMatch(/route: 'hold_key_only'|key_only_compat|legacyKeyOnly/)
+	})
+})
+
+describe('J58 (2026-12-05): legitimate waits never start or fire the 12 s read deadline', () => {
+	it('readFailureDue returns before any clock starts for a session with a valid phrase, a passcode sync pending or a native lock', () => {
+		const at = indexOrFail('const readFailureDue = (definite: boolean): boolean => {')
+		const body = SRC.slice(at, at + 700)
+		const exclusion = body.indexOf('nativeLockedWaitRef.current')
+		expect(exclusion).toBeGreaterThan(-1)
+		expect(body).toContain('passcodePendingSyncRef.current')
+		expect(exclusion).toBeLessThan(body.indexOf('readFailedAtRef.current = now'))
+	})
+
+	it('the deadline callback never decides during a native lock or a passcode sync pending', () => {
+		const at = indexOrFail('readDeadlineFireRef.current = () => {')
+		const body = SRC.slice(at, at + 600)
+		expect(body).toContain('passcodePendingSyncRef.current || nativeLockedWaitRef.current')
+		expect(body).toContain("openOnboardingAfterReadFailure(reqId, 'read deadline timer (12 s)')")
+	})
+
+	it('every pre-read answer sets the lock flag from its own kind; a native lock wait sets it', () => {
+		expect(SRC).toContain("nativeLockedWaitRef.current = pre.kind === 'locked'")
+		expect(SRC).toContain('const waitNativeLocked = (reason: string) => {\n\t\tnativeLockedWaitRef.current = true')
+	})
+
+	it('a decision clears the read deadline timer and the lock flag (markDecided)', () => {
+		const at = indexOrFail('const markDecided = () => {')
+		const body = SRC.slice(at, at + 900)
+		expect(body).toContain('window.clearTimeout(readDeadlineTimerRef.current)')
+		expect(body).toContain('nativeLockedWaitRef.current = false')
 	})
 })

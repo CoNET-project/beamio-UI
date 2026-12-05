@@ -435,16 +435,16 @@ describe('real storage read chain: a locally invalid page mnemonic', () => {
 	// Finding (2026-11-30): a key-only page copy (a private key, no mnemonic) is 'unknown no_mnemonic_record' at the read layer (pageReadClassification
 	// SR-03). The start therefore holds before any native pre-read: the not_ready key_only navigation (gate phraseUnreadable) is not reached in a
 	// shell. Nothing is written, deleted or navigated. Owner decision needed to classify the key-only copy as confirmed absent.
-	it('R5 key-only page copy (SR-03 unknown) + native not_ready key_only: the start holds; no pre-read, no onboarding, record kept', async () => {
+	it('R5 key-only page copy (SR-03 unknown) + native not_ready key_only: the onboarding (J48, PM), one confirming pre-read, record kept', async () => {
 		seedInit({ profiles: [{ keyID: EOA_LOCAL, isPrimary: true, privateKeyArmor: 'synthetic-armor' }], beamio: {} })
 		const before = JSON.stringify(initRecord())
 		g.__prereadAnswers = [{ kind: 'absent' }]
 		g.__walletStatusAnswer = { status: 'not_ready', notReadyReason: 'key_only' }
 		renderAt('/settings')
 		await settle(400)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
-		expect(g.__calls.preread).toBe(0)
+		expect(g.__calls.preread).toBe(1)
 		expect(JSON.stringify(initRecord())).toBe(before)
 		expect(g.__pouchPuts).toEqual([])
 		expect(writeGateOpened()).toBe(false)
@@ -489,15 +489,15 @@ describe('real storage read chain: a locally invalid page mnemonic', () => {
 })
 
 describe('real storage read chain: a runtime derivation fault, ciphertext routes and read deadlines', () => {
-	it('R5b the page phrase is valid but its derivation faults at runtime (undecidable): hold; no pre-read, no onboarding, nothing written', async () => {
+	it('R5b the page phrase derivation faults at runtime (undecidable, not a qualifying phrase): the onboarding (J48, PM), one confirming pre-read, nothing written', async () => {
 		seedInit({ mnemonicPhrase: PHRASE_FAULT, profiles: [{ keyID: EOA_LOCAL, isPrimary: true }], beamio: {} })
 		const before = JSON.stringify(initRecord())
 		g.__prereadAnswers = [{ kind: 'absent' }]
 		renderAt('/settings')
 		await settle(400)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
-		expect(g.__calls.preread).toBe(0)
+		expect(g.__calls.preread).toBe(1)
 		expect(JSON.stringify(initRecord())).toBe(before)
 		expect(g.__pouchPuts).toEqual([])
 		expect(writeGateOpened()).toBe(false)
