@@ -49,8 +49,11 @@ describe('chat preheat is wired (SDR-08, SDR-09, SDR-12..14)', () => {
 	it('the decrypted-history read passes the passcode gate and the bridge exposes the tail completion', () => {
 		const bridge = fs.readFileSync(bridgePath, 'utf8')
 		const fn = bridge.indexOf('export const readDecryptedChatHistory')
-		const gate = bridge.indexOf('whenChatUnlocked()', fn) // J72: the read waits for the unlock instead of answering locked
+		const gate = bridge.indexOf('whenHistoryReady()', fn) // J72: the read waits (client present AND chat unlocked) instead of answering locked
 		expect(gate).toBeGreaterThan(fn)
+		const readyFn = bridge.indexOf('const whenHistoryReady = async')
+		expect(readyFn).toBeGreaterThan(0)
+		expect(bridge.slice(readyFn, bridge.indexOf('const whenChatUnlocked', readyFn))).toMatch(/!getChatAccessState\(\)\.locked/)
 		expect(bridge).toMatch(/whenHistoryReady/)
 		expect(bridge).toMatch(/export const awaitWorkerHistoryTail/)
 	})
