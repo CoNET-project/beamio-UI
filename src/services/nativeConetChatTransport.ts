@@ -19,9 +19,9 @@
 
 import { nextChatTransportReqId } from './reqIdSpaces'
 import { assumedReadyDelayMs, nativeSessionReadySince, noteNativeSessionReady } from './nativeSessionReady'
-import { qaLine } from '@/utils/qaLog'
+
 import { ethers } from 'ethers'
-import { noteBridgeCommand } from '@/utils/qaBridgeCounter'
+
 import { getCachedHelloRaw } from './nativeChatRouteRegister'
 import { INBOUND_GENERATION_CAPABILITY, latestInboundGeneration } from './inboundGeneration'
 import {
@@ -164,7 +164,7 @@ const IOS_NATIVE_CHAT_BRIDGE: NativeChatBridge = {
 	idempotentInitKeepsHistoryKey: true,
 	historyReadyWaitMs: IOS_HISTORY_READY_WAIT_MS,
 	postCommand(cmd) {
-		noteBridgeCommand('chatModule', cmd.type)
+		
 		const ios = (window as Window & {
 			CashTreesIOS?: { chatModuleCommand?: (p: Record<string, unknown>) => void }
 		}).CashTreesIOS
@@ -773,7 +773,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 				this.features = features
 				const offered = (result as { capabilities?: unknown } | null)?.capabilities
 				this.helloOffered = Array.isArray(offered) ? offered.filter((c): c is string => typeof c === 'string') : []
-				if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', `hello caps=${this.helloOffered.length} gen=${this.helloOffered.includes(INBOUND_GENERATION_CAPABILITY) ? 1 : 0} deferAck=${this.helloOffered.includes('inbound.deferAck') ? 1 : 0}`)
+				
 				if (features.status === 'negotiated') {
 					this.helloRaw = result
 					this.log(
@@ -927,7 +927,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 			.filter((r) => r && r.address && r.userPublicKeyArmored && r.routerArmoredPublicKey)
 			.map((r) => ({ eoaAddress: String(r.address).toLowerCase(), userPublicKeyArmored: r.userPublicKeyArmored, routerArmoredPublicKey: r.routerArmoredPublicKey }))
 		this.postNoReply({ type: 'setRoutes', eoa, routes: list })
-		if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', `routes set n=${list.length} own=${eoa.slice(0, 8)} first=${list.slice(0, 3).map((r) => r.eoaAddress.slice(0, 8)).join(',')}`)
+		
 	}
 
 	setNodes(nodes: NodeInfo[]): void {
@@ -959,7 +959,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 		// The same sendId on every attempt: the native layer de-duplicates by it.
 		const out = await this.requestWithGeneration(
 			(g) => {
-				if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', `gen has=${g === undefined ? 0 : 1} value=${typeof g === 'number' ? g : 'none'}`)
+				
 				return withInboundGeneration({ type: 'send', to, payload, sendId, beamioNoPush: opts?.beamioNoPush }, g)
 			},
 			60_000,
@@ -1195,9 +1195,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 		if (this.helloAnswer) await this.helloAnswer
 		const negotiated = this.features.status === 'negotiated'
 		const declared = negotiated && this.helloOffered.includes(INBOUND_GENERATION_CAPABILITY)
-		// QA only: the declaration and the generation the page holds (the field is sent only when the hello declares it)
-		const latest = latestInboundGeneration()
-		if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', `gen declared=${declared ? 1 : 0} value=${typeof latest === 'number' ? latest : 'none'}`)
+		
 		return declared
 	}
 
@@ -1346,12 +1344,6 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 			if (noReplyType !== undefined) {
 				this.noReplyIds.delete(reqId)
 				if (type === 'ack' && msg.ok === false) this.log('warn', `${this.bridge.label}: a command nobody waits for was refused (${String(msg.error || 'unknown').slice(0, 40)})`)
-				// QA only: the answer of setRoutes (accepted / dropped counts, or the refusal code), codes and integers only
-				if (noReplyType === 'setRoutes') {
-					const code = /^[a-z0-9_]{1,40}$/.test(String(msg.error ?? '')) ? String(msg.error) : 'none'
-					const res = (msg.result ?? {}) as { accepted?: unknown; dropped?: unknown }
-					if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', `routes ack ok=${msg.ok === true ? 1 : 0} error=${code} accepted=${Number.isInteger(res.accepted) ? res.accepted : -1} dropped=${Number.isInteger(res.dropped) ? res.dropped : -1}`)
-				}
 				return
 			}
 			const pending = this.pending.get(reqId)

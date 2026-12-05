@@ -17,7 +17,7 @@
  * Module state is per cold start (a new JS realm). SYNTHETIC values only in tests.
  */
 
-import { qaEvent } from '../utils/qaAckOrder'
+
 
 export type ChatPreheatState = 'idle' | 'requested' | 'ready' | 'failed'
 
@@ -53,7 +53,7 @@ let current: Preheat | null = null
 const emit = (log: (line: string) => void, state: ChatPreheatState, startedAt: number, now: () => number): void => {
 	log(`[sdk] preheat state=${state} ms=${Math.max(0, now() - startedAt)}`)
 	// hook variant only: the console line above is removed from a production-style build, so the state change is also an event (preheat_requested / preheat_ready / preheat_failed)
-	if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent(`preheat_${state}`)
+	
 }
 
 /**

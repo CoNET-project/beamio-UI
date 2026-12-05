@@ -33,17 +33,16 @@ export type RouteTrustDeps = {
 const DEFINITIVE_NO_KEY = new Set(['recipient_no_record', 'recipient_key_invalid'])
 
 // QA lines only exist in a build with the QA flag (a build-time constant, so the text is folded out of every other build)
-const QA_LOG = process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true'
+
 
 export function createReceiptRouteTrust(deps: RouteTrustDeps) {
 	return {
 		/** One trust decision from a fresh read of a contact (any call site): offer, remove or keep. */
 		async observe(address: string, decision: TrustDecisionLike, src: 'observer' | 'offer' = 'observer'): Promise<void> {
 			const key = readKeyOfDecision(decision as never)
-			const code = decision.ok ? 'ok' : decision.code
 			const definitive = !decision.ok && DEFINITIVE_NO_KEY.has(decision.code)
 			if (!key?.fingerprint && !definitive) {
-				if (QA_LOG) deps.log?.(`route decision src=${src} code=${code} elig=keep`)
+				
 				return
 			}
 			const mem = deps.memoryRow(address)
@@ -56,8 +55,8 @@ export function createReceiptRouteTrust(deps: RouteTrustDeps) {
 				definitiveNoKey: definitive,
 				chainTrusted: decision.ok && decision.firstPin === true,
 			})
-			const did = deps.apply(address, eligibility, key)
-			if (QA_LOG) deps.log?.(`route decision src=${src} code=${code} elig=${eligibility} row=${mem.hasRow ? 1 : 0}${stored.hasRow ? 1 : 0} mv=${mem.verified ? 1 : 0} sv=${stored.verified ? 1 : 0} rd=${stored.readable ? 1 : 0} fp=${key?.fingerprint ? 1 : 0} did=${did} a=${address.slice(0, 8).toLowerCase()}`)
+			deps.apply(address, eligibility, key)
+			
 		},
 		/**
 		 * Reads a known contact's key and applies the rule. A contact the STORED copy shows as unverified is judged without any network read (removed if it
@@ -69,14 +68,14 @@ export function createReceiptRouteTrust(deps: RouteTrustDeps) {
 			const stored = await deps.storedTrust(address).catch((): StoredTrust => ({ readable: false, hasRow: false }))
 			if (!mem.hasRow && !stored.hasRow) return
 			if (!stored.readable) {
-				if (QA_LOG) deps.log?.('route offer src=offer elig=keep rd=0')
+				
 				return
 			}
 			// no immediate 'remove' for a contact whose stored copy has no verified value. The read decides (observe: a chain-trusted key is offered,
 			// any other key removes it, a failed read keeps what was there). While the offer gate skips the read (it spaces reads of one contact by 3 minutes), the
 			// previous judgement stays: a route is not removed before the new read answers
 			// (true, false, true) for a chain-trusted contact that only receives.
-			if (!stored.verified && QA_LOG) deps.log?.(`route offer src=offer_nosv elig=read row=${mem.hasRow ? 1 : 0}${stored.hasRow ? 1 : 0} a=${address.slice(0, 8).toLowerCase()}`)
+			
 			await deps.gate.run(address, () => deps.readKey(address), opts?.force === true)
 		},
 	}

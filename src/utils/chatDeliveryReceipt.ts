@@ -4,7 +4,7 @@ import { conetNodeUrl } from '../../vendor/conet-chat-sdk/dist/nodes.js'
  * 1) Mailbox ACK — encrypt to mailbox B route PGP (`gossip_delivery_ack`)
  * 2) Sender receipt — encrypt to sender user PGP (`beamio_chat_delivery_receipt_v1`)
  */
-import { qaLine } from '@/utils/qaLog'
+
 import { createMessage, encrypt, enums, readKey } from 'openpgp'
 import { isCashTreesNativeWebView, postNativePgpCiphertext } from '@/utils/cashTreesNativeNfc'
 import { ethers } from 'ethers'
@@ -265,7 +265,7 @@ export async function sendDeliveryReceiptToSender(args: SendDeliveryReceiptArgs)
 		)
 		if (ok) receiptedSendIds.add(sendId)
 		// QA only: this send is the protocol delivery receipt (beamio_chat_delivery_receipt_v1, beamioNoPush), not a user message
-		if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', `kind=receipt ok=${ok ? 1 : 0}`)
+		
 		return ok
 	} catch (e: any) {
 		console.warn('[sendDeliveryReceiptToSender]', e?.message ?? e)

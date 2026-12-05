@@ -7,7 +7,6 @@
  * No bridge is set in a browser, so a browser build never calls one.
  */
 
-import { markBootSync, type BootSyncEvent } from './bootTrace'
 import { nextShellTxSeq } from './shellTxSeq'
 import { mnemonicEoa } from './shellLegacyIdbInit'
 import { setShellSyncState } from './shellSyncStatus'
@@ -50,8 +49,6 @@ export type ShellMnemonicSyncDeps = {
 	/** Called once a sync is confirmed `ok`, with the EOA the page sent with the confirmed write (r95: the native EOA hint). It never
 	 *  changes the sync result: a throw here is ignored. Optional. */
 	onSynced?: (eoa: string) => void
-	/** QA boot markers (sync=send|reply|retry seq=n). The default does nothing; the app-wide sync reports through bootTrace. */
-	trace?: (event: BootSyncEvent, seq: number) => void
 	/** The transaction number of a sync: shared and persistent in the app (shellTxSeq); a local counter when not given (tests). */
 	nextSeq?: () => number
 	/** The cipher request (spec 30.1 / §29 section 6): one transaction; the default is sendPwaWalletSyncCipher. Optional (tests). */
@@ -84,7 +81,6 @@ export function createShellMnemonicSync(deps: ShellMnemonicSyncDeps): ShellMnemo
 	let writeFailedPending = false
 	let localCount = 0
 	const nextSeq = deps.nextSeq ?? (() => ++localCount)
-	const trace = deps.trace ?? (() => undefined)
 	return {
 		async sync(mnemonic: string, eoa: string): Promise<SyncOutcome> {
 			// one number for the whole sync: a retry is sent with the same number (the shell accepts it again)
@@ -111,7 +107,6 @@ export function createShellMnemonicSync(deps: ShellMnemonicSyncDeps): ShellMnemo
 					await deps.wait(deps.retryDelaysMs[attempt - 1])
 					if (tx !== latest) return { kind: 'superseded', tx }
 				}
-				trace('send', tx)
 				let answer: ShellSyncAnswer
 				reason = undefined
 				try {
@@ -124,7 +119,6 @@ export function createShellMnemonicSync(deps: ShellMnemonicSyncDeps): ShellMnemo
 				// a reply that arrives after a newer transaction started is discarded: it cannot overwrite the newer sync
 				if (tx !== latest) return { kind: 'superseded', tx }
 				if (answer === 'ok') {
-					trace('reply', tx)
 					writeFailedPending = false
 					setShellSyncState({ kind: 'synced' })
 					try {
@@ -151,7 +145,6 @@ export function createShellMnemonicSync(deps: ShellMnemonicSyncDeps): ShellMnemo
 					writeFailedPending = true
 					break
 				}
-				if (attempt < deps.retryDelaysMs.length) trace('retry', tx)
 				deps.log(`[shellMnemonicSync] transaction ${tx} attempt ${attempt + 1} not confirmed (${code}); retry`)
 			}
 			// the failure is shown on the home; the local data and the home are not changed by it
@@ -240,7 +233,6 @@ export const shellMnemonicSync: ShellMnemonicSync = createShellMnemonicSync({
 		console.warn(message)
 	},
 	bridgeAvailable: () => bridgeSender !== null || pwaWalletSyncTransportAvailable(),
-	trace: (event, seq) => markBootSync(event, seq),
 	nextSeq: nextShellTxSeq,
 	// r95: a confirmed sync records the account EOA as the native EOA hint (the native wallet's public address). The module is loaded
 	// lazily so this file does not import the native wallet statically.

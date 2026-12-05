@@ -19,10 +19,9 @@
  * redirect the ACK.
  */
 import { isDurablePending, startDurableAck, type DurableMirror, type DurableOptions } from './inboundDurable'
-import { qaEvent } from '../utils/qaAckOrder'
+
 
 /** the last 8 hex digits of an armor hash, as a code word for the hook events ('h' + 8 hex) */
-const shortHash = (hash: string | undefined): string => `h${String(hash ?? '').toLowerCase().replace(/[^0-9a-f]/g, '').slice(-8)}`
 
 export type InboundAckTarget = {
 	/** True when the page acks the mailbox itself (browser TS Worker). */
@@ -150,16 +149,13 @@ export async function settleInboundBatch(input: InboundBatchInput, deps: Inbound
 			for (const hash of hashesOfLine.get(line) ?? []) durableItems.push({ hash, mirror })
 		}
 		// diagnostics only (counts and short ids; nothing else): which branch each message line took
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') {
-			for (const line of rowLines) qaEvent(input.durable?.get(line) ? 'row_wait' : 'row_nowait', input.durable?.get(line)?.sendId, shortHash(hashesOfLine.get(line)?.[0]))
-			for (const line of duplicateLines) qaEvent(input.durable?.get(line) ? 'dup_wait' : 'dup_nowait', input.durable?.get(line)?.sendId, shortHash(hashesOfLine.get(line)?.[0]))
-		}
+		
 		if (noWait) {
 			try { deps.durableOptions?.log?.(`${noWait} message line(s) have no history append to wait for: no ACK is sent, the mailbox sends them again`) } catch { /* a log line never decides anything */ }
 		}
 		const ackNow = dropHashes.filter((h) => !isDurablePending(h))
 		// diagnostics only (counts): after this change the number of waits equals the number of message lines that have an append, and ackNow holds dropped lines only
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('settle_counts', undefined, `d${durableItems.length}a${ackNow.length}r${rowLines.length}u${duplicateLines.length}`)
+		
 		if (durableItems.length) {
 			void startDurableAck(
 				durableItems,
@@ -168,7 +164,7 @@ export async function settleInboundBatch(input: InboundBatchInput, deps: Inbound
 			).catch(() => undefined)
 		}
 		if (ackNow.length) {
-			if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') for (const h of ackNow) qaEvent('ack_drop', undefined, shortHash(h))
+			
 			deps.target.ackMailbox(ackNow)
 		}
 		return true

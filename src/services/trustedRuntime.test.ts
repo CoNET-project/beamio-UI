@@ -10,7 +10,6 @@ import {
 	initTrustedRuntime,
 	isAllowedMove,
 	isBrowserKeyPath,
-	readQaFlag,
 	readSignalsNow,
 	resetTrustedRuntimeForTests,
 	retryShellHandshake,
@@ -161,9 +160,4 @@ describe('readers', () => {
 		expect(readSignalsNow({ BeamioChat: {} }).signals).toEqual({ s1: false, s2: false, bridge: true })
 	})
 
-	it('the QA flags are read only from the frozen object; a Release page (no object) reads false (4.2, 4.3)', () => {
-		expect(readQaFlag('bootTrace', {})).toBe(false)
-		expect(readQaFlag('pgpIdentityCreate', { __BEAMIO_QA_FLAGS__: { pgpIdentityCreate: true } })).toBe(true)
-		expect(readQaFlag('bootTrace', { __BEAMIO_QA_FLAGS__: { pgpIdentityCreate: true } })).toBe(false)
-	})
 })

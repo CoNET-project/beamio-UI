@@ -11,7 +11,7 @@
  * `chatModuleEvent` details. The transfer channel is retired and is not used here.
  */
 import { postAndroidChatCommand } from '../utils/androidChatChannel'
-import { noteBridgeCommand } from '@/utils/qaBridgeCounter'
+
 import { IMPORT_REQ_BASE } from './reqIdSpaces'
 import { forgetNativeSessionReady } from './nativeSessionReady'
 import { setShellChatLive } from './shellChatLive'
@@ -81,9 +81,7 @@ export function installNativeNoKeyWatcher(onNoKey: () => void): (() => void) | n
 export function postChatModuleCommand(cmd: Loose): boolean {
 	const ios = (window as unknown as { CashTreesIOS?: { chatModuleCommand?: unknown } }).CashTreesIOS
 	if (ios && typeof ios === 'object' && typeof ios.chatModuleCommand === 'function') {
-		noteBridgeCommand('chatModule', cmd.type)
-		// Same wire format as the iOS chat transport.
-		;(ios as { chatModuleCommand: (p: Loose) => void }).chatModuleCommand({ action: 'chatModuleCommand', command: cmd })
+		(ios as { chatModuleCommand: (p: Loose) => void }).chatModuleCommand({ action: 'chatModuleCommand', command: cmd })
 		return true
 	}
 	// the Android path uses window.BeamioChat when present, else CashTreesAndroid.chatModuleCommand.

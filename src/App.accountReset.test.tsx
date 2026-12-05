@@ -809,19 +809,12 @@ describe('ST-07: PWA unknown does not ask the native side', () => {
 	})
 })
 
-// QA boot markers and the sync call points (spec 44). The markers come through publishNativePwaLog.
-describe('boot markers and the shell sync (QA only)', () => {
+// shell sync call points (spec 44). The screen= / sync= boot-marker labels are no longer emitted. The same product claims are
+// checked by what is on screen, by the shell sync state and by the sync requests.
+describe('shell sync call points: the home does not wait for the reply, the sync is sent once', () => {
 	const { setShellMnemonicSyncBridge } = require('@/services/shellMnemonicSync') as typeof import('@/services/shellMnemonicSync')
-	const labels = (): string[] =>
-		(publishNativePwaLog as jest.Mock).mock.calls
-			.map((c: unknown[]) => String(c[1]))
-			.filter((m) => m.startsWith('[BeamioBoot]'))
-			.map((m) => {
-				const hit = /\] (screen|sync)=(\w+)/.exec(m)
-				return hit ? `${hit[1]}=${hit[2]}` : m
-			})
+	const { getShellSyncState, setShellSyncState } = require('@/services/shellSyncStatus') as typeof import('@/services/shellSyncStatus')
 	beforeEach(() => {
-		process.env.REACT_APP_BEAMIO_BOOT_TRACE = 'true'
 		race.reachCalls = 0
 		race.reachOnly = 0
 		race.prereadCalls = 0
@@ -837,42 +830,53 @@ describe('boot markers and the shell sync (QA only)', () => {
 		race.idb = 'empty'
 		;(race as { writeBack?: boolean }).writeBack = false
 		setShellMnemonicSyncBridge(async () => 'ok' as const)
+		setShellSyncState({ kind: 'idle' })
 	})
 	afterEach(() => {
-		delete process.env.REACT_APP_BEAMIO_BOOT_TRACE
 		setShellMnemonicSyncBridge(null)
 	})
 
-	it('PWA has a valid mnemonic: splash -> home -> sync=send -> sync=reply (the home does not wait for the sync)', async () => {
+	it('PWA has a valid mnemonic: the home shows while the shell sync is still in progress, and the logs carry neither the phrase nor the EOA', async () => {
 		race.idb = 'key'
+		const send = jest.fn(() => new Promise<'ok'>(() => {}))
+		setShellMnemonicSyncBridge(send)
 		renderApp()
-		await waitFor(() => expect(labels()).toContain('sync=reply'), { timeout: 3000 })
-		expect(labels()).toEqual(['screen=splash', 'screen=home', 'sync=send', 'sync=reply'])
-		// the markers never carry the phrase or the EOA
+		expect(await screen.findByText('HOME_MARK', {}, { timeout: 3000 })).toBeTruthy()
+		await waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 3000 })
+		expect(getShellSyncState().kind).toBe('syncing')
+		expect(screen.getByText('HOME_MARK')).toBeTruthy()
+		// the logs never carry the phrase or the EOA
 		const all = (publishNativePwaLog as jest.Mock).mock.calls.map((c: unknown[]) => String(c[1])).join('\n')
 		expect(all).not.toContain('abandon')
 		expect(all.toLowerCase()).not.toContain(EOA.toLowerCase())
 	})
 
-	it('onboarding success: splash -> onboarding -> home -> sync=send -> sync=reply, the sync starts after the home', async () => {
+	it('onboarding success: the shell sync is sent once the home is on screen, and it is answered', async () => {
+		const homeAtSend: boolean[] = []
+		const send = jest.fn(async () => {
+			homeAtSend.push(screen.queryByText('HOME_MARK') !== null)
+			return 'ok' as const
+		})
+		setShellMnemonicSyncBridge(send)
 		renderApp()
 		expect(await screen.findByText('ONBOARDING_MARK', {}, { timeout: 3000 })).toBeTruthy()
 		race.idb = 'key'
 		await act(async () => {
 			screen.getByRole('button', { name: 'Create account' }).click()
 		})
-		await waitFor(() => expect(labels()).toContain('sync=reply'), { timeout: 3000 })
-		expect(labels()).toEqual(['screen=splash', 'screen=onboarding', 'screen=home', 'sync=send', 'sync=reply'])
+		await waitFor(() => expect(getShellSyncState().kind).toBe('synced'), { timeout: 3000 })
+		expect(send).toHaveBeenCalledTimes(1)
+		expect(homeAtSend).toEqual([true])
 	})
 
-	it('native pre-read valid (shell restore): splash -> home -> sync=send -> sync=reply, the sync is sent once and only after the home', async () => {
+	it('native pre-read valid (shell restore): the home shows, and the shell sync is sent exactly once and is answered', async () => {
 		const send = jest.fn(async () => 'ok' as const)
 		setShellMnemonicSyncBridge(send)
 		race.idb = 'empty'
 		race.native = { status: 'unlocked', eoa: EOA }
 		renderApp()
-		await waitFor(() => expect(labels()).toContain('sync=reply'), { timeout: 3000 })
-		expect(labels()).toEqual(['screen=splash', 'screen=home', 'sync=send', 'sync=reply'])
+		expect(await screen.findByText('HOME_MARK', {}, { timeout: 3000 })).toBeTruthy()
+		await waitFor(() => expect(getShellSyncState().kind).toBe('synced'), { timeout: 3000 })
 		expect(send).toHaveBeenCalledTimes(1)
 	})
 })

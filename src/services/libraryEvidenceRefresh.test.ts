@@ -106,7 +106,7 @@ describe(' the product rule: the worker-ready event reads the library evidence a
 	})
 	it('App.tsx runs it from the same worker-ready subscription that bumps the epoch, independent of the wallet unlock the migration needs', () => {
 		const app = readFileSync(join(__dirname, '../App.tsx'), 'utf8')
-		expect(app).toMatch(/onWorkerReady\(\(\) => \{ setWorkerEpoch\(\(n\) => n \+ 1\); if \(process\.env\.REACT_APP_QA_ACK_ORDER_HOOK === 'true'\) qaEvent\('chat_worker_ready'\); void refreshEvidenceOnWorkerReady\(\) \}\)/)
+		expect(app).toMatch(/onWorkerReady\(\(\) => \{ setWorkerEpoch\(\(n\) => n \+ 1\); void refreshEvidenceOnWorkerReady\(\) \}\)/)
 		const mig = readFileSync(join(__dirname, 'chatLocalMigration.ts'), 'utf8')
 		expect(mig).toMatch(/export function refreshEvidenceOnWorkerReady\(\): Promise<string \| null> \{[\s\S]*?return refreshLibraryEvidence\(eoa\)\.catch\(\(\) => null\)/)
 	})
@@ -158,5 +158,22 @@ describe('the lost-flag start window (a write that runs before the evidence read
 		const src = readFileSync(join(__dirname, 'chatLocalMigration.ts'), 'utf8')
 		const fn = src.slice(src.indexOf('export function refreshEvidenceOnWorkerReady'), src.indexOf('async function runOnce()'))
 		expect(fn).toMatch(/if \(eoa && localChatLibraryCapable\(\)\) noteLibraryEvidence\(\{ eoa, capable: true, state: null \}\)\s*\n\s*return refreshLibraryEvidence\(eoa\)\.catch\(\(\) => null\)/)
+	})
+})
+
+describe('the worker becoming ready asks the conversation for a re-read (moved from qaTransportFault.test.tsx, P3)', () => {
+	const srcFile = (rel: string) => readFileSync(join(__dirname, rel), 'utf8')
+	const chat = srcFile('../pages/chat/chat.tsx')
+	it('chat.tsx re-reads on the worker-ready event, through the same tick the 10 one-second retries use', () => {
+		expect(chat).toMatch(/useEffect\(\(\) => onWorkerReady\(\(\) => setHistoryRereadTick\(\(t\) => t \+ 1\)\), \[\]\)/)
+		expect(chat).toMatch(/\}, \[chatData\.address, historyRereadTick\]\)/) // the read effect depends on the tick
+		expect(chat).toMatch(/\tonWorkerReady,\n/)
+		// the 10 steps stay as they were
+		expect(chat).toMatch(/if \(localHistoryRead\.kind !== 'not_read' \|\| historyRereadTick >= 10\) return/)
+	})
+	it('the worker-ready subscription is released with the component and is the bridge\'s own listener set', () => {
+		const b = srcFile('chatWorkerBridge.ts')
+		expect(b).toMatch(/export const onWorkerReady = \(cb: \(\) => void\): \(\(\) => void\) => \{\s*workerReadyListeners\.add\(cb\)\s*return \(\) => \{\s*workerReadyListeners\.delete\(cb\)/)
+		expect(b).toMatch(/for \(const cb of workerReadyListeners\) \{\s*try \{\s*cb\(\)/)
 	})
 })

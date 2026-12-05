@@ -32,13 +32,9 @@ import { publishNativePwaLog } from './utils/cashTreesNativePwaLog'
 import { installPgpUpgradeStateListener } from './services/pgpUpgradeState';
 import { installReloadHeldNotice } from './services/reloadHeldNotice';
 import { installFirstIdentityStatusListener } from './services/firstIdentityStatus';
-import { installQaChainReadCounter } from './utils/qaChainReadCounter';
-import QaTransportFaultSwitch from './components/QaTransportFaultSwitch';
-import QaRemoteFaultSwitch from './components/QaRemoteFaultSwitch';
-import QaPlainCacheClear from './components/QaPlainCacheClear';
-import QaSkipAppHistorySwitch from './components/QaSkipAppHistorySwitch';
+
 import ReloadHoldStatus from './components/ReloadHoldStatus';
-installQaChainReadCounter();
+
 // R81 item 8: the runtime refusal probe runs at boot (it opens no connection). R84: the result is kept on window.__beamioWsProbe and a failure goes to the native log; console is stripped in production.
 reportWebSocketProbe(probeWebSocketRefusal(), (level, message) => publishNativePwaLog(level, message))
 installPgpUpgradeStateListener();
@@ -69,10 +65,6 @@ root.render(
 							<BeamioLocaleRoot>
 								<App />
 								<ReloadHoldStatus />
-								{process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && <QaTransportFaultSwitch />}
-								{process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && <QaRemoteFaultSwitch />}
-								{process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && <QaPlainCacheClear />}
-								{process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && <QaSkipAppHistorySwitch />}
 							</BeamioLocaleRoot>
 						</IpfsImageLibraryProvider>
 					</BeamioTagDatabaseProvider>

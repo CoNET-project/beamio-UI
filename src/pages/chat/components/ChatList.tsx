@@ -31,7 +31,7 @@ import { isCashTreesNativeWebView } from '@/utils/cashTreesNativeNfc'
 import { DeliveryHealthBanner } from '@/components/DeliveryHealthBanner'
 import { getHistoryListStatus, requestHistoryRetry, subscribeHistoryListStatus } from '@/services/historyListStatus'
 import { isShellContext } from '@/services/shellContext'
-import { qaLine } from '@/utils/qaLog'
+
 
 // 注意：不再接受 `list` prop。ChatList 内部直接从 useDaemonContext().profiles[0].chats
 // 读取并通过 useMemo 派生 items，避免与 profile.chats 出现两个数据源不一致的风险
@@ -436,7 +436,7 @@ export default function ChatList({
 	const listRowCount = Array.isArray(profiles?.[0]?.chats) ? profiles[0].chats.length : 0
 	const storedRowCount = Array.isArray(CoNET_Data?.profiles?.[0]?.chats) ? CoNET_Data!.profiles![0].chats!.length : -1
 	useEffect(() => {
-		if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `list rows=${listRowCount} stored=${storedRowCount}`)
+		
 	}, [listRowCount, storedRowCount])
 	const routeRefreshAtRef = useRef(0)
 	const tagEnrichAtRef = useRef(0)

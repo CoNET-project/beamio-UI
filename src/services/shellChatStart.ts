@@ -3,7 +3,7 @@
  * material with `identityPublic` and starts the native listen with it. It does not read the wallet key, and it does not run any
  * page-key step (own-chain reads, registration, the connection signer). The collaborators are passed in, so the order is testable.
  */
-import { qaLine } from '@/utils/qaLog'
+
 import type { NativeIdentityPublic } from './nativeIdentityPublic'
 import type { PgpEvaluation, PgpRestoreOutcome } from './nativePgpRestore'
 import type { PgpRestoreFailure } from './pgpRestore'
@@ -98,12 +98,12 @@ export interface ShellChatStartDeps {
 async function readNodesOrUnavailable(deps: ShellChatStartDeps): Promise<nodeInfo[] | null> {
 	try {
 		const nodes = await deps.getNodes()
-		if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', `nodes all=${nodes.length}`)
+		
 		if (nodes.length) return nodes
-		if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', 'nodes failed stage=empty')
+		
 		deps.log('warn', 'shell chat: the node list is empty: unavailable; the start is retried')
 	} catch (err) {
-		if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', 'nodes failed stage=read_failed')
+		
 		deps.log('warn', `shell chat: the node list could not be read (${err instanceof Error ? err.message : String(err)}): unavailable; the start is retried`)
 	}
 	deps.setGossip(false)
@@ -173,7 +173,7 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 	const mailboxDomains = deps.mailboxDomainsFor(nodes, route)
 	const candidates = nodes.filter((n) => !mailboxDomains.has(n.domain))
 	const entryNodes = await deps.pickEntries(candidates.length ? candidates : nodes)
-	if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', `nodes all=${nodes.length} entry=${entryNodes.length}`)
+	
 	if (!entryNodes.length) {
 		deps.setGossip(false)
 		deps.log('warn', 'shell chat: no healthy entry C; the start is retried')

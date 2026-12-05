@@ -22,14 +22,7 @@ export interface VerifyTraceRecord {
 	[field: string]: string | number | boolean
 }
 
-const MAX_RECORDS = 200
 
 export function recordVerifyTrace(event: VerifyTraceEvent, fields: Record<string, string | number | boolean> = {}): void {
-	if (process.env.REACT_APP_BEAMIO_BOOT_TRACE === 'true') {
-		const scope = globalThis as unknown as { __beamioVerifyTrace?: VerifyTraceRecord[] }
-		const list = scope.__beamioVerifyTrace ?? []
-		list.push({ event, t: Math.round(performance.now()), ...fields })
-		if (list.length > MAX_RECORDS) list.splice(0, list.length - MAX_RECORDS)
-		scope.__beamioVerifyTrace = list
-	}
+	
 }

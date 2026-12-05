@@ -16,7 +16,7 @@ import { verifyOfferV4 } from '@/services/voiceV4Verification'
 import { emitDeliveryReceipt } from '@/services/deliveryReceiptBus'
 import { markDeliveredFrom, mergeBatchIntoCurrent, mergeOwnRowIntoCurrent, mergePhoneCalls, pickCurrentProfiles } from '@/services/chatRowMerge'
 import { isBeamioWebHostname } from '@/utils/beamioWebHost'
-import { qaLine } from '@/utils/qaLog'
+
 import { shellChatBlockedText } from '@/services/shellChatCapability'
 import { nativePrereadRoundInFlight } from '@/services/prereadRound'
 import { resolveRecipientForSend, resolveTrustedRoute, recordFirstPinFor } from "@/utils/recipientPublicKey"
@@ -142,15 +142,14 @@ import { AcrossTheNetworkRoute } from '@/pages/BountyBoard/NetworkContributionRe
 import StripePaymentReturnPage from '@/pages/Vouchers/StripePaymentReturnPage'
 import RenderActionPage from '@/renderAction'
 import { getUserInfoLookup, chatDraftDocAdapter } from "@/services/beamio"
-import { qaEvent, qaRegisterProbe } from '@/utils/qaAckOrder'
-import { qaOwnerEoaOf, qaSetPlainCacheOwner } from '@/utils/qaPlainCache'
-import { qaSkipAppHistoryOn } from '@/utils/qaSkipAppHistory'
-import { libraryPersistExplain, libraryPersistModeFor, profileEoaOf } from '@/services/chatLocalPurge'
+
+
+
+import { libraryPersistModeFor, profileEoaOf } from '@/services/chatLocalPurge'
 import { inboundMirrorFor } from '@/services/inboundMirror'
 import { appendFailureOf } from '@/services/historyAppendAck'
 import { planReplayAcks } from '@/services/inboundReplay'
-import { rxNote } from '@/services/receiveCounters'
-import { queueDocPrefix } from '@/services/sendQueue'
+
 import { loadUserInfoWithBackoff } from "@/services/userInfoLoad"
 import { ACCOUNT_INFO_RETRY_EVENT, setAccountInfoUnavailable } from "@/services/accountInfoUnavailable"
 import { AccountInfoUnavailableNotice } from "@/components/AccountInfoUnavailableNotice"
@@ -239,16 +238,6 @@ function ChatAddressDeepLinkRedirect() {
 		setIncomingOfferTagLookup((addr) => formatLookedUpBeamioTag(resolvePeerSearchResult(addr)?.username))
 		return () => setIncomingOfferTagLookup(null)
 	}, [resolvePeerSearchResult])
-	// QA build only (utils/qaAckOrder.ts, compile-time switch): the read-only state export reads the account's chats and the queue documents (ids only); folded away in every other build
-	useEffect(() => {
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK !== 'true') return undefined
-		qaRegisterProbe('chats', () => (CoNET_Data?.profiles?.[0]?.chats ?? []) as unknown as Array<{ address?: string; messages?: Array<Record<string, unknown>> }>)
-		qaRegisterProbe('docs', async () => chatDraftDocAdapter.list(queueDocPrefix(String(CoNET_Data?.profiles?.[0]?.keyID || ''))))
-		qaSetPlainCacheOwner(() => qaOwnerEoaOf([boundAccountOfActiveClient(), CoNET_Data?.profiles?.[0]?.keyID]))
-		// the account-level persistence rule, judged for the SAME account key the record write uses (the keyID, lower case: profileEoaOf), so it is the answer the next debounced write would act on
-		qaRegisterProbe('persist', () => libraryPersistExplain(profileEoaOf((CoNET_Data?.profiles ?? []) as unknown[])))
-		return () => { qaRegisterProbe('chats', null); qaRegisterProbe('docs', null); qaRegisterProbe('persist', null); qaSetPlainCacheOwner(null) }
-	}, [])
 	const redirectedRef = useRef(false)
 
 	useEffect(() => {
@@ -2162,7 +2151,7 @@ function AppShell() {
 		const applyEntries = (entries: HistoryEntry[]) => {
 			// hook variant only (QA control round, default OFF): the App-level history restore is skipped, so the first copy can only come from the library read
 			// (the compile-time test is written inline so DefinePlugin folds it and a production bundle drops the branch, the import and the event name: the const QA_ACK_ORDER_HOOK is not folded across modules)
-			if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && qaSkipAppHistoryOn()) { qaEvent('app_history_skipped'); return }
+			
 			if (isChatWriting()) {
 				heldHistoryEntries.push(...entries)
 				deferWhileWriting('history-overlay', applyHeldHistory)
@@ -2278,7 +2267,7 @@ function AppShell() {
 	// the full corpus read (historyCorpusRead.ts). It runs once per account, key and worker client: at mount with a key, when the key
 	// arrives later, after a restore or a re-import, and when the worker is ready. A load or a buffer batch does not run it.
 	const [workerEpoch, setWorkerEpoch] = useState(0)
-	useEffect(() => onWorkerReady(() => { setWorkerEpoch((n) => n + 1); if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('chat_worker_ready'); void refreshEvidenceOnWorkerReady() }), [])
+	useEffect(() => onWorkerReady(() => { setWorkerEpoch((n) => n + 1); void refreshEvidenceOnWorkerReady() }), [])
 	const corpusReadRef = useRef<CorpusReadScheduler | null>(null)
 	if (!corpusReadRef.current) {
 		corpusReadRef.current = createCorpusReadScheduler({
@@ -2330,7 +2319,7 @@ function AppShell() {
 			if (line !== lastHistoryGateLogRef.current) {
 				lastHistoryGateLogRef.current = line
 				publishNativePwaLog('info', `[history] gate ${line.replace(/^history gate /, '')}`)
-				if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', line)
+				
 			}
 		}
 		corpusReadRef.current?.sync({
@@ -3004,7 +2993,7 @@ function AppShell() {
 				recordDroppedLine(inboundLists, raw)
 				// the receipt is an event first (the open conversation's send queue settles the item at once); the merge below only marks the stored copy
 				emitDeliveryReceipt(deliveryReceipt.sendId, signAddr)
-				if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') rxNote('ra', deliveryReceipt.sendId) // hook variant only: a receipt ARRIVED here (not a receipt sent)
+				 // hook variant only: a receipt ARRIVED here (not a receipt sent)
 				// only the chat of the receipt's sender is marked (never every chat that has this sendId); the same mark is applied to the CURRENT chats at the commit, so a snapshot that does not contain the message cannot lose it
 				batchDelivered.push({ sendId: deliveryReceipt.sendId, from: signAddr, line: raw })
 				const applied = markDeliveredFrom(chats as unknown as Record<string, unknown>[], deliveryReceipt.sendId, signAddr) as unknown as { chats: chatData[]; updated: boolean }
@@ -3102,7 +3091,7 @@ function AppShell() {
 				const isNew = nowLen > wasLen
 
 				// ✅ 只有“对方发来的 & timestamp 比 lastReadTs 新” 才算未读
-				if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && !isNew) rxNote('dd', extractInboundSendId(displayText) || '') // hook variant only: the row of this message already existed
+				 // hook variant only: the row of this message already existed
 			const shouldIncUnread = isNew && msg.timestamp > lastReadTs
 
 				const unreadNext = shouldIncUnread
@@ -3129,12 +3118,8 @@ function AppShell() {
 								? m.sendId === inboundSendIdForMirror
 								: String(m.createdAt) === String(msg.timestamp),
 						) || null
-					const mirrorEoa = profileEoaOf((CoNET_Data?.profiles ?? []) as unknown[])
 					// hook variant only: what the mode decision saw at this moment, as a short code: mode (r/g/l), row found (0/1), evidence (n none / p present / o other account), new row (0/1)
-					if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') {
-						const why = libraryPersistExplain(mirrorEoa)
-						qaEvent('mirror_mode', inboundSendIdForMirror || undefined, `${why.mode.slice(0, 1)}${addedInbound ? 1 : 0}${why.evidence.slice(0, 1)}${rowIsNew ? 1 : 0}`)
-					}
+					
 					// + (browser): EVERY message line's append is started and its mailbox ACK waits for the worker's confirmation, whatever the persistence mode reads, now or later; a line whose row cannot be
 					// found is not ACKed (inboundMirror.ts, inboundBatchSettle.ts)
 					// browser page: the pending delivery receipt of this message is on disk BEFORE its mailbox ACK (receiptOutbox.ts); asked for a redelivered copy too, so a record lost to a kill is made again
@@ -3143,7 +3128,7 @@ function AppShell() {
 					const receiptRecorded = receiptSendId && receiptTo ? async (): Promise<boolean> => { const outbox = receiptOutboxFor(); return outbox ? outbox.add(receiptSendId, receiptTo) : !inboundAckIsBrowser() } : undefined
 					// the same message under a new envelope (a row this page already has): its receipt goes again too
 					if (!rowIsNew && receiptSendId && receiptTo) void receiptOutboxFor()?.redelivered(receiptSendId, receiptTo, true)
-					return inboundMirrorFor({ alsoRequire: receiptRecorded, browser: inboundAckIsBrowser(), nativeAckAfterAppend: nativeAckAfterAppendActive(), isNew: rowIsNew, peer: nextChat.address, msgKey: getMsgKey(raw) || undefined, added: addedInbound, ack: mirrorChatMessageToHistoryAck, failureOf: appendFailureOf, fireAndForget: mirrorChatMessageToHistory, onUnmirrored: () => { if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('mirror_none', inboundSendIdForMirror || undefined) } })
+					return inboundMirrorFor({ alsoRequire: receiptRecorded, browser: inboundAckIsBrowser(), nativeAckAfterAppend: nativeAckAfterAppendActive(), isNew: rowIsNew, peer: nextChat.address, msgKey: getMsgKey(raw) || undefined, added: addedInbound, ack: mirrorChatMessageToHistoryAck, failureOf: appendFailureOf, fireAndForget: mirrorChatMessageToHistory, onUnmirrored: () => {  } })
 				},
 				// ✅ 放回 chats（不可变）
 				write: () => {
@@ -3180,7 +3165,7 @@ function AppShell() {
 				const ackCtx = getGossipDeliveryAckContext()
 				const pk = profile.privateKeyArmor
 				// A shell: the native module sends the delivered receipt (it is given the sender's route by setRoutes); never from this page code, whatever key the profile holds.
-				if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && nativeReceiptPath()) rxNote('rn', inboundSendId || '') // hook variant only: the native module sends this receipt, the page cannot count it
+				 // hook variant only: the native module sends this receipt, the page cannot count it
 				if (nativeReceiptPath() && isNew) {
 					const sender = String(nextChat.address || '').toLowerCase()
 					if (sender) void offerContactRoute(sender)
@@ -3217,8 +3202,8 @@ function AppShell() {
 						// the sender receipt is encrypted to the sender's key, so it goes only to the sender's verified key and route. A held key is not sent to.
 						const receiptSender = await resolveRecipientForSend({ address: nextChat.address, chatData: nextChat.chatData }, lookupRecipientRecord)
 						if (!receiptSender.ok) publishNativePwaLog('info', `[AppShell] sender receipt not sent (${receiptSender.code})`)
-						if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') rxNote(receiptSender.ok ? 're' : 'rk', inboundSendId || '') // hook variant only: attempted, or skipped for an unverified key / route
-						const sentReceipt = await emitDualChatDeliveryReceipts({
+						 // hook variant only: attempted, or skipped for an unverified key / route
+						await emitDualChatDeliveryReceipts({
 							// Browser: the mailbox ACK follows the store commit (batch ACK); the sender receipt is still sent here.
 							skipMailboxAck: inboundAckIsBrowser(),
 							armorHash,
@@ -3237,7 +3222,7 @@ function AppShell() {
 							senderMailboxRoutePublicKey: receiptSender.ok ? receiptSender.routersArmoreds : null,
 							sendMessage,
 						})
-						if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && receiptSender.ok) rxNote(sentReceipt.senderReceipt === 'sent' ? 'ro' : 'rf', inboundSendId || '') // hook variant only: what the receipt POST answered
+						 // hook variant only: what the receipt POST answered
 					})()
 				}
 			}
@@ -3684,7 +3669,7 @@ function AppShell() {
 				const replayVoice: string[] = []
 				for (const raw of batch) {
 					const key = getMsgKey(raw)
-					if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && key) rxNote('arr', key) // hook variant only: this line reached the batch
+					 // hook variant only: this line reached the batch
 					const route = routeArrivedLine(raw, { key, marked: isInboundLineMarked(raw), seen: !!key && processedIdsRef.current.has(key) })
 					// a frame that does not parse goes into the batch itself, first arrival or redelivery: addNewMessage records it as a DROPPED line of the same settle step as the batch's
 					// message rows (the shared-hash exclusion applies), and it makes no row. It has no message key, so nothing is added to processedIdsRef.
@@ -3693,7 +3678,7 @@ function AppShell() {
 						continue
 					}
 					if (route === 'already_handled') {
-						if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && key) rxNote('dd', key) // hook variant only: already handled (page set or marker): a second arrival of the same line
+						 // hook variant only: already handled (page set or marker): a second arrival of the same line
 						// A replay is verified again: a frame that is not an object, has no text or no signature, or fails its signature is
 						// never ACKed, whatever its key.
 						const replayed = classifyInboundLine(raw)
@@ -3719,10 +3704,7 @@ function AppShell() {
 					// in the browser a replayed line is ACKed only when it already carries a dedupe marker (written after a confirmed append, or for a dropped line); the others are held and the mailbox sends them again.
 					// Verified V4 copies are tracked by armor hash. Ordinary copies keep the chat row and marker rules.
 					const replayPlan = planReplayAcks({ browser: ackTarget.browser, rows: replayRows, drops: replayDrops, hasMarker: isInboundLineMarked })
-					if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') {
-						for (const l of replayPlan.confirmed) qaEvent('replay_ack', undefined, `h${String(inboundArmorHashesOf([l])[0] ?? '').toLowerCase().replace(/[^0-9a-f]/g, '').slice(-8)}`)
-						for (const l of replayPlan.held) qaEvent('replay_held', undefined, `h${String(inboundArmorHashesOf([l])[0] ?? '').toLowerCase().replace(/[^0-9a-f]/g, '').slice(-8)}`)
-					}
+					
 					if (!replayPlan.rowLines.length && !replayPlan.dropLines.length && !replayVoice.length) return
 					const endReplayLock = beginChatWrite()
 					void settleInboundBatch({ rowLines: replayPlan.rowLines, dropLines: replayPlan.dropLines, voiceLines: replayVoice }, {

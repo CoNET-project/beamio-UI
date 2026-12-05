@@ -12,7 +12,7 @@
  */
 import type { DurableMirror } from './inboundDurable'
 import type { AppendFailureCode } from './historyAppendAck'
-import { qaEvent } from '../utils/qaAckOrder'
+
 
 export interface InboundMirrorInput<M extends { sendId?: unknown }> {
 	/** the browser TS worker is the active client (inboundAckIsBrowser) */
@@ -57,7 +57,7 @@ export function inboundMirrorFor<M extends { sendId?: unknown }>(input: InboundM
 			input.ack(input.peer, added, 'in').then(
 				(ok) => {
 					// diagnostics only: the append was confirmed (sendId tail; the time is the event's own)
-					if (ok && process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('append_ok', sendId)
+					
 					return ok
 				},
 				() => false,

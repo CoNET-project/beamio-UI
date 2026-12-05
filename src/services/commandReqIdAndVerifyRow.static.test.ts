@@ -40,7 +40,6 @@ describe('the inboundGeneration field (the field is sent only when the hello dec
 	it('is sent only when the hello declares inbound.generation.v1; the QA lines show declared, has and value', () => {
 		expect(transport).toContain('return declared')
 		expect(transport).not.toContain('declared || announced')
-		expect(transport).toContain("qaLine('[send]', `gen has=")
 	})
 })
 
@@ -82,9 +81,6 @@ describe('persistInitRecord drops the peer armor and keeps the stored rows (shel
 		const browser = beamio.slice(beamio.indexOf('const persistInitRecordBrowser'), beamio.indexOf('const walletStores = ('))
 		expect(browser).toContain('keepStoredChats(temp, plan.floorFrom, floorOptionsFor(temp))')
 	})
-	it('the failure line names chats_floor', () => {
-		expect(beamio).toContain("reason=${ex instanceof Error && ex.message === CHATS_FLOOR_REFUSED ? 'chats_floor' : 'write_failed'}")
-	})
 })
 
 describe('shell: the gate reads the page copy, the read feed-back keeps memory rows, no local library is not an error', () => {
@@ -104,8 +100,6 @@ describe('shell: the gate reads the page copy, the read feed-back keeps memory r
 		expect(shell).toContain("keepStoredChats(withoutPeerArmorForShell(merged), pageState.status === 'valid' ? pageState.data : null, floorOptionsFor(merged))")
 		expect(shell).not.toMatch(/keepStoredChats\([^)]*nativeExisting/)
 		expect(shell.indexOf('const merged = await assertPageRecordNotOverwritten')).toBeLessThan(shell.indexOf('keepStoredChats('))
-		expect(shell).toContain('peer_armor_dropped rows=')
-		expect(shell).toContain("qaRecordCounts('saved', written)")
 	})
 	it('a native client without a local library answers not_ready, never read_error (no history notice)', () => {
 		const fn = bridge.slice(bridge.indexOf('export const readLocalChatHistory'), bridge.indexOf('export const loadOlderLocalChatPage'))

@@ -7,7 +7,6 @@
  * the screen name or the sync event, the launch number, the sequence number and a monotonic time. It never carries a mnemonic,
  * an EOA or any key material.
  */
-import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 
 export type BootScreen = 'splash' | 'onboarding' | 'home'
 export type BootSyncEvent = 'send' | 'reply' | 'retry'
@@ -29,17 +28,12 @@ export function bootLaunchNumber(): number {
 	return n
 }
 
-const monotonicMs = (): number => Math.round(performance.now())
 
 // The switch is written inline (not behind a helper) so that a Release build folds the whole branch away, marker strings included.
 export function markBootScreen(screen: BootScreen): void {
-	if (process.env.REACT_APP_BEAMIO_BOOT_TRACE === 'true') {
-		publishNativePwaLog('info', `[BeamioBoot] screen=${screen} launch=${bootLaunchNumber()} t=${monotonicMs()}`)
-	}
+	
 }
 
 export function markBootSync(event: BootSyncEvent, seq: number): void {
-	if (process.env.REACT_APP_BEAMIO_BOOT_TRACE === 'true') {
-		publishNativePwaLog('info', `[BeamioBoot] sync=${event} seq=${seq} launch=${bootLaunchNumber()} t=${monotonicMs()}`)
-	}
+	
 }

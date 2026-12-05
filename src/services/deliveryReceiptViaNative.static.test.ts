@@ -64,9 +64,4 @@ describe('the page calls setRoutes only when the native module declares the capa
 		expect(app).toContain('if (!nativeReceiptPath() && !inboundAckIsBrowser() && armorHashRaw')
 		expect(app).toContain('if (pk && !nativeReceiptPath()) {')
 	})
-	it('the answer of setRoutes is logged with codes and integers only', () => {
-		const t = read('services/nativeConetChatTransport.ts')
-		expect(t).toContain("if (noReplyType === 'setRoutes') {")
-		expect(t).toContain('routes ack ok=')
-	})
 })

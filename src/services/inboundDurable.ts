@@ -12,7 +12,7 @@
  * Pure logic, no page state: the caller (App.tsx) supplies the append, the mark/unmark of the dedupe markers and the ACK.
  */
 
-import { qaEvent } from '../utils/qaAckOrder'
+
 
 /** One new inbound row's history append: the first attempt (already started) and a way to ask again. The append is idempotent per sendId. */
 export type DurableMirror = {
@@ -168,7 +168,7 @@ export function startDurableAck(
 					// without the library row would make the redelivery after a kill look handled and be ACKed with no append)
 					try { deps.markHashes([item.hash]) } catch { /* the ACK still goes: the append is confirmed */ }
 					// diagnostics only: the wait's own ACK (sendId tail, hash tail); the time is the event's own
-					if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('ack_wait', item.mirror.sendId, `h${item.hash.toLowerCase().replace(/[^0-9a-f]/g, '').slice(-8)}`)
+					
 					deps.ackMailbox([item.hash]) // the LAST step: only after the confirmed append
 					clearUnsaved(item.hash) // saved: the "not saved" mark goes by itself
 					counters.confirmed += 1
@@ -183,7 +183,7 @@ export function startDurableAck(
 				if (why && why !== 'local') {
 					markRemoteUnsent(item.hash, item.mirror.sendId)
 					// diagnostics only: sendId tail, hash tail 8 and the step code (never a text)
-					if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('remote_fail', item.mirror.sendId, `h${item.hash.toLowerCase().replace(/[^0-9a-f]/g, '').slice(-8)}_${why}`)
+					
 				} else markUnsaved(item.hash, item.mirror.sendId) // displayed but not saved: the chat says so until the append is confirmed
 				say(`history append not confirmed, mailbox ACK held (the mailbox keeps the line); attempt=${attempt + 1} pending=${pending.size} failures=${counters.failures}`)
 				// (no marker was set before the confirmation, so nothing is taken back here)

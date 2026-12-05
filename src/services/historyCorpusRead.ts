@@ -29,7 +29,7 @@
  *
  * The log line carries the reason and the number of entries only, never an address. SYNTHETIC values only.
  */
-import { qaLine } from '@/utils/qaLog'
+
 import type { HistoryEntry } from '@conet.project/chat-sdk'
 import { canReadForAccount } from './historyClientBinding'
 import type { ColdStartBackoff } from './coldStartBackoff'
@@ -119,7 +119,6 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 
 	let last: CorpusReadState | null = null
 	/** QA builds only: the last not-started state that was logged, so the same state is logged once. */
-	let lastNotStartedLog = ''
 	let doneFor: string | null = null
 	let inFlight: string | null = null
 	/** The key (account and client) the attempts count for. The attempts are not reset by a key that comes and goes. */
@@ -157,7 +156,7 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 		const step = deps.backoff!.next('historyCorpus')
 		if (step.kind === 'exhausted') {
 			log(`[history] corpus read settled reason=${why} attempts=${step.attempt} elapsed=${step.elapsedMs} ms: the window is used up`)
-			if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `history settled reason=${why} attempts=${step.attempt}`)
+			
 			// only a history that was read in full and holds nothing is "no history"; anything else is an error that can be retried
 			if (why === 'empty' && loadOutcome() === 'complete') {
 				doneFor = attemptKey
@@ -223,7 +222,7 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 				const outcome = outcomeNow()
 				if (outcome === 'complete') {
 					emptyReads += 1
-					if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `history read entries=0 empty_reads=${emptyReads}`)
+					
 					// A complete load and three empty reads: a list with no conversations is shown (a new account must not spin for the whole
 					// window); the reads continue on the backoff and any rows that arrive are applied.
 					if (emptyReads >= EMPTY_SETTLES_AFTER) status('settled')
@@ -235,7 +234,7 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 				return
 			}
 			emptyReads = 0
-			if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `history read entries=${entries.length}`)
+			
 			log(`[history] corpus read reason=${reason} entries=${entries.length}`)
 			if (entries.length && !isCurrent(account)) {
 				inFlight = null
@@ -328,15 +327,7 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 			awaitingLoad = null
 			// QA builds only (REACT_APP_QA_BRIDGE_COUNTER, a build-time constant): why the full read did not start. Booleans and an integer only;
 			// no address, key or content. It changes nothing else, and it is logged once per distinct state.
-			if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') {
-				const why = !state.keyReady && state.epoch <= 0 ? 'no_page_key_and_client_not_ready' : !state.keyReady ? 'no_page_key' : 'client_not_ready'
-				const line = `[history] corpus read not started keyReady=${state.keyReady} epoch=${state.epoch} reason=${why}`
-				if (line !== lastNotStartedLog) {
-					lastNotStartedLog = line
-					log(line)
-					if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `history not_started key=${state.keyReady ? 1 : 0} epoch=${state.epoch}`)
-				}
-			}
+			
 			return
 		}
 		const key = `${account}#${state.epoch}`

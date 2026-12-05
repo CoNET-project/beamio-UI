@@ -218,7 +218,7 @@ describe('item 7 r2: the wiring in AppEntryGate and accountJudgement (static, ga
 		expect(gate).toContain('const homeSeenInSessionRef = useRef(false)')
 		const enter = gate.indexOf('const enterApp')
 		expect(gate.slice(enter, enter + 900)).toContain('homeSeenInSessionRef.current = true')
-		expect(gate).toContain("markBootScreen('home')\n\t\t\t\t\t\thomeSeenInSessionRef.current = true\n\t\t\t\t\t\tsetGateDecided(true)")
+		expect(gate).toContain("homeSeenInSessionRef.current = true\n\t\t\t\t\t\tsetGateDecided(true)")
 		expect(gate).not.toContain('homeSeenInSessionRef.current = false')
 	})
 	it('no after-Home special branch remains in the confirmation: the predicate owns the Home guard', () => {

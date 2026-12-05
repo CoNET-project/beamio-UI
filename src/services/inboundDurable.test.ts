@@ -513,13 +513,6 @@ describe('an append that failed at a REMOTE step is "saved here, remote not comm
 		expect(r.acked).toEqual([H(0xabcdef12)])
 		expect([remoteUnsentInboundSendIds().has('send-r3'), unsavedInboundSendIds().has('send-r3')]).toEqual([false, false])
 	})
-	it('the hook event remote_fail carries the sendId tail, the hash tail (8) and the step code, nothing else', async () => {
-		const r = await run(() => 'upload', true)
-		const e = r.events.filter((x) => x.n === 'remote_fail')
-		expect(e).toHaveLength(1)
-		expect(e[0]).toMatchObject({ n: 'remote_fail', id: 'send-r3'.slice(-8), x: 'habcdef12_upload' })
-		expect(Object.keys(e[0] as object).sort()).toEqual(['at', 'id', 'n', 'x'])
-	})
 	it('not a hook build: the same failure emits no event (the inline gate)', async () => {
 		const r = await run(() => 'pointer', false)
 		expect(r.events).toEqual([])

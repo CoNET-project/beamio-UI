@@ -65,18 +65,4 @@ describe('update links reach the native openURL bridge', () => {
 		expect(order).toEqual(['openURL'])
 	})
 
-	it('QA build only: each bridge open is counted by name (external:openURL), so a device check can see that the tap reached the bridge', () => {
-		const counts = window as unknown as { __beamioQaBridgeCounts?: Record<string, number> }
-		const was = process.env.REACT_APP_QA_BRIDGE_COUNTER
-		process.env.REACT_APP_QA_BRIDGE_COUNTER = 'true'
-		try {
-			w.CashTreesIOS = { openURL: jest.fn() }
-			render(<CallUpgradeDialog onClose={() => undefined} />)
-			fireEvent.click(screen.getByTestId('call-upgrade-link-app_store'))
-			expect(counts.__beamioQaBridgeCounts?.['external:openURL']).toBe(1)
-		} finally {
-			process.env.REACT_APP_QA_BRIDGE_COUNTER = was
-			delete counts.__beamioQaBridgeCounts
-		}
-	})
 })

@@ -427,3 +427,18 @@ describe('a rejected read (J72: the fixed code decides)', () => {
 		expect(t.reads()).toBe(3)
 	})
 })
+
+describe('the read start rule without a key or a client (moved from historyCorpusRead.notStartedLog.test.ts, P1)', () => {
+	it('no key and no worker client (epoch 0): nothing is read, even when the key arrives', () => {
+		const t = setup()
+		t.sched.sync(st({ keyReady: false, epoch: 0 }))
+		t.sched.sync(st({ keyReady: true, epoch: 0 }))
+		expect(t.reads).toHaveLength(0)
+	})
+	it('with the key and a client the read starts once', async () => {
+		const t = setup()
+		t.sched.sync(st())
+		await flush()
+		expect(t.reads).toHaveLength(1)
+	})
+})

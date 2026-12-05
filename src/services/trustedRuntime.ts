@@ -11,7 +11,7 @@
  *
  * The browser needs zero signals. Any shell signal outside S1 is unavailable (fail closed). A shell is never downgraded to browser.
  * The only allowed move out of legacy-shell is the Q12 upgrade to shell-unavailable (S3 arrives late with shellProtocol).
- * The pure functions here take their inputs as arguments; the window reads are in readSignalsNow and readQaFlag.
+ * The pure functions here take their inputs as arguments; the window reads are in readSignalsNow.
  */
 
 export type RuntimeMode = 'probing' | 'browser' | 'legacy-shell' | 'shell-pending' | 'shell-ready' | 'shell-unavailable'
@@ -161,14 +161,6 @@ export function isShellRuntimeNow(win?: WindowLike | undefined): boolean {
 /** Throws `code` when the page is not in the browser state. Used at the key-path sites (site names are for the log only). */
 export function assertBrowserKeyPath(code: string, win?: WindowLike | undefined): void {
 	if (!isBrowserKeyPath(win)) throw new Error(code)
-}
-
-/** The QA flags (RUNTIME-GATE 4.2, 4.3): only a QA shell injects `window.__BEAMIO_QA_FLAGS__`; a Release page reads false. */
-export function readQaFlag(name: 'bootTrace' | 'pgpIdentityCreate', win?: WindowLike): boolean {
-	const root = win ?? (typeof window === 'undefined' ? undefined : (window as unknown as WindowLike))
-	const flags = root?.__BEAMIO_QA_FLAGS__
-	if (!flags || typeof flags !== 'object') return false
-	return (flags as Record<string, unknown>)[name] === true
 }
 
 /**

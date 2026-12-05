@@ -52,7 +52,7 @@ import { shellNotReadyWaitReason } from '@/services/shellNotReadyWait'
 import { NATIVE_WALLET_READY_EVENT, notifyNativeWalletReady, publicWalletSeed, reachNativeWallet, releaseInitLockedHold, rememberNativeEoa, takeInitRefusal } from '@/services/nativeWallet'
 import { readWalletEoaAddress, type WalletEoaAddressAnswer } from '@/services/walletEoaAddress'
 import { shellMnemonicSync } from '@/services/shellMnemonicSync'
-import { markBootScreen } from '@/services/bootTrace'
+
 import { CoNET_Data, setCoNET_Data } from '@/utils/globals'
 import { keepConversations } from '@/services/entrySeed'
 import PasscodeLockScreen from '@/components/PasscodeLockScreen'
@@ -287,7 +287,7 @@ export default function AppEntryGate() {
 	const [nativeRecoveryNotice, setNativeRecoveryNotice] = useState('')
 	// QA boot marker (request) : the splash is the first screen of every launch. Only a QA build prints it.
 	useEffect(() => {
-		markBootScreen('splash')
+		
 	}, [])
 	// While deletion is paused the page sends no old-account cleanup in any state: nothing is resumed at start, and a marker an earlier version stored is left as it is.
 	// while the unavailable screen offers the native recovery exit, its result enters the app (the native side keeps the key).
@@ -438,7 +438,7 @@ export default function AppEntryGate() {
 	const enterApp = () => {
 		startupRoundsRef.current = 0
 		setStartupRetryOffered(false)
-		markBootScreen('home')
+		
 		markDecided()
 		homeShownRef.current = true
 		homeSeenInSessionRef.current = true
@@ -469,7 +469,7 @@ export default function AppEntryGate() {
 	const goOnboarding = (needRecover: boolean, beamioTagCreate = false) => {
 		startupRoundsRef.current = 0
 		setStartupRetryOffered(false)
-		markBootScreen('onboarding')
+		
 		markDecided()
 		setBootResolved(true)
 		setRequireWalletRecover(needRecover)
@@ -2940,7 +2940,7 @@ export default function AppEntryGate() {
 						// in a shell the bar waits for the App's init to load the account, as on enterApp (no clear here).
 						if (!isShellContext()) setIsInitialLoading(false)
 						// onboarding / recover 成功后允许进入主 App。
-						markBootScreen('home')
+						
 						homeSeenInSessionRef.current = true
 						setGateDecided(true)
 						// Per spec 44(1)(c): onboarding success enters the home, then the page mnemonic is synced to the shell
