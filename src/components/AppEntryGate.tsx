@@ -39,7 +39,7 @@ import { ensureShellChatState } from '@/services/shellChatCapability'
 import { browserMnemonicEntrySignal, idbSignalFromRecord, judgeBrowser, judgeLocalOnly, judgeShellFromNative, type NativeWalletState, type NativeWalletStatus } from '../services/accountJudgement'
 import { queryNativeMnemonicPreread, queryNativePasscodeStatus, type MnemonicPreread } from '../services/nativeRecovery'
 import { capNativeRead } from '../services/nativeReadDeadline'
-import { bridgeTrustReasonCode, bridgeTrustState, nativeNoKeyRoute, nativeStartRoute, prereadPageRoute, startRouteAfterHome } from '../services/accountJudgement'
+import { bridgeTrustReasonCode, bridgeTrustState, nativeNoKeyRoute, nativeStartRoute, prereadPageRoute, unreadablePreStartRoute } from '../services/accountJudgement'
 import { isStartReasonCode, startReasonLine, type StartReasonCode } from '../services/startReasonCodes'
 import { queryNativeWalletStateForPreCheck } from '@/services/syncPreCheckReads'
 import { identityCapabilityFrom, identityEntryDisplay, shellEntryFor, type IdentityCapabilityState } from '@/services/shellEntryDecision'
@@ -1334,7 +1334,7 @@ export default function AppEntryGate() {
 	 */
 	// S25 D1: `acceptInvalid` is passed only by the start route (:1920). A confirmed invalid BIP-39 phrase from the native side then counts as no usable
 	// phrase, and the walletStatus three-way below decides as for an absent read. Every other caller keeps the wait for an invalid answer.
-	const confirmNoMnemonicOnNative = async (reqId: string, opts?: { acceptInvalid?: boolean }): Promise<'proceed' | 'handled'> => {
+	const confirmNoMnemonicOnNative = async (reqId: string, opts?: { acceptInvalid?: boolean }): Promise<'proceed' | 'proceed_unreadable' | 'handled'> => {
 		// A page with no native bridge (an ordinary browser) has no native record to confirm against: the page store read is the only
 		// source, and it already said empty. No native command is sent there.
 		if (!isShellContext()) return 'proceed'
@@ -1376,7 +1376,8 @@ export default function AppEntryGate() {
 						return 'handled'
 					}
 					publishNativePwaLog('warn', `[startup] reqId=${reqId} pre-read read_error and walletStatus not_ready unreadable: onboarding, stored data kept`)
-					return 'proceed'
+					// 'proceed_unreadable': the onboarding opened on it sends no explicit-empty signal (openOnboardingConfirmed)
+					return 'proceed_unreadable'
 				}
 			}
 			if (readFailureDue(real.kind === 'unknown' && real.reason === 'read_error')) return 'proceed'
@@ -1427,11 +1428,13 @@ export default function AppEntryGate() {
 		// r4: an onboarding request with no start of its own is a new start (it supersedes the older reads, as init does)
 		if (opts?.reqId === undefined) beginStart(reqId)
 		publishNativePwaLog('info', `[startup] reqId=${reqId} onboarding requested by ${where}: confirming with one real native read`)
-		if (!opts?.alreadyConfirmed && (await confirmNoMnemonicOnNative(reqId)) === 'handled') return
+		const verdict = opts?.alreadyConfirmed === true ? 'proceed' : await confirmNoMnemonicOnNative(reqId)
+		if (verdict === 'handled') return
 		opts?.onProceed?.()
 		goOnboarding(false)
-		// Item 7: the unreadable start route is a route only (goOnboarding): no native command and no page read follow it.
-		if (opts?.skipExplicitEmptySignal === true) return
+		// Item 7: the unreadable-source onboarding (the pre-read branch, or the confirmation's unreadable proceed) is a route only (goOnboarding):
+		// no native command and no page read follow it, and no explicit-empty signal is sent.
+		if (opts?.skipExplicitEmptySignal === true || verdict === 'proceed_unreadable') return
 		// explicit_empty only after IDB confirms no mnemonic of any form (unreadable/encrypted → no send)
 		try {
 			const stored = await checkStorageWithTransientRetry()
@@ -1884,6 +1887,40 @@ export default function AppEntryGate() {
 					}
 					return
 				}
+				// Item 7 (Peter rule 2026-12-04): before the Home is shown, a walletStatus not_ready with notReadyReason 'unreadable' is the onboarding
+				// (the pure rule: unreadablePreStartRoute). It is read here, once per unknown round, and it is answered before the startup wait below.
+				// Nothing is written, cleared or deleted; the onboarding sends no explicit-empty signal.
+				const unreadableWs = await capStatusRead(reqId, queryNativeWalletStatus, { status: 'unknown' })
+				if (!isOwner(read.ticket)) {
+					logNotOwner(read.ticket, reqId)
+					return
+				}
+				const unreadableRoute = unreadablePreStartRoute({
+					pre,
+					walletStatus: unreadableWs.status,
+					notReadyReason: unreadableWs.status === 'not_ready' ? (unreadableWs.notReadyReason ?? null) : null,
+					passcodePending: unreadableWs.status === 'not_ready' && unreadableWs.notReadyReason === 'passcode_not_provided',
+					homeShown: homeShownRef.current,
+				})
+				// the same holds as the start route: a session that read a valid mnemonic, or a page mnemonic for another EOA, is never onboarded here
+				const unreadableHeld = sessionSawValidRef.current || (pageEvidence?.kind === 'confirmed_empty' && pageEvidence.keyIdMismatch)
+				if (unreadableRoute === 'onboard' && unreadableHeld) {
+					publishNativePwaLog('warn', `[startup] reqId=${reqId} native pre-read unknown and walletStatus not_ready unreadable: held (valid mnemonic in this session or page mnemonic for another EOA), no onboarding`)
+				}
+				if (unreadableRoute === 'onboard' && !unreadableHeld) {
+					publishNativePwaLog('warn', `[startup] reqId=${reqId} native pre-read unknown (${pre.reason ?? 'unknown'}) and walletStatus not_ready unreadable before Home: onboarding, stored data kept`)
+					await openOnboardingConfirmed('pre-read unknown, walletStatus unreadable', {
+						reqId,
+						alreadyConfirmed: true,
+						skipExplicitEmptySignal: true,
+						onProceed: () => {
+							logStartRoute(reqId, 'onboarding')
+							resolveShellChatCapability()
+							setStorageUnavailable(null)
+						},
+					})
+					return
+				}
 				if (readFailureDue(pre.reason === 'read_error')) {
 					openOnboardingAfterReadFailure(reqId, `pre-read ${pre.reason ?? 'unknown'}`)
 					return
@@ -1910,14 +1947,14 @@ export default function AppEntryGate() {
 			// Unit g (rev 2): passcode_not_provided is a pending sync: it does not hold the landing; the pre-read and the key guards decide.
 			const passcodePending = walletStatusAnswer.status === 'not_ready' && walletStatusAnswer.notReadyReason === 'passcode_not_provided'
 			if (passcodePending) markPasscodePendingSync('pre-read start walletStatus', 'native_passcode_not_provided')
-			const outcome = startRouteAfterHome(nativeStartRoute({
+			const outcome = nativeStartRoute({
 				pre,
 				walletState: passcode.walletState,
 				hasKey: passcode.hasKey,
 				walletStatus: status,
 				passcodePending,
 				notReadyReason: walletStatusAnswer.status === 'not_ready' ? (walletStatusAnswer.notReadyReason ?? null) : undefined,
-			}), homeShownRef.current)
+			})
 			// Unit g: a passcode account is reported and the pre-read answers absent: inconsistent. Nothing is onboarded; the wait is in the background.
 			if (passcodePending && pre.kind === 'absent') {
 				publishNativePwaLog('warn', `[AppEntryGate] ${startReasonLine('passcode_preread_inconsistent')}: no onboarding, data kept`)
@@ -1942,13 +1979,11 @@ export default function AppEntryGate() {
 			if (outcome.route === 'onboard') {
 				// One real native read confirms the absence before the onboarding opens (shared with every other onboarding entry)
 				// S25 D1: the start route alone accepts a confirmed invalid phrase as no usable phrase (acceptInvalid)
-				// Item 7: a native not_ready unreadable answer is the unreadable class; the confirming read would only wait on the unknown pre-read.
-				if (outcome.reason !== 'not_ready_unreadable' && (await confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })) === 'handled') return
+				if ((await confirmNoMnemonicOnNative(reqId, { acceptInvalid: true })) === 'handled') return
 				// explicit gate: route === 'onboard' (nativeStartRoute) plus confirmNoMnemonicOnNative (walletStatus three-way on every shell)
 				await openOnboardingConfirmed('start route onboard', {
 					reqId,
 					alreadyConfirmed: true,
-					skipExplicitEmptySignal: outcome.reason === 'not_ready_unreadable',
 					onProceed: () => {
 						publishNativePwaLog('info', '[AppEntryGate] native mnemonic pre-read absent, page confirmed empty: onboarding')
 						logStartRoute(reqId, 'onboarding')
