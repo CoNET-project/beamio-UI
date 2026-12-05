@@ -484,9 +484,12 @@ export default function AppEntryGate() {
 	/** True once a read failure goes to the onboarding (services/mnemonicReadFailure.ts). A session that already read a valid phrase never does. */
 	const readFailureDue = (definite: boolean): boolean => {
 		const now = Date.now()
-		// PM 2026-12-05 (3): a legitimate wait is not a read failure. No clock starts for it: a passcode sync pending, a native lock, or a session
+		// PM 2026-12-05 (3): a legitimate wait is not a read failure. No clock starts for it: a native lock, or a session
 		// that has read a valid phrase.
-		if (sessionSawValidRef.current || passcodePendingSyncRef.current || nativeLockedWaitRef.current) return false
+		if (sessionSawValidRef.current || nativeLockedWaitRef.current) return false
+		// PM 2026-12-05 (R4): a read failure is an answer other than passcode_not_provided, so it ends a pending passcode sync. The 12 s clock
+		// then runs from this failure (a pending sync alone never holds the start past the deadline).
+		passcodePendingSyncRef.current = false
 		if (readFailedAtRef.current === null) {
 			readFailedAtRef.current = now
 			scheduleReadDeadline()
@@ -578,6 +581,8 @@ export default function AppEntryGate() {
 	 * Native shell: keep unavailable (protect existing wallets on IDB hang).
 	 */
 	const handleStorageUnavailable = (reason: string) => {
+		// PM 2026-12-05 (R4): any answer other than passcode_not_provided ends a pending passcode sync
+		if (reason !== 'native_passcode_not_provided') passcodePendingSyncRef.current = false
 		const nativeShell = nativeShellRef.current || isCashTreesNativeWebView()
 		// HC-LOCK (v10 §〇): the native side is locked. Never onboarding, never the storage-unavailable screen, never a manual retry page:
 		// the page keeps waiting and retries on a timer; the unlock (passcodeState, R-21) re-runs the gate.
@@ -2020,6 +2025,8 @@ export default function AppEntryGate() {
 			// Unit g (rev 2): passcode_not_provided is a pending sync: it does not hold the landing; the pre-read and the key guards decide.
 			const passcodePending = walletStatusAnswer.status === 'not_ready' && walletStatusAnswer.notReadyReason === 'passcode_not_provided'
 			if (passcodePending) markPasscodePendingSync('pre-read start walletStatus', 'native_passcode_not_provided')
+			// PM 2026-12-05 (R4): a walletStatus answer other than passcode_not_provided ends a pending passcode sync
+			else passcodePendingSyncRef.current = false
 			const outcome = nativeStartRoute({
 				pre,
 				walletState: passcode.walletState,

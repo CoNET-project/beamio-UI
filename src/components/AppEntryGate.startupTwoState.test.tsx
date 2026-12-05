@@ -546,6 +546,28 @@ describe('③ empty and read failure: empty is onboarding; a read failure is hel
 	})
 })
 
+describe('R4 (PM 2026-12-05): a pending passcode sync ends at the next read answer that is not passcode_not_provided', () => {
+	it('passcode_not_provided, then the pre-read stays unknown: the 12 s read deadline goes to the onboarding (the records kept, nothing written)', async () => {
+		g.__walletStatus = 'passcode_not_provided'
+		g.__prereadAnswers = [{ kind: 'absent' }, { kind: 'unknown', reason: 'read_error' }]
+		renderAt('/home')
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 20_000 })
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		expect(g.__persistCalls.n).toBe(0)
+	}, 25_000)
+
+	it('a legitimate passcode wait holds past 12 s: the passcode page stays, no onboarding', async () => {
+		g.__prereadAnswers = [{ kind: 'cipher', cipher: CIPHER_ENVELOPE }]
+		g.__walletStatus = 'passcode_not_provided'
+		renderAt('/home')
+		await waitFor(() => expect(screen.getByTestId('preread-passcode-unlock')).toBeTruthy(), { timeout: 4000 })
+		await settle(13_000)
+		expect(screen.getByTestId('preread-passcode-unlock')).toBeTruthy()
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(g.__persistCalls.n).toBe(0)
+	}, 20_000)
+})
+
 describe('④ IndexedDB valid: the home with zero pre-read and zero native passcode queries', () => {
 	it('valid local record → /home, preread 0, passcode 0, walletStatus 0', async () => {
 		g.__idbPage = pageLocal()
