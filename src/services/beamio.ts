@@ -1487,9 +1487,7 @@ const readRecordDoc = async (docId: string): Promise<Loose | null> => {
  * M-1 (PM c, outline r7 §3.6): an untrusted route, an unparseable target or a target of another owner is not an error. The write goes to the
  * canonical owner group, and the record there is treated as empty (treatAsEmpty, M-2). A read that throws still propagates: nothing is written.
  * An absent record and an owned record keep the existing target.
- */
-/**
- * R3 (PM 2026-12-05): a record that reads here and is this owner's, or reads here and names no owner, is never an empty base: its stored
+ * R3 (PM 2026-12-05, narrows M-1): a record that reads here and is this owner's, or reads here and names no owner, is never an empty base: its stored
  * secrets stay guarded by the write. Only another owner's readable record, or one this version cannot read, can be an empty base, and only
  * on the canonical group. An unreadable route target is not emptied itself: the canonical group is judged the same way before it is used.
  */
