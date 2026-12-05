@@ -32,9 +32,9 @@ describe('owner-bound wallet record storage', () => {
 		expect(shell.slice(pageRead, nativeRead)).toContain("return { status: 'loaded', data: entered as unknown as encrypt_keys_object }")
 
 		const browser = startup.slice(startup.indexOf('    } else {\n      const blobCompat'))
-		expect(browser).toContain('browserRecordDocId = await activeDoc()')
+		expect(browser).toContain('browserRecordDocId = await activeRecordDocId(readEntryPointerTitle)')
 		expect(browser).toContain('database.get(browserRecordDocId, { latest: true })')
-		expect(browser).toContain('if (isPouchMissingDocError(error)) return { status: \'empty\' }')
+		expect(browser).toContain('if (isConfirmedWalletRecordMissing(error)) return { status: \'empty\' }')
 		expect(browser).toContain("return { status: 'unavailable', reason: 'indexeddb' }")
 	})
 
