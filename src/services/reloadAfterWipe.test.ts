@@ -18,7 +18,8 @@ it('the lock screen has no reload of its own', () => {
 	// eslint-disable-next-line @typescript-eslint/no-var-requires
 	const src: string = require('fs').readFileSync(require('path').join(__dirname, '../components/PasscodeLockScreen.tsx'), 'utf8')
 	expect(src).not.toContain('location.reload()')
-	expect(src).toContain('requestReloadAfterLocalWipe()')
+	// D phase 1 (89d4f00e): "Forgot passcode?" deletes nothing and reloads nothing, so the lock screen no longer requests the wipe reload
+	expect(src).not.toContain('requestReloadAfterLocalWipe()')
 })
 
 it('every source is dropped, and an earlier held reload does not run again after the merge window', () => {
@@ -54,12 +55,12 @@ it('a reload held BEFORE the reset does not run a second time after the reset ha
 		expect(calls).toEqual(['wipe'])
 	} finally { jest.useRealTimers() }
 })
-it('only the lock screen may call it (anyone else could step over every hold with it)', () => {
+it('no caller outside chatWriteLock (anyone else could step over every hold with it; the lock screen no longer calls it after D phase 1)', () => {
 	// eslint-disable-next-line @typescript-eslint/no-var-requires
 	const fs = require('fs'); const path = require('path')
 	const root = path.join(__dirname, '..')
 	const found: string[] = []
 	const walk = (dir: string) => { for (const name of fs.readdirSync(dir)) { const p = path.join(dir, name); if (fs.statSync(p).isDirectory()) walk(p); else if (/\.(ts|tsx)$/.test(name) && !/\.test\./.test(name) && fs.readFileSync(p, 'utf8').includes('requestReloadAfterLocalWipe')) found.push(path.relative(root, p)) } }
 	walk(root)
-	expect(found.sort()).toEqual(['components/PasscodeLockScreen.tsx', 'services/chatWriteLock.ts'])
+	expect(found.sort()).toEqual(['services/chatWriteLock.ts'])
 })
