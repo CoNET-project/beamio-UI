@@ -94,7 +94,7 @@ import { ensureEphemeralWalletForCouponClaim } from '@/utils/ephemeralCouponClai
 import { BEAMIO_WALLET_READY_EVENT, dispatchBeamioWalletReady } from '@/utils/beamioWalletReadyEvent'
 import { requestChatRestartAfterUnlock } from '@/services/unlockChatRestart'
 import { startupRetryDelayMs, STARTUP_RETRY_OFFER_EVENT } from '@/services/startupRetryPolicy'
-import { readFailureStep } from '@/services/mnemonicReadFailure'
+import { MNEMONIC_READ_DEADLINE_MS, readFailureStep } from '@/services/mnemonicReadFailure'
 import { passcodeNotProvidedEffect } from '@/services/shellStoreWait'
 import { pageSyncPayload } from '@/services/shellMnemonicSync'
 import { isMnemonicCipherEnvelope, pageMnemonicField } from '@/services/pageMnemonicField'
@@ -126,7 +126,8 @@ const NATIVE_LOCKED_RETRY_MS = 30_000
 
 const isExplicitNativeNoKey = (status: NativeWalletStatus): boolean => status === 'no_key'
 
-const SPLASH_FORCE_DISMISS_MS = 12_000
+// J39 (2026-12-05): the splash deadline and the read deadline (mnemonicReadFailure) are one constant, 12 s.
+const SPLASH_FORCE_DISMISS_MS = MNEMONIC_READ_DEADLINE_MS
 const EPHEMERAL_WALLET_TIMEOUT_MS = 8_000
 /** The shell entry's page-storage read limit (the same 2 s as the shell pre-check). A read past it is unknown: never the local home. */
 const SHELL_PAGE_READ_TIMEOUT_MS = 2_000

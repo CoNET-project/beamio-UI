@@ -2,9 +2,10 @@
  * Where the start goes when the recovery phrase could not be read. The product rule (2026-11-28): it goes to the onboarding, and every stored
  * record, key and chat is kept (nothing is deleted or overwritten). A definite read error goes there at once; an answer that may still come
  * (not ready, a timeout) is waited for up to the deadline first. A passcode lock is not a read failure: the unlock page keeps it.
- * The 20 s deadline is the value of 5d33e5eb (the 0.53.65 implementation); the 12 s figure of the P4/P7 digest entry is not this deadline (pending PM check).
+ * The deadline is 12 s (PM J39, 2026-12-05: a browser read timeout of 12 s goes to the onboarding as an invalid phrase). The splash deadline
+ * (AppEntryGate SPLASH_FORCE_DISMISS_MS) uses this same constant. The 20 s of af0ae0c4 is superseded by a forward fix.
  */
-export const MNEMONIC_READ_DEADLINE_MS = 20_000
+export const MNEMONIC_READ_DEADLINE_MS = 12_000
 
 export type ReadFailureStep = 'onboarding' | 'wait'
 
