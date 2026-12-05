@@ -11,7 +11,7 @@
  */
 import { encodeInitRaw } from './initRecordCodec'
 import { groupDocId, ownerRouteDocId } from './walletRecordGroups'
-import { CHAT_AUX_DOC_ID } from './chatAuxDocs'
+import { CHAT_AUX_DOC_ID, resetPrefixes } from './chatAuxDocs'
 
 jest.mock('pouchdb', () => ({
 	__esModule: true,
@@ -29,7 +29,12 @@ jest.mock('pouchdb', () => ({
 			mockDocs.set(doc._id, { title: doc.title, rev })
 			return { ok: true, rev }
 		},
-		remove: async () => ({ ok: true }),
+		// the prefix listing (listDocIds: startkey..endkey); mockFailListing makes it fail, to pin the refusal
+			allDocs: async (o: { startkey?: string; endkey?: string } = {}) => {
+				if (mockFailListing) throw Object.assign(new Error('synthetic_list_failure'), { status: 500 })
+				return { rows: [...mockDocs.keys()].filter((k) => k >= (o.startkey ?? '') && k <= (o.endkey ?? '￿')).sort().map((id) => ({ id })) }
+			},
+			remove: async () => ({ ok: true }),
 		close: async () => undefined,
 	}),
 }))
@@ -48,6 +53,7 @@ jest.mock('./passcode/walletVault', () => {
 
 /** The in-memory document store behind the PouchDB stand-in (docId → title and revision) */
 const mockDocs = new Map<string, { title: string; rev: string }>()
+let mockFailListing = false
 
 // jsdom has no TextEncoder and beamio.ts uses one at load time: the polyfill is set before beamio is required (in beforeAll)
 const nodeUtil = require('util')
@@ -91,6 +97,50 @@ describe('F2: the retained document name', () => {
 		expect(id).not.toBe(ownerRouteDocId(OWNER))
 		expect(id.startsWith('wallet-owner-route-v1:')).toBe(false)
 		expect(CHAT_AUX_DOC_ID.test(id)).toBe(false)
+	})
+})
+
+describe('F-1 (J73): a retained copy with the same bytes is reused, never saved twice', () => {
+	it('an existing copy of this owner with the same bytes is returned, and nothing is written', async () => {
+		const EARLIER = `wallet-retained-${OWNER}-20261204T000000000Z`
+		mockDocs.set(EARLIER, { title: LOCKED_RAW, rev: '1-a' })
+		const id = await retainLockedPageCopy(LOCKED_RAW, OWNER)
+		expect(id).toBe(EARLIER)
+		expect([...mockDocs.keys()]).toEqual([EARLIER])
+	})
+
+	it('a copy with other bytes is not reused: a new copy is saved beside it', async () => {
+		const EARLIER = `wallet-retained-${OWNER}-20261204T000000000Z`
+		mockDocs.set(EARLIER, { title: 'other-locked-bytes', rev: '1-a' })
+		expect(await retainLockedPageCopy(LOCKED_RAW, OWNER)).toBe(FIXED_ID)
+		expect(mockDocs.get(EARLIER)?.title).toBe('other-locked-bytes')
+		expect(mockDocs.get(FIXED_ID)?.title).toBe(LOCKED_RAW)
+	})
+
+	it('a copy of another owner with the same bytes is not reused', async () => {
+		const OTHER = `0x${'d4'.repeat(20)}`
+		mockDocs.set(`wallet-retained-${OTHER}-20261204T000000000Z`, { title: LOCKED_RAW, rev: '1-a' })
+		expect(await retainLockedPageCopy(LOCKED_RAW, OWNER)).toBe(FIXED_ID)
+	})
+
+	it('a failed listing is a failed retention: nothing is written', async () => {
+		mockFailListing = true
+		try {
+			await expect(retainLockedPageCopy(LOCKED_RAW, OWNER)).rejects.toThrow('page_idb_retain_failed')
+		} finally {
+			mockFailListing = false
+		}
+		expect(mockDocs.size).toBe(0)
+	})
+})
+
+describe('U-6: the retained copy is outside every reset and enumeration prefix', () => {
+	it('no reset prefix of the chat or the wallet matches a retained name (both unsent modes)', () => {
+		const id = retainedDocIdFor(OWNER, FIXED)
+		for (const includeUnsent of [false, true]) {
+			for (const prefix of resetPrefixes(includeUnsent)) expect(id.startsWith(prefix)).toBe(false)
+		}
+		expect(id.startsWith('wallet-init-')).toBe(false)
 	})
 })
 
