@@ -70,7 +70,6 @@ import {
 import { CONET_ADDRESS_PGP, CONET_CHAT_INDEX_REGISTRY } from '../config/chainAddresses'
 import {
 	createAndroidNativeChatClient,
-	ANDROID_NATIVE_CHAT_BRIDGE,
 	preferAndroidNativeChatClient,
 } from './androidNativeChatClient'
 import { initAndroidIdentityOnly } from './androidNativeChatClient'
@@ -81,8 +80,6 @@ import { isPgpRestoreFailure, setPgpRestoreFailure } from './pgpRestore'
 import {
 	createNativeConetChatClient,
 	initNativeIdentityOnly,
-	readNativeHistoryForWarmup,
-	IOS_NATIVE_CHAT_BRIDGE,
 	type NativeChatConfig,
 	isCashTreesIosShell,
 	isNativeConetChatClient,
@@ -599,35 +596,6 @@ export const readDecryptedChatHistory = async (
 	try {
 		return await activeClient.history.read(options)
 	} catch {
-		return null
-	}
-}
-
-/** Read-only history path for an already-confirmed shell identity while no listener client exists. */
-const warmupHistoryOutcomeByAccount = new Map<string, HistoryLoadOutcome>()
-export const shellWarmupHistoryOutcome = (account: string): HistoryLoadOutcome =>
-	warmupHistoryOutcomeByAccount.get(account.toLowerCase()) ?? 'unknown'
-
-export const readShellHistoryForWarmup = async (
-	account: string,
-	isCurrent: () => boolean,
-): Promise<HistoryEntry[] | null> => {
-	const owner = account.trim().toLowerCase()
-	if (!owner || !isCurrent()) return null
-	warmupHistoryOutcomeByAccount.set(owner, 'unknown')
-	const bridge = preferIosNativeChatClient() || isCashTreesIosShell()
-		? IOS_NATIVE_CHAT_BRIDGE
-		: preferAndroidNativeChatClient()
-			? ANDROID_NATIVE_CHAT_BRIDGE
-			: null
-	if (!bridge) return null
-	try {
-		const result = await readNativeHistoryForWarmup(bridge, isCurrent)
-		if (!isCurrent()) return null
-		warmupHistoryOutcomeByAccount.set(owner, 'complete')
-		return result.entries
-	} catch {
-		if (isCurrent()) warmupHistoryOutcomeByAccount.set(owner, 'incomplete')
 		return null
 	}
 }

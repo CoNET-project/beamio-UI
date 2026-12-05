@@ -74,8 +74,7 @@ type ClearNotice = 'none' | 'refused' | 'incomplete'
 export function ShellIdentityClosedNotice({
 	onCleared,
 	onOpenBackup,
-	inline = false,
-	}: { onCleared?: () => void; onOpenBackup?: () => void; inline?: boolean } = {}) {
+}: { onCleared?: () => void; onOpenBackup?: () => void } = {}) {
 	const closed = useIdentityClosedState()
 	const [view, setView] = useState<View>('idle')
 	const [notice, setNotice] = useState<ClearNotice>('none')
@@ -115,8 +114,8 @@ export function ShellIdentityClosedNotice({
 	}
 
 	return (
-		<div role="status" className={inline ? 'mx-auto w-full max-w-3xl px-4 py-2 text-sm text-slate-700' : 'flex min-h-0 flex-1 flex-col items-center justify-center bg-[#071126] px-6 text-center text-white'}>
-			<div className={inline ? 'rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-800 shadow-sm' : 'w-full max-w-md rounded-3xl border border-white/15 bg-white/10 p-6 shadow-2xl backdrop-blur-xl'}>
+		<div role="status" className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[#071126] px-6 text-center text-white">
+			<div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/10 p-6 shadow-2xl backdrop-blur-xl">
 				<h1 className="text-xl font-semibold">{tu('chat.clear_failed.body')}</h1>
 				{view === 'confirm' && <p className="mt-3 text-sm leading-6 text-white/75">{tu('chat.clear_confirm.body')}</p>}
 				{notice === 'incomplete' && view !== 'confirm' && (

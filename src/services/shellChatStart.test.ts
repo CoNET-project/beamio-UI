@@ -344,16 +344,32 @@ describe('deprecated first_identity evaluation is not a PWA screen or retry stat
 
 	it('a restore already_exists continues the start once (no notice, no pgp_not_ready); another restore code is retried', async () => {
 		resetShellChatStartLoopGuard()
-		const onAlreadyExists = jest.fn()
-		const a = fakeDeps(NO_PGP, { evaluatePgp: async () => ok, restorePgp: async () => ({ ok: false, code: 'already_exists', failure: null }), onAlreadyExists })
+		const a = fakeDeps(NO_PGP, { evaluatePgp: async () => ok, restorePgp: async () => ({ ok: false, code: 'already_exists', failure: null }) })
 		await expect(startShellChatFromNativeIdentity(a.deps)).resolves.toBe('pgp_restored')
 		expect(a.calls.retry).toEqual([['pgp already matches the backup']])
-		expect(onAlreadyExists).toHaveBeenCalledWith(EOA)
 		expect(a.calls.showPgpFailure).toBeUndefined()
 		resetShellChatStartLoopGuard()
 		const b = fakeDeps(NO_PGP, { evaluatePgp: async () => ok, restorePgp: async () => ({ ok: false, code: 'readback_failed', failure: null }) })
 		await expect(startShellChatFromNativeIdentity(b.deps)).resolves.toBe('failed')
 		expect(b.calls.retry).toEqual([['pgp restore readback_failed']])
+	})
+
+	// r4 §3.5 (replaces the removed preview case of ChatList.voiceV4.test.tsx): already_exists → pgp_restored → continue → started.
+	// No preview branch: the continue start reads the ready identity and starts the native listen once.
+	it('§3.5 chain: already_exists → pgp_restored; the continue start (identityPublic now ready) reaches started with one listen and no second PGP work', async () => {
+		resetShellChatStartLoopGuard()
+		const evaluatePgp = jest.fn(async () => ok)
+		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: false, code: 'already_exists', failure: null }))
+		let identity: NativeIdentityPublic = NO_PGP
+		const { deps, calls } = fakeDeps(NO_PGP, { readIdentity: async () => identity, evaluatePgp, restorePgp })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_restored')
+		expect(calls.retry).toEqual([['pgp already matches the backup']])
+		expect(calls.showPgpFailure).toBeUndefined()
+		identity = OK
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('started')
+		expect(evaluatePgp).toHaveBeenCalledTimes(1)
+		expect(restorePgp).toHaveBeenCalledTimes(1)
+		expect(calls.startListen).toHaveLength(1)
 	})
 })
 

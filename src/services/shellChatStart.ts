@@ -71,8 +71,6 @@ export interface ShellChatStartDeps {
 	showPgpFailure: (code: PgpRestoreFailure) => void
 	/** the unified chat-unavailable state (option A), the same screen as a missing identity capability. */
 	showChatUnavailable: () => void
-	/** Called only for the terminal `already_exists` ack, after the current public EOA has been read. */
-	onAlreadyExists?: (eoa: string) => void
 	markChatUiReady?: () => Promise<void> | void
 	/**
 	 * Schedules another start. Identity `not_ready` uses the identity backoff; `continue` does not count as a failure.
@@ -156,7 +154,7 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 			return 'pgp_not_ready'
 		}
 		deps.log('warn', 'shell chat: pgpReady false; the state is read by pgpRestoreEvaluate (no create, no restore from this flag)')
-		return evaluateMissingPgp(deps, accountKeyOf(id), id.eoa)
+		return evaluateMissingPgp(deps, accountKeyOf(id))
 	}
 
 	// the identity is ready: a notice left by an earlier start of this process (identity pending, set up) is withdrawn
@@ -244,7 +242,7 @@ function accountKeyOf(id: { accountKey?: string; eoa?: string }): string {
  * pgpReady false: the state is read through the existing evaluate path. A restore runs only after an evaluation of
  * ok, and never from the flag alone. A repeat restore that the native layer refuses as already_exists stops here (no retry loop).
  */
-async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string, eoa: string): Promise<ShellStartResult> {
+async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string): Promise<ShellStartResult> {
 	const ev = await deps.evaluatePgp()
 	if (ev.kind === 'source_unavailable') {
 		deps.log('info', 'shell chat: ignored deprecated pgp_source_unavailable; no PGP notice or retry')
@@ -284,7 +282,6 @@ async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string, 
 	// confirmed for this process (no further pgpRestore), and the start continues once (no notice, no pgp_not_ready).
 	if (r.code === 'already_exists') {
 		if (accountKey) confirmedAccounts.add(accountKey)
-		deps.onAlreadyExists?.(eoa)
 		deps.log('info', 'shell chat: the identity already matches the backup (already_exists); the account is confirmed for this session; the start continues')
 		deps.retry('pgp already matches the backup', 'continue')
 		return 'pgp_restored'

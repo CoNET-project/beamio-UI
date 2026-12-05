@@ -15,35 +15,36 @@ afterEach(() => act(() => {
 	jest.useRealTimers()
 }))
 
-	describe('ShellChatGate does not depend on first_identity SDK states', () => {
-	it('setting_up: Chat page stays mounted and SDK-specific state does not replace it', () => {
+describe('ShellChatGate during the first identity setup (QA builds)', () => {
+	it('setting up: the notice, no button, no chat', () => {
 		render(<ShellChatGate><div data-testid="chat" /></ShellChatGate>)
 		expect(screen.getByTestId('chat')).toBeTruthy()
 		act(() => setFirstIdentitySetup('setting_up'))
-		expect(screen.getByTestId('chat')).toBeTruthy()
-		expect(screen.queryByTestId('chat-page-gate-status')).toBeNull()
-		expect(screen.queryByRole('dialog')).toBeNull()
+		expect(screen.getByTestId('first-identity-setting-up')).toBeTruthy()
+		expect(screen.queryByTestId('chat')).toBeNull()
+		expect(screen.queryAllByRole('button')).toHaveLength(0)
+		expect(screen.getByText('chat.identity_setting_up.title')).toBeTruthy()
 	})
-	it('failed: the SDK-specific state stays out of the PWA route decision', () => {
+	it('failed: the failure notice, no button; idle again: the chat returns', () => {
 		render(<ShellChatGate><div data-testid="chat" /></ShellChatGate>)
 		act(() => setFirstIdentitySetup('failed'))
-		expect(screen.getByTestId('chat')).toBeTruthy()
+		expect(screen.getByTestId('first-identity-failed')).toBeTruthy()
+		expect(screen.queryAllByRole('button')).toHaveLength(0)
 		act(() => setFirstIdentitySetup('idle'))
 		expect(screen.getByTestId('chat')).toBeTruthy()
-		expect(screen.queryByTestId('chat-page-gate-status')).toBeNull()
 	})
 	it('a stale PGP temporary flag cannot create a page notice or retry action', () => {
 		act(() => setShellPgpTemporary(true))
 		render(<ShellChatGate><div data-testid="chat" /></ShellChatGate>)
 		expect(screen.getByTestId('chat')).toBeTruthy()
-		expect(screen.queryByTestId('chat-page-gate-status')).toBeNull()
 		expect(screen.queryByRole('button', { name: 'native_not_ready_retry_action' })).toBeNull()
 	})
-	it('generic retry exhaustion uses chat availability copy, not a PGP retry-exhausted message', () => {
+	// adapted (ed5c11c8 expected the inline status bar; the full-page gate shows the retry-exhausted notice instead)
+	it('generic retry exhaustion shows the retry-exhausted notice, not a PGP retry-exhausted message', () => {
 		act(() => setShellRetryExhausted(true))
 		render(<ShellChatGate><div data-testid="chat" /></ShellChatGate>)
-		expect(screen.getByTestId('chat')).toBeTruthy()
-		expect(screen.getByTestId('chat-page-gate-status').textContent).toContain('native_not_ready_hint')
+		expect(screen.queryByTestId('chat')).toBeNull()
+		expect(screen.getByText('chat.try_later.title')).toBeTruthy()
 		expect(screen.queryByText('pgp.temporary.stopped')).toBeNull()
 	})
 	it('valid empty history stays visible with no hint or 30-second poll after legacy identityPublic not_ready', async () => {
@@ -54,7 +55,6 @@ afterEach(() => act(() => {
 		expect(screen.getByTestId('chat-empty')).toBeTruthy()
 		await act(async () => { jest.advanceTimersByTime(180_000 + 30_000) })
 		expect(screen.getByTestId('chat-empty')).toBeTruthy()
-		expect(screen.queryByTestId('chat-page-gate-status')).toBeNull()
 		expect(screen.queryByText('native_not_ready_hint')).toBeNull()
 		expect(retry).not.toHaveBeenCalled()
 	})

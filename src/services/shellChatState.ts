@@ -13,8 +13,6 @@
 
 export const NATIVE_KEYS_CAPABILITY = 'identity.native-keys.v1'
 export const ROUTE_REGISTER_CAPABILITY = 'identity.route-register.native.v1'
-/** A shell may receive the wallet-local history-first path only after this exact hello declaration. */
-export const LOCAL_FIRST_CHAT_CAPABILITY = 'shell.chat.local-first.v1'
 
 export type BuildKind = 'web' | 'shell'
 export type ChatMode = 'browser' | 'native' | 'unavailable'

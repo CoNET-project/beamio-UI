@@ -44,7 +44,6 @@ export type ChatListOpenOptions = {
 type ChatListProps = {
   onOpen?: (item: chatData, options?: ChatListOpenOptions) => void
   onDeclineV4?: (offer: VoiceCallSignal) => void
-  readOnlyPreview?: boolean
   onEdit?: () => void
   onMenu?: () => void
   title?: string
@@ -427,7 +426,6 @@ export default function ChatList({
 	title = "",
 	onOpen,
 	onDeclineV4,
-	readOnlyPreview = false,
 }: ChatListProps) {
 	const { profiles, setProfiles } = useDaemonContext()
 	// a shell's list is "loading" until its full history read has settled; only a settled read with no rows is the empty state
@@ -642,7 +640,6 @@ export default function ChatList({
 
 
 	const openConversation = useCallback((item: chatData) => {
-		if (readOnlyPreview) return
 		const ps = Array.isArray(profiles) ? profiles : []
 		const p0: profile = ps[0]
 		const addr = String(item.address || "").toLowerCase()
@@ -675,7 +672,7 @@ export default function ChatList({
 				console.warn('[ChatList] Failed to persist read state', error)
 			})
 		}
-	}, [onOpen, profiles, readOnlyPreview, setProfiles])
+	}, [onOpen, profiles, setProfiles])
 
   return (
     <div className="min-h-full min-w-0 bg-[#F1F8ED]">
@@ -919,8 +916,8 @@ export default function ChatList({
             )
           })}
 
-          {historyStatus === 'loading' && (
-            <div data-testid="chat-list-loading" role="status" className="px-5 py-3 text-center text-slate-400 text-[14px]">
+          {!items.length && historyStatus === 'loading' && (
+            <div data-testid="chat-list-loading" role="status" className="px-5 py-10 text-center text-slate-400 text-[14px]">
               {tu('chat.list_loading')}
             </div>
           )}

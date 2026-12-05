@@ -156,7 +156,7 @@ const LEGACY_FEATURES: ChatDaemonFeatures = negotiateChatDaemon(null)
 
 /** iOS: see NativeChatBridge.historyReadyWaitMs */
 const IOS_HISTORY_READY_WAIT_MS = 15_000
-export const IOS_NATIVE_CHAT_BRIDGE: NativeChatBridge = {
+const IOS_NATIVE_CHAT_BRIDGE: NativeChatBridge = {
 	label: 'ios native chat',
 	eventName: 'cashtreesios',
 	legacyHistory: true,
@@ -189,8 +189,6 @@ const HISTORY_READY_WAIT_MS = 90_000
 const HISTORY_ASSUMED_REPEAT_MS = 8_000
 /** A native restore downloads every fragment; iOS 0.1.4 does it one by one. */
 const HISTORY_LOAD_TIMEOUT_MS = 300_000
-/** PWA local-first first-frame contract: one business read round, at most 30 seconds. */
-export const SHELL_LOCAL_HISTORY_READ_TIMEOUT_MS = 30_000
 /** An append uploads a fragment + the index, then relays the head pointer. */
 /** the page's own capability (init payload `pageCapabilities`): inbound `ackInbound` only after `historyAppend` ok */
 export const ACK_AFTER_APPEND_CAPABILITY = 'ackAfterAppend.v1'
@@ -1420,61 +1418,6 @@ export function createNativeConetChatClient(
 	bridge: NativeChatBridge = IOS_NATIVE_CHAT_BRIDGE,
 ): NativeConetChatClient {
 	return new NativeConetChatClientImpl(config, bridge)
-}
-
-export type WarmupHistoryRead = { kind: 'data'; entries: HistoryEntry[] }
-
-/**
- * Read the current native session's history without constructing or starting a chat listener.
- * The host SDK remains authoritative for session/G2 and owner checks; this page-side helper
- * only correlates the existing read-only commands and refuses malformed/unknown answers.
- */
-export async function readNativeHistoryForWarmup(
-	bridge: NativeChatBridge,
-	isCurrentOwner: () => boolean,
-): Promise<WarmupHistoryRead> {
-	if (typeof window === 'undefined' || !isCurrentOwner()) throw new Error('history_owner_changed')
-	const reqId = nextChatTransportReqId()
-	const read = await new Promise<unknown>((resolve, reject) => {
-		let done = false
-		const finish = (error?: Error, value?: unknown) => {
-			if (done) return
-			done = true
-			window.removeEventListener(bridge.eventName, onEvent)
-			window.clearTimeout(timer)
-			if (error) reject(error)
-			else resolve(value)
-		}
-		const onEvent = (ev: Event) => {
-			const detail = (ev as CustomEvent).detail as Record<string, unknown> | undefined
-			if (!detail || typeof detail !== 'object') return
-			const action = String(detail.action || '')
-			const msg = (action === 'chatModuleEvent' ? detail.event ?? detail.payload : detail) as Record<string, unknown> | undefined
-			if (!msg || !['ack', 'ready'].includes(String(msg.type || '')) || Number(msg.reqId) !== reqId) return
-			if (!isCurrentOwner()) { finish(new Error('history_owner_changed')); return }
-			if (msg.type === 'ack' && msg.ok === false) { finish(new Error(String(msg.error || 'native_ack_failed'))); return }
-			const result = msg.result
-			// A transport acceptance ACK without a business result is not a history answer; keep the same round open.
-			const normalized = normalizeHistoryEntries(result)
-			if (!normalized) return
-			if (normalized.length < historyRowCount(result)) { finish(new Error('history_read_incomplete')); return }
-			finish(undefined, result)
-		}
-		const timer = window.setTimeout(() => finish(new Error('native chat request timeout (historyRead)')), SHELL_LOCAL_HISTORY_READ_TIMEOUT_MS)
-		window.addEventListener(bridge.eventName, onEvent)
-		try {
-			const command = { type: 'historyRead', reqId }
-			assertNoKeyOverBridge(command, `${bridge.label} warmup`)
-			bridge.postCommand(command)
-		} catch (error) {
-			finish(error instanceof Error ? error : new Error('native_command_unavailable'))
-		}
-	})
-	if (!isCurrentOwner()) throw new Error('history_owner_changed')
-	const entries = normalizeHistoryEntries(read)
-	if (!entries) throw new Error('history_read_unavailable')
-	if (entries.length < historyRowCount(read)) throw new Error('history_read_incomplete')
-	return { kind: 'data', entries }
 }
 
 /**

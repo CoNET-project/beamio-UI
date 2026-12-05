@@ -61,8 +61,6 @@ export interface CorpusReadDeps {
 	apply: (entries: HistoryEntry[], account: string) => void | Promise<boolean>
 	/** Whether the client's full history load was whole. Default: 'complete' (no such signal). */
 	loadOutcome?: () => HistoryLoadOutcome
-	/** A read path such as the shell warmup bridge that itself waits for load plus a complete, validated read result. */
-	readConfirmsWhole?: () => boolean
 	/** The account the active worker client is bound to (lower case), or null when there is no client. */
 	boundAccount: () => string | null
 	/** True while `account` is still the page's current account. A result for another account is not applied. Default: always true. */
@@ -81,10 +79,6 @@ export interface CorpusReadDeps {
 	backoff?: ColdStartBackoff
 	/** Reports the status the chat list shows. Default: nothing. */
 	onStatus?: (status: CorpusReadStatus) => void
-	/** Dynamic shell routes may require one bounded round and manual reload after failure. */
-	autoRetryAllowed?: () => boolean
-	/** Keep the list in loading while a valid native result waits for its same-owner page profile. */
-	deferIncomplete?: () => boolean
 	/** Delay before a retry after a failed read. Default CORPUS_READ_RETRY_MS. */
 	retryMs?: number
 	/** Attempts per account and client, including the first. Default CORPUS_READ_MAX_ATTEMPTS. */
@@ -136,9 +130,9 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 		errorShown = s === 'error'
 		deps.onStatus?.(s)
 	}
-	/** Shell mode: an explicit empty read from a complete native load is enough to settle the list. */
+	/** Shell mode: how many answered reads in a row held no entries. Three of them (about 7 s on the backoff) settle the list as empty; the reads go on. */
 	let emptyReads = 0
-	const EMPTY_SETTLES_AFTER = 1
+	const EMPTY_SETTLES_AFTER = 3
 
 	/** Shell mode: the next wait on the cold-start backoff, or settle (empty) when the window is used up. */
 	const retryOnBackoff = (myGen: number, why: 'failed' | 'empty' | 'incomplete'): void => {
@@ -169,11 +163,6 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 		const failed = (): void => {
 			if (myGen !== gen) return
 			inFlight = null
-			if (deps.autoRetryAllowed?.() === false) {
-				log(`[history] corpus read failed reason=${reason}: manual reload required`)
-				status('error')
-				return
-			}
 			if (deps.backoff) {
 				retryOnBackoff(myGen, 'failed')
 				return
@@ -192,7 +181,6 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 		const outcomeAtStart: HistoryLoadOutcome = deps.backoff ? loadOutcome() : 'complete'
 		const outcomeNow = (): HistoryLoadOutcome => {
 			const now = deps.backoff ? loadOutcome() : 'complete'
-			if (now === 'complete' && deps.readConfirmsWhole?.()) return 'complete'
 			return now === 'complete' && outcomeAtStart !== 'complete' ? 'unknown' : now
 		}
 		let pending: Promise<HistoryEntry[] | null>
@@ -216,12 +204,6 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 				if (outcome === 'complete') {
 					emptyReads += 1
 					if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `history read entries=0 empty_reads=${emptyReads}`)
-					if (deps.autoRetryAllowed?.() === false) {
-						doneFor = attemptKey
-						deps.backoff.reset('historyCorpus')
-						status('settled')
-						return
-					}
 					// A complete load and three empty reads: a list with no conversations is shown (a new account must not spin for the whole
 					// window); the reads continue on the backoff and any rows that arrive are applied.
 					if (emptyReads >= EMPTY_SETTLES_AFTER) status('settled')
@@ -250,12 +232,6 @@ export function createCorpusReadScheduler(deps: CorpusReadDeps): CorpusReadSched
 					attempts = 0
 					deps.backoff?.reset('historyCorpus')
 					status('settled')
-					return
-				}
-				if (!merged && deps.deferIncomplete?.()) {
-					inFlight = null
-					status('loading')
-					log('[history] corpus rows staged until the matching profile is ready')
 					return
 				}
 				log(`[history] corpus read not done merged=${merged} load=${outcome}`)

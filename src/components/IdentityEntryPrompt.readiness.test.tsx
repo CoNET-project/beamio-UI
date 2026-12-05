@@ -36,7 +36,7 @@ describe('the shared PWA shows the readiness; a silent retry alone is not the an
 	it('a blocked press shows "preparing the wallet" at once (before any 30 s), and the native side is asked again', () => {
 		const retry = jest.fn()
 		const off = onNativeIdentityRetryRequested(retry)
-		render(<IdentityEntryPrompt inline />)
+		render(<IdentityEntryPrompt />)
 		expect(status()).toBeNull()
 		act(() => { window.dispatchEvent(new Event(IDENTITY_ENTRY_PROMPT_EVENT)); jest.advanceTimersByTime(5) })
 		expect(status()?.getAttribute('data-state')).toBe('preparing')
@@ -49,7 +49,7 @@ describe('the shared PWA shows the readiness; a silent retry alone is not the an
 	})
 
 	it('when the wallet becomes ready the status changes to "ready" and then goes away; no dialog is ever shown', () => {
-		render(<IdentityEntryPrompt inline />)
+		render(<IdentityEntryPrompt />)
 		act(() => { window.dispatchEvent(new Event(IDENTITY_ENTRY_PROMPT_EVENT)); jest.advanceTimersByTime(5) })
 		expect(status()?.getAttribute('data-state')).toBe('preparing')
 		live.mockReturnValue(true)
@@ -61,22 +61,21 @@ describe('the shared PWA shows the readiness; a silent retry alone is not the an
 		expect(screen.queryByRole('dialog')).toBeNull()
 	})
 
-		it('when the window runs out the inline status offers Retry without a dialog', () => {
-		render(<IdentityEntryPrompt inline />)
+	it('when the window runs out the status gives way to the dialog with Retry (the earlier behaviour stays)', () => {
+		render(<IdentityEntryPrompt />)
 		act(() => { window.dispatchEvent(new Event(IDENTITY_ENTRY_PROMPT_EVENT)); jest.advanceTimersByTime(5) })
 		expect(status()).not.toBeNull()
 		act(() => { jest.advanceTimersByTime(IDENTITY_PROMPT_SILENT_WINDOW_MS + 10) })
-		expect(screen.getByTestId('identity-entry-inline')).toBeTruthy()
-		expect(screen.queryByRole('dialog')).toBeNull()
+		expect(screen.queryByRole('dialog')).not.toBeNull()
 		expect(status()).toBeNull()
 		expect(screen.queryByRole('button', { name: tu('native_not_ready_retry_action') })).not.toBeNull()
 		fireEvent.click(screen.getByRole('button', { name: tu('close') }))
-		expect(screen.queryByTestId('identity-entry-inline')).toBeNull()
+		expect(screen.queryByRole('dialog')).toBeNull()
 	})
 
 	it('a press while the chat is already live shows nothing', () => {
 		live.mockReturnValue(true)
-		render(<IdentityEntryPrompt inline />)
+		render(<IdentityEntryPrompt />)
 		act(() => { window.dispatchEvent(new Event(IDENTITY_ENTRY_PROMPT_EVENT)); jest.advanceTimersByTime(IDENTITY_PROMPT_SILENT_WINDOW_MS + 10) })
 		expect(status()).toBeNull()
 		expect(screen.queryByRole('dialog')).toBeNull()

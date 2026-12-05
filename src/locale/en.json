@@ -1086,8 +1086,6 @@
   "chat.list_history_retry": "Try again",
   "chat.list_shell_history_error": "Please restart Beamio.",
   "chat.list_shell_history_retry": "Reload",
-  "chat.local_first.update": "Update Beamio to read Chat history on this device.",
-  "chat.local_first.update_action": "Update Beamio",
   "native_preparing_wallet": "Preparing the wallet…",
   "native_wallet_ready": "Wallet is ready",
   "chat.try_later.title": "Please try again later",

@@ -4,7 +4,7 @@ import {
 	createInboundChatSession, initMessage, dedupeChatsByAddress
 } from '@/services/chat'
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useLocation, useNavigate } from "react-router-dom"
 import { useScrollCapsuleOpacity } from "@/hooks/useScrollCapsuleOpacity"
 import Chat from './chat'
@@ -13,7 +13,6 @@ import ChatList, { BrowserIncomingChatCall, type ChatListOpenOptions } from './c
 import { rememberedRingingV4Offers, sameCallId, type VoiceCallSignal } from '@/utils/voiceCallSession'
 import { normalizeAddressKey } from '@/utils/beamioAddressProfileRegistry'
 import { useBeamioTagDatabase } from '@/providers/BeamioTagDatabaseProvider'
-import { shellChatWarmupPreviewMatches, subscribeShellChatWarmupPreview } from '@/services/shellChatWarmupPreview'
 
 type ChatRouteLocationState = {
 	chatBackToDiscoverMerchantCard?: string
@@ -36,14 +35,13 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 		allNodes, chatHomeItem, setChatHomeItem,
   	} = useDaemonContext()
 	const { resolveTagPlain, avatarImgUrl } = useBeamioTagDatabase()
-	const previewAccount = String(profiles?.[0]?.keyID || '').trim().toLowerCase()
-	const currentOwnerRef = useRef(previewAccount)
-	currentOwnerRef.current = previewAccount
-	const warmupPreview = useSyncExternalStore(subscribeShellChatWarmupPreview, () => shellChatWarmupPreviewMatches(previewAccount), () => false)
+	const chatAccount = String(profiles?.[0]?.keyID || '').trim().toLowerCase()
+	const currentOwnerRef = useRef(chatAccount)
+	currentOwnerRef.current = chatAccount
 	const [chatData, setChatData] = useState<chatData> ()
 	const [chatDataOwner, setChatDataOwner] = useState('')
-	const activeChatData = chatData && chatDataOwner === previewAccount ? chatData : undefined
-	const previousOwnerRef = useRef(previewAccount)
+	const activeChatData = chatData && chatDataOwner === chatAccount ? chatData : undefined
+	const previousOwnerRef = useRef(chatAccount)
 	const [autoVoiceCallAction, setAutoVoiceCallAction] = useState<'accept' | 'reject' | null>(null)
 	const [autoVoiceCallOffer, setAutoVoiceCallOffer] = useState<ChatListOpenOptions['voiceOffer']>()
 	const [voiceCallActive, setVoiceCallActive] = useState(false)
@@ -54,8 +52,8 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 	const [privateKey, setPrivate] = useState('')
 	const didInitRef = useRef(false)
 	useEffect(() => {
-		if (previousOwnerRef.current === previewAccount) return
-		previousOwnerRef.current = previewAccount
+		if (previousOwnerRef.current === chatAccount) return
+		previousOwnerRef.current = chatAccount
 		setChatData(undefined)
 		setChatDataOwner('')
 		setAutoVoiceCallAction(null)
@@ -63,7 +61,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 		setThreadHidden(false)
 		setBackgroundReject(false)
 		setPrivate(String(profiles?.[0]?.privateKeyArmor || ''))
-	}, [previewAccount, profiles])
+	}, [chatAccount, profiles])
 	const {
 		onScroll: onCapsuleScroll,
 		setRef: setScrollRef,
@@ -107,10 +105,10 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 	// 从全局 Search 选中用户后：chatHomeItem 由 App 设置并 navigate('/chat')，此处统一处理
 	useEffect(() => {
 		const profile: profile | undefined = profiles?.[0]
-		if (!profile || !chatHomeItem || warmupPreview) return
+		if (!profile || !chatHomeItem) return
 		selectedItemProcess(chatHomeItem)
 		setChatHomeItem(null)
-	}, [chatHomeItem, warmupPreview])
+	}, [chatHomeItem])
 
 	const selectedItemProcess = async (item11: searchResult) => {
 		const profile: profile = profiles?.[0]
@@ -167,7 +165,6 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 	}, [backgroundReject])
 
 	const openChat = (item: chatData, options?: ChatListOpenOptions) => {
-		if (warmupPreview) return
 		if (voiceCallActive) {
 			setThreadHidden(false)
 			setShowFooter(false)
@@ -181,7 +178,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 		setAutoVoiceCallAction(options?.autoVoiceCallAction ?? null)
 		setAutoVoiceCallOffer(options?.voiceOffer)
 		setChatData(item)
-		setChatDataOwner(previewAccount)
+		setChatDataOwner(chatAccount)
 		setThreadHidden(false)
 		if (options?.autoVoiceCallAction === 'reject') {
 			setBackgroundReject(true)
@@ -194,7 +191,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
   return (
 		<div className="w-full h-full min-h-0 h-screen bg-[#F1F8ED] overflow-hidden relative flex flex-col pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
 		{/* ✅ 当没选中聊天对象时：固定胶囊 + ChatList。通话进行中返回列表时仍保留会话，避免卸掉通话。 */}
-		{(warmupPreview || !activeChatData || threadHidden || backgroundReject) && (
+		{(!activeChatData || threadHidden || backgroundReject) && (
 			<>
 				{/* 与 Home / Wallet / Discover：Footer 同款图标 + 胶囊样式，随滚动渐隐 */}
 				<div
@@ -230,19 +227,18 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 					/>
 					<ChatList
 						title="Chat"
-						onOpen={warmupPreview ? () => undefined : openChat}
-						onDeclineV4={warmupPreview ? undefined : onDeclineV4}
-						readOnlyPreview={warmupPreview}
+						onOpen={openChat}
+						onDeclineV4={onDeclineV4}
 					/>
 				</div>
 			</>
 		)}
 
-		{!warmupPreview && activeChatData && !threadHidden && !backgroundReject && (
+		{activeChatData && !threadHidden && !backgroundReject && (
 			<BrowserIncomingChatCall currentPeer={activeChatData.address} onOpen={openChat} onDeclineV4={onDeclineV4} />
 		)}
 		{/* ✅ 选中后：Chat 全屏浮层 */}
-		{!warmupPreview && activeChatData && (
+		{activeChatData && (
 			<div className={threadHidden || backgroundReject ? 'hidden' : 'contents'} aria-hidden={threadHidden || backgroundReject}>
 			<Chat
 				key={activeChatData.address.toLowerCase()}
