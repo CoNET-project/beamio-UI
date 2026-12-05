@@ -12,6 +12,8 @@ export interface ParkedHistoryCommand {
 	readonly wait: 'session' | 'locked'
 	/** the session a LOCKED wait belongs to: a replaced session ends the wait with history_owner_changed */
 	readonly owner: unknown
+	/** R4-03: the park epoch read when the command started. A resume that happened since then means the wake it needs has already passed: it runs again instead of parking. */
+	readonly epoch: number
 	/** runs the command again: it parks again when its condition still does not hold */
 	run(): Promise<void>
 	/** the one answer of the command */
@@ -20,6 +22,8 @@ export interface ParkedHistoryCommand {
 
 export interface HistoryPark {
 	readonly size: number
+	/** counts the resumes; read it when a command starts (see {@link ParkedHistoryCommand.epoch}) */
+	readonly epoch: number
 	park(command: ParkedHistoryCommand): void
 	/** A session was established, or the library was unlocked: every wait runs again. A LOCKED wait of another session ends first. */
 	resume(current: unknown): void
@@ -35,6 +39,7 @@ export interface HistoryPark {
 
 export function createHistoryPark(): HistoryPark {
 	const waiting = new Set<ParkedHistoryCommand>()
+	let epoch = 0
 	const take = (match: (command: ParkedHistoryCommand) => boolean): ParkedHistoryCommand[] => {
 		const hit = [...waiting].filter(match)
 		for (const command of hit) waiting.delete(command)
@@ -44,10 +49,19 @@ export function createHistoryPark(): HistoryPark {
 		get size() {
 			return waiting.size
 		},
+		get epoch() {
+			return epoch
+		},
 		park(command) {
+			// R4-03: the wake (session established / unlocked) came between the start of the command and this park: nobody will wake it again, so it runs now
+			if (command.epoch !== epoch) {
+				void command.run()
+				return
+			}
 			waiting.add(command)
 		},
 		resume(current) {
+			epoch += 1
 			for (const command of take(() => true)) {
 				if (command.wait === 'locked' && command.owner !== current) {
 					command.answer('history_owner_changed')

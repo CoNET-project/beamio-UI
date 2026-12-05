@@ -106,8 +106,9 @@ async function runHistoryCommand(cmd: HistoryWaitCommand): Promise<void> {
 	const reqId = cmd.reqId
 	const op: HistoryOp = cmd.type === 'historyRead' ? 'read' : cmd.type === 'historyLoad' ? 'load' : 'page'
 	const failWith = (code: HistoryFailureCode): void => post({ type: 'ack', reqId, ok: false, error: code })
+	const epoch = historyPark.epoch // R4-03: read before anything can wake this command
 	const waitIn = (wait: 'session' | 'locked', owner: unknown): void =>
-		historyPark.park({ op, wait, owner, run: () => runHistoryCommand(cmd), answer: failWith })
+		historyPark.park({ op, wait, owner, epoch, run: () => runHistoryCommand(cmd), answer: failWith })
 	const h = history
 	if (!historyArgsValid(cmd)) return failWith('bad_request')
 	if (!h) return waitIn('session', null)

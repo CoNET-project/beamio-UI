@@ -25,11 +25,13 @@ check('a string cause is classified too', historyFailureCode('load', 'history_lo
 check('locked is a wait, never a failure code', isLockedCause(new Error('locked')) && !isLockedCause(new Error('history_read_failed')))
 
 // --- parked waits ----------------------------------------------------------
-type Outcome = { ran: number; answered: string[] }
+type Outcome = { ran: number; answered: string[]; epoch?: number }
+const epochOf = (out: Outcome): number => out.epoch ?? 0
 const command = (op: ParkedHistoryCommand['op'], wait: ParkedHistoryCommand['wait'], owner: unknown, out: Outcome): ParkedHistoryCommand => ({
 	op,
 	wait,
 	owner,
+	epoch: epochOf(out),
 	run: async () => {
 		out.ran += 1
 	},
@@ -94,6 +96,20 @@ const command = (op: ParkedHistoryCommand['op'], wait: ParkedHistoryCommand['wai
 	park.failAll()
 	park.resume('session-1')
 	check('an ended wait is not run again', out.ran === 0 && out.answered.length === 1)
+}
+
+{
+	// R4-03: the wake came between the start of a command and its park: it runs again instead of parking (a lost wake would hang it for ever)
+	const park = createHistoryPark()
+	const out: Outcome = { ran: 0, answered: [], epoch: park.epoch }
+	park.resume('session-1') // the unlock / session event passes while the command is still on its way to park
+	park.park(command('read', 'locked', 'session-1', out))
+	check('a resume before the park: the command runs again and is not parked', out.ran === 1 && park.size === 0 && out.answered.length === 0)
+	const later: Outcome = { ran: 0, answered: [], epoch: park.epoch }
+	park.park(command('read', 'locked', 'session-1', later))
+	check('a command that started after the last resume parks as before', later.ran === 0 && park.size === 1)
+	park.resume('session-1')
+	check('and the next resume runs it', later.ran === 1 && park.size === 0)
 }
 
 console.log(`history return format: ${passes} passed, ${failures} failed`)
