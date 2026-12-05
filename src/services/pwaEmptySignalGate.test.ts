@@ -39,12 +39,17 @@ describe('pwaEmptySignal through the gate', () => {
 		await expect(signal).resolves.toBe('sent')
 		expect(mockSent).toHaveLength(1)
 	})
-	it('a failed restore opens the gate: the held signal is still sent', async () => {
-		const restore = withPgpRestoreGate(async () => {
-			throw new Error('restore failed')
-		})
+	it('a failed restore opens the gate: the signal is held while the restore runs, and still sent after it failed', async () => {
+		// R4-08 case 3 made discriminating: the restore fails LATER, so a signal that ignored the gate would already have been sent while it ran
+		let fail: (e: Error) => void = () => undefined
+		const restore = withPgpRestoreGate(() => new Promise<void>((_resolve, reject) => void (fail = reject)))
+		const restoreResult = restore.then(() => 'ok', (e: Error) => e.message)
+		await tick()
 		const signal = sendPwaEmptySignalIfExplicitEmpty({ storageStatus: 'empty' })
-		await expect(restore).rejects.toThrow('restore failed')
+		await tick()
+		expect(mockSent).toHaveLength(0) // held: would be 1 if the gate were ignored
+		fail(new Error('restore failed'))
+		expect(await restoreResult).toBe('restore failed')
 		await expect(signal).resolves.toBe('sent')
 		expect(mockSent).toHaveLength(1)
 	})

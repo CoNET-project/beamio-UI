@@ -245,7 +245,8 @@ function normalizeHistoryEntries(result: unknown): HistoryEntry[] | null {
 
 /**
  * J77 (ruling 2026-12-05, R4-01; option A, no capability or version field): three page-side guards of the shell history commands are gone because the shell parks
- * historyRead / historyLoad (r5): the 60 s / 300 s page timeout (J71-4), the 8 s repeat of the first load (J71-5) and the waitReady wait of a history.v2 load / read.
+ * historyRead / historyLoad (r5): the 60 s / 300 s page timeout (J71-4), the 8 s repeat of the first load (J71-5) and the waitReady wait of a history.v2 load / read
+ * (a legacy shell still keeps its wait).
  * They hold on these premises:
  *  1. the public OTA stays at 0.52.933, and an already published old shell runs only its embedded ZIP or that OTA, so it never loads PWA >= 0.53.80;
  *  2. the website build runs in a browser, where history goes through the in-page JS SDK and not through shell commands;

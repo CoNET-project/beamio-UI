@@ -71,7 +71,7 @@ async function main(): Promise<void> {
 		const iEpoch = body.indexOf('const epoch = historyPark.epoch')
 		const iAwait = body.indexOf('await executeHistoryCommand')
 		assert.ok(iEpoch > 0 && iAwait > iEpoch, 'epoch read after the await')
-		assert.match(body, /historyPark\.park\(\{[^}]*\bepoch\b/)
+		assert.match(body, /historyPark\.park\(\{[^}]*\bowner, epoch, run:/)
 	})
 
 	console.log(`${passed} passed`)
