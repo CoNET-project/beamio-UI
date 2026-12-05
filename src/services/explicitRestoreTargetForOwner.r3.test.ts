@@ -3,7 +3,7 @@
  * A record of this owner that reads here, or a record that names no owner, is never an empty base (never taken over);
  * only another owner's readable record, or one this version cannot read, is an empty base, and only on the canonical group.
  * schema_newer and kcv_mismatch are not decidable inside the init record (no version marker): a known residual risk.
- * The function under test is read-only: every stored document keeps its exact bytes.
+ * The function under test is read-only: every case counts the put and remove calls (both must stay 0), and every stored document keeps its exact bytes.
  */
 import { encodeInitRaw } from './initRecordCodec'
 import { groupDocId, ownerRouteDocId } from './walletRecordGroups'
@@ -16,8 +16,17 @@ jest.mock('pouchdb', () => ({
 			if (doc === undefined) throw Object.assign(new Error('missing'), { status: 404, name: 'not_found' })
 			return { _id: docId, _rev: '1-x', title: doc }
 		},
-		put: async () => ({ ok: true }),
-		remove: async () => ({ ok: true }),
+		// a write is counted and applied to the store, so a write made by the decision would change the bytes as well as the count
+		put: async (doc: { _id: string; title: string }) => {
+			mockWrites.put += 1
+			mockDocs.set(doc._id, doc.title)
+			return { ok: true }
+		},
+		remove: async (doc: { _id: string }) => {
+			mockWrites.remove += 1
+			mockDocs.delete(doc._id)
+			return { ok: true }
+		},
 		close: async () => undefined,
 	}),
 }))
@@ -29,6 +38,8 @@ jest.mock('@/services/beamioTagWorkerBridge', () => ({ searchBeamioTagRemote: as
 
 // the in-memory document store behind the PouchDB stand-in (docId → title)
 const mockDocs = new Map<string, string>()
+// the write calls the PouchDB stand-in received (the decision must make none)
+const mockWrites = { put: 0, remove: 0 }
 
 // jsdom has no TextEncoder and beamio.ts uses one at load time: the polyfill is set before beamio is required (in beforeAll)
 const nodeUtil = require('util')
@@ -47,20 +58,28 @@ const snapshot = () => new Map(mockDocs)
 
 beforeEach(() => {
 	mockDocs.clear()
+	mockWrites.put = 0
+	mockWrites.remove = 0
 })
+
+/** The decision wrote nothing (no put, no remove) and every stored document keeps its exact bytes. */
+const expectReadOnly = (before: Map<string, string>) => {
+	expect(mockWrites).toEqual({ put: 0, remove: 0 })
+	expect(snapshot()).toEqual(before)
+}
 
 describe('R3: the owner\'s own or unnamed record is never an empty base', () => {
 	it('an absent record: the canonical group, not an empty base', async () => {
 		const before = snapshot()
 		await expect(explicitRestoreTargetForOwner(OWNER)).resolves.toEqual({ target: CANONICAL, treatAsEmpty: false })
-		expect(snapshot()).toEqual(before)
+		expectReadOnly(before)
 	})
 
 	it('this owner\'s readable record on the canonical group: kept, not emptied', async () => {
 		mockDocs.set(CANONICAL, encodeInitRaw(record(OWNER)))
 		const before = snapshot()
 		await expect(explicitRestoreTargetForOwner(OWNER)).resolves.toEqual({ target: CANONICAL, treatAsEmpty: false })
-		expect(snapshot()).toEqual(before)
+		expectReadOnly(before)
 	})
 
 	it('this owner\'s readable record on the routed base doc (init): kept on its own target, not emptied', async () => {
@@ -68,14 +87,14 @@ describe('R3: the owner\'s own or unnamed record is never an empty base', () => 
 		mockDocs.set('init', encodeInitRaw(record(OWNER)))
 		const before = snapshot()
 		await expect(explicitRestoreTargetForOwner(OWNER)).resolves.toEqual({ target: 'init', treatAsEmpty: false })
-		expect(snapshot()).toEqual(before)
+		expectReadOnly(before)
 	})
 
 	it('a readable record that names no owner on the canonical group: never emptied', async () => {
 		mockDocs.set(CANONICAL, encodeInitRaw({ profiles: [], secret: 'stored-secret' }))
 		const before = snapshot()
 		await expect(explicitRestoreTargetForOwner(OWNER)).resolves.toEqual({ target: CANONICAL, treatAsEmpty: false })
-		expect(snapshot()).toEqual(before)
+		expectReadOnly(before)
 	})
 })
 
@@ -86,14 +105,14 @@ describe('R3: only another owner\'s or an unreadable record is an empty base, on
 		await expect(explicitRestoreTargetForOwner(OWNER)).resolves.toEqual({ target: CANONICAL, treatAsEmpty: true })
 		// the other owner's group document keeps its exact bytes: nothing is written by the decision
 		expect(snapshot().get(CANONICAL)).toBe(before.get(CANONICAL))
-		expect(snapshot()).toEqual(before)
+		expectReadOnly(before)
 	})
 
 	it('an unreadable record on the canonical group: the empty base', async () => {
 		mockDocs.set(CANONICAL, 'not-a-record!!')
 		const before = snapshot()
 		await expect(explicitRestoreTargetForOwner(OWNER)).resolves.toEqual({ target: CANONICAL, treatAsEmpty: true })
-		expect(snapshot()).toEqual(before)
+		expectReadOnly(before)
 	})
 
 	it('the routed base doc holds another owner, the canonical group holds this owner: canonical is used, not emptied', async () => {
@@ -102,7 +121,7 @@ describe('R3: only another owner\'s or an unreadable record is an empty base, on
 		mockDocs.set(CANONICAL, encodeInitRaw(record(OWNER)))
 		const before = snapshot()
 		await expect(explicitRestoreTargetForOwner(OWNER)).resolves.toEqual({ target: CANONICAL, treatAsEmpty: false })
-		expect(snapshot()).toEqual(before)
+		expectReadOnly(before)
 	})
 
 	it('the routed base doc holds another owner and the canonical group is absent: canonical, no empty base needed', async () => {
@@ -110,7 +129,7 @@ describe('R3: only another owner\'s or an unreadable record is an empty base, on
 		mockDocs.set('init', encodeInitRaw(record(OTHER)))
 		const before = snapshot()
 		await expect(explicitRestoreTargetForOwner(OWNER)).resolves.toEqual({ target: CANONICAL, treatAsEmpty: false })
-		expect(snapshot()).toEqual(before)
+		expectReadOnly(before)
 	})
 
 	it('the routed base doc holds another owner and the canonical group holds another owner: the empty base on canonical; both documents keep their bytes', async () => {
@@ -121,6 +140,36 @@ describe('R3: only another owner\'s or an unreadable record is an empty base, on
 		await expect(explicitRestoreTargetForOwner(OWNER)).resolves.toEqual({ target: CANONICAL, treatAsEmpty: true })
 		expect(snapshot().get('init')).toBe(before.get('init'))
 		expect(snapshot().get(CANONICAL)).toBe(before.get(CANONICAL))
-		expect(snapshot()).toEqual(before)
+		expectReadOnly(before)
+	})
+})
+
+describe('R3: a route target that cannot be read is not emptied itself; the canonical group is judged instead', () => {
+	it('the route target is unreadable and the canonical group is absent: canonical, not an empty base', async () => {
+		mockDocs.set(ownerRouteDocId(OWNER), routeTo('init'))
+		mockDocs.set('init', 'not-a-record!!')
+		const before = snapshot()
+		await expect(explicitRestoreTargetForOwner(OWNER)).resolves.toEqual({ target: CANONICAL, treatAsEmpty: false })
+		expect(snapshot().get('init')).toBe(before.get('init'))
+		expectReadOnly(before)
+	})
+
+	it('the route target is unreadable and the canonical group holds this owner: canonical, not emptied', async () => {
+		mockDocs.set(ownerRouteDocId(OWNER), routeTo('init'))
+		mockDocs.set('init', 'not-a-record!!')
+		mockDocs.set(CANONICAL, encodeInitRaw(record(OWNER)))
+		const before = snapshot()
+		await expect(explicitRestoreTargetForOwner(OWNER)).resolves.toEqual({ target: CANONICAL, treatAsEmpty: false })
+		expectReadOnly(before)
+	})
+
+	it('the route target is unreadable and the canonical group holds another owner: canonical is the empty base', async () => {
+		mockDocs.set(ownerRouteDocId(OWNER), routeTo('init'))
+		mockDocs.set('init', 'not-a-record!!')
+		mockDocs.set(CANONICAL, encodeInitRaw(record(OTHER)))
+		const before = snapshot()
+		await expect(explicitRestoreTargetForOwner(OWNER)).resolves.toEqual({ target: CANONICAL, treatAsEmpty: true })
+		expect(snapshot().get('init')).toBe(before.get('init'))
+		expectReadOnly(before)
 	})
 })
