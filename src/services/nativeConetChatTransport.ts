@@ -478,7 +478,9 @@ class NativeHistoryBridge implements BeamioChatHistory {
 				this.nativeLoadPending = false
 				if (answer.rows > 0 && answer.entries.length === 0) throw new Error('history_load_incomplete')
 				this.client.log('info', `[chatHistory] native history.load answered with the list entries=${answer.entries.length} ms=${Date.now() - startedAt}`)
-				if (answer.entries.length) this._emit({ peer: options?.peer?.toLowerCase() || 'all', entries: answer.entries, isTail: true })
+				// R4-02: the answered list (also an EMPTY one) is the completion: it always yields the internal tail batch, so the tail waiters (historyTailWaiter, chat preheat)
+					// do not wait for a native batch that will never come (they waited 90 s). This is an internal page event, not a native field.
+					this._emit({ peer: options?.peer?.toLowerCase() || 'all', entries: answer.entries, isTail: true })
 				this.noteOutcome(options, answer.entries.length < answer.rows ? 'incomplete' : 'complete')
 			} else {
 				this.client.log('info', `[chatHistory] native history.load answered ms=${Date.now() - startedAt}; waiting for history data`)

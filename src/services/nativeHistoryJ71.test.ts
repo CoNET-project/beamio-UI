@@ -114,15 +114,17 @@ describe('J71-1: a success array is the data and the completion signal', () => {
 		expect(client.history.loadOutcome()).toBe('complete')
 	})
 
-	it('an empty array is a complete load with no batch (the account has no history)', async () => {
+	it('R4-02: an empty array is a complete load and yields ONE internal empty tail batch (tail waiters do not wait 90 s for a batch that never comes)', async () => {
 		const client = await startedClient()
 		answerFor = (c) => (c.type === 'historyLoad' ? { type: 'ack', ok: true, result: [] } : undefined)
-		const batches: unknown[] = []
-		client.history.onBuffer((b) => void batches.push(b))
+		const batches: Array<{ entries: unknown[]; isTail?: boolean }> = []
+		client.history.onBuffer((b) => void batches.push(b as never))
 		const loaded = settle(client.history.load())
 		await advance(500)
 		await loaded
-		expect(batches).toHaveLength(0)
+		expect(batches).toHaveLength(1)
+		expect(batches[0].entries).toHaveLength(0)
+		expect(batches[0].isTail).toBe(true)
 		expect(client.history.loadOutcome()).toBe('complete')
 	})
 
