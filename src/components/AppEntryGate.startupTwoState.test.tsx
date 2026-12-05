@@ -342,7 +342,7 @@ describe('① plaintext current: written to the page IndexedDB, read back, home 
 })
 
 describe('② ciphertext current without a passcode: the passcode page; decrypted in the PWA, then written and read back', () => {
-	it('shows the passcode page with no button, makes no native passcode or walletStatus query, and does not onboard', async () => {
+	it('shows the passcode page with only the forgot link, makes no native passcode or walletStatus query, and does not onboard', async () => {
 		g.__prereadAnswers = [{ kind: 'cipher', cipher: CIPHER_ENVELOPE }]
 		g.__walletStatus = 'passcode_not_provided'
 		renderAt('/home')
@@ -353,7 +353,8 @@ describe('② ciphertext current without a passcode: the passcode page; decrypte
 		// PRR-07: the walletStatus passcode state never answers or blocks the pre-read ciphertext
 		expect(g.__calls.walletStatus).toBe(0)
 		expect(g.__calls.passcode).toBe(0)
-		expect(screen.queryAllByRole('button')).toHaveLength(0)
+		// D (2026-12-05): the only button on this page is "Forgot passcode?", which goes to onboarding and deletes nothing
+		expect(screen.queryAllByRole('button').map((b) => b.textContent)).toEqual(['Forgot passcode?'])
 		expect(g.__persistCalls.n).toBe(0)
 	})
 

@@ -112,17 +112,13 @@ describe('lock screen (unlock flow)', () => {
 		expect(alert.textContent).not.toContain('io_init')
 	})
 
-	it('forgot passcode: with nothing unsent but the cloud history copy not readable, delete needs the second box too, and nothing more', async () => {
-		jest.requireMock('../../services/beamio').chatDraftDocAdapter.list.mockResolvedValue([]) // the CRA jest config resets mock implementations before each test
-		render(<PasscodeLockScreen onUnlocked={() => undefined} />)
+	it('forgot passcode hands over to onboarding through onForgot and deletes nothing (D, 2026-12-05)', () => {
+		const onForgot = jest.fn()
+		render(<PasscodeLockScreen onUnlocked={() => undefined} onForgot={onForgot} />)
 		fireEvent.click(screen.getByRole('button', { name: 'Forgot passcode?' }))
-		const del = screen.getByRole('button', { name: 'Delete and re-import' }) as HTMLButtonElement
-		expect(del.disabled).toBe(true)
-		await waitFor(() => expect(screen.getAllByRole('checkbox').length).toBe(2))
-		fireEvent.click(screen.getAllByRole('checkbox')[0]!)
-		expect(del.disabled).toBe(true)
-		fireEvent.click(screen.getAllByRole('checkbox')[1]!)
-		await waitFor(() => expect(del.disabled).toBe(false))
+		expect(onForgot).toHaveBeenCalledTimes(1)
+		expect(screen.queryByRole('button', { name: 'Delete and re-import' })).toBeNull()
+		expect(m.wipeLocalWalletForRestore).not.toHaveBeenCalled()
 	})
 })
 

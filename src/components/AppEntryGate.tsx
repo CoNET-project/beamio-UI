@@ -9,7 +9,7 @@ import { Outlet } from 'react-router-dom'
 import { useDaemonContext } from '@/providers/DaemonProvider'
 import { checkStorageWithStatus, checkStorageWithStatusWithTimeout, checkStorageWithTransientRetry, persistPageIdbMnemonic, registrationStateVia, persistPageIdbPasscodeRecord, readPageCipherEnvelope, readStoredRecordForVerify, shellCiphertextRecordAccount, sendPendingProfileSync, storeSystemDataAndWait } from '@/services/beamio'
 import { sendPwaEmptySignalIfExplicitEmpty } from '@/services/pwaEmptySignal'
-import { allowRestoreWrite, endRestoreWriteWindow, setPageWritePermit, type PageWritePermit } from '@/services/beamio'
+import { allowRestoreWrite, dropStorageCheckInFlight, endRestoreWriteWindow, setPageWritePermit, type PageWritePermit } from '@/services/beamio'
 import { checkRecoveredRecord, checkShellReadBack, recoveredPageRecord } from '@/services/recoveredMnemonicRecord'
 import { releaseShellSessionSignerHold, holdShellSessionFromPhrase, loadShellSessionSigner, recordCarriesAccountKey, refreshShellSessionInMemory, shellSessionEoa } from '@/services/shellSessionSigner'
 import { pageCopyAction, readWalletCredential, type PageCopyAction } from '@/services/walletCredential'
@@ -60,7 +60,7 @@ import { PrereadPasscodeUnlock } from '@/components/PrereadPasscodeUnlock'
 import { nativePrereadRoundInFlight } from '@/services/prereadRound'
 
 import { VAULT_LOCKED_EVENT } from '@/services/walletVaultEvents'
-import { lockChatAccess } from '@/services/passcode/chatAccessGuard'
+import { clearChatAccessState, lockChatAccess } from '@/services/passcode/chatAccessGuard'
 import SplashScreen from '@/components/SplashScreen'
 import { EmbeddedPwaUpdateBanner } from '@/components/EmbeddedPwaUpdateBanner'
 import IdentityEntryPrompt from '@/components/IdentityEntryPrompt'
@@ -456,6 +456,14 @@ export default function AppEntryGate() {
 		// always wake the App's init on a shell entry. A page-record entry can return before the init's storage
 		// read; the wake-up must not depend on the init's pending flag. A repeat for the same account is a skip in the init.
 		if (isShellContext()) dispatchBeamioWalletReady(reason)
+	}
+
+	/** D (2026-12-05), "Forgot passcode?": nothing is deleted or written. The in-memory lock state goes (the chat unlock record and the passcode session key, and a cached locked storage read), the lock is left, and onboarding opens. */
+	const forgotPasscodeToOnboarding = (leaveLock: () => void) => {
+		clearChatAccessState(false)
+		dropStorageCheckInFlight()
+		leaveLock()
+		goOnboarding(false)
 	}
 
 	const goOnboarding = (needRecover: boolean, beamioTagCreate = false) => {
@@ -2793,6 +2801,7 @@ export default function AppEntryGate() {
 			{vaultLocked ? (
 				<PasscodeLockScreen
 					lock={vaultLockKind}
+					onForgot={() => forgotPasscodeToOnboarding(() => setVaultLocked(false))}
 					onNativeMismatch={() => blockShellEntry('eoa_mismatch')}
 					onUnlocked={() => {
 						setVaultLocked(false)
@@ -2805,6 +2814,7 @@ export default function AppEntryGate() {
 			) : prereadCipher ? (
 				<PrereadPasscodeUnlock
 					cipher={prereadCipher.cipher}
+					onForgot={() => forgotPasscodeToOnboarding(() => setPrereadCipher(null))}
 					onUnlocked={(phrase, eoa, passcode) => {
 						const reqId = prereadCipher.reqId
 						const sentCipher = prereadCipher.cipher

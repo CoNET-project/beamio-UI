@@ -26,6 +26,8 @@ export interface PrereadPasscodeUnlockProps {
 	onUnlocked: (phrase: string, eoa: string, passcode: string) => void
 	/** The record cannot be verified (address mismatch, version, parameters). Nothing is changed; the gate holds. */
 	onVerifyFailed: () => void
+	/** D (2026-12-05): "Forgot passcode?" hands over to onboarding. The gate only switches its page state; nothing is deleted or written here. */
+	onForgot?: () => void
 	/** The key-value store of the passcode documents (production: IndexedDB; tests inject one). */
 	db?: KeyValueDb
 }
@@ -50,7 +52,7 @@ async function revertAttempts(store: AttemptStore, prev: AttemptState | null): P
 	return same
 }
 
-export function PrereadPasscodeUnlock({ cipher, onUnlocked, onVerifyFailed, db }: PrereadPasscodeUnlockProps) {
+export function PrereadPasscodeUnlock({ cipher, onUnlocked, onVerifyFailed, onForgot, db }: PrereadPasscodeUnlockProps) {
 	const [digits, setDigits] = useState('')
 	const [message, setMessage] = useState<Message>('')
 	const [lockUntil, setLockUntil] = useState(0)
@@ -186,6 +188,11 @@ export function PrereadPasscodeUnlock({ cipher, onUnlocked, onVerifyFailed, db }
 				)}
 				{message === 'refused' && (
 					<p data-testid="preread-passcode-message" className="mt-3 text-sm text-red-200">The passcode could not be checked. Nothing was changed.</p>
+				)}
+				{onForgot && (
+					<button type="button" data-testid="preread-forgot-passcode" onClick={() => onForgot()} className="mt-6 min-h-[44px] text-sm text-white/60 underline">
+						Forgot passcode?
+					</button>
 				)}
 			</div>
 		</div>

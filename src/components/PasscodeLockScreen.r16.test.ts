@@ -12,7 +12,8 @@ const gate = readFileSync(join(__dirname, 'AppEntryGate.tsx'), 'utf8')
 describe('R-16 forgot-passcode by lock kind (source)', () => {
 	it('defaults to the page lock and offers forgot only for it', () => {
 		expect(screen).toContain("lock = 'page'")
-		expect(screen).toContain("{!forgot && lock === 'page' && (")
+		expect(screen).toContain("{lock === 'page' && (")
+		expect(screen).not.toContain('setForgot')
 	})
 
 	it('the gate passes the lock kind to the screen', () => {

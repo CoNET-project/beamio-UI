@@ -2,12 +2,10 @@
  * Start-up lock for a wallet protected by a passcode.
  * Driven by the flow table (passcodeFlow.ts, mode `unlock`). Visual values come from the tokens (passcode-tokens.v1.json).
  * Shown by AppEntryGate before any app content mounts. Failed tries are counted and waited on; nothing is erased here.
- * Forgetting the passcode leads to an explicit local reset and re-import with the recovery phrase.
+ * "Forgot passcode?" leaves the lock for onboarding (D, 2026-12-05). The caller switches the page state; nothing is deleted or reloaded here.
  */
-import { requestReloadAfterLocalWipe } from '@/services/chatWriteLock'
 import { useEffect, useState, type CSSProperties } from 'react'
-import { chatResetDocAdapter, readPageCipherEnvelope, unlockWalletVaultWithPasscode, wipeLocalWalletForRestore } from '../services/beamio'
-import { canConfirmReset, hasUnsaved, hasUnsent, readUnsentSummary, unsentWarningLines, type UnsentSummary } from '../services/chatAuxDocs'
+import { readPageCipherEnvelope, unlockWalletVaultWithPasscode } from '../services/beamio'
 import { shellMnemonicSync } from '../services/shellMnemonicSync'
 import { PASSCODE_DIGITS } from '../services/passcode/passcodeRules'
 import { PASSCODE_TOKENS as T } from '../services/passcode/passcodeTokens'
@@ -60,12 +58,12 @@ const currentAccountEoa = (): string | null => {
 }
 
 /** R-16: `lock` 'native' is a native-side lock; the forgot-passcode path is offered only for the page lock. */
-export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onNativeMismatch, readUnarchived }: {
+export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onNativeMismatch, onForgot }: {
 	onUnlocked: () => void
 	lock?: 'page' | 'native'
 	onNativeMismatch?: () => void
-	/** how many sent and received messages are not yet saved to the cloud history. No source exists yet: without it the reset says it cannot tell, and asks the second confirmation. */
-	readUnarchived?: () => Promise<number>
+	/** D (2026-12-05): "Forgot passcode?" hands over to onboarding. The caller switches the page state; no local data is deleted here. */
+	onForgot?: () => void
 }) {
 	const [snap, setSnap] = useState<FlowSnapshot>(() => startFlow('unlock'))
 	const [digits, setDigits] = useState('')
@@ -73,17 +71,6 @@ export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onNative
 	const [busy, setBusy] = useState(false)
 	const [waitUntil, setWaitUntil] = useState(0)
 	const [now, setNow] = useState(Date.now())
-	const [forgot, setForgot] = useState(false)
-	const [confirmReset, setConfirmReset] = useState(false)
-	// the messages the reset would delete (counted when the reset screen opens; null until read) and the user's extra confirmation for them
-	const [unsent, setUnsent] = useState<UnsentSummary | null>(null)
-	const [confirmUnsent, setConfirmUnsent] = useState(false)
-	useEffect(() => {
-		if (!forgot) { setUnsent(null); setConfirmUnsent(false); setConfirmReset(false); return }
-		let live = true
-		void readUnsentSummary(chatResetDocAdapter, readUnarchived).then((s) => { if (live) setUnsent(s) })
-		return () => { live = false }
-	}, [forgot])
 
 	useEffect(() => {
 		if (waitUntil <= Date.now()) return
@@ -176,21 +163,6 @@ export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onNative
 		}
 	}
 
-	const reset = async () => {
-		if (!confirmReset || busy) return
-		// the unsent messages are deleted only after the user confirmed them; cancelling (Back) deletes nothing
-		if (!canConfirmReset({ confirmGeneric: confirmReset, confirmUnsent, summary: unsent, busy })) return
-		setBusy(true)
-		try {
-			await wipeLocalWalletForRestore({ includeUnsent: unsent !== null && hasUnsent(unsent) && confirmUnsent })
-			// the reset's reload goes through the single reload entry; the holds of the erased wallet are dropped there first (chatWriteLock.ts)
-			requestReloadAfterLocalWipe()
-		} catch {
-			setNotice('Reset failed. Your data may still be on this device. Reload and try again.')
-			setBusy(false)
-		}
-	}
-
 	const card: CSSProperties = {
 		width: '100%',
 		maxWidth: 400,
@@ -199,13 +171,6 @@ export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onNative
 		background: T.color.surface,
 		padding: 24,
 	}
-	const outline: CSSProperties = {
-		minHeight: T.touch.minTarget,
-		padding: '0 20px',
-		borderRadius: 999,
-		border: `1px solid ${T.color.border}`,
-		color: T.color.fg,
-	}
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center" style={{ background: T.color.bg, color: T.color.fg }}>
@@ -213,76 +178,40 @@ export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onNative
 				<h1 style={{ fontSize: T.font.title.size, fontWeight: T.font.title.weight }}>Enter passcode</h1>
 				<p style={{ marginTop: 8, fontSize: T.font.body.size, color: T.color.fgMuted }}>This wallet is locked with your passcode.</p>
 
-				{!forgot ? (
-					<form
-						style={{ marginTop: 20, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16 }}
-						onSubmit={(e) => {
-							e.preventDefault()
-							void submit()
+				<form
+					style={{ marginTop: 20, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16 }}
+					onSubmit={(e) => {
+						e.preventDefault()
+						void submit()
+					}}
+				>
+					<PasscodeDotInput value={digits} onChange={setDigits} label="Passcode" autoFocus disabled={inputLocked} />
+					<button
+						type="submit"
+						disabled={!canTry}
+						style={{
+							minHeight: T.touch.minTarget,
+							padding: '0 24px',
+							borderRadius: 999,
+							background: T.color.accent,
+							color: T.color.onAccent,
+							fontSize: T.font.body.size,
+							fontWeight: 600,
+							opacity: canTry ? 1 : 0.4,
 						}}
 					>
-						<PasscodeDotInput value={digits} onChange={setDigits} label="Passcode" autoFocus disabled={inputLocked} />
-						<button
-							type="submit"
-							disabled={!canTry}
-							style={{
-								minHeight: T.touch.minTarget,
-								padding: '0 24px',
-								borderRadius: 999,
-								background: T.color.accent,
-								color: T.color.onAccent,
-								fontSize: T.font.body.size,
-								fontWeight: 600,
-								opacity: canTry ? 1 : 0.4,
-							}}
-						>
-							{busy ? 'Checking…' : waitLeft > 0 ? `Try again in ${formatCooldown(waitLeft)}` : 'Unlock'}
-						</button>
-					</form>
-				) : (
-					<div style={{ marginTop: 20, textAlign: 'left', fontSize: T.font.body.size, color: T.color.fgMuted, display: 'flex', flexDirection: 'column', gap: 16 }}>
-						<p>
-							A forgotten passcode cannot be recovered on this device. The only way back is to delete the local
-							copy and re-import this wallet with your recovery phrase.
-						</p>
-						{unsent !== null && hasUnsaved(unsent) && (
-							<div role="alert" data-testid="reset-unsent-warning" style={{ display: 'flex', flexDirection: 'column', gap: 8, color: T.color.warn }}>
-								<p>{unsentWarningLines(unsent).headline}</p>
-								<p>{unsentWarningLines(unsent).effect}</p>
-								<label style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-									<input type="checkbox" checked={confirmUnsent} onChange={(e) => setConfirmUnsent(e.target.checked)} style={{ marginTop: 4 }} />
-									<span>{unsentWarningLines(unsent).checkbox}</span>
-								</label>
-							</div>
-						)}
-						<label style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-							<input type="checkbox" checked={confirmReset} onChange={(e) => setConfirmReset(e.target.checked)} style={{ marginTop: 4 }} />
-							<span>I understand the local wallet data on this device will be deleted.</span>
-						</label>
-						<div style={{ display: 'flex', justifyContent: 'center', gap: 12 }}>
-							<button type="button" onClick={() => setForgot(false)} style={outline}>
-								Back
-							</button>
-							<button
-								type="button"
-								disabled={!canConfirmReset({ confirmGeneric: confirmReset, confirmUnsent, summary: unsent, busy })}
-								onClick={() => void reset()}
-								style={{ minHeight: T.touch.minTarget, padding: '0 20px', borderRadius: 999, background: T.color.danger, color: T.color.fg, fontWeight: 600, opacity: !canConfirmReset({ confirmGeneric: confirmReset, confirmUnsent, summary: unsent, busy }) ? 0.4 : 1 }}
-							>
-								Delete and re-import
-							</button>
-						</div>
-					</div>
-				)}
+						{busy ? 'Checking…' : waitLeft > 0 ? `Try again in ${formatCooldown(waitLeft)}` : 'Unlock'}
+					</button>
+				</form>
 
-				{notice && !forgot && (
+				{notice && (
 					<p role="alert" style={{ marginTop: 16, fontSize: T.font.body.size, color: T.color.warn }}>
 						{notice}
 					</p>
 				)}
 
-				{!forgot && lock === 'page' && (
-					<button type="button" onClick={() => setForgot(true)} style={{ marginTop: 24, minHeight: T.touch.minTarget, fontSize: T.font.caption.size, color: T.color.fgMuted, textDecoration: 'underline' }}>
+				{lock === 'page' && (
+					<button type="button" onClick={() => onForgot?.()} style={{ marginTop: 24, minHeight: T.touch.minTarget, fontSize: T.font.caption.size, color: T.color.fgMuted, textDecoration: 'underline' }}>
 						Forgot passcode?
 					</button>
 				)}

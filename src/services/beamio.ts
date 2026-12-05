@@ -1934,6 +1934,11 @@ export const wipeLocalWalletForRestore = async (options?: { includeUnsent?: bool
 
 let checkStorageInFlight: Promise<CheckStorageResult> | null = null
 
+/** D (2026-12-05), "Forgot passcode?": drops a cached storage check, which may hold a read made while locked. Touches no stored data. */
+export const dropStorageCheckInFlight = (): void => {
+  checkStorageInFlight = null
+}
+
 /**
  * Read the local wallet without collapsing storage failures into "new user".
  *
