@@ -116,7 +116,7 @@ describe('F-1: the browser explicit restore of the same account', () => {
 	it('a failed retention aborts the restore: the locked record is left as it was', async () => {
 		mockFailListing = true
 		try {
-			await expect(explicitRestore()).rejects.toThrow()
+			await expect(explicitRestore()).rejects.toThrow('page_idb_retain_failed') // R4-06: the retention itself fails, not some later vault_locked
 		} finally {
 			mockFailListing = false
 		}
