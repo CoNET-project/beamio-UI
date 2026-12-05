@@ -1635,8 +1635,9 @@ export const flushShellNativeSync = async (): Promise<void> => {
  * D F2 (DESIGN-D-r1 §二, REVIEW-D-r2 §一 F2): the name of a retained copy of a locked page record: wallet-retained-<owner>-<UTC digits>.
  * Never a wallet record group, an owner route or a chat document (onboardingRetainedCopy.test.ts). The owner is lower case.
  */
+export const retainedDocPrefixFor = (owner: string): string => `wallet-retained-${owner.trim().toLowerCase()}-`
 export const retainedDocIdFor = (owner: string, at: Date = new Date()): string =>
-  `wallet-retained-${owner.trim().toLowerCase()}-${at.toISOString().replace(/[-:.]/g, '')}`
+  `${retainedDocPrefixFor(owner)}${at.toISOString().replace(/[-:.]/g, '')}`
 
 /**
  * D F2: keeps a locked page record in a new document, with its exact bytes (read back equal). A locked record only: any other record is refused.
@@ -1646,6 +1647,23 @@ export const retainedDocIdFor = (owner: string, at: Date = new Date()): string =
 export const retainLockedPageCopy = async (raw: string, owner: string): Promise<string> => {
   const state = await classifyPageIdbRaw(raw)
   if (!(state.status === 'unknown' && state.reason === 'locked')) throw new Error('page_idb_retain_failed')
+  // F-1 (PWA review R3, J73): a copy of this owner with the same bytes already exists → it is reused and nothing is saved again. Judged by the bytes only:
+  // nothing is decrypted or read as plaintext. A failed listing or read is a failed retention (the caller writes nothing).
+  let kept: string[]
+  try {
+    kept = await listDocIds(retainedDocPrefixFor(owner))
+  } catch {
+    throw new Error('page_idb_retain_failed')
+  }
+  for (const id of kept) {
+    let title: string | null
+    try {
+      title = await readDocTitle(id)
+    } catch {
+      throw new Error('page_idb_retain_failed')
+    }
+    if (title === raw) return id
+  }
   const docId = retainedDocIdFor(owner)
   try {
     await putDocDurable(docId, raw, { rev: null })
@@ -1814,7 +1832,9 @@ const persistInitRecordBrowser = async (temp: encrypt_keys_object): Promise<void
   // M-2 (PM c): a target classified as empty is the base of this write: its stored record is neither read, merged nor kept.
   // D F2/F5 (browser): inside the onboarding scope, a locked copy of this owner is kept aside first (its exact bytes, read back equal); this record
   // then replaces it as absent, and nothing of the locked copy is merged or kept here. A failed retention writes nothing.
-  const retainedRaw = !explicitRestoreOwnerOnly && inOnboardingScopeFor(temp) ? await lockedOwnPageRaw(ownDoc) : null
+  // F-1 (PWA review R3, J62/J74): the explicit browser restore ("forgot passcode → restore the same account") goes through the same retention.
+  // Without it the passcode-wrapped record of this owner is the base of the write and the write throws vault_locked.
+  const retainedRaw = inOnboardingScopeFor(temp) ? await lockedOwnPageRaw(ownDoc) : null
   if (retainedRaw !== null) await retainLockedPageCopy(retainedRaw, owner)
   const emptyBase = (!!explicitRestoreOwnerOnly && explicitRestoreTreatAsEmpty) || retainedRaw !== null
   const own = emptyBase ? emptyBaseStores(walletStores(ownDoc)) : walletStores(ownDoc)
