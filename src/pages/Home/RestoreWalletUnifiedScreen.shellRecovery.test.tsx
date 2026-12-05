@@ -310,7 +310,7 @@ describe('shell: the page restores in the page, and never uses the native recove
 			await waitFor(() => expect(screen.getByPlaceholderText('yourtag')).toBeTruthy())
 			fillLogin()
 			await submitLogin()
-			await waitFor(() => expect(screen.getAllByText('something_went_wrong_while_restoring_your_wallet').length).toBeGreaterThan(0))
+			await waitFor(() => expect(screen.getAllByText(/something_went_wrong_while_restoring_your_wallet/).length).toBeGreaterThan(0))
 			expect(onRestore).not.toHaveBeenCalled()
 			expect(screen.getByPlaceholderText('yourtag')).toBeTruthy() // the form is back and usable
 			expect(restoreWithRedeemDetailed).not.toHaveBeenCalled()

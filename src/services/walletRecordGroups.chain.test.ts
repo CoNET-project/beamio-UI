@@ -442,6 +442,36 @@ describe('wallet records per address: the whole chain from a key-only device', (
 		await expectAIsBack()
 	})
 
+	it('M-1: a restore whose owner route is not trusted still writes to the canonical owner group, and A\'s record is left alone', async () => {
+		await seedAuthenticatedLegacyA()
+		await restart()
+		db().set(`wallet-owner-route-v1:${B.keyID}`, { _id: `wallet-owner-route-v1:${B.keyID}`, _rev: '1-r', title: JSON.stringify({ v: 1, eoa: B.keyID, doc: 'wallet-not-a-route-target' }) })
+		const aInit = snapshot().get('init')
+		await persistExplicitRestoreTemp(PHRASE_B, B)
+		const read = await restart()
+		expect(read.status).toBe('loaded')
+		expect(read.data!.profiles[0].keyID.toLowerCase()).toBe(B.keyID)
+		expect(snapshot().get('init')).toBe(aInit)
+		await expectCannotSeeA(B, read.data!)
+		await persistExplicitRestoreTemp(PHRASE_A, A)
+		await expectAIsBack()
+	})
+
+	it('M-2: a route that points at another owner\'s record is treated as empty: B is written to its canonical group and A\'s record is not overwritten', async () => {
+		await seedAuthenticatedLegacyA()
+		await restart()
+		db().set(`wallet-owner-route-v1:${B.keyID}`, { _id: `wallet-owner-route-v1:${B.keyID}`, _rev: '1-r', title: JSON.stringify({ v: 1, eoa: B.keyID, doc: 'init' }) })
+		const aInit = snapshot().get('init')
+		await persistExplicitRestoreTemp(PHRASE_B, B)
+		const read = await restart()
+		expect(read.status).toBe('loaded')
+		expect(read.data!.profiles[0].keyID.toLowerCase()).toBe(B.keyID)
+		expect(snapshot().get('init')).toBe(aInit)
+		await expectCannotSeeA(B, read.data!)
+		await persistExplicitRestoreTemp(PHRASE_A, A)
+		await expectAIsBack()
+	})
+
 	it('a verified legacy A route write failure is unavailable and retries before A→B→A', async () => {
 		await seedAuthenticatedLegacyA()
 		const routeId = `wallet-owner-route-v1:${A.keyID}`

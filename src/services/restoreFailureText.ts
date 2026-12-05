@@ -3,7 +3,7 @@
  *
  * A failed restore shows the system error text (name and message only, one line, no URL, no stack, length limited), and a failed local
  * write also shows the storage hint after it. Internal codes thrown by the restore flow itself keep the existing fixed line. This is
- * used in the browser only: the shell keeps its fixed line (P4 = (a), the shell behaviour is unchanged).
+ * used in the browser; the shell uses restoreShellFailureLine (J54: system text, then the fixed line, no hint).
  *
  * Pure functions, so the rule can be tested without React.
  */
@@ -58,4 +58,16 @@ export function restoreFailureLine(ex: unknown, opts: { localWrite: boolean }, t
 	if (!opts.localWrite) return original || fixed
 	const hint = tu(RESTORE_STORAGE_HINT_KEY)
 	return original ? `${original} ${hint}` : `${fixed} ${hint}`
+}
+
+/**
+ * The in-page line for a failed restore in the shell (J54, PM 2026-12-05): the system error text, then the existing fixed line.
+ * No storage hint and no new copy. An internal code shows the fixed line only. The text is the same systemErrorText as the browser's
+ * (name and message, one line, no URL, length limited).
+ */
+export function restoreShellFailureLine(ex: unknown, tu: (key: string) => string): string {
+	const fixed = tu(RESTORE_FIXED_LINE_KEY)
+	if (INTERNAL_CODE.test(messageOf(ex).trim())) return fixed
+	const original = systemErrorText(ex)
+	return original ? `${original} ${fixed}` : fixed
 }

@@ -5,7 +5,7 @@ import { AppButton } from '@/components/button/AppButton'
 import { onWalletEvent, restoreWithRedeemDetailed, restoreWithUserPin } from '@/services/beamio'
 import { isRecoveryCodeFormat } from '@/services/recoveryCodeFormat'
 import { isShellContext } from '@/services/shellContext'
-import { restoreFailureLine } from '@/services/restoreFailureText'
+import { restoreFailureLine, restoreShellFailureLine } from '@/services/restoreFailureText'
 import {
 	isTopFrameForRecovery,
 	isTrustedRecoveryOrigin,
@@ -275,8 +275,8 @@ export default function RestoreWalletUnifiedScreen({
 				handoffOperation,
 			})
 		} catch (ex) {
-			// Browser: the system text and, for a failed local write, the storage hint (P3). The shell keeps its fixed line (P4 = (a)).
-			setLoginError(shell ? tu('something_went_wrong_while_restoring_your_wallet') : restoreFailureLine(ex, { localWrite: reachedRestore }, tu))
+			// Browser: the system text and, for a failed local write, the storage hint (P3). Shell: the system text and the fixed line, no hint (J54).
+			setLoginError(shell ? restoreShellFailureLine(ex, tu) : restoreFailureLine(ex, { localWrite: reachedRestore }, tu))
 		} finally {
 			submitInFlightRef.current = false
 			setLoginLoading(false)
@@ -317,8 +317,8 @@ export default function RestoreWalletUnifiedScreen({
 				handoffOperation,
 			})
 		} catch (ex) {
-			// Browser: the system text and, for a failed local write, the storage hint (P3). The shell keeps its fixed line (P4 = (a)).
-			setRecoveryError(shell ? tu('something_went_wrong_while_restoring_your_wallet') : restoreFailureLine(ex, { localWrite: reachedRestore }, tu))
+			// Browser: the system text and, for a failed local write, the storage hint (P3). Shell: the system text and the fixed line, no hint (J54).
+			setRecoveryError(shell ? restoreShellFailureLine(ex, tu) : restoreFailureLine(ex, { localWrite: reachedRestore }, tu))
 		} finally {
 			submitInFlightRef.current = false
 			setRecoveryLoading(false)

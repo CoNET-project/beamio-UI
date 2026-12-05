@@ -3,7 +3,8 @@
  * Synthetic fixtures only: a public BIP-39 test phrase, a reserved .invalid host in the error text, no network, no device.
  * Covers: a failure whose text carries a URL (both the requireWalletRecover branch and the import branch) stays inside the form as the system text with the URL removed, plus the storage hint (P-POPUP 甲),
  * with no window.alert; an old operation that fails or succeeds after a newer operation started does nothing (no popup, no line, no Home, no Welcome);
- * a current success enters Home once; a double submit starts one restore.
+ * a current success enters Home once; a double submit starts one restore; a browser success enters Home once and skips the Welcome step (P2 (b)),
+ * and only when its write opened the page gate (H1): a closed gate enters no Home and shows the failure line.
  */
 const nodeUtil = require('util')
 Object.assign(globalThis, { TextEncoder: nodeUtil.TextEncoder, TextDecoder: nodeUtil.TextDecoder })
@@ -29,6 +30,8 @@ jest.mock('@/services/beamio', () => ({
 	restoreWithRedeemDetailed: jest.fn(),
 	restoreWithUserPin: jest.fn(),
 	persistAndVerifyLocalWallet: jest.fn(),
+	// H1: the page write gate is open by default; a test closes it to check that no Home is entered.
+	pageWriteGateStatus: jest.fn(() => ({ open: true })),
 }))
 jest.mock('./OnboardingWelcomeScreen', () => ({ __esModule: true, default: () => require('react').createElement('div', { 'data-testid': 'welcome-stub' }) }))
 jest.mock('@/utils/ensureConetAa', () => ({ ensureConetAaForProfileAndPersist: async () => null }))
@@ -87,6 +90,7 @@ beforeEach(() => {
 	walletSpy = jest.spyOn(ethers.Wallet, 'fromPhrase').mockReturnValue({ address: EOA } as any)
 	mockCalls.home = 0
 	mockCalls.navigate = 0
+	;(beamio().pageWriteGateStatus as jest.Mock).mockReturnValue({ open: true })
 	;(beamio().restoreWithRedeemDetailed as jest.Mock).mockReset()
 	;(beamio().persistAndVerifyLocalWallet as jest.Mock).mockReset().mockImplementation(async () => restoredTemp())
 	alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => undefined)
@@ -201,25 +205,26 @@ describe('restore window, real onboarding modal: Home only for the current opera
 		expect(screen.queryAllByText(KEY_FAILED)).toHaveLength(0)
 	})
 
-	it('an import-branch success shows the Welcome step, not Home, with no popup or failure line', async () => {
+	it('an import-branch success enters Home once and skips the Welcome step (browser, P2 (b)), with no popup or failure line', async () => {
 		;(beamio().restoreWithRedeemDetailed as jest.Mock).mockResolvedValue({ kind: 'ok', temp: restoredTemp() })
 		await mountRestore(false)
 		await submitCode()
 		await settle()
-		expect(screen.queryByTestId('welcome-stub')).not.toBeNull()
-		expect(mockCalls.home).toBe(0)
+		expect(screen.queryByTestId('welcome-stub')).toBeNull()
+		expect(mockCalls.home).toBe(1)
 		expect(alertSpy).not.toHaveBeenCalled()
 		expect(screen.queryAllByText(KEY_FAILED)).toHaveLength(0)
 	})
 
-	it('an import-branch success does not enter Home, and shows no popup or failure line', async () => {
+	it('a browser restore whose write did not open the page gate enters no Home and shows the failure line, no popup', async () => {
 		;(beamio().restoreWithRedeemDetailed as jest.Mock).mockResolvedValue({ kind: 'ok', temp: restoredTemp() })
+		;(beamio().pageWriteGateStatus as jest.Mock).mockReturnValue({ open: false })
 		await mountRestore(false)
 		await submitCode()
 		await settle()
 		expect(mockCalls.home).toBe(0)
 		expect(alertSpy).not.toHaveBeenCalled()
-		expect(screen.queryAllByText(KEY_FAILED)).toHaveLength(0)
+		expect(bodyText()).toContain(KEY_FAILED)
 	})
 
 	it('a restore whose save returns without staging (no tag, no local record) enters no Home and writes nothing', async () => {

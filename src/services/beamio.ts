@@ -1483,17 +1483,21 @@ const readRecordDoc = async (docId: string): Promise<Loose | null> => {
   const raw = await readDocTitle(docId)
   return raw ? parseInitRaw(raw) : null
 }
-/** Explicit A restore reads only A's previously authenticated owner route; absent metadata selects A's canonical group without probing legacy init. */
-const explicitRestoreTargetForOwner = async (owner: string): Promise<string> => {
+/**
+ * M-1 (PM c, outline r7 §3.6): an untrusted route, an unparseable target or a target of another owner is not an error. The write goes to the
+ * canonical owner group, and the record there is treated as empty (treatAsEmpty, M-2). A read that throws still propagates: nothing is written.
+ * An absent record and an owned record keep the existing target.
+ */
+const explicitRestoreTargetForOwner = async (owner: string): Promise<{ target: string; treatAsEmpty: boolean }> => {
+  const canonical = groupDocId(owner)
   const raw = await readDocTitle(ownerRouteDocId(owner))
-  const target = raw === null ? groupDocId(owner) : trustedOwnerRouteTarget(raw, owner)
-  if (!target) throw new Error('wallet_owner_route_invalid')
+  const routed = raw === null ? canonical : trustedOwnerRouteTarget(raw, owner)
+  const target = routed ?? canonical
   const recordRaw = await readDocTitle(target)
-  if (recordRaw !== null) {
-    const record = parseInitRaw(recordRaw)
-    if (!record || ownerOfRecord(record) !== owner) throw new Error('wallet_owner_route_target_mismatch')
-  }
-  return target
+  if (recordRaw === null) return { target, treatAsEmpty: false }
+  const record = parseInitRaw(recordRaw)
+  const ownedHere = !!record && ownerOfRecord(record) === owner
+  return ownedHere ? { target, treatAsEmpty: false } : { target: canonical, treatAsEmpty: true }
 }
 /** Register a route only after the active record was decrypted and its mnemonic-derived EOA matched its stored profile. */
 const registerVerifiedOwnerRoute = async (owner: string, docId: string): Promise<void> => {
@@ -1538,7 +1542,9 @@ const writeInitObject = async (data: Loose, browserTargetDoc?: string): Promise<
     throw new Error('explicit_restore_owner_scope_mismatch')
   }
   const docId = browserTargetDoc ?? await docForRecord(data)
-  assertStoredSecretsKept(((await readRecordDoc(docId)) ?? {}) as Loose, data)
+  // M-2: a target classified as empty (explicit restore) has no stored record to keep.
+  const emptyBase = !!browserTargetDoc && explicitRestoreTreatAsEmpty && browserTargetDoc === explicitRestoreTargetDoc
+  assertStoredSecretsKept((emptyBase ? {} : ((await readRecordDoc(docId)) ?? {})) as Loose, data)
   await storageHashData(docId, encodeInitRaw(data))
   await activateAfterRestoreWrite(docId)
 }
@@ -1734,6 +1740,8 @@ const syncShellNativeCopy = async (written: encrypt_keys_object): Promise<void> 
   }
 }
 
+/** M-2: the stores of a target classified as empty. Its stored record reads as absent, so nothing of it is merged, kept or floored. */
+const emptyBaseStores = (stores: WalletStores): WalletStores => ({ ...stores, readInit: async () => null, probeInit: async () => null })
 const persistInitRecordBrowser = async (temp: encrypt_keys_object): Promise<void> => {
   // 0.53.39 (independent review item 2): the browser write goes through the same guarded writer as the shell (read, refuse a loss or an
   // unknown read, then write). The backup copy is taken only after the write was accepted, so a refused record is never cached.
@@ -1743,7 +1751,9 @@ const persistInitRecordBrowser = async (temp: encrypt_keys_object): Promise<void
   if (explicitRestoreOwnerOnly && owner !== explicitRestoreOwnerOnly) throw new Error('explicit_restore_owner_scope_mismatch')
   const ownDoc = explicitRestoreOwnerOnly ? explicitRestoreTargetDoc : await docForRecord(temp)
   if (!ownDoc) throw new Error('explicit_restore_owner_scope_missing')
-  const own = walletStores(ownDoc)
+  // M-2 (PM c): a target classified as empty is the base of this write: its stored record is neither read, merged nor kept.
+  const emptyBase = !!explicitRestoreOwnerOnly && explicitRestoreTreatAsEmpty
+  const own = emptyBase ? emptyBaseStores(walletStores(ownDoc)) : walletStores(ownDoc)
   const plan = planBrowserWrite(await readPlainForFloor(own))
   if (plan.action === 'refuse') throw new Error(plan.code)
   const floored = keepStoredChats(temp, plan.floorFrom, floorOptionsFor(temp))
@@ -2784,6 +2794,8 @@ let pageRecordOverwriteRefused = 0
 /** The first durable save of an explicit browser restore is scoped to its phrase-derived owner group. */
 let explicitRestoreOwnerOnly: string | null = null
 let explicitRestoreTargetDoc: string | null = null
+/** M-2: the explicit target is classified as empty (M-1): its stored record is not read, merged or kept. Set and reset with the two flags above. */
+let explicitRestoreTreatAsEmpty = false
 
 /** AppEntryGate sets the permit (null = closed). */
 export const setPageWritePermit = (permit: PageWritePermit | null): void => {
@@ -3056,13 +3068,16 @@ export const persistAndVerifyLocalWallet = async (
     const phraseOwner = validMnemonicEoa(CoNET_Data)
     if (!owner || owner !== phraseOwner) throw new Error('[persistAndVerifyLocalWallet] explicit restore identity mismatch')
     if (!restoreWriteWindow || explicitRestoreOwnerOnly || explicitRestoreTargetDoc) throw new Error('[persistAndVerifyLocalWallet] explicit restore write scope unavailable')
-    explicitRestoreTargetDoc = await explicitRestoreTargetForOwner(owner)
+    const resolved = await explicitRestoreTargetForOwner(owner)
+    explicitRestoreTargetDoc = resolved.target
+    explicitRestoreTreatAsEmpty = resolved.treatAsEmpty
     explicitRestoreOwnerOnly = owner
     try {
       await flushStoreSystemData()
     } finally {
       explicitRestoreOwnerOnly = null
       explicitRestoreTargetDoc = null
+      explicitRestoreTreatAsEmpty = false
     }
   } else {
     await flushStoreSystemData()

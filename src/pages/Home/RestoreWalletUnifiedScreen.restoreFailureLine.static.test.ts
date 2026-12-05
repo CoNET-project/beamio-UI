@@ -1,7 +1,7 @@
 /**
  * Source-level checks for the restore screen's failure line (P3, decided J16／J20; P4 = (a)).
- * The browser shows the system text (restoreFailureLine); the shell keeps its fixed line. The behaviour of each branch is in
- * services/restoreFailureText.test.ts; the render behaviour is in RestoreWalletUnifiedScreen.render.test.tsx.
+ * The browser shows the system text (restoreFailureLine); the shell shows the system text with the fixed line and no hint (restoreShellFailureLine, J54).
+ * The behaviour of each branch is in services/restoreFailureText.test.ts; the render behaviour is in RestoreWalletUnifiedScreen.render.test.tsx.
  */
 import { readFileSync } from 'fs'
 import { join } from 'path'
@@ -11,7 +11,7 @@ const SRC = readFileSync(join(__dirname, 'RestoreWalletUnifiedScreen.tsx'), 'utf
 describe('restore screen: failure line (browser: system text, shell: fixed line)', () => {
 	it('both submit catches choose the line by the shell, and only the browser calls restoreFailureLine', () => {
 		const gated = SRC.match(
-			/shell \? tu\('something_went_wrong_while_restoring_your_wallet'\) : restoreFailureLine\(ex, \{ localWrite: reachedRestore \}, tu\)/g,
+			/shell \? restoreShellFailureLine\(ex, tu\) : restoreFailureLine\(ex, \{ localWrite: reachedRestore \}, tu\)/g,
 		)
 		expect(gated?.length).toBe(2)
 	})

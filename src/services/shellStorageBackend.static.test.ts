@@ -39,7 +39,7 @@ describe('owner-bound wallet record storage', () => {
 	})
 
 	it('the native sync writer probes and protects the existing shell record before calling the bridge', () => {
-		const readInit = between(beamio, 'const readInitObject = async', '/** Explicit A restore')
+		const readInit = between(beamio, 'const readInitObject = async', 'const explicitRestoreTargetForOwner')
 		expect(readInit).toContain("return shellRecordAsWalletRecord(await shellRecordRead({ ...options, source: options.probe ? 'probe' : 'init' }))")
 		const writer = between(beamio, 'const writeInitObject = async', '/** The write of the wallet record')
 		expect(writer).toContain('readInitObject({ probe: true })')
@@ -63,7 +63,7 @@ describe('owner-bound wallet record storage', () => {
 		const browser = between(beamio, 'const persistInitRecordBrowser = async', 'const walletStores')
 		expect(browser).toContain('const owner = ownerOfRecord(temp)')
 		expect(browser).toContain('const ownDoc = explicitRestoreOwnerOnly ? explicitRestoreTargetDoc : await docForRecord(temp)')
-		expect(browser).toContain('const own = walletStores(ownDoc)')
+		expect(browser).toContain('const own = emptyBase ? emptyBaseStores(walletStores(ownDoc)) : walletStores(ownDoc)')
 		expect(browser).toContain('const plan = planBrowserWrite(await readPlainForFloor(own))')
 		expect(browser).toContain("if (plan.action === 'refuse') throw new Error(plan.code)")
 		expect(browser.indexOf('await readPlainForFloor(own)')).toBeLessThan(browser.indexOf('await writeInitObject(record'))

@@ -41,7 +41,7 @@ import styles from '@/components/Home/home.module.scss'
 import ScanBtn from '@/components/scanBtn/ScanButton'
 import { CoNET_Data, setCoNET_Data } from '../../utils/globals'
 import { setAccountInfoUnavailable } from '@/services/accountInfoUnavailable'
-import { getUserInfoLookup, persistAndVerifyLocalWallet, readWalletRecordForOnboardingGate, WALLET_STORAGE_HOLD, ensureProfilePrivateKeyArmorFromMnemonic, buildMinimalBeamioFromAccountName } from "@/services/beamio"
+import { getUserInfoLookup, persistAndVerifyLocalWallet, readWalletRecordForOnboardingGate, WALLET_STORAGE_HOLD, ensureProfilePrivateKeyArmorFromMnemonic, buildMinimalBeamioFromAccountName, pageWriteGateStatus } from "@/services/beamio"
 import {
 	beamioTagFromUrlSearch,
 	hasCompletedBeamioAccount,
@@ -539,6 +539,10 @@ function parseRedeemFromUrl(): { cardAddress: string; redeemCode: string } | nul
 }
 
 export default function BeamioOnboardingModal({ home, onInitComplete, requireWalletRecover = false, bootResolved = false, bootCoNETData = null, requireBeamioTagCreate = false, resumeCreate = null, onNewAccountCreated, onRestoreWriteStart, onRestoreWriteEnd, openRestoreFromHold = false, onRestoreFromHoldClose }: Props) {
+	/** H1 (outline r7 §3.1, PM P2 (b)): a browser restore enters Home only when its local write opened the page gate (the read-back passed). */
+	const assertRestoreWriteGateOpen = (): void => {
+		if (!pageWriteGateStatus().open) throw new Error('restore_gate_not_open')
+	}
 	/** 0.53.44: the restore write runs inside the restore window; AppEntryGate opens the page gate only after its read-back. */
 	const runRestoreWrite = async (temp: encrypt_keys_object | null | undefined, write: () => Promise<unknown>): Promise<void> => {
 		onRestoreWriteStart?.()
@@ -1618,6 +1622,7 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 									}
 									// Home only with evidence for this operation: init returned normally and this operation's handoff was staged.
 									if (!stagedForThisOperation()) return
+									assertRestoreWriteGateOpen()
 									if (restoreHomeEnteredRef.current) return
 									restoreHomeEnteredRef.current = true
 									home()
@@ -1639,12 +1644,23 @@ export default function BeamioOnboardingModal({ home, onInitComplete, requireWal
 								if (peekPendingDiscoverMerchantIntent()) {
 									// Enters Home: needs the same proof as the recovery branch.
 									if (!stagedForThisOperation()) return
+									assertRestoreWriteGateOpen()
 									merchantDeepLinkRoutingRef.current = true
 									setSettingsOpen('')
 									if (restoreHomeEnteredRef.current) return
 									restoreHomeEnteredRef.current = true
 									home()
 									routePendingMerchantDeepLink()
+									return
+								}
+								// P2 (b), PM 2026-12-05 (outline r7 §3.1): the browser restore goes straight to Home, skipping Welcome. The shell keeps Welcome (P4 = (a)).
+								if (!isShellContext()) {
+									// The gate is checked first. settingsOpen stays 'RestoreWalletScreen' (an onboarding modal screen),
+									// so the auto-home effect cannot enter Home ahead of this check.
+									assertRestoreWriteGateOpen()
+									if (restoreHomeEnteredRef.current) return
+									restoreHomeEnteredRef.current = true
+									home()
 									return
 								}
 								setSettingsOpen('OnboardingWelcomeScreen')

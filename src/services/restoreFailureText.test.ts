@@ -1,4 +1,4 @@
-import { RESTORE_FAILURE_MAX_CHARS, restoreFailureLine, systemErrorText } from './restoreFailureText'
+import { RESTORE_FAILURE_MAX_CHARS, restoreFailureLine, restoreShellFailureLine, systemErrorText } from './restoreFailureText'
 
 /** Test copy: the real keys map to fixed strings, so the tests read the rule and not the locale. */
 const COPY: Record<string, string> = {
@@ -74,5 +74,34 @@ describe('restoreFailureLine', () => {
 
 	it('nothing usable and no local write shows the fixed line', () => {
 		expect(restoreFailureLine({}, { localWrite: false }, tu)).toBe('FIXED')
+	})
+})
+
+describe('restoreShellFailureLine (J54: system text, then the fixed line; no hint)', () => {
+	it('an internal code shows the fixed line only', () => {
+		for (const code of ['restore_missing_mnemonic', 'secret_would_be_lost', '[persistAndVerifyLocalWallet] stale']) {
+			expect(restoreShellFailureLine(new Error(code), tu)).toBe('FIXED')
+		}
+	})
+
+	it('a system error shows its text, then the fixed line, and never the storage hint', () => {
+		expect(restoreShellFailureLine(sysError('QuotaExceededError', 'quota'), tu)).toBe('QuotaExceededError: quota FIXED')
+		expect(restoreShellFailureLine(sysError('QuotaExceededError', 'quota'), tu)).not.toContain('HINT')
+	})
+
+	it('the URL is removed from the shell text as well', () => {
+		const out = restoreShellFailureLine(sysError('Error', 'write failed at https://beamio.ca/app/x?y=1'), tu)
+		expect(out).toBe('Error: write failed at FIXED')
+		expect(out).not.toMatch(/https?:/)
+	})
+
+	it('the length limit applies to the system text, and the fixed line still follows it', () => {
+		const out = restoreShellFailureLine(sysError('Error', 'x'.repeat(500)), tu)
+		expect(out.endsWith(' FIXED')).toBe(true)
+		expect(out.length).toBe(RESTORE_FAILURE_MAX_CHARS + ' FIXED'.length)
+	})
+
+	it('nothing usable shows the fixed line', () => {
+		expect(restoreShellFailureLine({}, tu)).toBe('FIXED')
 	})
 })

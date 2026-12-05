@@ -39,6 +39,8 @@ const PASSWORD = 'synthetic-Passw0rd'
 const TAG = 'synthtag'
 const PHRASE = 'synthetic fixture words only'
 const KEY_FAILED = 'something_went_wrong_while_restoring_your_wallet'
+// J54 shell line: the system text, then the fixed line, so the fixed line is matched as a part of the element text.
+const KEY_FAILED_RE = /something_went_wrong_while_restoring_your_wallet/
 
 const restored = () => ({ mnemonicPhrase: PHRASE, beamio: { accountName: TAG }, profiles: [{ keyID: '0x0', privateKeyArmor: 'armor' }] })
 
@@ -97,7 +99,7 @@ describe('restore window: a real failure stays on the form', () => {
 		goRecovery()
 		fillCode()
 		await submitRecoveryForm()
-		await waitFor(() => expect(screen.getAllByText(KEY_FAILED).length).toBeGreaterThan(0))
+		await waitFor(() => expect(screen.getAllByText(KEY_FAILED_RE).length).toBeGreaterThan(0))
 		expect(alertSpy).not.toHaveBeenCalled()
 		expect(codeBox()).toBeTruthy()
 		expect(onRestore).toHaveBeenCalledTimes(1)
@@ -110,7 +112,7 @@ describe('restore window: a real failure stays on the form', () => {
 		goRecovery()
 		fillCode()
 		await submitRecoveryForm()
-		await waitFor(() => expect(screen.getAllByText(KEY_FAILED).length).toBeGreaterThan(0))
+		await waitFor(() => expect(screen.getAllByText(KEY_FAILED_RE).length).toBeGreaterThan(0))
 		expect(document.body.textContent ?? '').not.toContain('synthetic.invalid')
 		expect(alertSpy).not.toHaveBeenCalled()
 	})
@@ -125,7 +127,7 @@ describe('restore window: a real failure stays on the form', () => {
 		goRecovery()
 		fillCode()
 		await submitRecoveryForm()
-		await waitFor(() => expect(screen.getAllByText(KEY_FAILED).length).toBeGreaterThan(0))
+		await waitFor(() => expect(screen.getAllByText(KEY_FAILED_RE).length).toBeGreaterThan(0))
 		await submitRecoveryForm()
 		await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(2))
 		expect(restoreWithRedeemDetailed).toHaveBeenCalledTimes(2)
