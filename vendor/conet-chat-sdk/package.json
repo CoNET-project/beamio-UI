@@ -31,6 +31,7 @@
     "test:voice": "tsx scripts/testVoiceReorder.ts && tsx scripts/testVoiceEntryPool.ts && tsx scripts/testVoicePeerWait.ts && tsx scripts/testInboundArmor.ts",
     "test:local": "tsx scripts/testLocalChatStore.ts",
     "test:history": "tsx scripts/testHistorySyncAdopt.ts",
+    "test:history-return": "tsx scripts/testHistoryReturnFormat.ts",
     "test:plaincache": "tsx scripts/testPlainCacheLegacy.ts",
     "test:libraryrow": "tsx scripts/testLibraryRowConfirm.ts",
     "test:remotecommit": "tsx scripts/testRemoteCommit.ts",
@@ -40,7 +41,7 @@
     "test:queryentries": "tsx scripts/testQueryEntries.ts",
     "test:localfirst": "tsx scripts/testHistoryLocalFirst.ts && tsx scripts/testInboundOnce.ts",
     "test:batch": "tsx scripts/testHistoryBatchQueue.ts && tsx scripts/testPinResult.ts",
-    "test": "npm run test:voice && npm run test:local && npm run test:signing && npm run test:history && npm run test:plaincache && npm run test:libraryrow && npm run test:remotecommit && npm run test:restoremerge && npm run test:twotabs && npm run test:batch && npm run test:objectcontent && npm run test:localfirst",
+    "test": "npm run test:voice && npm run test:local && npm run test:signing && npm run test:history && npm run test:history-return && npm run test:plaincache && npm run test:libraryrow && npm run test:remotecommit && npm run test:restoremerge && npm run test:twotabs && npm run test:batch && npm run test:objectcontent && npm run test:localfirst",
     "test:signing": "tsx scripts/testWorkerSigning.ts"
   },
   "peerDependencies": {

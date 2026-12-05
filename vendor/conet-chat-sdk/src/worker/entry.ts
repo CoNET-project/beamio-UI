@@ -18,6 +18,9 @@ import type { WorkerSignRequest, WorkerSignResponse } from '../protocol.js'
 import { generatePgpKeyPair } from '../firstOpen.js'
 import { makeWorkerFirstOpenEnv, runFirstOpenCommand } from './first-open.js'
 import type { VoiceV4NodeRefresh, VoiceV4NodesRequest, VoiceV4NodesResponse } from '../voice-v4-runtime.js'
+import type { HistoryLocalLoadOlderCommand, HistoryLocalOpenCommand, HistoryLoadCommand, HistoryReadCommand } from '../protocol.js'
+import { historyFailureCode, isLockedCause, type HistoryFailureCode, type HistoryOp } from '../history-codes.js'
+import { createHistoryPark } from './history-park.js'
 
 const ctx = globalThis as unknown as {
 	postMessage: (msg: WorkerOutbound | VoiceV4NodesRequest) => void
@@ -67,6 +70,60 @@ let firstOpenStore: ReturnType<typeof createWorkerPersistence> | null = null
 let historySyncTimer: ReturnType<typeof setTimeout> | null = null
 
 const HISTORY_SYNC_DELAY_MS = 30_000
+
+/** The history commands that wait (SESSION and LOCKED waits, history-park.ts). */
+type HistoryWaitCommand = HistoryLoadCommand | HistoryReadCommand | HistoryLocalOpenCommand | HistoryLocalLoadOlderCommand
+const historyPark = createHistoryPark()
+
+/** A local-library page needs its fixed arguments: a bad or missing one is `bad_request`, never a wait. */
+function historyArgsValid(cmd: HistoryWaitCommand): boolean {
+	if (cmd.type !== 'historyLocalOpen' && cmd.type !== 'historyLocalLoadOlder') return true
+	if (typeof cmd.convKey !== 'string' || cmd.convKey.length === 0) return false
+	if (cmd.type === 'historyLocalLoadOlder' && (typeof cmd.cursor !== 'string' || cmd.cursor.length === 0)) return false
+	return !!cmd.viewport && typeof cmd.viewport === 'object'
+}
+
+async function executeHistoryCommand(h: HistoryStore, cmd: HistoryWaitCommand): Promise<unknown> {
+	switch (cmd.type) {
+		case 'historyRead':
+			return h.read(cmd.options)
+		case 'historyLoad':
+			await h.load(cmd.options)
+			return undefined
+		case 'historyLocalOpen':
+			return h.openConversation(cmd.convKey, cmd.viewport)
+		case 'historyLocalLoadOlder':
+			return h.loadOlder(cmd.convKey, cmd.cursor, cmd.viewport)
+	}
+}
+
+/**
+ * One history command. It is answered exactly once: `ok:true` with the success shape (historyLoad: `result: null`, the data goes through
+ * historyBuffer), or `ok:false` with a fixed code. A command with no session, or with the library locked, is parked and runs again when
+ * the wait ends (TABLE-history-return-format-j71-20261205-r2, sections 1 and 3). A replaced session answers history_owner_changed.
+ */
+async function runHistoryCommand(cmd: HistoryWaitCommand): Promise<void> {
+	const reqId = cmd.reqId
+	const op: HistoryOp = cmd.type === 'historyRead' ? 'read' : cmd.type === 'historyLoad' ? 'load' : 'page'
+	const failWith = (code: HistoryFailureCode): void => post({ type: 'ack', reqId, ok: false, error: code })
+	const waitIn = (wait: 'session' | 'locked', owner: unknown): void =>
+		historyPark.park({ op, wait, owner, run: () => runHistoryCommand(cmd), answer: failWith })
+	const h = history
+	if (!historyArgsValid(cmd)) return failWith('bad_request')
+	if (!h) return waitIn('session', null)
+	let result: unknown
+	try {
+		result = await executeHistoryCommand(h, cmd)
+	} catch (ex) {
+		if (history !== h) return failWith('history_owner_changed')
+		if (isLockedCause(ex)) return waitIn('locked', h)
+		return failWith(historyFailureCode(op, ex))
+	}
+	if (history !== h) return failWith('history_owner_changed')
+	// a page whose library is not open answers `source: 'locked'`: that is a wait, never a page to show
+	if (op === 'page' && (result as { source?: unknown } | undefined)?.source !== 'local') return waitIn('locked', h)
+	post({ type: 'ack', reqId, ok: true, result: op === 'load' ? null : result })
+}
 
 function stopHistorySync(): void {
 	if (historySyncTimer !== null) {
@@ -207,6 +264,7 @@ async function handle(cmd: WorkerInbound): Promise<void> {
 			try {
 				gossip?.destroy()
 				gossip = makeGossip()
+				historyPark.ownerReplaced()
 				history = makeHistory(cmd.payload)
 				if (pendingLocalUnlock) {
 					history.unlockLocal(pendingLocalUnlock)
@@ -215,7 +273,9 @@ async function handle(cmd: WorkerInbound): Promise<void> {
 				await gossip.init(cmd.payload)
 				post({ type: 'ready', reqId: cmd.reqId })
 				scheduleHistorySync()
+				historyPark.resume(history)
 			} catch (ex) {
+				historyPark.failSession()
 				post({ type: 'ack', reqId: cmd.reqId, ok: false, error: (ex as Error)?.message ?? String(ex) })
 			}
 			return
@@ -280,43 +340,12 @@ async function handle(cmd: WorkerInbound): Promise<void> {
 			}
 			return
 		}
-		case 'historyLoad': {
-			try {
-				await history!.load(cmd.options)
-				post({ type: 'ack', reqId: cmd.reqId, ok: true })
-			} catch (ex) {
-				post({ type: 'ack', reqId: cmd.reqId, ok: false, error: (ex as Error)?.message ?? String(ex) })
-			}
+		case 'historyLoad':
+		case 'historyRead':
+		case 'historyLocalOpen':
+		case 'historyLocalLoadOlder':
+			await runHistoryCommand(cmd)
 			return
-		}
-		case 'historyRead': {
-			try {
-				const entries = await history!.read(cmd.options)
-				post({ type: 'ack', reqId: cmd.reqId, ok: true, result: entries })
-			} catch (ex) {
-				post({ type: 'ack', reqId: cmd.reqId, ok: false, error: (ex as Error)?.message ?? String(ex) })
-			}
-			return
-		}
-		case 'historyLocalOpen': {
-			try {
-				const page = await history!.openConversation(cmd.convKey, cmd.viewport)
-				post({ type: 'ack', reqId: cmd.reqId, ok: true, result: page })
-			} catch (ex) {
-				post({ type: 'ack', reqId: cmd.reqId, ok: false, error: (ex as Error)?.message ?? String(ex) })
-			}
-			return
-		}
-		case 'historyLocalLoadOlder': {
-			try {
-				const page = await history!.loadOlder(cmd.convKey, cmd.cursor, cmd.viewport)
-				post({ type: 'ack', reqId: cmd.reqId, ok: true, result: page })
-			} catch (ex) {
-				const code = (ex as { code?: string })?.code
-				post({ type: 'ack', reqId: cmd.reqId, ok: false, error: code ?? ((ex as Error)?.message ?? String(ex)) })
-			}
-			return
-		}
 		case 'historyLocalReportLayout': {
 			try {
 				const out = await history!.reportLayout(cmd.convKey, cmd.stableId, cmd.viewport, cmd.wPt, cmd.hPt)
@@ -387,7 +416,9 @@ async function handle(cmd: WorkerInbound): Promise<void> {
 				if (history) history.unlockLocal(keys)
 				else pendingLocalUnlock = keys
 				post({ type: 'ack', reqId: cmd.reqId, ok: true })
+				historyPark.resume(history)
 			} catch (ex) {
+				historyPark.failLocked()
 				post({ type: 'ack', reqId: cmd.reqId, ok: false, error: (ex as Error)?.message ?? String(ex) })
 			}
 			return
@@ -495,6 +526,7 @@ async function handle(cmd: WorkerInbound): Promise<void> {
 			stopHistorySync()
 			gossip?.destroy()
 			history?.destroy()
+			historyPark.failAll()
 			gossip = null
 			history = null
 			return
