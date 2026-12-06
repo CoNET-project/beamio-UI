@@ -35,7 +35,7 @@ export const rejectReasonOk = (v: unknown): v is 'declined' | 'busy' => v === 'd
 export function offerV4SchemaOk(v: unknown): v is V4Offer {
   if (!keys(v,offerKeys) || !withinSignalLimit(v)) return false
   return v.type === 'voice_call_offer_v1' && v.proto === 4 && id(v.callId) && id(v.sessionId) && address(v.from) && address(v.to) &&
-    typeof v.codec === 'string' && v.codec.length > 0 && ms(v.createdAt) && ms(v.expiresAt) && v.expiresAt >= v.createdAt && v.timestamp === v.createdAt &&
+    typeof v.codec === 'string' && v.codec.length > 0 && !/[\n\r]/.test(v.codec) && ms(v.createdAt) && ms(v.expiresAt) && v.expiresAt >= v.createdAt && v.timestamp === v.createdAt &&
     channel(v.cv) && channel(v.cV) && distinct([v.callId,v.sessionId,v.cv.sid,v.cV.sid]) && sig(v.sig)
 }
 export function payV4SchemaOk(v: unknown): v is V4Pay {

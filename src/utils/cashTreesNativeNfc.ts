@@ -958,19 +958,6 @@ function nativeBridgeDebugLog(level: string, message: string): void {
 	} catch {
 		/* ignore */
 	}
-	const w = cashTreesNativeWindow()
-	if (!w) return
-	try {
-		if (typeof w.CashTreesAndroid?.debugLog === 'function') {
-			callAndroidBridge(w.CashTreesAndroid, 'debugLog', level, message)
-			return
-		}
-		if (typeof w.CashTreesIOS?.debugLog === 'function') {
-			w.CashTreesIOS.debugLog(level, message)
-		}
-	} catch {
-		/* ignore */
-	}
 }
 
 /** Coinbase Wallet free-send trampoline — redirects to market:// / intent:// never load in WebView. */

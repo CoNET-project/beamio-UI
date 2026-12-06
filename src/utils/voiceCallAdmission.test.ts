@@ -1,182 +1,139 @@
 /**
  * @jest-environment node
  *
- * Admission of an incoming offer (draft-v33 §33.2, v36 §40, v37 §41 and §41.4): one admission per (callId, sessionId).
- * The offers are really signed (EIP-191) with a throwaway wallet; no key is stored.
+ * Incoming offer admission: Voice V4 only (proto 3 recovery removed). Shared D78 vectors + V4 positive path.
  */
 jest.mock('@/services/beamioTagWorkerBridge', () => ({}), { virtual: true })
 jest.mock('./cashTreesNativePwaLog', () => ({ publishNativePwaLog: () => {} }))
 
-import { Wallet } from 'ethers'
+import * as fs from 'fs'
+import * as path from 'path'
+import { createHash } from 'crypto'
 import {
 	admitIncomingVoiceOffer,
-	isVoiceCallOfferRinging,
+	offerReplacesLiveCall,
+	recoverVoiceCallOfferSigner,
 	setIncomingOfferTagLookup,
-	makeVoiceCallSignal,
-	signVoiceCallOffer,
 	type VoiceCallSignal,
 } from './voiceCallSession'
+import { offerV4SchemaOk } from '@/services/voiceV4Schema'
 import { voiceOfferDedup } from './voiceOfferDedup'
 
-const TO = '0x000000000000000000000000000000000000dEaD'
+const SHARED = path.join(
+	__dirname,
+	'../services/__fixtures__/voice-v4/vectors/wire/offer-admission-shared.json',
+)
 
-async function signedOffer(opts: {
-	callId: string
-	sessionId: string
-	createdAt?: number
-	expiresAt?: number
-	from?: string | null
-}): Promise<{ signal: VoiceCallSignal; signer: string }> {
-	const wallet = Wallet.createRandom()
-	const now = Date.now()
-	const base = makeVoiceCallSignal({
-		type: 'voice_call_offer_v1',
-		proto: 3,
-		callId: opts.callId,
-		sessionId: opts.sessionId,
-		from: opts.from === undefined ? wallet.address : (opts.from as string),
-		to: TO,
-		codec: 'audio/pcm;rate=16000',
-		callerPgp: 'cGdw',
-		callerRoute: 'cm91dGU=',
-		expiresAt: opts.expiresAt ?? now + 900_000,
-	})
-	const withCreated: VoiceCallSignal = {
-		...base,
-		createdAt: opts.createdAt ?? now,
-		timestamp: opts.createdAt ?? now,
-	}
-	const signal = await signVoiceCallOffer(withCreated, wallet.privateKey)
-	return { signal, signer: wallet.address.toLowerCase() }
+type SharedCase = {
+	id: string
+	expect: 'accept' | 'reject'
+	failureCode: string | null
+	offer: VoiceCallSignal
+}
+
+const shared = JSON.parse(fs.readFileSync(SHARED, 'utf8')) as {
+	nowMs: number
+	cases: SharedCase[]
 }
 
 beforeEach(() => {
-	// the table is module state: each test uses fresh handles
+	setIncomingOfferTagLookup(null)
 })
 
-let seq = 0
-const handle = () => {
-	seq += 1
-	return { callId: `adm-call-${seq}-${Date.now()}`, sessionId: `adm-session-${seq}-${Date.now()}` }
-}
-
-describe('admitIncomingVoiceOffer', () => {
-	test('a valid offer is admitted once; the same offer again is a duplicate (shell and chat page share the table)', async () => {
-		const h = handle()
-		const { signal, signer } = await signedOffer(h)
-		const first = admitIncomingVoiceOffer(signal)
-		expect(first).toEqual({ ok: true, callerEoa: signer })
-		expect(admitIncomingVoiceOffer(signal)).toEqual({ ok: false, reason: 'duplicate' })
+describe('shared offer-admission-shared.json (D78 / D80)', () => {
+	it('fixture bytes match frozen sha256', () => {
+		const buf = fs.readFileSync(SHARED)
+		expect(buf.length).toBe(23410)
+		expect(createHash('sha256').update(buf).digest('hex')).toBe(
+			'89ddd4cbacdd65d1f1a0cf4e752c0b8854062d48de653ddf9bf9445d22d28263',
+		)
 	})
 
-	test('an offer outside the late window (now > expiresAt) is refused', async () => {
-		const h = handle()
-		const past = Date.now() - 1000
-		const { signal } = await signedOffer({ ...h, createdAt: past - 900_000, expiresAt: past })
-		expect(admitIncomingVoiceOffer(signal)).toEqual({ ok: false, reason: 'late_window' })
-	})
-
-	test('from missing is refused', async () => {
-		const h = handle()
-		const { signal } = await signedOffer({ ...h, from: '' })
-		expect(admitIncomingVoiceOffer(signal)).toEqual({ ok: false, reason: 'from_missing' })
-	})
-
-	test('from that does not match the signer is refused', async () => {
-		const h = handle()
-		const { signal } = await signedOffer({ ...h, from: '0x1111111111111111111111111111111111111111' })
-		expect(admitIncomingVoiceOffer(signal)).toEqual({ ok: false, reason: 'from_mismatch' })
-	})
-
-	test('createdAt missing is refused, and such an offer does not count as ringing', async () => {
-		const h = handle()
-		// signed without an issue time (the signature covers the same text the verifier rebuilds)
-		const wallet = Wallet.createRandom()
-		const base = makeVoiceCallSignal({
-			type: 'voice_call_offer_v1', proto: 3, callId: h.callId, sessionId: h.sessionId,
-			from: wallet.address, to: TO, codec: 'audio/pcm;rate=16000', callerPgp: 'cGdw', callerRoute: 'cm91dGU=',
-			expiresAt: Date.now() + 900_000,
-		})
-		const noIssue = { ...base, createdAt: undefined, timestamp: undefined } as unknown as VoiceCallSignal
-		const signed = await signVoiceCallOffer(noIssue, wallet.privateKey)
-		expect(isVoiceCallOfferRinging(signed)).toBe(false)
-		expect(admitIncomingVoiceOffer(signed)).toEqual({ ok: false, reason: 'no_created_at' })
-	})
-
-	test('only createdAt is the issue time: timestamp alone does not admit or ring (v20 §22, v21 §23)', async () => {
-		const h = handle()
-		const wallet = Wallet.createRandom()
-		const base = makeVoiceCallSignal({
-			type: 'voice_call_offer_v1', proto: 3, callId: h.callId, sessionId: h.sessionId,
-			from: wallet.address, to: TO, codec: 'audio/pcm;rate=16000', callerPgp: 'cGdw', callerRoute: 'cm91dGU=',
-			expiresAt: Date.now() + 900_000,
-		})
-		const onlyTimestamp = { ...base, createdAt: undefined, timestamp: Date.now() } as unknown as VoiceCallSignal
-		const signed = await signVoiceCallOffer(onlyTimestamp, wallet.privateKey)
-		expect(isVoiceCallOfferRinging(signed)).toBe(false)
-		expect(admitIncomingVoiceOffer(signed)).toEqual({ ok: false, reason: 'no_created_at' })
-	})
-
-	test('a declared tag that differs from the looked-up tag of the signer is refused (v10 §12, v18 §18.1)', async () => {
-		const h = handle()
-		const wallet = Wallet.createRandom()
-		const base = makeVoiceCallSignal({
-			type: 'voice_call_offer_v1', proto: 3, callId: h.callId, sessionId: h.sessionId,
-			from: wallet.address, to: TO, codec: 'audio/pcm;rate=16000', callerPgp: 'cGdw', callerRoute: 'cm91dGU=',
-			expiresAt: Date.now() + 900_000, callerTag: 'alice',
-		})
-		const signed = await signVoiceCallOffer({ ...base, createdAt: Date.now(), timestamp: Date.now() }, wallet.privateKey)
-		expect(admitIncomingVoiceOffer(signed, Date.now(), '@bob')).toEqual({ ok: false, reason: 'tag_mismatch' })
-		// the refusal did not register the offer
-		expect(admitIncomingVoiceOffer(signed, Date.now(), '@alice')).toEqual({ ok: true, callerEoa: wallet.address.toLowerCase() })
-	})
-
-	test('the registered tag lookup applies to every admission path (shell applyNative included)', async () => {
-		const wallet = Wallet.createRandom()
-		const base = makeVoiceCallSignal({
-			type: 'voice_call_offer_v1', proto: 3, callId: handle().callId, sessionId: handle().sessionId,
-			from: wallet.address, to: TO, codec: 'audio/pcm;rate=16000', callerPgp: 'cGdw', callerRoute: 'cm91dGU=',
-			expiresAt: Date.now() + 900_000, callerTag: 'alice',
-		})
-		const signed = await signVoiceCallOffer({ ...base, createdAt: Date.now(), timestamp: Date.now() }, wallet.privateKey)
-		setIncomingOfferTagLookup(() => '@bob')
-		try {
-			expect(admitIncomingVoiceOffer(signed)).toEqual({ ok: false, reason: 'tag_mismatch' })
-		} finally {
-			setIncomingOfferTagLookup(null)
+	it.each(shared.cases.map((c) => [c.id, c] as const))('%s', (_id, c) => {
+		const schemaOk = offerV4SchemaOk(c.offer)
+		const signer = recoverVoiceCallOfferSigner(c.offer)
+		if (c.expect === 'accept') {
+			expect(schemaOk).toBe(true)
+			expect(signer).toBeTruthy()
+			const first = admitIncomingVoiceOffer(c.offer, shared.nowMs)
+			expect(first).toEqual({ ok: true, callerEoa: String(signer) })
+			expect(admitIncomingVoiceOffer(c.offer, shared.nowMs)).toEqual({ ok: false, reason: 'duplicate' })
+			return
 		}
-		// no lookup result: the declared tag cannot be decided here; the offer is admitted and never shows the tag
-		expect(admitIncomingVoiceOffer(signed).ok).toBe(true)
-	})
-
-	test('isAdmitted is read-only: true after admission, false for a refused handle', async () => {
-		const h = handle()
-		const { signal } = await signedOffer({ ...h, from: '0x3333333333333333333333333333333333333333' })
-		expect(voiceOfferDedup.isAdmitted(h.callId, h.sessionId)).toBe(false)
-		expect(admitIncomingVoiceOffer(signal).ok).toBe(false)
-		expect(voiceOfferDedup.isAdmitted(h.callId, h.sessionId)).toBe(false)
-		const ok = handle()
-		const good = await signedOffer(ok)
-		expect(admitIncomingVoiceOffer(good.signal).ok).toBe(true)
-		expect(voiceOfferDedup.isAdmitted(ok.callId, ok.sessionId)).toBe(true)
-	})
-
-	test('a refused offer is not registered: a corrected delivery of the same handle is still admitted', async () => {
-		const h = handle()
-		const { signal, signer } = await signedOffer({ ...h, from: '0x2222222222222222222222222222222222222222' })
-		expect(admitIncomingVoiceOffer(signal).ok).toBe(false)
-		// the table did not record the refused offer
-		expect(voiceOfferDedup.register(h.callId, h.sessionId, signer)).toEqual({ ok: true })
+		const admitted = admitIncomingVoiceOffer(c.offer, shared.nowMs)
+		expect(admitted.ok).toBe(false)
+		if (c.id === 'reject_proto3_callerSignature') {
+			expect(schemaOk).toBe(false)
+			expect(signer).toBeNull()
+			expect(admitted).toEqual({ ok: false, reason: 'no_signer' })
+		}
+		if (c.id === 'reject_callId_eq_sessionId' || c.id.startsWith('reject_codec_')) {
+			expect(schemaOk).toBe(false)
+			expect(signer).toBeNull()
+		}
+		if (c.id === 'reject_sig_not_from') {
+			expect(signer).toBeNull()
+		}
 	})
 })
 
-import { offerReplacesLiveCall } from './voiceCallSession'
+
+describe('admitIncomingVoiceOffer — proto 3 removed', () => {
+	it('proto 3 callerSignature never recovers a signer', () => {
+		const offer = {
+			type: 'voice_call_offer_v1',
+			proto: 3,
+			callId: 'proto3-call-aaaaaaaaaaaaaaaaaaaaaaaa',
+			sessionId: 'proto3-sess-bbbbbbbbbbbbbbbbbbbbbbbb',
+			from: '0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a',
+			to: '0x1563915e194d8cfba1943570603f7606a3115508',
+			codec: 'audio/pcm;rate=16000',
+			callerPgp: 'cGdw',
+			callerRoute: 'cm91dGU=',
+			createdAt: shared.nowMs,
+			timestamp: shared.nowMs,
+			expiresAt: shared.nowMs + 900_000,
+			callerSignature: '0x' + 'ab'.repeat(65),
+		} as VoiceCallSignal
+		expect(recoverVoiceCallOfferSigner(offer)).toBeNull()
+		expect(admitIncomingVoiceOffer(offer, shared.nowMs)).toEqual({ ok: false, reason: 'no_signer' })
+	})
+
+	it('isAdmitted is read-only around a refused proto 3 handle', () => {
+		const callId = 'refused-call-cccccccccccccccccccccccc'
+		const sessionId = 'refused-sess-dddddddddddddddddddddddd'
+		expect(voiceOfferDedup.isAdmitted(callId, sessionId)).toBe(false)
+		expect(
+			admitIncomingVoiceOffer(
+				{
+					type: 'voice_call_offer_v1',
+					proto: 3,
+					callId,
+					sessionId,
+					from: '0x3333333333333333333333333333333333333333',
+					to: '0x1563915e194d8cfba1943570603f7606a3115508',
+					codec: 'opus',
+					createdAt: shared.nowMs,
+					timestamp: shared.nowMs,
+					expiresAt: shared.nowMs + 900_000,
+				} as VoiceCallSignal,
+				shared.nowMs,
+			).ok,
+		).toBe(false)
+		expect(voiceOfferDedup.isAdmitted(callId, sessionId)).toBe(false)
+	})
+})
 
 describe('offerReplacesLiveCall (v70 §77)', () => {
 	const now = Date.now()
 	const live = new Set(['live-s'])
 	const ringing = (over: Record<string, unknown> = {}) => ({
-		callId: 'o-1', sessionId: 'other-s', createdAt: now, timestamp: now, expiresAt: now + 900_000, ...over,
+		callId: 'o-1',
+		sessionId: 'other-s',
+		createdAt: now,
+		timestamp: now,
+		expiresAt: now + 900_000,
+		...over,
 	})
 	test('a ringing offer that arrived after the current call started replaces it', () => {
 		expect(offerReplacesLiveCall(ringing(), live, now - 60_000)).toBe(true)
@@ -185,7 +142,9 @@ describe('offerReplacesLiveCall (v70 §77)', () => {
 		expect(offerReplacesLiveCall(ringing({ sessionId: 'live-s' }), live, now - 60_000)).toBe(false)
 	})
 	test('an older offer (before the current call started) does not replace it', () => {
-		expect(offerReplacesLiveCall(ringing({ createdAt: now - 120_000, timestamp: now - 120_000 }), live, now - 60_000)).toBe(false)
+		expect(
+			offerReplacesLiveCall(ringing({ createdAt: now - 120_000, timestamp: now - 120_000 }), live, now - 60_000),
+		).toBe(false)
 	})
 	test('a terminal or expired offer does not replace it', () => {
 		expect(offerReplacesLiveCall(ringing({ expiresAt: now - 1 }), live, now - 60_000)).toBe(false)

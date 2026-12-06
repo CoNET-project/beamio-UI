@@ -39,4 +39,15 @@ describe('v4 key schema (v122 §141)', () => {
 		expect(rejectReasonOk('timeout')).toBe(false)
 		expect(rejectReasonOk(undefined)).toBe(false)
 	})
+
+	test('callId == sessionId is refused (aligned with native)', () => {
+		expect(offerV4SchemaOk({ ...OFFER, callId: OFFER.sessionId })).toBe(false)
+		expect(offerV4SchemaOk({ ...OFFER, sessionId: OFFER.callId })).toBe(false)
+	})
+
+	test('codec containing LF or CR is refused (aligned with native)', () => {
+		expect(offerV4SchemaOk({ ...OFFER, codec: 'audio/pcm\nrate=16000' })).toBe(false)
+		expect(offerV4SchemaOk({ ...OFFER, codec: 'audio/pcm\rrate=16000' })).toBe(false)
+		expect(offerV4SchemaOk({ ...OFFER, codec: 'audio/pcm;rate=16000' })).toBe(true)
+	})
 })

@@ -86,9 +86,20 @@ export async function resolvePeerVoiceMaterialAsync(
 		const { lookupRecipientRecord } = await import('@/services/chat')
 		const { resolveTrustedRoute, recordFirstPinFor } = await import('@/utils/recipientPublicKey')
 		const trust = await resolveTrustedRoute({ address: addr, chatData: row?.chatData }, lookupRecipientRecord)
-		if (!trust.ok) return empty
-		recordFirstPinFor(addr, trust) // a call is a use of the chain-trusted key; the first pinned value is recorded
-		return { peerPgp: trust.publicArmored, peerRoute: trust.routersArmoreds }
+		if (trust.ok) {
+			recordFirstPinFor(addr, trust) // a call is a use of the chain-trusted key; the first pinned value is recorded
+			return { peerPgp: trust.publicArmored, peerRoute: trust.routersArmoreds }
+		}
+		// S1: Answer of a signature-verified V4 offer may use first-contact held material.
+		// route_unconfirmed / fingerprint_changed stay empty so the page keeps existing held copy.
+		if (
+			trust.code === 'first_fetch_pending' &&
+			trust.held?.publicArmored?.trim() &&
+			trust.held?.routersArmoreds?.trim()
+		) {
+			return { peerPgp: trust.held.publicArmored.trim(), peerRoute: trust.held.routersArmoreds.trim() }
+		}
+		return empty
 	} catch {
 		return empty
 	}
@@ -256,7 +267,9 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 	const acceptIncoming = async (offer: VoiceCallSignal): Promise<VoiceCallChannel | null> => {
 		if (ended || !V4_RELAY_INTEROP_READY || !callAllowed(getCallCapabilityState()) || !offerV4SchemaOk(offer)) return null
 		if (!await verifyOfferV4(offer, cachedWallet(options.privateKey).address) || ended) return null
-		if (isCashTreesNativeWebView() || !options.peerPgp || !options.peerRoute) return null
+		// S1: native shell owns Accept; do not early-return solely because peerPgp/peerRoute is empty
+		// after a verified V4 offer (held first_fetch_pending may fill material before send).
+		if (isCashTreesNativeWebView()) return null
 		let created: V4Accept | null = null
 		try {
 			const verified=offer as V4Offer

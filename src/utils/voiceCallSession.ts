@@ -180,6 +180,7 @@ export async function signVoiceCallOffer(signal: VoiceCallSignal, privateKey: st
 
 /** Recover the caller EOA from the offer signature. Returns null when the proof is missing or invalid. */
 export function recoverVoiceCallOfferSigner(signal: VoiceCallSignal | null | undefined): string | null {
+	// Proto 3 callerSignature recovery removed: admission and ringing accept Voice V4 only.
 	if (offerV4SchemaOk(signal)) {
 		try {
 			const digest = chansDigest(['cv', 'cV'], [signal.cv, signal.cV])
@@ -187,12 +188,7 @@ export function recoverVoiceCallOfferSigner(signal: VoiceCallSignal | null | und
 			return recovered === signal.from ? recovered : null
 		} catch { return null }
 	}
-	// Historical rows may still need their old identity proof. Active ingress rejects proto 3 before this is called.
-	if (!signal || signal.type !== 'voice_call_offer_v1' || Number(signal.proto) !== 3 || !signal.callerSignature) return null
-	try {
-		const recovered = verifyMessage(voiceCallOfferSignText(signal), signal.callerSignature)
-		return /^0x[0-9a-fA-F]{40}$/.test(recovered) ? recovered.toLowerCase() : null
-	} catch { return null }
+	return null
 }
 
 /** Unwrap the nested Chat envelope used by gossip before inspecting a call signal. */
@@ -544,6 +540,8 @@ export function nativeIncomingSystemCallPayload(args: {
 	identityWarning?: string
 	signal?: VoiceCallSignal | null
 }): Record<string, unknown> {
+	// Shell handoff is Voice V4 only (proto:4). Proto 3 payload fields removed so
+	// existing shells keep rememberOffer(proto==3) for legacy V3 while V4 uses nativeV4IncomingPayload.
 	if (args.signal?.proto === 4) {
 		if (!offerV4SchemaOk(args.signal) || args.callId !== args.signal.callId || args.sessionId !== args.signal.sessionId)
 			throw new Error('voice_v4_incoming_handoff_invalid')
@@ -555,20 +553,7 @@ export function nativeIncomingSystemCallPayload(args: {
 			identityWarning: args.identityWarning,
 		})
 	}
-	const to = String(args.signal?.to || '').trim()
-	return {
-		callId: args.callId,
-		sessionId: args.sessionId,
-		peerAddress: args.peerAddress,
-		displayName: args.displayName,
-		claimedTag: args.claimedTag || '',
-		claimedAddress: args.claimedAddress || '',
-		identityWarning: args.identityWarning || '',
-		...(to ? { to } : {}),
-		proto: 3,
-		callerPgp: String(args.signal?.callerPgp || ''),
-		callerRoute: String(args.signal?.callerRoute || ''),
-	}
+	throw new Error('voice_incoming_handoff_requires_v4')
 }
 
 /**

@@ -2667,21 +2667,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 
 	const startVoiceMedia = useCallback(async (preopenedStream?: MediaStream | null) => {
 		const logMicDiag = (phase: string, detail: Record<string, unknown>) => {
-			// Production CRA drops console.* (craco drop_console). Always push to
-			// native CashTrees logcat bridges so Android mirror can diagnose mic.
-			const line = `[voice-mic] ${phase} ${JSON.stringify(detail)}`
 			try {
 				console.warn(`[voice-mic] ${phase}`, detail)
-			} catch {
-				/* ignore */
-			}
-			try {
-				const w = window as Window & {
-					CashTreesAndroid?: { debugLog?: (level: string, message: string) => void }
-					CashTreesWebConsole?: { relay?: (level: string, message: string) => void }
-				}
-				w.CashTreesWebConsole?.relay?.('warn', line)
-				w.CashTreesAndroid?.debugLog?.('warn', line)
 			} catch {
 				/* ignore */
 			}
@@ -3938,18 +3925,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			setIncomingVoiceAction('idle')
 		}
 		if (getCashTreesNativeNfcHost() === 'android' && navigator.mediaDevices?.getUserMedia) {
-			const relayEarly = (line: string) => {
-				try {
-					const w = window as Window & {
-						CashTreesAndroid?: { debugLog?: (level: string, message: string) => void }
-						CashTreesWebConsole?: { relay?: (level: string, message: string) => void }
-					}
-					w.CashTreesWebConsole?.relay?.('warn', line)
-					w.CashTreesAndroid?.debugLog?.('warn', line)
-				} catch {
-					/* ignore */
-				}
-			}
 			const sleepEarly = (ms: number) =>
 				new Promise<void>((resolve) => {
 					window.setTimeout(resolve, ms)
@@ -3969,14 +3944,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			if (prewarmed) {
 				earlyMicStream = prewarmed
 				voiceCallStreamRef.current = earlyMicStream
-				relayEarly(
-					`[voice-mic] early_reuse_prewarm ${JSON.stringify({
-						tracks:
-							earlyMicStream.getAudioTracks().map((t) => t.label || t.id).join(',') || '0',
-					})}`,
-				)
 			} else {
-				relayEarly(`[voice-mic] early_getUserMedia_begin ${JSON.stringify({ host: 'android' })}`)
 				const earlyDelaysMs = [0, 200, 500, 1000, 2000, 3500, 5000]
 				for (let attempt = 0; attempt < earlyDelaysMs.length; attempt += 1) {
 					const delay = earlyDelaysMs[attempt] ?? 0
@@ -3993,35 +3961,19 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 							return
 						}
 						voiceCallStreamRef.current = earlyMicStream
-						relayEarly(
-							`[voice-mic] early_getUserMedia_ok ${JSON.stringify({
-								attempt: attempt + 1,
-								tracks:
-									earlyMicStream.getAudioTracks().map((t) => t.label || t.id).join(',') || '0',
-							})}`,
-						)
 						break
 					} catch (earlyError) {
-						const name = earlyError instanceof DOMException ? earlyError.name : ''
-						const message = earlyError instanceof Error ? earlyError.message : String(earlyError)
 						const canRetry = isTransientEarly(earlyError) && attempt + 1 < earlyDelaysMs.length
-						relayEarly(
-							`[voice-mic] early_getUserMedia_failed ${JSON.stringify({
-								attempt: attempt + 1,
-								name,
-								message,
-								canRetry,
-							})}`,
-						)
 						earlyMicStream = null
 						if (!canRetry) break
 					}
 				}
 			}
 		}
-		// the answer goes to the CALLER's verified key and route, read from the caller's own chat record. The open chat is
-		// not the caller's record, so its copy is never used here. A caller without a verified key gets no answer (held).
-		// S1: do not change the key gate. S2: bound resolve with a timeout so Accept cannot hang forever.
+		// the answer goes to the CALLER's key and route, read from the caller's own chat record. The open chat is
+		// not the caller's record, so its copy is never used here.
+		// S1: signature-verified V4 + first_fetch_pending held material may proceed (resolvePeerVoiceMaterialAsync).
+		// route_unconfirmed / fingerprint_changed stay empty → existing callHeldText('answer'). S2: bound resolve timeout.
 		const { material: callerPeer, timedOut: peerTimedOut } = await racePeerMaterialAccept(
 			() => resolvePeerVoiceMaterialAsync(profiles?.[0]?.chats, callerEoa, privateKey),
 			PEER_MATERIAL_ACCEPT_TIMEOUT_MS,
@@ -4039,14 +3991,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		let route = ''
 		let recipientPgp = ''
 		let routeReadFailed = false
-		let answerHeldCode: string | undefined
 		if (callerPeer.peerPgp && callerPeer.peerRoute) {
 			route = callerPeer.peerRoute
 			recipientPgp = callerPeer.peerPgp
 		} else {
-			answerHeldCode = 'caller_not_verified'
-		}
-		if (answerHeldCode) {
+			// Empty material: route_unconfirmed / fingerprint_changed / missing route — keep existing held copy.
 			failAccept(callHeldText('answer'))
 			return
 		}
@@ -4210,19 +4159,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 
 		let cancelled = false
 		let expiry: number | undefined
-		const relay = (line: string) => {
-			try {
-				const w = window as Window & {
-					CashTreesAndroid?: { debugLog?: (level: string, message: string) => void }
-					CashTreesWebConsole?: { relay?: (level: string, message: string) => void }
-				}
-				w.CashTreesWebConsole?.relay?.('warn', line)
-				w.CashTreesAndroid?.debugLog?.('warn', line)
-			} catch {
-				/* ignore */
-			}
-		}
-		relay(`[voice-mic] prewarm_begin ${JSON.stringify({ sessionId: 'set' })}`)
 		void (async () => {
 			try {
 				const stream = await navigator.mediaDevices.getUserMedia(voiceCaptureConstraints(true))
@@ -4242,18 +4178,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				// Never outlive the ring window, whatever happens to the offer.
 				expiry = window.setTimeout(() => {
 					if (!sameCallId(androidIncomingMicPrewarmSessionRef.current, sessionId)) return
-					relay(`[voice-mic] prewarm_expired ${JSON.stringify({ sessionId: 'set' })}`)
 					stopAndroidIncomingMicPrewarm(sessionId)
 				}, androidMicPrewarmMaxMs(INCOMING_CALL_RING_TIMEOUT_MS))
-				relay(
-					`[voice-mic] prewarm_ok ${JSON.stringify({
-						tracks: stream.getAudioTracks().map((t) => t.label || t.id).join(',') || '0',
-					})}`,
-				)
-			} catch (error) {
-				const name = error instanceof DOMException ? error.name : ''
-				const message = error instanceof Error ? error.message : String(error)
-				relay(`[voice-mic] prewarm_failed ${JSON.stringify({ name, message })}`)
+			} catch {
+				/* mic prewarm failed; Answer will request again */
 			}
 		})()
 		return () => {

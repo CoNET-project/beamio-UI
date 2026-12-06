@@ -76,6 +76,7 @@ describe('a call is gated at its start and at its answer', () => {
 		expect(s).toContain('if (callHeldCode) {')
 		expect(s).toContain('resolvePeerVoiceMaterialAsync(profiles?.[0]?.chats, callerEoa, privateKey)')
 		expect(s).toContain('racePeerMaterialAccept(')
-		expect(s).toContain('if (answerHeldCode) {')
+		// S1: empty material (route_unconfirmed / fingerprint_changed) still refuses the answer.
+		expect(s).toContain("failAccept(callHeldText('answer'))")
 	})
 })

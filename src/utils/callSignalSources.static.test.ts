@@ -18,7 +18,10 @@ describe('call signalling sends only to the verified material', () => {
 	it('the peer material is resolved through the trust rule (resolveTrustedRoute), not the local copy', () => {
 		const s = text('services/voiceCallController.ts')
 		expect(s).toContain("const trust = await resolveTrustedRoute({ address: addr, chatData: row?.chatData }, lookupRecipientRecord)")
-		expect(s).toContain('if (!trust.ok) return empty')
+		// S1: first_fetch_pending held material may fill the peer; other trust failures still return empty.
+		expect(s).toContain("trust.code === 'first_fetch_pending'")
+		expect(s).toContain('return { peerPgp: trust.held.publicArmored.trim(), peerRoute: trust.held.routersArmoreds.trim() }')
+		expect(s).toContain('return empty')
 	})
 
 	it('the App\'s native busy reply and ringing receipt resolve the caller\'s verified material before they send', () => {
