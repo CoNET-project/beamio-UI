@@ -13,6 +13,7 @@ import type { CheckStorageResult } from './beamio'
 import type { ShellSessionResult } from './shellSessionSigner'
 import { validatedCopyAccount } from './shellRecordStore'
 import { pageSyncPayload } from './shellMnemonicSync'
+import { shellStorePendingReason } from './shellStoreWait'
 
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 const eoa1 = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
@@ -75,6 +76,30 @@ describe('entry point 1: prepareShellEntry (the sealed credential is not held fo
 		const pre = loaded({ profiles: [{ keyID: eoa1 }], walletCredentialBlob: 'BLOB' })
 		expect(await decidePrepareEntry(pre, eoa2, hold)).toBe('eoa_mismatch')
 		expect(hold).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe('a store that is migrating is a wait at the entry, never a native entry', () => {
+	it('the native retry answer: retry, and the blob hold is not called', async () => {
+		const hold = jest.fn(async (): Promise<ShellSessionResult> => ({ kind: 'ok' }))
+		expect(await decidePrepareEntry({ status: 'unavailable', reason: 'native_retry' }, eoa1, hold)).toBe('retry')
+		expect(hold).not.toHaveBeenCalled()
+	})
+
+	it('the store-pending answer (migrating or import not done): retry, not enter, and the blob hold is not called', async () => {
+		const hold = jest.fn(async (): Promise<ShellSessionResult> => ({ kind: 'ok' }))
+		expect(await decidePrepareEntry({ status: 'unavailable', reason: 'native_store_pending' }, eoa1, hold)).toBe('retry')
+		expect(hold).not.toHaveBeenCalled()
+	})
+
+	it('the shell message of a migrating store reaches the entry as a wait, for both store-pending messages', async () => {
+		for (const message of ['shell_record_migrating', 'shell_record_import_not_done']) {
+			const reason = shellStorePendingReason(message)
+			expect(reason).toBe('native_store_pending')
+			const hold = jest.fn(async (): Promise<ShellSessionResult> => ({ kind: 'ok' }))
+			expect(await decidePrepareEntry({ status: 'unavailable', reason: 'native_store_pending' }, eoa1, hold)).toBe('retry')
+			expect(hold).not.toHaveBeenCalled()
+		}
 	})
 })
 

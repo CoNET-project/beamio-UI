@@ -336,6 +336,16 @@ const advance = async (ms: number): Promise<void> => {
 	})
 	await flush()
 }
+// Small steps: a re-read that starts in one step continues (its promise chain) before the next timer is due. A single long advance would
+// run the deadline timer before the re-read it is waiting for.
+const advanceSteady = async (ms: number): Promise<void> => {
+	for (let elapsed = 0; elapsed < ms; elapsed += 250) await advance(250)
+}
+const advanceUntil = async (done: () => boolean, maxMs = 60_000): Promise<void> => {
+	for (let elapsed = 0; elapsed < maxMs && !done(); elapsed += 250) await advance(250)
+}
+const logged = (fragment: string): boolean => g.__logs.some((message: string) => message.includes(fragment))
+const countLogged = (fragment: string): number => g.__logs.filter((message: string) => message.includes(fragment)).length
 
 describe('F4: a wait ends at the 12 s read deadline and goes to the onboarding (fake clock, stored data kept)', () => {
 	beforeEach(() => {
@@ -374,6 +384,56 @@ describe('F4: a wait ends at the 12 s read deadline and goes to the onboarding (
 	})
 })
 
+describe('a native lock between two waits of the same kind ends the earlier clock (fake clock, stored data kept)', () => {
+	beforeEach(() => {
+		jest.useFakeTimers()
+	})
+	afterEach(() => {
+		jest.useRealTimers()
+	})
+
+	it('a read failure again after a lock of more than 12 s waits its own 12 s; the earlier failure does not count', async () => {
+		g.__prereadAnswers = [{ kind: 'unknown', reason: 'not_ready' }, { kind: 'locked' }]
+		renderAt('/home')
+		await flush()
+		// the native side stays locked for longer than the 12 s mark of the first failure
+		await advanceSteady(20_000)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		// the read fails again after the lock: this failure starts its own clock
+		const waitsBefore = countLogged('(not_ready): retry, no verdict')
+		g.__prereadAnswers = [{ kind: 'unknown', reason: 'not_ready' }]
+		await advanceUntil(() => countLogged('(not_ready): retry, no verdict') > waitsBefore || screen.queryByText('ONBOARDING-PAGE') !== null)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await advanceSteady(11_000)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await advanceSteady(1_500)
+		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+	})
+
+	it('a hold again after a lock of more than 12 s waits its own 12 s; the earlier hold does not count', async () => {
+		g.__prereadAnswers = [{ kind: 'absent' }]
+		g.__walletStatus = 'unlocked'
+		renderAt('/home')
+		await flush()
+		await advanceSteady(1_000)
+		g.__prereadAnswers = [{ kind: 'locked' }]
+		await advanceSteady(20_000)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		// the hold is entered again after the lock: it starts its own clock
+		const holdsBefore = countLogged('has no readable wallet record here: hold')
+		g.__prereadAnswers = [{ kind: 'absent' }]
+		await advanceUntil(() => countLogged('has no readable wallet record here: hold') > holdsBefore || screen.queryByText('ONBOARDING-PAGE') !== null)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await advanceSteady(11_000)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await advanceSteady(1_500)
+		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		expect(g.__persistCalls.n).toBe(0)
+	})
+})
+
 describe('a wait after a recovered read failure starts its own 12 s clock (fake clock, stored data kept)', () => {
 	beforeEach(() => {
 		jest.useFakeTimers()
@@ -382,15 +442,6 @@ describe('a wait after a recovered read failure starts its own 12 s clock (fake 
 		jest.useRealTimers()
 	})
 
-	// Small steps: a re-read that starts in one step continues (its promise chain) before the next timer is due. A single long advance would
-	// run the deadline timer before the re-read it is waiting for.
-	const advanceSteady = async (ms: number): Promise<void> => {
-		for (let elapsed = 0; elapsed < ms; elapsed += 250) await advance(250)
-	}
-	const advanceUntil = async (done: () => boolean, maxMs = 60_000): Promise<void> => {
-		for (let elapsed = 0; elapsed < maxMs && !done(); elapsed += 250) await advance(250)
-	}
-	const logged = (fragment: string): boolean => g.__logs.some((message: string) => message.includes(fragment))
 	// the first read fails (the read clock starts), then the native side reports locked: a lock is a legitimate wait and the
 	// read failure has recovered. The lock ends after the 12 s mark of the failure.
 	const failThenLock = async (): Promise<void> => {
