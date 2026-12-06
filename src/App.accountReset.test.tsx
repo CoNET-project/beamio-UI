@@ -41,6 +41,7 @@ const PAGE_PHRASE = 'abandon abandon abandon abandon abandon abandon abandon aba
 // `arrivals` records, in order, what the real start-up reducer received and reached: the page answers, the native pre-read answers, the
 // home and the onboarding. The RM-07 check reads these recorded arrivals and nothing else (spec 57(5)).
 const mockTrail: { onboardingRenders: number; arrivals: string[] } = { onboardingRenders: 0, arrivals: [] }
+const mockOrder: string[] = []
 
 const nodeUtil = require('util')
 Object.assign(globalThis, { TextEncoder: nodeUtil.TextEncoder, TextDecoder: nodeUtil.TextDecoder })
@@ -278,7 +279,12 @@ jest.mock('@/pages/Home/LoadingPage', () => {
 // the home page stand-in: a positive marker that /home rendered.
 jest.mock('@/components/Home/Home', () => {
 	const R = require('react')
-	return () => (mockTrail.arrivals.push('home'), R.createElement('div', null, 'HOME_MARK'))
+	return () => {
+		R.useEffect(() => {
+			mockOrder.push('home-mount')
+		}, [])
+		return (mockTrail.arrivals.push('home'), R.createElement('div', null, 'HOME_MARK'))
+	}
 })
 const { publishNativePwaLog } = require('@/utils/cashTreesNativePwaLog')
 
@@ -829,7 +835,11 @@ describe('shell sync call points: the home does not wait for the reply, the sync
 		race.eoa = EOA
 		race.idb = 'empty'
 		;(race as { writeBack?: boolean }).writeBack = false
-		setShellMnemonicSyncBridge(async () => 'ok' as const)
+		mockOrder.length = 0
+		setShellMnemonicSyncBridge(async () => {
+			mockOrder.push('sync-call')
+			return 'ok' as const
+		})
 		setShellSyncState({ kind: 'idle' })
 	})
 	afterEach(() => {
@@ -838,12 +848,17 @@ describe('shell sync call points: the home does not wait for the reply, the sync
 
 	it('PWA has a valid mnemonic: the home shows while the shell sync is still in progress, and the logs carry neither the phrase nor the EOA', async () => {
 		race.idb = 'key'
-		const send = jest.fn(() => new Promise<'ok'>(() => {}))
+		const send = jest.fn(() => {
+			mockOrder.push('sync-call')
+			return new Promise<'ok'>(() => {})
+		})
 		setShellMnemonicSyncBridge(send)
 		renderApp()
 		expect(await screen.findByText('HOME_MARK', {}, { timeout: 3000 })).toBeTruthy()
 		await waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 3000 })
 		expect(getShellSyncState().kind).toBe('syncing')
+		// baseline e66735a8, measured: the sync call comes before the home mount on this path
+		await waitFor(() => expect(mockOrder).toEqual(['sync-call', 'home-mount']), { timeout: 3000 })
 		expect(screen.getByText('HOME_MARK')).toBeTruthy()
 		// the logs never carry the phrase or the EOA
 		const all = (publishNativePwaLog as jest.Mock).mock.calls.map((c: unknown[]) => String(c[1])).join('\n')
@@ -854,6 +869,7 @@ describe('shell sync call points: the home does not wait for the reply, the sync
 	it('onboarding success: the shell sync is sent once the home is on screen, and it is answered', async () => {
 		const homeAtSend: boolean[] = []
 		const send = jest.fn(async () => {
+			mockOrder.push('sync-call')
 			homeAtSend.push(screen.queryByText('HOME_MARK') !== null)
 			return 'ok' as const
 		})
@@ -867,10 +883,15 @@ describe('shell sync call points: the home does not wait for the reply, the sync
 		await waitFor(() => expect(getShellSyncState().kind).toBe('synced'), { timeout: 3000 })
 		expect(send).toHaveBeenCalledTimes(1)
 		expect(homeAtSend).toEqual([true])
+		// baseline e66735a8, measured: the home mount comes before the sync call on this path
+		await waitFor(() => expect(mockOrder).toEqual(['home-mount', 'sync-call']), { timeout: 3000 })
 	})
 
 	it('native pre-read valid (shell restore): the home shows, and the shell sync is sent exactly once and is answered', async () => {
-		const send = jest.fn(async () => 'ok' as const)
+		const send = jest.fn(async () => {
+			mockOrder.push('sync-call')
+			return 'ok' as const
+		})
 		setShellMnemonicSyncBridge(send)
 		race.idb = 'empty'
 		race.native = { status: 'unlocked', eoa: EOA }
@@ -878,6 +899,8 @@ describe('shell sync call points: the home does not wait for the reply, the sync
 		expect(await screen.findByText('HOME_MARK', {}, { timeout: 3000 })).toBeTruthy()
 		await waitFor(() => expect(getShellSyncState().kind).toBe('synced'), { timeout: 3000 })
 		expect(send).toHaveBeenCalledTimes(1)
+		// baseline e66735a8, measured: the sync call comes before the home mount on this path
+		await waitFor(() => expect(mockOrder).toEqual(['sync-call', 'home-mount']), { timeout: 3000 })
 	})
 })
 
