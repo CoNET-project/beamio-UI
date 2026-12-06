@@ -18,10 +18,12 @@ const authorizeCallee=async(bridge:NativeVoiceV4Bridge)=>{
 describe('r4 native bridge ledger', () => {
   it('answer unlock accepts only nativeIdentityCheck: a passcodeUnlock-typed command is refused and never sent', async () => {
     const bridge = new NativeVoiceV4Bridge()
+    bridge.noteReady({...vector.nativeReady.payload,eoa:offer.to},offer.to)
     bridge.noteUnlock({...vector.unlock.payload,remainingMs:10000},Date.now())
     bridge.noteUiReady(offer.to)
     expect(bridge.bindPendingUnlock(offer,offer.to)).toBe(true)
     const context=bridge.answerUnlockContext(offer.to)!
+    expect(context).not.toBeNull()
     const send=jest.fn(async()=>({type:'ack',reqId:2,generation,ok:true,result:{unlocked:true,eoa:offer.to}}))
     expect(await bridge.requestAnswerUnlock(context,{type:'passcodeUnlock',reqId:2,eoa:offer.to},send)).toBe('refused')
     expect(send).not.toHaveBeenCalled()
