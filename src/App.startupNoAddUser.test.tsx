@@ -570,3 +570,86 @@ test.each(['same session', 'reload', 'A→B→A'])('App mailbox-ACKs a real late
 		mockHistoryAppend.mockReset()
 	}
 })
+
+test('App rejects signed unknown voice* plaintext and still stores a voice bar', async () => {
+	const { makeMessage } = require('@/services/chatMessageMerge')
+	const inboundRowRecord = require('@/services/inboundRowRecord')
+	const rejectSpy = jest.spyOn(inboundRowRecord, 'recordRejectedLine')
+	const signer = new ethers.Wallet('0x' + '33'.repeat(32))
+	const peer = signer.address.toLowerCase()
+	const now = Date.now()
+	const oldChats = mockRecord.profiles[0].chats
+	mockRecord.profiles[0].chats = [{ address: peer, messages: [] }] as never[]
+	;(globalThis as unknown as { __mockRace: { shell: boolean } }).__mockRace.shell = false
+	mockOnChatLine = undefined
+	mockMakeMessage.mockReset().mockImplementation(makeMessage)
+	mockHistoryAppend.mockReset().mockResolvedValue(true)
+	mockMailboxAck.mockClear()
+	mockReceiptAdd.mockReset().mockResolvedValue(true)
+	mockSetMessageCount.mockClear()
+	mockClassifyVoice.mockReset().mockResolvedValue({ kind: 'chat' })
+	mockProfileCommits.length = 0
+	rejectSpy.mockClear()
+	const oldFetch = globalThis.fetch
+	globalThis.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }) as Response)
+	const unknownBodies = [
+		JSON.stringify({ type: 'voice_call_foo_v1', callId: 'foo', sessionId: 's' }),
+		JSON.stringify({ type: 'voice_end_v2', callId: 'end2', sessionId: 's2' }),
+	]
+	const voiceBarBody = JSON.stringify({
+		sendId: 'vb-unknown-drop-control',
+		from: 'me',
+		text: '',
+		createdAt: now + 2,
+		voiceMessage: {
+			type: 'voice_message_v1',
+			fragmentHash: '0x' + 'ab'.repeat(32),
+			key: 'k',
+			iv: 'i',
+			mime: 'audio/webm',
+			durationMs: 900,
+			sizeBytes: 32,
+		},
+	})
+	const bodies = [...unknownBodies, voiceBarBody]
+	const hashes = ['a1'.repeat(32), 'a2'.repeat(32), 'a3'.repeat(32)]
+	const view = renderApp()
+	try {
+		await waitFor(() => expect(mockOnChatLine).toBeDefined())
+		await waitFor(() => expect(mockRenderedEoa).toBe(EOA))
+		const lines = await Promise.all(bodies.map(async (text, index) => JSON.stringify({
+			text,
+			from: peer,
+			signMessage: await signer.signMessage(text),
+			timestamp: now + index,
+			_beamioPgpArmorHash: hashes[index],
+		})))
+		await act(async () => {
+			for (const line of lines) mockOnChatLine?.(line)
+		})
+		await waitFor(() => expect(rejectSpy).toHaveBeenCalled())
+		expect(rejectSpy.mock.calls.map((c: unknown[]) => c[1])).toEqual(
+			expect.arrayContaining([lines[0], lines[1]]),
+		)
+		expect(rejectSpy.mock.calls.some((c: unknown[]) => c[1] === lines[2])).toBe(false)
+		await waitFor(() => expect(mockProfileCommits.length).toBeGreaterThan(0))
+		for (const snapshot of mockProfileCommits) {
+			expect(snapshot).not.toContain('voice_call_foo_v1')
+			expect(snapshot).not.toContain('voice_end_v2')
+		}
+		const snapshot = JSON.parse(mockProfileCommits[mockProfileCommits.length - 1])
+		const chat = snapshot[0].chats.find((row: { address: string }) => row.address === peer)
+		expect(chat).toBeTruthy()
+		expect(JSON.stringify(chat.messages)).toContain('voice_message_v1')
+		expect(JSON.stringify(chat.messages)).toContain('vb-unknown-drop-control')
+		expect(mockSetMessageCount).toHaveBeenCalled()
+	} finally {
+		view.unmount()
+		mockRecord.profiles[0].chats = oldChats
+		globalThis.fetch = oldFetch
+		rejectSpy.mockRestore()
+		mockClassifyVoice.mockReset()
+		mockMakeMessage.mockReset()
+		mockHistoryAppend.mockReset()
+	}
+})

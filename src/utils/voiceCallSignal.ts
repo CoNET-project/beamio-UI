@@ -29,6 +29,15 @@ export type VoiceCallSignal = {
 	ch?: unknown
 }
 
+const KNOWN_VOICE_CALL_SIGNAL_TYPES = new Set<VoiceCallSignal['type']>([
+	'voice_call_offer_v1',
+	'voice_call_accept_v1',
+	'voice_call_reject_v1',
+	'voice_call_timeout_v1',
+	'voice_end_v1',
+	'voice_call_ringing_v1',
+])
+
 function voiceSignalFields(raw: unknown): Partial<VoiceCallSignal> | null {
 	let value: unknown = raw
 	for (let depth = 0; depth < 4; depth += 1) {
@@ -55,6 +64,34 @@ function voiceSignalFields(raw: unknown): Partial<VoiceCallSignal> | null {
 		value = candidate.text
 	}
 	return null
+}
+
+/**
+ * Plaintext chat whose nested `type` looks like a voice* protocol frame but is
+ * not one of the six signals and not a chat voice bar (`voice_message_v1`).
+ * Same four-layer `text` walk as {@link voiceSignalFields}; does not read `voiceMessage`.
+ */
+export function isUnknownVoiceProtocolChatType(raw: unknown): boolean {
+	let value: unknown = raw
+	for (let depth = 0; depth < 4; depth += 1) {
+		if (typeof value === 'string') {
+			try {
+				value = JSON.parse(value)
+			} catch {
+				return false
+			}
+		}
+		if (!value || typeof value !== 'object') return false
+		const candidate = value as { type?: unknown; text?: unknown }
+		if (typeof candidate.type === 'string') {
+			if (KNOWN_VOICE_CALL_SIGNAL_TYPES.has(candidate.type as VoiceCallSignal['type'])) return false
+			if (candidate.type === 'voice_message_v1') return false
+			if (candidate.type.startsWith('voice')) return true
+		}
+		if (typeof candidate.text !== 'string') return false
+		value = candidate.text
+	}
+	return false
 }
 
 export function parseVoiceCallSignal(raw: unknown): VoiceCallSignal | null {

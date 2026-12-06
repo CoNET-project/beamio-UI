@@ -1,7 +1,7 @@
 import { BrowserChatHost, BrowserChatOutlet } from '@/components/BrowserChatHost'
 import { closeBrowserVoiceCall, switchBrowserVoiceAccount } from '@/services/browserVoiceCallLifecycle'
 import { switchVoiceV4RecipientAccount } from '@/services/voiceV4RecipientKeys'
-import { isV4VoiceSignalText } from '@/utils/voiceCallSignal'
+import { isUnknownVoiceProtocolChatType, isV4VoiceSignalText } from '@/utils/voiceCallSignal'
 import type { VoiceCallSignal } from '@/utils/voiceCallSession'
 import { classifyProtectedV4, publishBrowserV4Accept } from '@/services/voiceV4Inbox'
 import { nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
@@ -2592,6 +2592,13 @@ function AppShell() {
 				const hashes = consumedVoiceHashesRef.current
 				for (const hash of inboundArmorHashesOf([raw])) hashes.add(hash)
 				if (hashes.size > 5000) hashes.delete(hashes.values().next().value!)
+			}
+			// Protocol §5A: plaintext unknown voice* types are dropped whole (no chat row, unread, or history).
+			if (isUnknownVoiceProtocolChatType(displayText)) {
+				recordRejectedLine(inboundLists, raw)
+				const rejectedKey = getMsgKey(raw)
+				if (rejectedKey) processedIdsRef.current.delete(rejectedKey)
+				continue
 			}
 			// r5 keeps the temporary recipient ID inside the signed chat body.
 			const looksLikeVoiceSignal = typeof displayText === 'string' &&
