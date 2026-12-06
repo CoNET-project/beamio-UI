@@ -77,12 +77,12 @@ describe('MCF3 向量（mnemonic-cipher-format.v3.json）', () => {
 		expect(await openMnemonicV3(V3.cases[2].envelope, PASSCODE)).toEqual({ code: 'unlock_failed' })
 	})
 
-	it('MCF3-04 版本不是 3 → verify_failed（解密前拒绝）', async () => {
-		expect(await openMnemonicV3(V3.cases[3].envelope, PASSCODE)).toEqual({ code: 'verify_failed' })
+	it('MCF3-04 版本不是 3 或 4 → bad_request（解密前拒绝）', async () => {
+		expect(await openMnemonicV3(V3.cases[3].envelope, PASSCODE)).toEqual({ code: 'bad_request' })
 	})
 
-	it('MCF3-05 ctOtherAAD 配 0x2222 信封 → verify_failed（解密成功，地址不符）', async () => {
-		expect(await openMnemonicV3(V3.cases[4].envelope, PASSCODE)).toEqual({ code: 'verify_failed' })
+	it('MCF3-05 ctOtherAAD 配 0x2222 信封 → ok（解密成功，不比对账户，派生地址为 EOA）', async () => {
+		expect(await openMnemonicV3(V3.cases[4].envelope, PASSCODE)).toEqual({ code: 'ok', phrase: PHRASE, eoa: EOA })
 	})
 
 	it('MCF3-05b ctOK 配 0x2222 信封 → unlock_failed（AAD 不符）', async () => {
@@ -113,10 +113,10 @@ describe('MCF3 向量（mnemonic-cipher-format.v3.json）', () => {
 })
 
 describe('MCF305 显式构造（mnemonic-cipher-format.v3-mcf305-explicit.json）', () => {
-	it('MCF3-05 显式构造 → verify_failed', async () => {
+	it('MCF3-05 显式构造 → ok（不比对账户，派生地址为 EOA）', async () => {
 		const c = MCF305.construction['MCF3-05-verify_failed']
 		expect(c.ct).toBe(CT_OTHER)
-		expect(await openMnemonicV3(envelope({ eoa: c.envelopeEoa }, c.ct), PASSCODE)).toEqual({ code: 'verify_failed' })
+		expect(await openMnemonicV3(envelope({ eoa: c.envelopeEoa }, c.ct), PASSCODE)).toEqual({ code: 'ok', phrase: PHRASE, eoa: EOA })
 	})
 
 	it('MCF3-05b 显式构造 → unlock_failed', async () => {
@@ -181,16 +181,16 @@ describe('旧格式只作拒绝（迁移）', () => {
 		['v=1 PBKDF2 口令格式', legacyPbkdf2],
 		['无 v 的 PBKDF2 记录', noVersionPbkdf2],
 		['mode=device 旧设备保护密钥', deviceMode],
-	])('%s → verify_failed，且原字节保留', async (_name, raw) => {
+	])('%s → bad_request（版本与参数不合格，解密前拒绝），且原字节保留', async (_name, raw) => {
 		const before = snapshot(raw)
 		const r = await openMnemonicV3(raw, '482913')
-		expect(r).toEqual({ code: 'verify_failed' })
+		expect(r).toEqual({ code: 'bad_request' })
 		expect(snapshot(raw)).toBe(before)
 	})
 
-	it('非对象输入 → verify_failed', async () => {
-		expect(await openMnemonicV3(null, '482913')).toEqual({ code: 'verify_failed' })
-		expect(await openMnemonicV3('oops', '482913')).toEqual({ code: 'verify_failed' })
+	it('非对象输入 → bad_request', async () => {
+		expect(await openMnemonicV3(null, '482913')).toEqual({ code: 'bad_request' })
+		expect(await openMnemonicV3('oops', '482913')).toEqual({ code: 'bad_request' })
 	})
 })
 

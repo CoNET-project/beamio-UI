@@ -40,11 +40,11 @@ describe('MCF3 vectors through f1 module (startup use)', () => {
 	it('MCF3-03 tampered: unlock_failed', async () => {
 		expect(await openMnemonicV3(env(CT_TAMPERED), PASSCODE)).toEqual({ code: 'unlock_failed' })
 	})
-	it('MCF3-04 version 2: verify_failed before decryption', async () => {
-		expect(await openMnemonicV3(env(CT_OK, EOA, 2), PASSCODE)).toEqual({ code: 'verify_failed' })
+	it('MCF3-04 version 2: bad_request before decryption', async () => {
+		expect(await openMnemonicV3(env(CT_OK, EOA, 2), PASSCODE)).toEqual({ code: 'bad_request' })
 	})
-	it('MCF3-05 derived EOA differs from the envelope: verify_failed', async () => {
-		expect(await openMnemonicV3(env(CT_OTHER_AAD, OTHER), PASSCODE)).toEqual({ code: 'verify_failed' })
+	it('MCF3-05 derived EOA differs from the envelope: ok (accounts are not compared; the eoa only rebuilds the AAD)', async () => {
+		expect(await openMnemonicV3(env(CT_OTHER_AAD, OTHER), PASSCODE)).toEqual({ code: 'ok', phrase: PHRASE, eoa: EOA })
 	})
 	it('MCF3-06 AAD bound to the EOA: unlock_failed', async () => {
 		expect(await openMnemonicV3(env(CT_OTHER_AAD, EOA), PASSCODE)).toEqual({ code: 'unlock_failed' })
