@@ -3,7 +3,7 @@
 # usage: scripts/pack-embedded-zip.sh [build-dir] [output-zip]
 #   build-dir defaults to build; output-zip is required (put it outside the repository so `git status` stays empty)
 # Deterministic: same input tree gives the same bytes on any host that has Info-ZIP `zip` (TZ, locale and umask are fixed here).
-# It does not build. Run `npm run build:shell-embedded` (or build:shell-qa-embedded) first.
+# It does not build. Run `npm run build:shell-embedded` first.
 set -euo pipefail
 export TZ=UTC LC_ALL=C
 umask 022

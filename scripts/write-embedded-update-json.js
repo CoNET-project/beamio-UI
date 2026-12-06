@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * Writes build/update.json for the embedded shell ZIP (formal and QA shell chains; renamed from inject-qa-update-json.js on 2026-12-05).
+ * Writes build/update.json for the embedded shell ZIP.
  *
  * It writes build/update.json for the embedded ZIP ONLY. The repository file public/update.json (the public OTA manifest) is never
  * changed by this script. The version and file name come from package.json at build time.
  *
  * Usage: node scripts/write-embedded-update-json.js [buildDir]   (default: build)
- * Run after the React build (wired into build:shell-embedded and build:shell-qa-embedded).
+ * Run after the React build (wired into build:shell-embedded only).
  */
 const fs = require('fs')
 const path = require('path')
