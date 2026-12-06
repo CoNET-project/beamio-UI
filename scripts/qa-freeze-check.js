@@ -1,21 +1,31 @@
 #!/usr/bin/env node
 'use strict'
 /**
- * 冻结源码 QA 检查（B1 路线，2026-12-05）。
+ * 冻结源码 QA 检查（checker-scope v5，2026-12-05）。
  *
  * 输入是冻结的完整提交。用 git archive 导出到空目录，只读导出目录内的源码与清单，
  * 不读 build/、不读任何 ZIP 或网页制品（制品只核来源，不作为本检查依据）。
  *
- * 扫描范围：导出目录中 src/ 与 vendor/conet-chat-sdk/src/ 下全部非测试代码（*.ts、*.tsx、*.js、*.jsx）。
- * 注释不计门禁（单列为提示 advisory）；标识符与字符串字面量计入。
- * 门禁：清单 gates（G01–G14，G14 由清单导出名生成）命中须为 0。
- * 另检：craco 配置中 REACT_APP_PGP_IDENTITY_CREATE_ENABLED 显式为 "false"；构建脚本不含 QA 名称或 QA 开关。
- * 负控：对已知带 QA 代码的提交（标签 qa-instrumented-0.53.80）运行，须命中。
+ * 扫描范围（v5）：
+ *   - src/ 与 vendor/conet-chat-sdk/src/：全部非测试代码（*.ts、*.tsx、*.js、*.jsx；剔除 __tests__ 与 *.test.*），与 v4 相同。
+ *   - public/ 与 scripts/：全部被跟踪的文件，不按文件名剔除测试或工具。public/ 随构建发布，scripts/ 含构建链。
+ *     二进制图片、字体、音视频、压缩包按扩展名跳过，逐个列出 size 与 sha256；若其中含 NUL 字节才跳过，否则按文本扫描。
+ *   - 符号链接不被扫描，存在即 FAIL（scanIssues）。
+ * 注释处理：.js/.jsx/.ts/.tsx/.mjs/.cjs 用 AST 剔除注释；.html/.htm/.svg 剔除 HTML 注释，内联 <script>（无 src）正文按 JS 剔除注释；
+ *   其他文本（.sh、.json、.md、.css 等）不剔除注释，注释命中计门禁（更严）。
+ * 注释命中单列为提示 advisory，不计门禁。标识符与字符串字面量计入。
+ * 门禁：清单 gates（G01–G13、G15，G14 由清单导出名生成）命中须为 0，按根目录分列 hitsByRoot。
+ * 豁免：仅两项，路径精确匹配，见 EXEMPT，原因写入报告。豁免文件不得被任何非文档文件引用（exemptIssues）。
+ * 清单：冻结提交内若有清单，须与检查器同目录的清单字节一致（listIssues），防止在提交中放宽清单。
+ * 另检：craco 配置中 REACT_APP_PGP_IDENTITY_CREATE_ENABLED 显式为 "false"；构建脚本不含 QA 名称或 QA 开关（scriptIssues）。
+ * 负控：对已知带 QA 代码的提交 e66735a8（标签 qa-instrumented-0.53.80）运行，须命中（NEGCTL_EXPECTED_HITS 由发布脚本引用）。
  *
  * 用法：node scripts/qa-freeze-check.js --commit <sha> --workdir <空目录> [--list <清单.json>] [--out <json>]
- * 未给 --list 时使用导出目录内的 scripts/qa-identifier-list.json。
+ * 未给 --list 时使用导出目录内的 scripts/qa-identifier-list.json，且须与检查器同目录清单一致；
+ * 给出 --list（例如对无清单的历史提交做负控）时使用该清单，list.source 记为 arg。
  * 退出码：0 通过；1 未通过；2 参数或输入错误。
- * 已知限制：仅做文本层门禁，不做类型检查或运行时证明；由 AST 注释剔除与正则共同判定，不复现压缩器行为。
+ * 已知限制：仅做文本层门禁，不做类型检查或运行时证明；不检查去 QA 替换配置的覆盖度；
+ *   扩展名属于二进制且含 NUL 字节的文件不计入文本扫描（列在 binarySkipped 中）。
  */
 const fs = require('fs')
 const path = require('path')
@@ -24,8 +34,10 @@ const crypto = require('crypto')
 
 const DEFAULT_REPO = path.resolve(__dirname, '..')
 const TOOL_SHA = sha256(__filename)
+const TOOL_LIST = path.join(__dirname, 'qa-identifier-list.json')
 
-function sha256(p) { return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex') }
+function sha256Buf(b) { return crypto.createHash('sha256').update(b).digest('hex') }
+function sha256(p) { return sha256Buf(fs.readFileSync(p)) }
 function die(code, msg) { process.stderr.write('qa-freeze-check: ' + msg + '\n'); process.exit(code) }
 
 function parseArgs(argv) {
@@ -62,23 +74,61 @@ function exportCommit(repo, sha, dir) {
 	return { commit: full, tree }
 }
 
-const SCAN_ROOTS = ['src', 'vendor/conet-chat-sdk/src']
+// 扫描根：src 与 vendor 沿用 v4 规则；public 与 scripts 按全部文件扫描
+const CODE_ROOTS = ['src', 'vendor/conet-chat-sdk/src']
+const FULL_ROOTS = ['public', 'scripts']
 const CODE = /\.(ts|tsx|js|jsx)$/
 const TEST = /\.(static\.)?test\.(ts|tsx|js|jsx)$/
+const JS_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/
+const MARKUP_EXT = /\.(html?|svg|xhtml)$/i
+const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|eot|mp3|mp4|m4a|wav|ogg|webm|pdf|zip|gz)$/i
+const DOC_EXT = /\.md$/i
 
-function listScanFiles(root) {
-	const out = []
+// 豁免：路径精确匹配，仅此两项。豁免文件不得被非文档文件引用（见 exemptIssuesOf）。
+const EXEMPT = {
+	'scripts/qa-freeze-check.js': '检查器本身：以字面量写出门禁规则（如 BOOT_TRACE、REACT_APP_PGP_IDENTITY_CREATE_ENABLED、qa-variant），若扫描则对自己命中；不随构建发布',
+	'scripts/qa-identifier-list.json': '门禁清单数据：按定义列出全部 QA 标识，为 JSON 数据而非可执行代码；不随构建发布',
+}
+
+function walkAll(root) {
+	const files = []
+	const symlinks = []
 	const walk = (rel) => {
-		const abs = path.join(root, rel)
-		if (!fs.existsSync(abs)) return
-		for (const e of fs.readdirSync(abs, { withFileTypes: true })) {
-			const r = rel + '/' + e.name
-			if (e.isDirectory()) { if (e.name !== '__tests__') walk(r) }
-			else if (CODE.test(e.name) && !TEST.test(e.name)) out.push(r)
+		for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+			const r = rel ? rel + '/' + e.name : e.name
+			if (e.isSymbolicLink()) symlinks.push(r)
+			else if (e.isDirectory()) walk(r)
+			else if (e.isFile()) files.push(r)
 		}
 	}
-	for (const r of SCAN_ROOTS) walk(r)
-	return out.sort()
+	walk('')
+	return { files: files.sort(), symlinks: symlinks.sort() }
+}
+
+function rootOf(rel) {
+	if (rel.startsWith('vendor/conet-chat-sdk/src/')) return 'vendor/conet-chat-sdk/src'
+	return rel.split('/')[0]
+}
+
+// 选出参与扫描的文件；按扩展名跳过且含 NUL 的二进制单列
+function selectScanFiles(root, all) {
+	const scan = []
+	const skippedBinary = []
+	for (const rel of all) {
+		if (Object.prototype.hasOwnProperty.call(EXEMPT, rel)) continue
+		if (CODE_ROOTS.some((r) => rel.startsWith(r + '/'))) {
+			if (/(^|\/)__tests__\//.test(rel)) continue
+			if (CODE.test(rel) && !TEST.test(path.basename(rel))) scan.push(rel)
+			continue
+		}
+		if (!FULL_ROOTS.some((r) => rel.startsWith(r + '/'))) continue
+		if (BINARY_EXT.test(rel)) {
+			const buf = fs.readFileSync(path.join(root, rel))
+			if (buf.includes(0)) { skippedBinary.push({ file: rel, size: buf.length, sha256: sha256Buf(buf) }); continue }
+		}
+		scan.push(rel)
+	}
+	return { scan, skippedBinary }
 }
 
 function kindOf(TS, rel) {
@@ -101,6 +151,35 @@ function splitCommentsAndCode(TS, rel, text) {
 	const code = chars.join('')
 	const comments = ranges.map(([s, e]) => text.slice(s, e)).join('\n')
 	return { code, comments }
+}
+
+// HTML／SVG：内联 <script>（无 src）正文按 JS 剔除注释；HTML 注释整体剔除；其余标记文本（属性、文字）计入门禁。
+// 不对整份标记文本做 JS 注释剔除，避免 href 中的 // 等把后文误判为注释。
+function splitMarkup(TS, rel, text) {
+	const comments = []
+	let code = ''
+	let last = 0
+	const re = /(<script\b[^>]*>)([\s\S]*?)(<\/script\s*>)/gi
+	let m
+	while ((m = re.exec(text)) !== null) {
+		code += text.slice(last, m.index)
+		if (/\ssrc\s*=/i.test(m[1])) code += m[0]
+		else {
+			const s = splitCommentsAndCode(TS, rel + '#inline-script', m[2])
+			code += m[1] + s.code + m[3]
+			if (s.comments) comments.push(s.comments)
+		}
+		last = m.index + m[0].length
+	}
+	code += text.slice(last)
+	code = code.replace(/<!--[\s\S]*?-->/g, (c) => { comments.push(c); return ' ' })
+	return { code, comments: comments.join('\n') }
+}
+
+function stripForScan(TS, rel, text) {
+	if (JS_EXT.test(rel)) return splitCommentsAndCode(TS, rel, text)
+	if (MARKUP_EXT.test(rel)) return splitMarkup(TS, rel, text)
+	return { code: text, comments: '' }
 }
 
 function buildGates(list) {
@@ -130,33 +209,64 @@ function scanText(text, gates) {
 	return { hits, total, samples }
 }
 
+// 豁免文件不得被非文档文件引用：构建链、产品代码和其他脚本都不得依赖检查器或清单
+function exemptIssuesOf(root, all) {
+	const issues = []
+	for (const ex of Object.keys(EXEMPT)) {
+		const stem = path.basename(ex).replace(/\.[^.]+$/, '')
+		for (const rel of all) {
+			if (Object.prototype.hasOwnProperty.call(EXEMPT, rel) || DOC_EXT.test(rel)) continue
+			const buf = fs.readFileSync(path.join(root, rel))
+			if (BINARY_EXT.test(rel) && buf.includes(0)) continue
+			if (buf.toString('utf8').includes(stem)) issues.push(rel + ' 引用了豁免文件 ' + ex)
+		}
+	}
+	return issues
+}
+
 function main() {
 	const o = parseArgs(process.argv.slice(2))
 	const ex = exportCommit(o.repo, o.commit, o.workdir)
 	const root = o.workdir
 	const TS = require(require.resolve('typescript', { paths: [o.repo] }))
 
-	const listPath = o.list || path.join(root, 'scripts/qa-identifier-list.json')
+	const exportList = path.join(root, 'scripts/qa-identifier-list.json')
+	const listSource = o.list ? 'arg' : 'export'
+	const listPath = o.list || exportList
 	if (!fs.existsSync(listPath)) die(1, 'no identifier list: ' + listPath)
 	const list = JSON.parse(fs.readFileSync(listPath, 'utf8'))
+	const listIssues = []
+	if (fs.existsSync(exportList) && sha256(exportList) !== sha256(TOOL_LIST)) listIssues.push('冻结提交内清单与检查器同目录清单字节不一致（须同版本，不得在提交中放宽清单）')
+
+	const { files: allFiles, symlinks } = walkAll(root)
+	const { scan, skippedBinary } = selectScanFiles(root, allFiles)
 	const gates = buildGates(list)
 	const advisory = (list.advisory || []).map((a) => ({ id: a.id, pattern: a.pattern }))
 
-	const files = listScanFiles(root)
 	const perFile = {}
 	const hitsByGate = {}
 	for (const g of gates) hitsByGate[g.id] = 0
+	const hitsByRoot = {}
+	const filesByRoot = {}
+	for (const r of [...CODE_ROOTS, ...FULL_ROOTS]) { hitsByRoot[r] = 0; filesByRoot[r] = 0 }
 	const advisoryByGate = {}
 	for (const a of advisory) advisoryByGate[a.id] = 0
 	let total = 0
 	let commentHits = 0
 	let filesWithHits = 0
-	for (const rel of files) {
+	for (const rel of scan) {
+		const rr = rootOf(rel)
+		filesByRoot[rr] = (filesByRoot[rr] || 0) + 1
 		const text = fs.readFileSync(path.join(root, rel), 'utf8')
-		const { code, comments } = splitCommentsAndCode(TS, rel, text)
+		const { code, comments } = stripForScan(TS, rel, text)
 		const r = scanText(code, gates)
 		for (const id in r.hits) hitsByGate[id] += r.hits[id]
-		if (r.total > 0) { perFile[rel] = { total: r.total, hits: Object.fromEntries(Object.entries(r.hits).filter(([, v]) => v)), samples: r.samples.slice(0, 8) }; total += r.total; filesWithHits++ }
+		if (r.total > 0) {
+			perFile[rel] = { total: r.total, hits: Object.fromEntries(Object.entries(r.hits).filter(([, v]) => v)), samples: r.samples.slice(0, 8) }
+			total += r.total
+			filesWithHits++
+			hitsByRoot[rr] = (hitsByRoot[rr] || 0) + r.total
+		}
 		for (const a of advisory) { const ar = scanText(code, [a]); advisoryByGate[a.id] += ar.total }
 		commentHits += scanText(comments, gates).total
 	}
@@ -175,20 +285,33 @@ function main() {
 		if (/qa-variant|inject-qa|qa-freeze/.test(String(cmd))) scriptIssues.push(name + ': 引用 QA 脚本')
 	}
 
-	const pass = total === 0 && pgpOk && scriptIssues.length === 0
+	const exemptEntries = Object.entries(EXEMPT).map(([file, reason]) => {
+		const abs = path.join(root, file)
+		const present = fs.existsSync(abs)
+		return { file, reason, present, sha256: present ? sha256(abs) : null }
+	})
+	const exemptIssues = exemptIssuesOf(root, allFiles)
+	const scanIssues = symlinks.map((s) => s + ' 为符号链接，未被扫描')
+
+	const pass = total === 0 && pgpOk && scriptIssues.length === 0 && exemptIssues.length === 0 && listIssues.length === 0 && scanIssues.length === 0
 	const report = {
-		tool: { name: 'scripts/qa-freeze-check.js (B1)', sha256: TOOL_SHA },
-		list: { path: listPath, version: list.listVersion, sha256: sha256(listPath), gateCount: gates.length, exportNames: list.exportNames.length },
+		tool: { name: 'scripts/qa-freeze-check.js (checker-scope v5)', sha256: TOOL_SHA },
+		list: { source: listSource, path: listPath, version: list.listVersion, sha256: sha256(listPath), toolSha256: sha256(TOOL_LIST), gateCount: gates.length, exportNames: list.exportNames.length },
 		commit: ex.commit, tree: ex.tree,
 		verdict: pass ? 'PASS' : 'FAIL',
-		filesScanned: files.length, filesWithHits, totalHits: total, hitsByGate,
+		filesScanned: scan.length, filesByRoot, filesWithHits, totalHits: total, hitsByGate, hitsByRoot,
 		commentHitsAdvisory: commentHits, advisoryByGate,
 		pgp: { key: 'REACT_APP_PGP_IDENTITY_CREATE_ENABLED', explicitFalse: pgpOk },
 		scripts: { issues: scriptIssues },
+		exempt: { entries: exemptEntries, issues: exemptIssues },
+		list_issues: listIssues,
+		scanIssues,
+		binarySkipped: skippedBinary,
 		topFiles: Object.entries(perFile).sort((a, b) => b[1].total - a[1].total).slice(0, 60).map(([f, v]) => ({ file: f, ...v })),
 	}
 	if (o.out) fs.writeFileSync(o.out, JSON.stringify(report, null, 1) + '\n')
-	process.stdout.write('verdict=' + report.verdict + ' commit=' + ex.commit + ' totalHits=' + total + ' files=' + files.length + ' filesWithHits=' + filesWithHits + ' pgpExplicitFalse=' + pgpOk + ' scriptIssues=' + scriptIssues.length + '\n')
+	process.stdout.write('verdict=' + report.verdict + ' commit=' + ex.commit + ' totalHits=' + total + ' files=' + scan.length + ' filesWithHits=' + filesWithHits + ' pgpExplicitFalse=' + pgpOk + ' scriptIssues=' + scriptIssues.length + ' exemptIssues=' + exemptIssues.length + ' listIssues=' + listIssues.length + ' scanIssues=' + scanIssues.length + ' binarySkipped=' + skippedBinary.length + '\n')
+	process.stdout.write('hitsByRoot=' + JSON.stringify(hitsByRoot) + ' filesByRoot=' + JSON.stringify(filesByRoot) + '\n')
 	process.stdout.write('hitsByGate=' + JSON.stringify(hitsByGate) + '\n')
 	process.exit(pass ? 0 : 1)
 }

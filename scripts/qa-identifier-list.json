@@ -1,5 +1,5 @@
 {
- "listVersion": "qa-identifier-list/v4 (2026-12-05, B1；G12 收窄为 QA 相关键)",
+ "listVersion": "qa-identifier-list/v5 (2026-12-05, checker-scope；扫描范围扩至 public/ 与 scripts/；新增 G15 分隔符标识；G12 收窄为 QA 相关键)",
  "gates": [
   {
    "id": "G01_QA_PREFIX_IDENT",
@@ -60,6 +60,11 @@
    "id": "G13_READ_QA_FLAG",
    "pattern": "readQaFlag",
    "what": "运行期 QA 标志读取函数（trustedRuntime.ts，当前无调用方）"
+  },
+  {
+   "id": "G15_QA_SEPARATOR_TOKEN",
+   "pattern": "(?<![A-Za-z0-9])(?:qa[-_]|QA-)[A-Za-z0-9]",
+   "what": "小写 qa 后接连字符或下划线的标识（qa-banner、qa-variant、build:shell-qa-embedded 等）及大写 QA- 标识；QA_ 常量由 G02 覆盖"
   }
  ],
  "advisory": [
