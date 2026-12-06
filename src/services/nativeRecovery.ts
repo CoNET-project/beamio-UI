@@ -10,11 +10,10 @@ import { ethers } from 'ethers'
 import { eventPayloadOf, NATIVE_EVENT_NAMES, withoutGlobalNoKeyLock } from './nativeKeyState'
 import { beginPrereadRound } from './prereadRound'
 import { nextReqId, probeNativeCapabilities, requestNativeAck } from './nativeChatRouteRegister'
-import { PASSCODE_CAPABILITY } from './passcode/passcodeCommands'
 import { sendShellWalletSyncCommand, shellRecordTransportKind } from './shellRecordTransport'
 import { hasBeamioShell, requestBeamioShell, type BeamioShellAck } from '@/utils/beamioShellChannel'
 import { getCashTreesNativeNfcHost } from '@/utils/cashTreesNativeNfc'
-import { parsePasscodeStatus, type NativeWalletState as NativeWalletStateReport } from './accountJudgement'
+import { type NativeWalletState as NativeWalletStateReport } from './accountJudgement'
 import { parseWalletStatusResult } from './accountPresence'
 import { isMnemonicPhrase } from './walletCredential'
 import { isBip39StructureRejection } from '@/utils/consumerWalletGate'
@@ -795,10 +794,10 @@ async function queryNativeMnemonicPrereadRound(
 	return out
 }
 
-export const NATIVE_PASSCODE_STATUS_COMMAND = 'passcodeStatus'
 /**
- * One `passcodeStatus` answer read once: `walletState` (as before) and the `hasKey` marker. `hasKey` is `unknown` when the answer is
- * missing, refused or not a boolean; `not_reported` when the build does not send the field (an older shell).
+ * J246: shell `passcodeStatus` removed. Callers that still import this shape get
+ * `not_reported` (nothing asked of the shell). Page passcode on/off is
+ * `walletVault.passcodeEnabled` — not this bridge report.
  */
 export interface NativePasscodeReport {
 	walletState: NativeWalletStateReport | 'not_reported'
@@ -806,8 +805,8 @@ export interface NativePasscodeReport {
 }
 
 /**
- * Why a passcodeStatus answer is unknown, as a category (2026-11-21: an unrecognised shape is a clear diagnostic, never a silent
- * read_failed). Field names and codes only; no value is logged. Returns null for a usable answer.
+ * Historical shape classifier kept for tests that still assert unknown reasons.
+ * Production no longer sends or reads shell passcodeStatus (J246).
  */
 export function passcodeUnknownReason(payload: { type?: unknown; ok?: unknown; result?: unknown } | null, answered: boolean): string | null {
 	if (!answered) return 'not_answered'
@@ -823,7 +822,6 @@ export function passcodeUnknownReason(payload: { type?: unknown; ok?: unknown; r
 	}
 	const hasKey = (result as { hasKey?: unknown }).hasKey
 	if (hasKey !== undefined && typeof hasKey !== 'boolean') return 'has_key_not_boolean'
-	// nativeLocked (the shell reports whether its session is locked): a boolean when present; anything else is an unrecognised answer, unknown.
 	const nativeLocked = (result as { nativeLocked?: unknown }).nativeLocked
 	if (nativeLocked !== undefined && typeof nativeLocked !== 'boolean') return 'native_locked_not_boolean'
 	return null
@@ -831,36 +829,10 @@ export function passcodeUnknownReason(payload: { type?: unknown; ok?: unknown; r
 const PASSCODE_STATUS_FIELD_NAMES: ReadonlySet<string> = new Set(['set', 'locked', 'hasKey', 'walletState', 'nativeLocked'])
 const PASSCODE_WALLET_STATE_NAMES: ReadonlySet<string> = new Set(['present', 'absent', 'not_ready', 'locked', 'unavailable', 'corrupt'])
 
+/** J246: never sends shell passcodeStatus; always not_reported. */
 export async function queryNativePasscodeStatus(): Promise<NativePasscodeReport> {
-	const unknown: NativePasscodeReport = { walletState: 'unknown', hasKey: 'unknown' }
-	const probe = await probeNativeCapabilities()
-	if (!probe.answered) {
-		publishNativePwaLog('warn', `[passcodeStatus] unknown: reason=${passcodeUnknownReason(null, false)}`)
-		return unknown
-	}
-	// Fail closed (passcodeCommands.ts): a shell whose hello does not declare wallet.passcode.v1 receives no passcode command. Its status is not
-	// reported (never unknown: nothing was asked, so nothing failed to read). A declared capability with an error or a timeout stays unknown below.
-	if (!probe.capabilities.includes(PASSCODE_CAPABILITY)) {
-		publishNativePwaLog('info', '[passcodeStatus] not_reported: capability wallet.passcode.v1 not declared, no command sent')
-		return { walletState: 'not_reported', hasKey: 'not_reported' }
-	}
-	const answer = await requestNativeAck({ type: NATIVE_PASSCODE_STATUS_COMMAND }, OPEN_TIMEOUT_MS)
-	if (answer.kind !== 'payload') {
-		publishNativePwaLog('warn', `[passcodeStatus] unknown: reason=no_payload answer=${answer.kind}`)
-		return unknown
-	}
-	const p = answer.payload as { type?: unknown; ok?: unknown; result?: unknown }
-	const why = passcodeUnknownReason(p, true)
-	if (why !== null) {
-		const envelope = Object.keys(p as Record<string, unknown>).filter((k) => /^[A-Za-z_]{1,30}$/.test(k)).sort().join(',')
-		publishNativePwaLog('warn', `[passcodeStatus] unknown: reason=${why} envelope=${envelope}`)
-		return unknown
-	}
-	const walletState = parsePasscodeStatus(p.result)
-	const r = p.result as { hasKey?: unknown } | null
-	const hasKey: NativePasscodeReport['hasKey'] =
-		walletState === 'unknown' ? 'unknown' : !r || typeof r !== 'object' || r.hasKey === undefined ? 'not_reported' : typeof r.hasKey === 'boolean' ? r.hasKey : 'unknown'
-	return { walletState, hasKey }
+	publishNativePwaLog('info', '[passcodeStatus] not_reported: shell passcodeStatus removed (J246); page status is walletVault.passcodeEnabled')
+	return { walletState: 'not_reported', hasKey: 'not_reported' }
 }
 
 export async function queryNativeWalletState(): Promise<NativeWalletStateReport | 'not_reported'> {

@@ -1,9 +1,6 @@
 /**
- * passcodeStatus at the start (0.53.44): the capability gate and the nativeLocked field.
- *  - A shell whose hello does not declare wallet.passcode.v1 receives no passcodeStatus (fail closed, passcodeCommands.ts). Its status is
- *    `not_reported` for both walletState and hasKey (nothing was asked, so nothing failed to read), never `unknown`.
- *  - A declared capability with an error envelope or a timeout stays `unknown` (a read failure: the data is kept and the start retries).
- *  - nativeLocked is a boolean when present; any other value makes the answer unknown.
+ * J246: shell passcodeStatus removed. queryNativePasscodeStatus always returns
+ * not_reported and never sends a bridge command (page status = walletVault.passcodeEnabled).
  */
 import { nativeStartRoute, parsePasscodeStatus } from './accountJudgement'
 import { passcodeUnknownReason, queryNativePasscodeStatus } from './nativeRecovery'
@@ -18,56 +15,27 @@ jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: jest.fn
 
 const probe = probeNativeCapabilities as jest.Mock
 const ack = requestNativeAck as jest.Mock
-const DECLARED = ['identity.native-keys.v1', 'wallet.passcode.v1']
-const ok = (result: unknown) => ({ kind: 'payload', payload: { type: 'ack', ok: true, result } })
 
 beforeEach(() => {
 	probe.mockReset()
 	ack.mockReset()
 })
 
-describe('queryNativePasscodeStatus: the wallet.passcode.v1 capability gate', () => {
-	it('not declared: no command is sent and the report is not_reported for walletState and hasKey', async () => {
-		probe.mockResolvedValue({ answered: true, capabilities: ['identity.native-keys.v1'] })
+describe('queryNativePasscodeStatus after J246', () => {
+	it('always not_reported and never sends, even when hello lists wallet.passcode.v1', async () => {
+		probe.mockResolvedValue({ answered: true, capabilities: ['identity.native-keys.v1', 'wallet.passcode.v1'] })
+		await expect(queryNativePasscodeStatus()).resolves.toEqual({ walletState: 'not_reported', hasKey: 'not_reported' })
+		expect(ack).not.toHaveBeenCalled()
+		expect(probe).not.toHaveBeenCalled()
+	})
+	it('hello unanswered: still not_reported (no shell status command)', async () => {
+		probe.mockResolvedValue({ answered: false, capabilities: [] })
 		await expect(queryNativePasscodeStatus()).resolves.toEqual({ walletState: 'not_reported', hasKey: 'not_reported' })
 		expect(ack).not.toHaveBeenCalled()
 	})
-	it('declared, the shell answers an error envelope: unknown (a read failure)', async () => {
-		probe.mockResolvedValue({ answered: true, capabilities: DECLARED })
-		ack.mockResolvedValue({ kind: 'payload', payload: { type: 'ack', ok: false, error: 'untrusted_source' } })
-		await expect(queryNativePasscodeStatus()).resolves.toEqual({ walletState: 'unknown', hasKey: 'unknown' })
-		expect(ack).toHaveBeenCalledTimes(1)
-	})
-	it('declared, no answer in time: unknown', async () => {
-		probe.mockResolvedValue({ answered: true, capabilities: DECLARED })
-		ack.mockResolvedValue({ kind: 'timeout' })
-		await expect(queryNativePasscodeStatus()).resolves.toEqual({ walletState: 'unknown', hasKey: 'unknown' })
-	})
-	it('the hello itself unanswered: unknown, no command is sent', async () => {
-		probe.mockResolvedValue({ answered: false, capabilities: [] })
-		await expect(queryNativePasscodeStatus()).resolves.toEqual({ walletState: 'unknown', hasKey: 'unknown' })
-		expect(ack).not.toHaveBeenCalled()
-	})
-	it('declared, the iOS shape {set, locked, hasKey, walletState, nativeLocked:false}: read as given', async () => {
-		probe.mockResolvedValue({ answered: true, capabilities: DECLARED })
-		ack.mockResolvedValue(ok({ set: false, locked: false, hasKey: false, walletState: 'absent', nativeLocked: false }))
-		await expect(queryNativePasscodeStatus()).resolves.toEqual({ walletState: 'absent', hasKey: false })
-	})
-	it('declared, nativeLocked true is a valid boolean: the report is still read', async () => {
-		probe.mockResolvedValue({ answered: true, capabilities: DECLARED })
-		ack.mockResolvedValue(ok({ set: true, locked: true, hasKey: true, walletState: 'locked', nativeLocked: true }))
-		await expect(queryNativePasscodeStatus()).resolves.toEqual({ walletState: 'locked', hasKey: true })
-	})
-	it('declared, nativeLocked that is not a boolean: unknown', async () => {
-		for (const bad of ['false', 0, null, {}, []]) {
-			probe.mockResolvedValue({ answered: true, capabilities: DECLARED })
-			ack.mockResolvedValue(ok({ set: false, locked: false, hasKey: false, walletState: 'absent', nativeLocked: bad }))
-			await expect(queryNativePasscodeStatus()).resolves.toEqual({ walletState: 'unknown', hasKey: 'unknown' })
-		}
-	})
 })
 
-describe('the nativeLocked field in the status parsers', () => {
+describe('the nativeLocked field in the status parsers (historical helpers retained)', () => {
 	it('parsePasscodeStatus: a boolean nativeLocked is accepted; any other value is unknown', () => {
 		expect(parsePasscodeStatus({ set: false, locked: false, hasKey: false, walletState: 'absent', nativeLocked: false })).toBe('absent')
 		expect(parsePasscodeStatus({ walletState: 'present', nativeLocked: true })).toBe('present')
@@ -83,28 +51,19 @@ describe('the nativeLocked field in the status parsers', () => {
 	})
 })
 
-describe('the start route over the reports of a shell with and without the capability', () => {
+describe('the start route over not_reported shell status (J246)', () => {
 	const NOT_DECLARED = { walletState: 'not_reported' as const, hasKey: 'not_reported' as const, walletStatus: 'no_key' }
-	it('not declared, pre-read absent, walletStatus no_key: onboarding (data kept)', () => {
+	it('not_reported, pre-read absent, walletStatus no_key: onboarding (data kept)', () => {
 		expect(nativeStartRoute({ ...NOT_DECLARED, pre: { kind: 'absent' } })).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
 	})
-	it('not declared, pre-read valid: restore', () => {
+	it('not_reported, pre-read valid: restore', () => {
 		expect(nativeStartRoute({ ...NOT_DECLARED, pre: { kind: 'valid' } })).toEqual({ route: 'restore', reason: 'pre_valid' })
 	})
-	it('not declared, pre-read cipher or locked: the unlock page', () => {
+	it('not_reported, pre-read cipher or locked: the unlock page', () => {
 		expect(nativeStartRoute({ ...NOT_DECLARED, pre: { kind: 'cipher' } }).route).toBe('native_locked')
 		expect(nativeStartRoute({ ...NOT_DECLARED, pre: { kind: 'locked' } }).route).toBe('native_locked')
 	})
 	it('declared but the envelope is an error (unknown, unknown), pre-read absent: retry, never onboarding', () => {
 		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'unknown', hasKey: 'unknown', walletStatus: 'no_key' })).toEqual({ route: 'retry', reason: 'read_failed' })
-	})
-	it('the iOS shape with nativeLocked false (parsed as absent, hasKey false), pre-read absent: onboarding', () => {
-		const state = parsePasscodeStatus({ set: false, locked: false, hasKey: false, walletState: 'absent', nativeLocked: false })
-		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: state, hasKey: false, walletStatus: 'no_key' })).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
-	})
-	it('nativeLocked not a boolean (unknown), pre-read absent: retry, never onboarding', () => {
-		const state = parsePasscodeStatus({ set: false, locked: false, hasKey: false, walletState: 'absent', nativeLocked: 'false' })
-		expect(state).toBe('unknown')
-		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: state, hasKey: 'unknown', walletStatus: 'no_key' }).route).toBe('retry')
 	})
 })

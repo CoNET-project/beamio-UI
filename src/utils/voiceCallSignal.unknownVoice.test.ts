@@ -45,4 +45,30 @@ describe('isUnknownVoiceProtocolChatType', () => {
 			},
 		})).toBe(false)
 	})
+
+	// B2 / J224: case-insensitive voice* prefix; allow-list names stay case-sensitive (SDK).
+	it.each(['Voice_Foo_v1', 'VOICE_END_V2', 'Voice_call_offer_v1'] as const)(
+		'true for case-variant unknown/mismatched allow name %s',
+		(type) => {
+			expect(isUnknownVoiceProtocolChatType({ type })).toBe(true)
+		},
+	)
+
+	it('Voice_message_v1 (wrong case) is unknown — allow name is case-sensitive like SDK', () => {
+		expect(isUnknownVoiceProtocolChatType({ type: 'Voice_message_v1', fragmentHash: '0xab' })).toBe(true)
+		expect(isUnknownVoiceProtocolChatType({ type: 'voice_message_v1', fragmentHash: '0xab' })).toBe(false)
+	})
+
+	it.each([5, 6, 7, 8] as const)('true when unknown voice* sits at nesting layer %s (depth budget 8)', (layer) => {
+		// 1-indexed layer k ⇒ object depth k-1 when visit starts at 0 (Android L33/L46).
+		let nested: unknown = { type: 'voice_call_foo_v1' }
+		for (let i = 1; i < layer; i += 1) nested = { wrap: nested }
+		expect(isUnknownVoiceProtocolChatType(nested)).toBe(true)
+	})
+
+	it('true when unknown voice* is nested in base64 JSON (SDK BeamioVoiceInboundGuard.decodeBase64Utf8)', () => {
+		const inner = Buffer.from(JSON.stringify({ type: 'voice_end_v2' }), 'utf8').toString('base64')
+		expect(isUnknownVoiceProtocolChatType({ text: inner })).toBe(true)
+		expect(isUnknownVoiceProtocolChatType(inner)).toBe(true)
+	})
 })

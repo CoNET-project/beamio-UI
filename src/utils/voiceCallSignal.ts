@@ -66,32 +66,82 @@ function voiceSignalFields(raw: unknown): Partial<VoiceCallSignal> | null {
 	return null
 }
 
+const UNKNOWN_VOICE_MAX_DEPTH = 8
+const BASE64_COMPACT = /^[A-Za-z0-9+/]+={0,2}$/
+
+/** Match Android `parseJson`: only objects/arrays, never bare scalars. */
+function parseJsonObjectOrArray(text: string): unknown | null {
+	const trimmed = text.trim()
+	if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null
+	try {
+		return JSON.parse(trimmed)
+	} catch {
+		return null
+	}
+}
+
+/**
+ * Match Android `decodeBase64Utf8` (BeamioVoiceInboundGuard.kt L92–97).
+ * Avoid `TextDecoder({ fatal: true })` — jsdom/Jest can throw on valid UTF-8 JSON bytes.
+ */
+function decodeBase64Utf8(text: string): string | null {
+	const compact = text.replace(/\s+/g, '')
+	if (!compact || compact.length % 4 !== 0 || !BASE64_COMPACT.test(compact)) return null
+	try {
+		if (typeof Buffer !== 'undefined') {
+			return Buffer.from(compact, 'base64').toString('utf8')
+		}
+		const binary = atob(compact)
+		const bytes = new Uint8Array(binary.length)
+		for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+		return new TextDecoder('utf-8').decode(bytes)
+	} catch {
+		return null
+	}
+}
+
 /**
  * Plaintext chat whose nested `type` looks like a voice* protocol frame but is
  * not one of the six signals and not a chat voice bar (`voice_message_v1`).
- * Same four-layer `text` walk as {@link voiceSignalFields}; does not read `voiceMessage`.
+ * Aligned with Android `BeamioVoiceInboundGuard` / iOS `BeamioVoiceMailboxGuard`:
+ * lowercase `voice` prefix, depth 8, allow-list names case-sensitive, JSON + base64 nesting.
+ * Does not read `voiceMessage`.
  */
 export function isUnknownVoiceProtocolChatType(raw: unknown): boolean {
-	let value: unknown = raw
-	for (let depth = 0; depth < 4; depth += 1) {
+	const visit = (value: unknown, depth: number): boolean => {
+		if (depth >= UNKNOWN_VOICE_MAX_DEPTH || value == null) return false
 		if (typeof value === 'string') {
-			try {
-				value = JSON.parse(value)
-			} catch {
-				return false
+			const trimmed = value.trim()
+			const asJson = parseJsonObjectOrArray(trimmed)
+			if (asJson != null) return visit(asJson, depth + 1)
+			const decoded = decodeBase64Utf8(trimmed)
+			if (decoded != null) {
+				const nested = parseJsonObjectOrArray(decoded)
+				if (nested != null) return visit(nested, depth + 1)
+			}
+			return false
+		}
+		if (Array.isArray(value)) {
+			return value.some((item) => visit(item, depth + 1))
+		}
+		if (typeof value !== 'object') return false
+		const candidate = value as { type?: unknown; text?: unknown; command?: unknown }
+		for (const key of ['type', 'command'] as const) {
+			const name = candidate[key]
+			if (typeof name !== 'string') continue
+			if (!name.toLowerCase().startsWith('voice')) continue
+			if (key === 'type' && name === 'voice_message_v1') continue
+			if (KNOWN_VOICE_CALL_SIGNAL_TYPES.has(name as VoiceCallSignal['type'])) continue
+			return true
+		}
+		for (const nested of Object.values(candidate)) {
+			if (typeof nested === 'string' || (nested && typeof nested === 'object')) {
+				if (visit(nested, depth + 1)) return true
 			}
 		}
-		if (!value || typeof value !== 'object') return false
-		const candidate = value as { type?: unknown; text?: unknown }
-		if (typeof candidate.type === 'string') {
-			if (KNOWN_VOICE_CALL_SIGNAL_TYPES.has(candidate.type as VoiceCallSignal['type'])) return false
-			if (candidate.type === 'voice_message_v1') return false
-			if (candidate.type.startsWith('voice')) return true
-		}
-		if (typeof candidate.text !== 'string') return false
-		value = candidate.text
+		return false
 	}
-	return false
+	return visit(raw, 0)
 }
 
 export function parseVoiceCallSignal(raw: unknown): VoiceCallSignal | null {

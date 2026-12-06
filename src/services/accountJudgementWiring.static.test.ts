@@ -20,18 +20,19 @@ describe('the storage read: browser residuals reach the entry classifier', () =>
 	})
 })
 
-describe('the native state: walletState from passcodeStatus is the only basis ', () => {
-	it('the query sends passcodeStatus and reads walletState through the strict parser', () => {
-		expect(native).toContain("export const NATIVE_PASSCODE_STATUS_COMMAND = 'passcodeStatus'")
-		expect(native).toContain('const walletState = parsePasscodeStatus(p.result)')
+describe('the native state after J246: queryNativePasscodeStatus is not_reported only', () => {
+	it('never sends shell passcodeStatus; always returns not_reported', () => {
+		expect(native).toContain('shell passcodeStatus removed (J246)')
+		expect(native).toContain("return { walletState: 'not_reported', hasKey: 'not_reported' }")
+		expect(native).not.toContain("export const NATIVE_PASSCODE_STATUS_COMMAND = 'passcodeStatus'")
+		expect(native).not.toContain('const walletState = parsePasscodeStatus(p.result)')
 	})
 })
 
 describe('the gate: judged from the read and walletState; undetermined never onboards; locked shows the passcode page (GY)', () => {
-	it('the shell reads walletState first (one passcodeStatus read); a locked walletState shows the passcode page, judged again after the unlock', () => {
+	it('the shell reads walletState first; a locked walletState shows the passcode page, judged again after the unlock', () => {
 		expect(gate).toContain('const passcode = await capStatusRead(reqId, queryNativePasscodeStatus')
 		expect(gate).toContain('shellWalletState = passcode.walletState')
-		// the locked state is the unlock action of the judgement (accountJudgement.test.ts, "native locked: undetermined, the passcode page")
 		expect(judgeShell('absent', 'locked')).toEqual({ account: 'undetermined', action: 'unlock' })
 		expect(gate).toContain("if (judged.action === 'unlock' && (shellWalletState === 'locked' || shellWalletStatus === 'locked')) {")
 	})
@@ -56,7 +57,6 @@ describe('the gate: judged from the read and walletState; undetermined never onb
 
 describe('the account creation page keeps a confirmed local key', () => {
 	it('createRecover asks the local store first; a confirmed wallet needs the explicit alongside action', () => {
-		// Key-only rule: a record with no readable phrase is kept and the new wallet is made beside it (walletRecordGroups.ts)
 		expect(beamio).toContain("if (options.createNewAlongside && (!keptBeside || options.mustReuseKey)) throw new LocalCreateError('local_wallet_unconfirmed')")
 		expect(beamio).toContain("const source = options.createNewAlongside || keptBeside || onboardingPass ? 'create_new' : recoverSourceOf({")
 		expect(beamio).toContain("const keptBeside = local.status === 'loaded' && mnemonicSignal === 'absent'")
@@ -64,4 +64,3 @@ describe('the account creation page keeps a confirmed local key', () => {
 		expect(beamio).toContain("const temp = source === 'reuse_local' && local.status === 'loaded'")
 	})
 })
-
