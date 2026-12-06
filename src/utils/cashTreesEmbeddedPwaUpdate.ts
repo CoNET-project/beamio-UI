@@ -62,12 +62,12 @@ function hasEmbeddedPwaOtaCapability(): boolean {
 }
 
 /**
- * True only when a shell has both the apply bridge and the OTA capability, and
- * the session has not been told `not_supported`.
+ * True when a shell exposes `applyEmbeddedPwaUpdate` as a function, and the
+ * session has not been told `not_supported`. Capability declaration is not
+ * required (J201 / J213 / D65 OTA).
  */
 export function isEmbeddedPwaOtaSupported(): boolean {
   if (otaTurnedOffThisSession) return false
-  if (!hasEmbeddedPwaOtaCapability()) return false
   return isIosEmbeddedPwaBridgeReady() || isAndroidEmbeddedPwaBridgeReady()
 }
 

@@ -13,6 +13,7 @@ import ChatList, { BrowserIncomingChatCall, type ChatListOpenOptions } from './c
 import { rememberedRingingV4Offers, sameCallId, type VoiceCallSignal } from '@/utils/voiceCallSession'
 import { normalizeAddressKey } from '@/utils/beamioAddressProfileRegistry'
 import { useBeamioTagDatabase } from '@/providers/BeamioTagDatabaseProvider'
+import { tu } from '@/locale/beamioLocale'
 
 type ChatRouteLocationState = {
 	chatBackToDiscoverMerchantCard?: string
@@ -44,6 +45,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 	const previousOwnerRef = useRef(chatAccount)
 	const [autoVoiceCallAction, setAutoVoiceCallAction] = useState<'accept' | 'reject' | null>(null)
 	const [autoVoiceCallOffer, setAutoVoiceCallOffer] = useState<ChatListOpenOptions['voiceOffer']>()
+	const [handoffVoiceError, setHandoffVoiceError] = useState<string | null>(null)
 	const [voiceCallActive, setVoiceCallActive] = useState(false)
 	// Decline from the list's incoming card: the thread mounts hidden only to send
 	// the reject, so the caller's conversation never opens.
@@ -112,33 +114,81 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 
 	const selectedItemProcess = async (item11: searchResult) => {
 		const profile: profile = profiles?.[0]
-		if (!profile || (chatData?.address && chatDataOwner === String(profile.keyID || '').trim().toLowerCase())) {
-			return
-		}
+		if (!profile) return
 		const owner = String(profile.keyID || '').trim().toLowerCase()
-
-		const { autoVoiceCallAction, autoVoiceCallOffer, ...restOfState } =
+		const { autoVoiceCallAction: routeAction, autoVoiceCallOffer: routeOffer, ...restOfState } =
 			(location.state as ChatRouteLocationState) ?? {}
+		const chatAlreadyOpen = !!(chatData?.address && chatDataOwner === owner)
+		const peer = normalizeAddressKey(item11.address)
+		const offerStillRinging = (offer: NonNullable<typeof routeOffer>) =>
+			rememberedRingingV4Offers(profile.keyID, item11.address).some(
+				(candidate) =>
+					sameCallId(candidate.callId, offer.callId) && sameCallId(candidate.sessionId, offer.sessionId),
+			)
+
+		// S2 latent: Chat already mounted — still hand off Accept (same peer) or open the caller's thread.
+		if (chatAlreadyOpen) {
+			if (routeAction === 'accept' && routeOffer) {
+				navigate(location.pathname, { replace: true, state: restOfState })
+				if (normalizeAddressKey(chatData!.address) === peer) {
+					if (!offerStillRinging(routeOffer)) {
+						setHandoffVoiceError(tu('call.held.answer'))
+						return
+					}
+					setAutoVoiceCallAction('accept')
+					setAutoVoiceCallOffer(routeOffer)
+					setThreadHidden(false)
+					setShowFooter(false)
+					return
+				}
+				// Different peer with Accept: fall through and open that peer's thread.
+			} else {
+				return
+			}
+		}
+
 		let thread: chatData | null
-		if (autoVoiceCallOffer) {
+		if (routeOffer) {
 			// The portal action is a one-time handoff, including when its offer has already ended.
 			navigate(location.pathname, { replace: true, state: restOfState })
-			const selectedOfferIsRinging = () => rememberedRingingV4Offers(profile.keyID, item11.address).some(offer =>
-				sameCallId(offer.callId, autoVoiceCallOffer.callId) && sameCallId(offer.sessionId, autoVoiceCallOffer.sessionId))
-			if (!selectedOfferIsRinging()) return
-			const peer = normalizeAddressKey(item11.address)
 			const chats = Array.isArray(profile.chats) ? profile.chats : []
-			thread = chats.find(chat => chat?.address && normalizeAddressKey(chat.address) === peer)
+			const openPeerThread = async (): Promise<chatData | null> =>
+				chats.find((chat) => chat?.address && normalizeAddressKey(chat.address) === peer)
 				?? await createInboundChatSession(item11.address, profile.privateKeyArmor, item11, { skipKeyFetch: true })
-			if (!selectedOfferIsRinging()) return
+
+			if (!offerStillRinging(routeOffer)) {
+				// S2 latent: offer ended before handoff — open thread and show existing inline alert.
+				thread = await openPeerThread()
+				if (thread && currentOwnerRef.current === owner) {
+					setAutoVoiceCallAction(null)
+					setAutoVoiceCallOffer(undefined)
+					setChatData({ ...thread })
+					setChatDataOwner(owner)
+					setShowFooter(false)
+					setHandoffVoiceError(tu('call.held.answer'))
+				}
+				return
+			}
+			thread = await openPeerThread()
+			if (!offerStillRinging(routeOffer)) {
+				if (thread && currentOwnerRef.current === owner) {
+					setAutoVoiceCallAction(null)
+					setAutoVoiceCallOffer(undefined)
+					setChatData({ ...thread })
+					setChatDataOwner(owner)
+					setShowFooter(false)
+					setHandoffVoiceError(tu('call.held.answer'))
+				}
+				return
+			}
 		} else {
 			thread = await initMessage(profile, item11)
 		}
 		if (!thread) return
 		if (currentOwnerRef.current !== owner) return
 
-		setAutoVoiceCallAction(autoVoiceCallAction ?? null)
-		setAutoVoiceCallOffer(autoVoiceCallOffer)
+		setAutoVoiceCallAction(routeAction ?? null)
+		setAutoVoiceCallOffer(routeOffer)
 		setChatData({ ...thread })
 		setChatDataOwner(owner)
 		setShowFooter(false)
@@ -286,6 +336,8 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 					setAutoVoiceCallOffer(undefined)
 				}}
 				onAutoVoiceRejectDone={onBackgroundRejectDone}
+				handoffVoiceError={handoffVoiceError}
+				onHandoffVoiceErrorConsumed={() => setHandoffVoiceError(null)}
 			/>
 			</div>
 		)}

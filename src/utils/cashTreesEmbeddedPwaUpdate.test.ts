@@ -63,12 +63,12 @@ describe('embedded PWA OTA protocol (0.52.935)', () => {
 		expect(() => mod.requestEmbeddedPwaUpdateApply()).not.toThrow()
 	})
 
-	it('(negative): bridge function present but capability NOT declared -> not supported, bridge not called', () => {
+	it('(positive): bridge function present but capability NOT declared -> supported, apply called once', () => {
 		const { apply } = installIosBridge({ capability: false })
 		const mod = loadModule()
-		expect(mod.isEmbeddedPwaOtaSupported()).toBe(false)
+		expect(mod.isEmbeddedPwaOtaSupported()).toBe(true)
 		mod.requestEmbeddedPwaUpdateApply()
-		expect(apply).not.toHaveBeenCalled()
+		expect(apply).toHaveBeenCalledTimes(1)
 	})
 
 	it('W3b (negative): capability declared on the Android global with the same name is honoured, bridge still required', () => {
@@ -97,7 +97,7 @@ describe('embedded PWA OTA protocol (0.52.935)', () => {
 		expect(apply).not.toHaveBeenCalled()
 	})
 
-	it('(negative): embeddedPwaUpdateAvailable while unsupported -> listener never called', () => {
+	it('(positive): embeddedPwaUpdateAvailable with bridge but no capability -> listener receives pending', () => {
 		installIosBridge({ capability: false })
 		const mod = loadModule()
 		const listener = jest.fn()
@@ -108,7 +108,11 @@ describe('embedded PWA OTA protocol (0.52.935)', () => {
 			}),
 		)
 		off()
-		expect(listener).not.toHaveBeenCalled()
+		expect(listener).toHaveBeenCalledTimes(1)
+		expect(listener.mock.calls[0][0]).toEqual({
+			currentVer: '0.52.935',
+			pendingVer: '0.52.999',
+		})
 	})
 
 	it('W5b (positive control): the same event is delivered when the shell declares the capability', () => {

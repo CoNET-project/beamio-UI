@@ -40,7 +40,7 @@ import { nextPeerChatData, routeFieldsDiffer, applyPeerRouteToRows, pinnedChatDa
 import { IpfsImg } from '@/components/IpfsImg'
 import {
 	beginBrowserVoiceCall, bindBrowserVoiceCall, attachBrowserVoiceController, finishBrowserVoiceCall,
-	setBrowserVoiceWindow, type BrowserCallEnd, type BrowserVoiceCall,
+	hasBrowserVoiceCall, setBrowserVoiceWindow, type BrowserCallEnd, type BrowserVoiceCall,
 } from '@/services/browserVoiceCallLifecycle'
 import {
   ArrowUp,
@@ -1822,6 +1822,9 @@ type ChatProps = {
 	onAutoVoiceCallActionHandled?: () => void
 	/** An auto "reject" has been sent (or there was nothing to reject). */
 	onAutoVoiceRejectDone?: () => void
+	/** One-shot failure from chat index handoff (silent accept drop). Uses existing voice alert. */
+	handoffVoiceError?: string | null
+	onHandoffVoiceErrorConsumed?: () => void
 	onVoiceCallActive?: (active: boolean) => void
 	onShowThread?: () => void
 	threadHidden?: boolean
@@ -2005,7 +2008,7 @@ const discardCallSetup = (call: BrowserVoiceCall | null) => {
 	if (call) finishBrowserVoiceCall(call, {cause: 'setup_failed', notifyPeer: false})
 }
 
-function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, autoVoiceCallOffer, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, onVoiceCallActive, onShowThread, threadHidden = false }: ChatProps) {
+function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, autoVoiceCallOffer, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, handoffVoiceError, onHandoffVoiceErrorConsumed, onVoiceCallActive, onShowThread, threadHidden = false }: ChatProps) {
 	const navigate = useNavigate()
 	const chatRouteVisible = useLocation().pathname.toLowerCase() === '/chat'
 	const [text, setText] = useState("")
@@ -3880,12 +3883,28 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const acceptVoiceCall = useCallback(async (offerOverride?: VoiceCallSignal | null) => {
 		const offer = offerOverride || incomingVoiceOffer
 		const callerEoa = recoverVoiceCallOfferSigner(offer as VoiceCallSignal | null)
-		if (!offer || !callerEoa || incomingVoiceAction !== 'idle' || !V4_RELAY_INTEROP_READY) return
+		// S3: every pre-3891 exit must leave a page-inline English alert; keep action idle.
+		if (incomingVoiceAction !== 'idle') return
+		if (!V4_RELAY_INTEROP_READY) {
+			setVoiceError(VOICE_RELAY_OPEN_ERROR)
+			return
+		}
+		if (!offer || !callerEoa) {
+			setVoiceError(callHeldText('answer'))
+			return
+		}
 		if (offer.proto === 4 && isCashTreesNativeWebView() && !nativeV4HostRuntimeReady(offer.to || '')) {
 			setVoiceError(tu('call.upgrade.incoming'))
 			return
 		}
-		if (!beginCall()) return
+		if (!beginCall()) {
+			setVoiceError(
+				hasBrowserVoiceCall()
+					? tu('recovery.native.busy')
+					: tu('account.unavailable.no_account'),
+			)
+			return
+		}
 		const browserCall = browserCallRef.current
 		armVoicePlayback()
 		setIncomingVoiceAction('accepting')
@@ -3899,6 +3918,16 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const answerToken = ++voiceStartTokenRef.current
 		const answerEnded = () => answerToken !== voiceStartTokenRef.current
 		let earlyMicStream: MediaStream | null = null
+		/** S2: never leave incomingVoiceAction stuck on 'accepting' without a visible alert. */
+		const failAccept = (message: string) => {
+			discardCallSetup(browserCall)
+			earlyMicStream?.getTracks().forEach((track) => track.stop())
+			earlyMicStream = null
+			setVoiceError(message)
+			setVoiceCallConnecting(false)
+			setVoiceCallState('idle')
+			setIncomingVoiceAction('idle')
+		}
 		if (getCashTreesNativeNfcHost() === 'android' && navigator.mediaDevices?.getUserMedia) {
 			const relayEarly = (line: string) => {
 				try {
@@ -3943,11 +3972,15 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				for (let attempt = 0; attempt < earlyDelaysMs.length; attempt += 1) {
 					const delay = earlyDelaysMs[attempt] ?? 0
 					if (delay > 0) await sleepEarly(delay)
-					if (answerEnded()) return
+					if (answerEnded()) {
+						failAccept(tu('pgp.temporary.body'))
+						return
+					}
 					try {
 						earlyMicStream = await navigator.mediaDevices.getUserMedia(voiceCaptureConstraints(true))
 						if (answerEnded()) {
 							earlyMicStream.getTracks().forEach(track => track.stop())
+							failAccept(tu('pgp.temporary.body'))
 							return
 						}
 						voiceCallStreamRef.current = earlyMicStream
@@ -3979,12 +4012,32 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}
 		// the answer goes to the CALLER's verified key and route, read from the caller's own chat record. The open chat is
 		// not the caller's record, so its copy is never used here. A caller without a verified key gets no answer (held).
+		// S1: do not change the 3988 key gate. S2: bound resolve with a timeout so Accept cannot hang forever.
+		const PEER_MATERIAL_ACCEPT_TIMEOUT_MS = 15_000
+		let peerTimedOut = false
+		let timeoutId: number | undefined
+		const callerPeer = await Promise.race([
+			resolvePeerVoiceMaterialAsync(profiles?.[0]?.chats, callerEoa, privateKey),
+			new Promise<{ peerPgp: string; peerRoute: string }>((resolve) => {
+				timeoutId = window.setTimeout(() => {
+					peerTimedOut = true
+					resolve({ peerPgp: '', peerRoute: '' })
+				}, PEER_MATERIAL_ACCEPT_TIMEOUT_MS) as unknown as number
+			}),
+		])
+		if (timeoutId !== undefined) window.clearTimeout(timeoutId)
+		if (answerEnded()) {
+			failAccept(tu('pgp.temporary.body'))
+			return
+		}
+		if (peerTimedOut) {
+			failAccept(tu('pgp.temporary.body'))
+			return
+		}
 		let route = ''
 		let recipientPgp = ''
 		let routeReadFailed = false
 		let answerHeldCode: string | undefined
-		const callerPeer = await resolvePeerVoiceMaterialAsync(profiles?.[0]?.chats, callerEoa, privateKey)
-		if (answerEnded()) return
 		if (callerPeer.peerPgp && callerPeer.peerRoute) {
 			route = callerPeer.peerRoute
 			recipientPgp = callerPeer.peerPgp
@@ -3992,49 +4045,37 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			answerHeldCode = 'caller_not_verified'
 		}
 		if (answerHeldCode) {
-			discardCallSetup(browserCall)
-			earlyMicStream?.getTracks().forEach((track) => track.stop())
-			setVoiceError(callHeldText("answer"))
-			setVoiceCallConnecting(false)
-			setVoiceCallState('idle')
-			setIncomingVoiceAction('idle')
+			failAccept(callHeldText('answer'))
 			return
 		}
 		if (!route || !recipientPgp) {
-			discardCallSetup(browserCall)
-			earlyMicStream?.getTracks().forEach((track) => track.stop())
-			setVoiceError(
+			failAccept(
 				!recipientPgp && !routeReadFailed
 					? 'Voice calling requires the contact to register Chat encryption first.'
 					: 'Voice calling could not resolve the contact mailbox route. Please try again.',
 			)
-			setVoiceCallConnecting(false)
-			setVoiceCallState('idle')
-			setIncomingVoiceAction('idle')
 			return
 		}
 		const answerCapability = await probeCallCapabilityNow()
-		if (answerEnded()) return
+		if (answerEnded()) {
+			failAccept(tu('pgp.temporary.body'))
+			return
+		}
 		if (!callAllowed(answerCapability)) {
-			discardCallSetup(browserCall)
 			// Fail closed and visible (the decision): the incoming call is not answered; the update prompt shows.
-			setVoiceError(tu('call.upgrade.incoming'))
-			setVoiceCallConnecting(false)
-			setVoiceCallState('idle')
-			setIncomingVoiceAction('idle')
+			failAccept(tu('call.upgrade.incoming'))
 			return
 		}
 		voicePeerRouteRef.current = route
 		voicePeerWalletRef.current = callerEoa
 		try {
 			const mailboxAligned = await alignLiveGossipRouteToChain(privateKey, allNodes)
-			if (answerEnded()) return
+			if (answerEnded()) {
+				failAccept(tu('pgp.temporary.body'))
+				return
+			}
 			if (!mailboxAligned) {
-				discardCallSetup(browserCall)
-				earlyMicStream?.getTracks().forEach((track) => track.stop())
-				setVoiceError(mailboxAlignErrorMessage())
-				setVoiceCallConnecting(false)
-				setVoiceCallState('idle')
+				failAccept(mailboxAlignErrorMessage())
 				return
 			}
 			const localWallet = new ethers.Wallet(privateKey).address
@@ -4047,22 +4088,22 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				allNodes,
 				bindBrowserCall: browserCall ? identity => bindBrowserVoiceCall(browserCall, identity) : undefined,
 			})
-			if (browserCall && !attachBrowserVoiceController(browserCall, controller)) return
+			if (browserCall && !attachBrowserVoiceController(browserCall, controller)) {
+				failAccept(VOICE_RELAY_OPEN_ERROR)
+				return
+			}
 			if (!isCashTreesNativeWebView()) voiceControllerRef.current = controller
 			const channel = await controller.acceptIncoming(offer as VoiceCallSignal)
 			if (answerEnded()) {
 				if (!browserCall) void controller.end(false)
+				failAccept(tu('pgp.temporary.body'))
 				return
 			}
 			const nativeShellOwnsAccept = isCashTreesNativeWebView() && !channel
 			if (!channel && !nativeShellOwnsAccept) {
-				discardCallSetup(browserCall)
 				if (voiceControllerRef.current === controller) voiceControllerRef.current = null
-				earlyMicStream?.getTracks().forEach((track) => track.stop())
-				setVoiceError(VOICE_RELAY_OPEN_ERROR)
-				setVoiceCallConnecting(false)
 				setIncomingVoiceOffer(null)
-				setVoiceCallState('idle')
+				failAccept(VOICE_RELAY_OPEN_ERROR)
 				return
 			}
 			voiceControllerRef.current = controller
@@ -4111,7 +4152,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			if (!nativeShellOwnsAccept) {
 				forgetIncomingVoiceOffer(offer.callId, offer.sessionId)
 				await startVoiceMedia(earlyMicStream)
-				if (answerEnded()) return
+				if (answerEnded()) {
+					failAccept(tu('pgp.temporary.body'))
+					return
+				}
 			} else {
 				// Shell owns mic uplink + AES Accept; stop unused WebView GUM.
 				earlyMicStream?.getTracks().forEach((track) => track.stop())
@@ -4120,12 +4164,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			setVoiceCallConnecting(false)
 			setVoiceCallMinimized(false)
 		} catch {
-			earlyMicStream?.getTracks().forEach((track) => track.stop())
-			if (answerEnded()) return
-			discardCallSetup(browserCall)
-			setVoiceError('This voice call request is invalid or expired.')
-			setVoiceCallConnecting(false)
-			setVoiceCallState('idle')
+			if (answerEnded()) {
+				failAccept(tu('pgp.temporary.body'))
+				return
+			}
+			failAccept(tu('call.held.answer'))
 		} finally {
 			if (!answerEnded()) setIncomingVoiceAction('idle')
 		}
@@ -4726,6 +4769,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const autoVoiceCallActionHandledRef = useRef<string | null>(null)
 	const remoteRejectHandledRef = useRef<string | null>(null)
 	const remoteEndHandledRef = useRef<string | null>(null)
+	useEffect(() => {
+		if (!handoffVoiceError) return
+		setVoiceError(handoffVoiceError)
+		onHandoffVoiceErrorConsumed?.()
+	}, [handoffVoiceError, onHandoffVoiceErrorConsumed])
 	useEffect(() => {
 		if (!autoVoiceCallAction) return
 		const offer = autoVoiceCallOffer
