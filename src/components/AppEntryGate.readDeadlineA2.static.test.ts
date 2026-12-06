@@ -82,7 +82,7 @@ describe('J47 3: no read-failure wait skips the read deadline', () => {
 
 describe('J48: no qualifying phrase, a private key alone included, goes to the onboarding; no compatibility route', () => {
 	it('a not_ready walletStatus with key_only routes straight to the onboarding (no hold, no deadline)', () => {
-		expect(JUDGEMENT).toContain("if (input.walletStatus === 'not_ready') return { route: 'onboard', reason: input.notReadyReason === 'key_only' ? 'key_only' : 'confirmed_absent' }")
+		expect(JUDGEMENT).toContain("if (input.walletStatus === 'not_ready') return { route: 'onboard', reason: 'confirmed_absent' }")
 	})
 
 	it('the gate has no key-only hold route for the start (the compatibility route is closed)', () => {

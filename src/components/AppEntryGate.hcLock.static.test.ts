@@ -73,7 +73,7 @@ describe('key_only entry (2026-11-20 start route supersedes the 2026-11-18 pre-r
 		})
 		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'absent', hasKey: false, walletStatus: 'not_ready', notReadyReason: 'key_only' })).toEqual({
 			route: 'onboard',
-			reason: 'key_only',
+			reason: 'confirmed_absent',
 		})
 		const at = gate.indexOf("if (outcome.route === 'onboard') {")
 		expect(at).toBeGreaterThan(0)
