@@ -160,8 +160,6 @@ afterEach(() => {
 
 describe('chat bridge access guard (real chatWorkerBridge, counting client)', () => {
 	test('ordinary browser selects the real JS factory and its Worker factory without invoking a native client', async () => {
-		const prevFlag = process.env.REACT_APP_QA_ACK_ORDER_HOOK
-		process.env.REACT_APP_QA_ACK_ORDER_HOOK = 'true'
 		jest.resetModules()
 		const win = window as unknown as { CashTreesIOS?: unknown; CashTreesAndroid?: unknown }
 		const oldIos = win.CashTreesIOS; const oldAndroid = win.CashTreesAndroid
@@ -183,29 +181,17 @@ describe('chat bridge access guard (real chatWorkerBridge, counting client)', ()
 			expect(fakeWorker).toHaveBeenCalledTimes(1)
 			expect(fakeWorker.mock.instances[0]).toBeTruthy()
 			expect(bridge.isNativeChatListenOwner()).toBe(false)
-			const trace = require('../utils/qaAckOrder').qaSendTraceList() as Array<{ stage: string; mode?: string }>
-			expect(trace.find((e) => e.stage === 'listener_selector')).toMatchObject({ mode: 'browser_js' })
-			expect(trace.find((e) => e.stage === 'listener_sdk_factory')).toMatchObject({ mode: 'unknown', outcome: 'browser_js' })
-			expect(trace.find((e) => e.stage === 'listener_sdk_init_call')).toMatchObject({ mode: 'unknown', outcome: 'browser_js' })
-			expect(trace.find((e) => e.stage === 'listener_worker_created')).toMatchObject({ mode: 'browser_js', outcome: 'browser_js' })
 		} finally {
 			;(globalThis as unknown as { Worker: unknown }).Worker = originalWorker
 			if (oldIos === undefined) delete win.CashTreesIOS; else win.CashTreesIOS = oldIos
 			if (oldAndroid === undefined) delete win.CashTreesAndroid; else win.CashTreesAndroid = oldAndroid
-			if (prevFlag === undefined) delete process.env.REACT_APP_QA_ACK_ORDER_HOOK; else process.env.REACT_APP_QA_ACK_ORDER_HOOK = prevFlag
-			delete (window as unknown as Record<string, unknown>).__beamioQaAckOrder
 		}
 	})
 
-	test('browser mailbox markers follow ACK filtering and each actual SDK handoff attempt', async () => {
-		const prevBrowser = process.env.REACT_APP_QA_BROWSER_SEND_TRACE
-		const prevLegacy = process.env.REACT_APP_QA_ACK_ORDER_HOOK
-		process.env.REACT_APP_QA_BROWSER_SEND_TRACE = 'true'
-		delete process.env.REACT_APP_QA_ACK_ORDER_HOOK
+	test('browser mailbox ACK posts only the filtered, unsent hash and retries a refused SDK handoff once', async () => {
 		jest.resetModules()
 		const oldPost = mockOverrides.postOwnMailboxCommand
-		const order: string[] = []
-		const postOwnMailboxCommand = jest.fn(async () => { order.push('sdk'); return true })
+		const postOwnMailboxCommand = jest.fn(async (_command: Record<string, unknown>) => true)
 		mockOverrides.postOwnMailboxCommand = postOwnMailboxCommand
 		const validHash = `0x${'a'.repeat(64)}`
 		const alreadyAckedHash = `0x${'b'.repeat(64)}`
@@ -215,46 +201,33 @@ describe('chat bridge access guard (real chatWorkerBridge, counting client)', ()
 			const bridge = require('./chatWorkerBridge')
 			guard.unlockChatAccess(ACCT_A)
 			await startBridge(bridge, jest.fn(async () => '0xsig'))
-			const info = jest.spyOn(console, 'info').mockImplementation((line) => {
-				if (String(line).includes('mailbox_ack_request')) { order.push('marker'); throw new Error('diagnostic sink failed') }
-			})
 			const target = bridge.captureInboundAckTarget()
 			target.ackMailbox([])
 			target.ackMailbox(['not-a-hash'])
 			target.ackMailbox([alreadyAckedHash])
 			target.ackMailbox([validHash, validHash, 'bad'])
 			await flush(30)
-			expect(order).toEqual(['marker', 'sdk'])
+			// filtering: only the one valid, unsent hash reaches the SDK, and only once
 			expect(postOwnMailboxCommand).toHaveBeenCalledTimes(1)
-			const w = window as unknown as { __beamioQaBrowserSendTrace?: { sendTrace(): Array<Record<string, unknown>> } }
-			const markers = w.__beamioQaBrowserSendTrace!.sendTrace().filter((event) => event.stage === 'mailbox_ack_request')
-			expect(markers).toHaveLength(1)
-			expect(markers[0]).toMatchObject({ channel: 'mailbox_ack', stage: 'mailbox_ack_request', receipt_kind: 'not_applicable' })
-			expect(markers[0]).not.toHaveProperty('mode')
-			const exported = JSON.stringify(markers)
-			for (const secret of [validHash, alreadyAckedHash, ACCT_A, 'gossip_delivery_ack']) expect(exported).not.toContain(secret)
+			expect(postOwnMailboxCommand.mock.calls[0][0]).toMatchObject({ command: 'gossip_delivery_ack', walletAddress: ACCT_A, armorHash: validHash })
 
-			order.length = 0
-			postOwnMailboxCommand.mockImplementationOnce(() => { order.push('sdk'); throw new Error('synthetic SDK throw') })
-			postOwnMailboxCommand.mockImplementationOnce(async () => { order.push('sdk'); return true })
+			postOwnMailboxCommand.mockImplementationOnce(() => { throw new Error('synthetic SDK throw') })
+			postOwnMailboxCommand.mockImplementationOnce(async () => true)
 			target.ackMailbox([`0x${'e'.repeat(64)}`])
 			await flush(1_100)
-			expect(order).toEqual(['marker', 'sdk', 'marker', 'sdk'])
+			// one refused handoff is retried once with the same hash, and the retry is accepted
 			expect(postOwnMailboxCommand).toHaveBeenCalledTimes(3)
-			expect(w.__beamioQaBrowserSendTrace!.sendTrace().filter((event) => event.stage === 'mailbox_ack_request')).toHaveLength(3)
+			expect(postOwnMailboxCommand.mock.calls.slice(1).map(([c]) => c.armorHash)).toEqual([`0x${'e'.repeat(64)}`, `0x${'e'.repeat(64)}`])
 
 			await startBridge(bridge, jest.fn(async () => '0xsig'), '')
 			const noOwnerTarget = bridge.captureInboundAckTarget()
 			noOwnerTarget.ackMailbox([`0x${'c'.repeat(64)}`])
 			await flush(30)
-				expect(postOwnMailboxCommand).toHaveBeenCalledTimes(3)
-			expect(w.__beamioQaBrowserSendTrace!.sendTrace().filter((event) => event.stage === 'mailbox_ack_request')).toHaveLength(3)
+			// no owner: nothing is posted
+			expect(postOwnMailboxCommand).toHaveBeenCalledTimes(3)
 			bridge.stopWorkerGossip()
 		} finally {
 			mockOverrides.postOwnMailboxCommand = oldPost
-			if (prevBrowser === undefined) delete process.env.REACT_APP_QA_BROWSER_SEND_TRACE; else process.env.REACT_APP_QA_BROWSER_SEND_TRACE = prevBrowser
-			if (prevLegacy === undefined) delete process.env.REACT_APP_QA_ACK_ORDER_HOOK; else process.env.REACT_APP_QA_ACK_ORDER_HOOK = prevLegacy
-			delete (window as unknown as Record<string, unknown>).__beamioQaBrowserSendTrace
 		}
 	})
 

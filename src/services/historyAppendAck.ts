@@ -38,17 +38,15 @@ export const clearAppendFailure = (sendId: string | undefined): void => { if (se
 export const appendFailureOf = (sendId: string | undefined): AppendFailureCode | undefined => (sendId ? lastFailure.get(sendId) : undefined)
 export const resetAppendFailuresForTest = (): void => lastFailure.clear()
 
-export interface AppendAckHooks<O> {
+export interface AppendAckHooks {
 	/** the failure text of the append (never thrown out of here) */
 	onFail?: (message: string) => void
-	/** the second argument of the client's append (hook builds: the remote fault) */
-	opts?: O
 }
 
-export async function appendHistoryAck<E, O = undefined>(client: { history: { append(entry: E, opts?: O): Promise<unknown> } } | null | undefined, entry: E, hooks?: AppendAckHooks<O>): Promise<boolean> {
+export async function appendHistoryAck<E>(client: { history: { append(entry: E): Promise<unknown> } } | null | undefined, entry: E, hooks?: AppendAckHooks): Promise<boolean> {
 	if (!client) return false
 	try {
-		await (hooks?.opts !== undefined ? client.history.append(entry, hooks.opts) : client.history.append(entry))
+		await client.history.append(entry)
 		return true
 	} catch (ex) {
 		try { hooks?.onFail?.(ex instanceof Error ? ex.message : String(ex)) } catch { /* a diagnostic never decides anything */ }

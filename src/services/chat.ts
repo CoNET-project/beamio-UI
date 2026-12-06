@@ -5,9 +5,6 @@ import { sharedOfferGate } from '@/services/routeOfferGate'
 import { setTrustDecisionObserver, resolveTrustedRoute, setFirstPinRecorder, type FirstPinned } from '@/utils/recipientPublicKey'
 import { nextPeerChatData, applyPeerRouteToRows, FIRST_PIN_APPLIED_EVENT } from '@/services/peerRouteRecord'
 import { createChainIdGuard } from '@/services/chainIdGuard'
-import { qaSendStage, qaLine } from '@/utils/qaLog'
-import { QA_BROWSER_SEND_TRACE, qaFinishBrowserEntryRequest, qaStartBrowserEntryRequest, qaTraceBrowserSendCallsite } from '@/utils/qaAckOrder'
-import { QA_FUTURE_SAMPLE_TRACE, qaSampleBeginAttempt, qaSampleEntryPostFinish, qaSampleEntryPostStart, qaSampleFinishAttempt, qaSampleBeginChatInit, qaSampleBindChatInitScope, qaSampleChatInitRetryLink, qaSampleChatInitRetryLinkIsLive, qaSampleClearPendingChatInitRetry, qaSampleChatInitStage, qaSampleFinishChatInit, type QaChatInitAttempt, type QaChatInitRetryLink } from '@/utils/qaFutureSampleTrace'
 import { NATIVE_WALLET_READY_EVENT } from './nativeWallet'
 import { createColdStartBackoff } from './coldStartBackoff'
 import { getCachedHello, probeNativeCapabilities } from './nativeChatRouteRegister'
@@ -76,7 +73,7 @@ import { accountEoaFor } from '@/services/gossipAckSign'
 import { nativeMailboxProbeSign, type MailboxProbeCommand } from '@/services/nativeMailboxProbe'
 import { probeHasSigner, signMailboxProbe } from '@/services/mailboxProbeSigning'
 import { signAccountMessageFor } from '@/services/nativeSigning'
-import { qaTransportFaultGate } from '@/services/qaTransportFault'
+
 
 function chatBootLog(message: string, level: 'info' | 'warn' | 'error' = 'info'): void {
 	publishNativePwaLog(level, `[Chat] ${message}`)
@@ -267,10 +264,7 @@ const receiptRouteTrust = createReceiptRouteTrust({
 	readKey: (address) =>
 		resolveTrustedRoute({ address, chatData: storedChatRowOf(address)?.chatData }, lookupRecipientRecord).then(() => undefined),
 	gate: sharedOfferGate,
-	// QA only (codes and a public address prefix): what each decision was and what became of the route
-	log: (line) => {
-		if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', line)
-	},
+	log: () => undefined,
 })
 setTrustDecisionObserver((address, decision) => {
 	if (!isShellContext()) return
@@ -495,72 +489,44 @@ const ownRegisterBackoff = createOwnRegisterBackoff()
 let chatRetryTimer: ReturnType<typeof setTimeout> | undefined
 let chatRetryAttempt = 0
 let chatRetryArgs: Parameters<typeof initChat> | null = null
-let chatRetryQaLink: QaChatInitRetryLink | undefined
 
 const clearChatRetry = (resetBackoff: boolean) => {
 	if (chatRetryTimer !== undefined) clearTimeout(chatRetryTimer)
 	chatRetryTimer = undefined
-	const qaLink = chatRetryQaLink
-	chatRetryQaLink = undefined
-	if (QA_FUTURE_SAMPLE_TRACE) qaSampleClearPendingChatInitRetry(qaLink)
 	if (resetBackoff) chatRetryAttempt = 0
 }
 
 type ChatRetryScheduleOutcome = 'scheduled' | 'timer_pending_existing'
-const scheduleChatRetry = (reason: string, args: Parameters<typeof initChat>, delayMs?: number, qaRetryOf?: QaChatInitAttempt): ChatRetryScheduleOutcome => {
+const scheduleChatRetry = (reason: string, args: Parameters<typeof initChat>, delayMs?: number): ChatRetryScheduleOutcome => {
 	chatRetryArgs = args
-	const previousQaLink = chatRetryQaLink
-	chatRetryQaLink = undefined
-	if (QA_FUTURE_SAMPLE_TRACE && previousQaLink) qaSampleClearPendingChatInitRetry(previousQaLink)
 	if (chatRetryTimer !== undefined) {
-			if (QA_FUTURE_SAMPLE_TRACE && qaRetryOf !== undefined) {
-			qaSampleChatInitStage(qaRetryOf, 'chat_retry', 'timer_already_pending')
-			chatRetryQaLink = qaSampleChatInitRetryLink(qaRetryOf)
-		} else {
-			chatRetryQaLink = undefined
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleClearPendingChatInitRetry()
-		}
 		return 'timer_pending_existing'
 	}
 	const delay = delayMs ?? CHAT_RETRY_DELAYS_MS[Math.min(chatRetryAttempt, CHAT_RETRY_DELAYS_MS.length - 1)]
 	chatRetryAttempt += 1
-	if (QA_FUTURE_SAMPLE_TRACE && qaRetryOf !== undefined) {
-		qaSampleChatInitStage(qaRetryOf, 'chat_retry', 'scheduled')
-		chatRetryQaLink = qaSampleChatInitRetryLink(qaRetryOf)
-	} else {
-		chatRetryQaLink = undefined
-		if (QA_FUTURE_SAMPLE_TRACE) qaSampleClearPendingChatInitRetry()
-	}
 	chatBootLog(`initChat retry #${chatRetryAttempt} in ${delay / 1000}s (${reason})`, 'warn')
 	chatRetryTimer = setTimeout(() => {
 		chatRetryTimer = undefined
 		const retryArgs = chatRetryArgs
-		const qaLink = chatRetryQaLink
-		chatRetryQaLink = undefined
 		if (!retryArgs) {
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleClearPendingChatInitRetry(qaLink)
 			return
 		}
 		if (currentGossipAbortController && !currentGossipAbortController.signal.aborted) {
 			chatRetryAttempt = 0
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleClearPendingChatInitRetry(qaLink)
 			return
 		}
 		if (initChatInProgress) {
-			scheduleChatRetry('another start is running', retryArgs, undefined, QA_FUTURE_SAMPLE_TRACE && qaLink ? qaLink.attempt : undefined)
+			scheduleChatRetry('another start is running', retryArgs)
 			return
 		}
 		const [setProfiles, setAllNodes, setGossip, , newMessage] = retryArgs
-		const liveQaLink = QA_FUTURE_SAMPLE_TRACE && qaSampleChatInitRetryLinkIsLive(qaLink) ? qaLink : undefined
-		if (qaLink && !liveQaLink && QA_FUTURE_SAMPLE_TRACE) qaSampleClearPendingChatInitRetry(qaLink)
-		void initChat(setProfiles, setAllNodes, setGossip, false, newMessage, QA_FUTURE_SAMPLE_TRACE ? { trigger: 'auto_retry', ...(liveQaLink ? { retryLink: liveQaLink } : {}) } : undefined)
+		void initChat(setProfiles, setAllNodes, setGossip, false, newMessage)
 	}, delay)
 	return 'scheduled'
 }
 
-const scheduleChatRetryForInit = (reason: string, args: Parameters<typeof initChat>, delayMs: number | undefined, attempt: QaChatInitAttempt | undefined, causeStage?: Parameters<typeof qaSampleFinishChatInit>[2]): ChatRetryScheduleOutcome => {
-	const outcome = scheduleChatRetry(reason, args, delayMs, attempt)
-	if (QA_FUTURE_SAMPLE_TRACE) qaSampleFinishChatInit(attempt, outcome === 'scheduled' ? 'retry_scheduled' : 'retry_pending_existing', causeStage)
+const scheduleChatRetryForInit = (reason: string, args: Parameters<typeof initChat>, delayMs: number | undefined): ChatRetryScheduleOutcome => {
+	const outcome = scheduleChatRetry(reason, args, delayMs)
 	return outcome
 }
 
@@ -786,17 +752,14 @@ const shellChatStartDeps = (ctx: {
 	},
 });
 
-type QaChatRetryContext = { trigger: 'auto_retry'; retryLink?: QaChatInitRetryLink }
-
-export const initChat = async (setProfiles: (val: profile[]) => void, setAllNodes: (val: nodeInfo[]) => void, setGossip: (val: boolean) => void, gossip: boolean, newMessage: (val: string) => void, qaRetryContext?: QaChatRetryContext) => {
+export const initChat = async (setProfiles: (val: profile[]) => void, setAllNodes: (val: nodeInfo[]) => void, setGossip: (val: boolean) => void, gossip: boolean, newMessage: (val: string) => void) => {
 	if (initChatInProgress) {
 		chatBootLog('initChat skipped: already in progress', 'info')
 		return
 	}
 	// a shell takes the flag before the first await (the gossip decision and the shell state read): no second start can pass that window.
 	if (!isShellContext()) {
-		const qaInitAttempt = QA_FUTURE_SAMPLE_TRACE ? qaSampleBeginChatInit(qaRetryContext ? 'auto_retry' : 'unknown_trigger', qaRetryContext?.retryLink) : undefined
-		return initChatBody(setProfiles, setAllNodes, setGossip, gossip, newMessage, qaInitAttempt)
+		return initChatBody(setProfiles, setAllNodes, setGossip, gossip, newMessage)
 	}
 	initChatInProgress = true
 	// a shell start remembers its arguments from the first moment. Before this, only a RETRY or a stop kept them, so a start that ended with no_key (the restore
@@ -811,14 +774,13 @@ export const initChat = async (setProfiles: (val: profile[]) => void, setAllNode
 	}
 }
 
-const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: (val: nodeInfo[]) => void, setGossip: (val: boolean) => void, gossip: boolean, newMessage: (val: string) => void, qaInitAttempt?: QaChatInitAttempt): Promise<void> => {
+const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: (val: nodeInfo[]) => void, setGossip: (val: boolean) => void, gossip: boolean, newMessage: (val: string) => void): Promise<void> => {
 	// a live client bound to ANOTHER account is stopped and the start goes on; a gossip flag does not keep it.
 	const pageAccount = isShellContext()
 		? shellPageOwnerFromProfile(CoNET_Data?.profiles?.[0]?.keyID)
 		: (accountEoaFor(resolveSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0])) || '').toLowerCase()
 	const decision = gossipStartDecision({ gossip, bound: boundAccountOfActiveClient(), account: pageAccount, shell: isShellContext() })
 	if (decision === 'skip') {
-		if (QA_FUTURE_SAMPLE_TRACE) qaSampleFinishChatInit(qaInitAttempt, 'skipped', 'chat_init_attempt')
 		chatBootLog('initChat skipped: gossip already active', 'info')
 		return
 	}
@@ -907,7 +869,6 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 		if (allNodes?.length) setAllNodes(allNodes)
 		const temp = CoNET_Data
 		if (!temp || !temp?.profiles?.length) {
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleFinishChatInit(qaInitAttempt, 'profile_missing', 'profile_key')
 			chatBootLog('initChat abort: no profiles in CoNET_Data', 'warn')
 			setGossip(false)
 			return
@@ -915,39 +876,28 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 		const profiles: profile[] =  temp.profiles
 		let profile = profiles[0]
 		if (!profile) {
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleFinishChatInit(qaInitAttempt, 'profile_missing', 'profile_key')
 			chatBootLog('initChat abort: empty profiles[0]', 'warn')
 			setGossip(false)
 			return
 		}
-		if (QA_FUTURE_SAMPLE_TRACE) qaSampleBindChatInitScope(qaInitAttempt, profile)
 		if (!profile.privateKeyArmor || !isValidEthersPrivateKey(profile.privateKeyArmor)) {
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleChatInitStage(qaInitAttempt, 'profile_key', profile.privateKeyArmor ? 'profile_key_invalid' : 'identity_binding_unknown')
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleFinishChatInit(qaInitAttempt, 'profile_key_invalid', 'profile_key')
 			chatBootLog('initChat abort: privateKeyArmor invalid or missing', 'warn')
 			setGossip(false)
 			return
-		}
-		if (QA_FUTURE_SAMPLE_TRACE) {
-			qaSampleChatInitStage(qaInitAttempt, 'profile_key', 'profile_key_valid')
-			// The existing path does not compare profile.keyID to a newly-derived EOA here.
-			qaSampleChatInitStage(qaInitAttempt, 'profile_key', 'identity_binding_unknown')
 		}
 		let chatManager: IChat|undefined = profile?.chatManager
 		let routes: string = chatManager?.router||''
 		//		本地非初始化 或 pgpKey 不完整则重新生成
 		if (!chatManager || !isPgpKeyComplete(chatManager.pgpKey)) {
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleChatInitStage(qaInitAttempt, 'profile_key', 'pgp_incomplete')
-			const pgpData = await initBeamioPGPKeys(profile, allNodes ?? [], qaInitAttempt)
+			const pgpData = await initBeamioPGPKeys(profile, allNodes ?? [])
 			if (!pgpData) {
 				setGossip(false)
 				// plan A: a restore failure is shown to the user and is never retried automatically.
 				if (getPgpRestoreFailure()) {
-					if (QA_FUTURE_SAMPLE_TRACE) qaSampleFinishChatInit(qaInitAttempt, 'restore_blocked', 'restore_classification')
 					return
 				}
 				// Chain key unreadable right now: retry instead of making a new key.
-				scheduleChatRetryForInit('own chain key unreadable', [setProfiles, setAllNodes, setGossip, false, newMessage], undefined, qaInitAttempt)
+				scheduleChatRetryForInit('own chain key unreadable', [setProfiles, setAllNodes, setGossip, false, newMessage], undefined)
 				return
 			}
 
@@ -959,8 +909,6 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 			}
 			profile.chatManager = chatManager
 			routes = pgpData.routes || chatManager.router || ''
-		} else if (QA_FUTURE_SAMPLE_TRACE) {
-			qaSampleChatInitStage(qaInitAttempt, 'profile_key', 'pgp_complete')
 		}
 		if (!chatManager) {
 			setGossip(false)
@@ -978,14 +926,12 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 		// another key or no route registers the local key, on the mailbox the
 		// account already has; a random mailbox is only for a new account.
 		const localKeyID = await getPublicKeyArmoredKeyID(activeChat.pgpKey.publicKey || '').catch(() => '')
-		const ownChain = await readOwnChatChain(rr, profile.privateKeyArmor, qaInitAttempt)
+		const ownChain = await readOwnChatChain(rr, profile.privateKeyArmor)
 		const pgpState = classifyOwnPgp({ read: ownChain.read, localKeyID, hasLocalKey: !!activeChat.pgpKey?.privateKey })
-		if (QA_FUTURE_SAMPLE_TRACE) qaSampleChatInitStage(qaInitAttempt, 'restore_classification', pgpState.kind === 'ok' ? 'restore_ok' : pgpState.kind === 'failure' ? 'restore_failure' : pgpState.kind === 'read_error' ? 'restore_read_error' : 'new_account')
 		if (pgpState.kind === 'failure') {
 			setPgpRestoreFailure(pgpState.code, snapshotOfRead(ownChain.read))
 			chatBootLog(`initChat stopped: ${pgpState.code}; no registration, no new key, no retry`, 'warn')
 			setGossip(false)
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleFinishChatInit(qaInitAttempt, 'restore_blocked', 'restore_classification')
 			return
 		}
 		setPgpRestoreFailure(null)
@@ -1014,7 +960,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 			routes = plan.routeArmor
 		} else if (plan.action === 'wait-retry') {
 			setGossip(false)
-			scheduleChatRetryForInit('own chain record unreadable', ownRouteRetryArgs, undefined, qaInitAttempt, 'own_record')
+			scheduleChatRetryForInit('own chain record unreadable', ownRouteRetryArgs, undefined)
 			return
 		} else if (!isShellContext() && (isFirstOpenRefused(ownWallet) || !firstOpenRegisterAllowed(firstOpenDecisionNow({ read: ownChain.read, publicArmored: ownChain.publicArmored, pending: readPendingChatKey(profile) !== null, localChatKeyComplete: isPgpKeyComplete(activeChat.pgpKey), localChatKeyAutoGenerated: isAutoGeneratedChatKey(activeChat.pgpKey) })))) {
 			// a browser account registers by itself only when the first identity is confirmed (firstOpenPolicy.ts).
@@ -1035,7 +981,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 				if (pick.status === 'error') {
 					chatBootLog(`new mailbox: node check failed (${pick.reason}); retrying later`, 'warn')
 					setGossip(false)
-					scheduleChatRetryForInit('mailbox node check failed', ownRouteRetryArgs, undefined, qaInitAttempt, 'route_selection')
+					scheduleChatRetryForInit('mailbox node check failed', ownRouteRetryArgs, undefined)
 					return
 				}
 				randomNode = pick.status === 'ok' ? pick.node : null
@@ -1049,7 +995,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 				chatBootLog(`own mailbox: registration failed ${ownRegisterBackoff.failures()}x; next try in ${Math.ceil(registerWaitMs / 1000)}s`, 'warn')
 				if (plan.target === 'random') {
 					setGossip(false)
-					scheduleChatRetryForInit('mailbox registration backoff', ownRouteRetryArgs, registerWaitMs, qaInitAttempt, 'first_open_policy')
+					scheduleChatRetryForInit('mailbox registration backoff', ownRouteRetryArgs, registerWaitMs)
 					return
 				}
 				// An existing mailbox: keep listening on it; the recheck waits too.
@@ -1069,7 +1015,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 					if (firstOpenSend === 'refused') markFirstOpenRefused(ownWallet)
 					if (firstOpenSend === 'busy') {
 						setGossip(false)
-					scheduleChatRetryForInit('first open busy in another tab', ownRouteRetryArgs, undefined, qaInitAttempt, 'first_open_policy')
+					scheduleChatRetryForInit('first open busy in another tab', ownRouteRetryArgs, undefined)
 						return
 					}
 					registered = firstOpenSend === 'registered'
@@ -1115,12 +1061,12 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 				if (!registered && plan.target === 'random') {
 					// A new account whose registration failed has no mailbox yet.
 					setGossip(false)
-				scheduleChatRetryForInit('mailbox registration failed', ownRouteRetryArgs, ownRegisterBackoff.remainingMs(Date.now()), qaInitAttempt, 'first_open_policy')
+				scheduleChatRetryForInit('mailbox registration failed', ownRouteRetryArgs, ownRegisterBackoff.remainingMs(Date.now()))
 					return
 				}
 			} else {
 				setGossip(false)
-				scheduleChatRetryForInit('no CoNET nodes for a new mailbox', ownRouteRetryArgs, undefined, qaInitAttempt, 'route_selection')
+				scheduleChatRetryForInit('no CoNET nodes for a new mailbox', ownRouteRetryArgs, undefined)
 				return
 			}
 		}
@@ -1148,7 +1094,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 		if (!allNodes?.length) {
 			chatBootLog('initChat abort: no CoNET gossip nodes', 'warn')
 			setGossip(false)
-			scheduleChatRetryForInit('no CoNET nodes', [setProfiles, setAllNodes, setGossip, false, newMessage], undefined, qaInitAttempt, 'route_selection')
+			scheduleChatRetryForInit('no CoNET nodes', [setProfiles, setAllNodes, setGossip, false, newMessage], undefined)
 			return
 		}
 	
@@ -1161,7 +1107,6 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 			activeChat.pgpKey.publicKey ?? '',
 			newMessage,
 			undefined,
-			qaInitAttempt,
 		)
 		if (!started && getPgpRestoreFailure()) {
 			setGossip(false)
@@ -1170,9 +1115,8 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 		if (!started) {
 			chatBootLog('initChat: gossip listen did not start — clearing gossip flag for retry', 'warn')
 			setGossip(false)
-			scheduleChatRetryForInit('listen did not start', [setProfiles, setAllNodes, setGossip, false, newMessage], undefined, qaInitAttempt, 'listener_ready')
+			scheduleChatRetryForInit('listen did not start', [setProfiles, setAllNodes, setGossip, false, newMessage], undefined)
 		} else {
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleFinishChatInit(qaInitAttempt, 'listener_started', 'listener_ready')
 			clearChatRetry(true)
 			if (!routeConfirmed) {
 				startOwnRouteRecheck(activeChat.router, profile.privateKeyArmor, localKeyID, allNodes, ownRouteRetryArgs)
@@ -1182,12 +1126,10 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 		chatBootLog(`initChat error: ${(error as Error)?.message ?? String(error)}`, 'error')
 		setGossip(false)
 		if (getPgpRestoreFailure()) {
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleFinishChatInit(qaInitAttempt, 'restore_blocked', 'restore_classification')
 			return
 		}
-		scheduleChatRetryForInit('error', [setProfiles, setAllNodes, setGossip, false, newMessage], undefined, qaInitAttempt, 'chat_init_terminal')
+		scheduleChatRetryForInit('error', [setProfiles, setAllNodes, setGossip, false, newMessage], undefined)
 	} finally {
-		if (QA_FUTURE_SAMPLE_TRACE) qaSampleFinishChatInit(qaInitAttempt, 'unknown_terminal')
 		initChatInProgress = false
 	}
 	}
@@ -1246,14 +1188,12 @@ export const regeneratePgpKeyByUser = async (): Promise<PgpRegenerateOutcome> =>
 	return { ok: false, reason: 'no_failure' }
 }
 
-export const initBeamioPGPKeys = async (profile: profile, nodes: nodeInfo[] = [], qaInitAttempt?: QaChatInitAttempt): Promise<initBeamioPGPKeysRet|null> => {
+export const initBeamioPGPKeys = async (profile: profile, nodes: nodeInfo[] = []): Promise<initBeamioPGPKeysRet|null> => {
 	// Shell: PGP keys are native (identity.native-keys); the page generates none.
 	if (isShellContext()) return null
 	
 	const keyInfo = await getOwnKeysFromCoNETPGPSC(profile.privateKeyArmor)
-	if (QA_FUTURE_SAMPLE_TRACE) qaSampleChatInitStage(qaInitAttempt, 'own_fast_read', keyInfo?.privateArmored ? 'keys_with_private' : keyInfo ? 'public_only' : 'no_result')
 	if (keyInfo?.privateArmored) {
-		if (QA_FUTURE_SAMPLE_TRACE) qaSampleChatInitStage(qaInitAttempt, 'restore_classification', 'restore_ok')
 		return {
 			privateKey: keyInfo.privateArmored,
 			publicKey: keyInfo.publicArmored,
@@ -1266,11 +1206,10 @@ export const initBeamioPGPKeys = async (profile: profile, nodes: nodeInfo[] = []
 	// the chain holds nothing we could ever load (no record, no blob, or a blob
 	// our key cannot open). A failed read returns null so initChat retries;
 	// a new key here would overwrite the user's key on chain.
-	const own = await readOwnChatChain(keyInfo, profile.privateKeyArmor, qaInitAttempt)
+	const own = await readOwnChatChain(keyInfo, profile.privateKeyArmor)
 	// plan A: a restore failure (backup missing or not openable) is shown and stops here. A failed read is not a
 	// failure and is retried; it clears a failure shown earlier. Only the user's click may make a new key (regeneratePgpKeyByUser).
 	const restore = classifyOwnPgp({ read: own.read, localKeyID: '', hasLocalKey: false })
-	if (QA_FUTURE_SAMPLE_TRACE) qaSampleChatInitStage(qaInitAttempt, 'restore_classification', restore.kind === 'ok' ? 'restore_ok' : restore.kind === 'new_account' ? 'new_account' : restore.kind === 'failure' ? 'restore_failure' : 'restore_read_error')
 	if (restore.kind === 'failure') {
 		setPgpRestoreFailure(restore.code, snapshotOfRead(own.read))
 		chatBootLog(`initBeamioPGPKeys stopped: ${restore.code}; no new key, no retry`, 'warn')
@@ -1304,11 +1243,9 @@ export const initBeamioPGPKeys = async (profile: profile, nodes: nodeInfo[] = []
 	const pending = readPendingChatKey(profile)
 	const decision = firstOpenDecisionNow({ read: own.read, publicArmored: own.publicArmored, pending: pending !== null, localChatKeyComplete: isPgpKeyComplete(profile.chatManager?.pgpKey), localChatKeyAutoGenerated: isAutoGeneratedChatKey(profile.chatManager?.pgpKey) })
 	if (!firstOpenRegisterAllowed(decision)) {
-		if (QA_FUTURE_SAMPLE_TRACE) qaSampleChatInitStage(qaInitAttempt, 'first_open_policy', 'blocked')
 		chatBootLog(`initBeamioPGPKeys: first open ${decision}; no new key now`, 'warn')
 		return null
 	}
-	if (QA_FUTURE_SAMPLE_TRACE) qaSampleChatInitStage(qaInitAttempt, 'first_open_policy', 'eligible')
 	if (decision === 'resume_pending' && pending) {
 		return { privateKey: pending.privateKey, publicKey: pending.publicKey, keyID: pending.keyID, routes: '', origin: 'auto' }
 	}
@@ -1316,31 +1253,18 @@ export const initBeamioPGPKeys = async (profile: profile, nodes: nodeInfo[] = []
 	// receives none: the worker answers a status. A registration is read back by the normal chain path on the next start (initChat retries).
 	let status: FirstOpenResult | null
 	try {
-		status = await firstOpenInWorker(profile, nodes, qaInitAttempt)
+		status = await firstOpenInWorker(profile, nodes)
 	} catch (ex: unknown) {
-		if (QA_FUTURE_SAMPLE_TRACE) qaSampleChatInitStage(qaInitAttempt, 'first_open_worker', 'first_open_error')
 		chatBootLog(`initBeamioPGPKeys: first open in the worker failed (${(ex as Error)?.message ?? 'error'}); retried later`, 'warn')
 		return null
-	}
-	if (QA_FUTURE_SAMPLE_TRACE) {
-		const resultStatus = status && typeof status === 'object' && typeof status.status === 'string' ? status.status : undefined
-		const firstOpenStatus = resultStatus === 'ready' ? 'first_open_ready'
-			: resultStatus === 'pending_confirm' ? 'first_open_pending'
-				: resultStatus === 'unknown' ? 'first_open_unknown'
-					: resultStatus === 'restore_failed' ? 'first_open_restore_failed'
-						: resultStatus === 'registering' ? 'first_open_registering'
-							: resultStatus === 'error' ? 'first_open_error'
-								: 'first_open_unknown'
-		qaSampleChatInitStage(qaInitAttempt, 'first_open_worker', firstOpenStatus)
 	}
 	chatBootLog(`initBeamioPGPKeys: first open in the worker: ${status?.status ?? 'no_answer'}; no key on the page`)
 	return null
 }
 
 /** The chat worker's first open for this profile's wallet. The page passes only the encrypt-only sealing key and public inputs. */
-const firstOpenInWorker = async (profile: profile, nodes: nodeInfo[], qaInitAttempt?: QaChatInitAttempt): Promise<FirstOpenResult | null> => {
+const firstOpenInWorker = async (profile: profile, nodes: nodeInfo[]): Promise<FirstOpenResult | null> => {
 	if (isShellContext()) return null
-	if (QA_FUTURE_SAMPLE_TRACE) qaSampleChatInitStage(qaInitAttempt, 'first_open_worker', 'started')
 	const eoa = new ethers.Wallet(profile.privateKeyArmor).address
 	// the legacy backup layout keys AES-GCM with SHA-256 of the account key string (walletCore's password form: 0x + lower-case hex)
 	const sealKey = await legacySealCryptoKey('0x' + profile.privateKeyArmor.replace(/^0x/i, '').toLowerCase())
@@ -1357,7 +1281,7 @@ const firstOpenInWorker = async (profile: profile, nodes: nodeInfo[], qaInitAtte
 		currentMailbox: null,
 		nodes: (nodes || []).filter((n) => String(n.domain || '').trim() && String(n.armoredPublicKey || '').trim()).map((n) => ({ domain: String(n.domain), armoredPublicKey: String(n.armoredPublicKey) })),
 	}
-	return runPageFirstOpen(request, pageAccountSigner(profile.privateKeyArmor), qaInitAttempt)
+	return runPageFirstOpen(request, pageAccountSigner(profile.privateKeyArmor))
 }
 
 /** Our own encrypted PGP private key: loaded, absent on chain, or not openable with our key. Throws on RPC error. */
@@ -1388,7 +1312,6 @@ const probeOwnPrivateBlob = async (privateKeyArmor: string): Promise<{ state: Ow
 const readOwnChatChain = async (
 	rr: Awaited<ReturnType<typeof getOwnKeysFromCoNETPGPSC>>,
 	privateKeyArmor: string,
-	qaInitAttempt?: QaChatInitAttempt,
 ) => {
 	if (process.env.REACT_APP_SHELL_BUILD === 'true') throw new Error('pgp_not_in_shell') // Boundary: own-PGP reads are not built into a shell; the native SDK reads them.
 	const own = await readOwnChainState({
@@ -1409,14 +1332,6 @@ const readOwnChatChain = async (
 		},
 		probeBlob: () => probeOwnPrivateBlob(privateKeyArmor),
 	})
-	if (QA_FUTURE_SAMPLE_TRACE) {
-		qaSampleChatInitStage(qaInitAttempt, 'own_record', own.read.status === 'error' ? 'read_error' : own.read.status === 'empty' ? 'empty' : 'record')
-		if (own.read.status === 'ok') {
-			qaSampleChatInitStage(qaInitAttempt, 'own_private_blob', own.read.privateBlob === 'ok' ? 'blob_ok' : own.read.privateBlob === 'missing' ? 'blob_missing' : own.read.privateBlob === 'undecryptable' ? 'blob_undecryptable' : 'blob_error')
-		} else {
-			qaSampleChatInitStage(qaInitAttempt, 'own_private_blob', 'unknown')
-		}
-	}
 	if (own.read.status === 'error') chatBootLog(`own chain read failed: ${own.read.reason}`, 'warn')
 	return own
 }
@@ -2151,7 +2066,6 @@ export const connectToGossipNode = async (
 	pgpPublicArmored: string,
 	newMessage: (val: string) => void,
 	publicEoa?: string,
-	qaInitAttempt?: QaChatInitAttempt,
 ): Promise<boolean> => {
   // Already listening: do NOT tear down + reconnect (that flaps SI setUserOnlineOnMe).
   // LoadingPage + AppShell both call initChat; second call must be a no-op — BUT only when
@@ -2241,7 +2155,7 @@ export const connectToGossipNode = async (
         pgpPublicKeyArmored: pgpPublicArmored,
         nodes,
         rootSignal,
-			...(QA_FUTURE_SAMPLE_TRACE && qaInitAttempt !== undefined ? { qaChatInitAttempt: qaInitAttempt } : {}),
+			...({}),
 		onLine: (line) => {
           // A wake bounce may abort this signal while the offer is already decrypted.
           // Deliver the line first; dropping it leaves CallStyle on the generic title.
@@ -2495,12 +2409,10 @@ export const sendMessage = async (
 ): Promise<boolean> => {
 	// unit e: the UI lock refuses the send before signing or any bridge request.
 	if (chatAccessRefused('send')) {
-		qaSendStage('access_refused')
 		return false
 	}
 	if (!entryNodes?.length) {
 		console.error('[sendMessage] no entry nodes')
-		qaSendStage('no_entry')
 		return false
 	}
 	// Entry A must not be the recipient's mailbox B (B would see the sender IP).
@@ -2511,7 +2423,6 @@ export const sendMessage = async (
 		// Without the recipient's mailbox route the message cannot be wrapped to
 		// it, and an unwrapped message shows the recipient key ID to the entry.
 		console.error('[sendMessage] recipient mailbox unknown; not sent')
-		qaSendStage('no_route')
 		return false
 	}
 	// Rule 19: neither mailbox may be used as entry, including DNS case aliases.
@@ -2545,14 +2456,11 @@ export const sendMessage = async (
 		)
 	}
 	// Open an attempt only after the native early return, in the ordinary browser JS send path.
-	const qaSampleAttempt = QA_FUTURE_SAMPLE_TRACE ? qaSampleBeginAttempt(opts?.qaSampleSendId) : undefined
 	try {
-	if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') { try { qaTraceBrowserSendCallsite(opts?.qaSendId, opts?.qaAttemptToken) } catch { /* diagnostics never change send behavior */ } }
 
 	const from = accountEoaFor(privateKeyArmor)
 	const pageSendContext = capturePageSendContext(from, String(CoNET_Data?.profiles?.[0]?.keyID ?? ''))
 	if (!pageSendContext) {
-		qaSendStage('wallet_changed')
 		return false
 	}
 	const signMessage = await signAccountMessageFor({ kind: 'envelope', message: text, privateKeyArmor })
@@ -2617,11 +2525,6 @@ export const sendMessage = async (
 		return false
 	}
 	const body = JSON.stringify({ data: postData })
-	// hook variant only (qaTransportFault.ts, "模拟传输故障"): this page's own request fails in a controlled way, before any node is picked; the armor is already stored, the rest is the normal path
-	if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && (await qaTransportFaultGate(SEND_ATTEMPT_TIMEOUT_MS))) {
-		console.warn('[sendMessage] simulated transport fault')
-		return false
-	}
 	const tried = new Set<string>()
 	const started = Date.now()
 	// One entry at a time; the next only after a clear failure (network error or
@@ -2632,17 +2535,11 @@ export const sendMessage = async (
 		if (!node) break
 		// Recheck after every await and immediately before the HTTP request. A browser client can outlive the wallet that started it.
 		if (!pageSendContextIsCurrent(pageSendContext, String(CoNET_Data?.profiles?.[0]?.keyID ?? ''))) {
-			qaSendStage('wallet_changed')
 			return false
 		}
 		tried.add(node.domain)
 		const url = conetNodeUrl(node.domain)
 		if (!url) continue
-		let qaRequest
-		if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') {
-			try { qaRequest = qaStartBrowserEntryRequest(opts?.qaSendId, opts?.qaAttemptToken) } catch { qaRequest = undefined }
-		}
-		const sampleRequest = QA_FUTURE_SAMPLE_TRACE ? qaSampleEntryPostStart(qaSampleAttempt) : undefined
 		try {
 			const res = await postWithTimeout(url, {
 				method: 'POST',
@@ -2654,14 +2551,9 @@ export const sendMessage = async (
 			// Wallet ownership may change while the request is in flight. The request cannot
 			// be recalled, but a late response must not complete or release the old wallet's queue item.
 			if (!pageSendContextIsCurrent(pageSendContext, String(CoNET_Data?.profiles?.[0]?.keyID ?? ''))) {
-				if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') { try { qaFinishBrowserEntryRequest(qaRequest, 'unknown', 'wallet_changed') } catch { /* diagnostics only */ } }
-				if (QA_FUTURE_SAMPLE_TRACE) qaSampleEntryPostFinish(sampleRequest, 'wallet_changed')
-				qaSendStage('wallet_changed')
 				return false
 			}
 			if (!res.ok) {
-				if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') { try { qaFinishBrowserEntryRequest(qaRequest, 'http_failure') } catch { /* diagnostics only */ } }
-				if (QA_FUTURE_SAMPLE_TRACE) qaSampleEntryPostFinish(sampleRequest, 'http_failure')
 				console.warn(`[sendMessage] ${url} → HTTP ${res.status}`)
 				markGossipNodeBad(node.domain)
 				continue
@@ -2669,14 +2561,9 @@ export const sendMessage = async (
 			// a body that cannot be read is NOT an empty body: it is an unknown answer, this attempt failed
 			const answer = await res.text().then((t) => t, () => null)
 			if (!pageSendContextIsCurrent(pageSendContext, String(CoNET_Data?.profiles?.[0]?.keyID ?? ''))) {
-				if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') { try { qaFinishBrowserEntryRequest(qaRequest, 'unknown', 'wallet_changed') } catch { /* diagnostics only */ } }
-				if (QA_FUTURE_SAMPLE_TRACE) qaSampleEntryPostFinish(sampleRequest, 'wallet_changed')
-				qaSendStage('wallet_changed')
 				return false
 			}
 			const classification = classifySendAnswerDetailed(answer, postDigest)
-			if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') { try { qaFinishBrowserEntryRequest(qaRequest, classification.diagnostic) } catch { /* diagnostics only */ } }
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleEntryPostFinish(sampleRequest, classification.verdict === 'bound' ? classification.diagnostic === 'duplicate' ? 'bound_duplicate' : 'bound_stored' : classification.verdict === 'legacy_empty' ? 'legacy_empty' : classification.diagnostic === 'unknown' || classification.diagnostic === 'unreadable' ? 'unknown' : 'rejected')
 			const verdict = classification.verdict
 			if (verdict === 'reject') {
 				console.warn(`[sendMessage] ${url} → answer is not a receipt for this message`)
@@ -2686,8 +2573,6 @@ export const sendMessage = async (
 			opts?.onReceipt?.({ kind: verdict, digest: postDigest })
 			return true
 		} catch (ex: any) {
-			if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') { try { qaFinishBrowserEntryRequest(qaRequest, 'no_response') } catch { /* diagnostics only */ } }
-			if (QA_FUTURE_SAMPLE_TRACE) qaSampleEntryPostFinish(sampleRequest, 'no_response')
 			// Chrome often labels bare network / missing-ACAO failures as CORS
 			// ("strict-origin-when-cross-origin"). Prefer explicit fetch error text.
 			console.warn(`[sendMessage] ${url} → ${ex?.name || 'error'}: ${ex?.message || ex}`)
@@ -2698,7 +2583,6 @@ export const sendMessage = async (
 	console.error('[sendMessage] all entry POSTs failed', [...tried])
 	return false
 	} finally {
-		if (QA_FUTURE_SAMPLE_TRACE) qaSampleFinishAttempt(qaSampleAttempt)
 	}
 }
 

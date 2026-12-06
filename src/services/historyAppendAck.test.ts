@@ -38,7 +38,7 @@ describe('appendHistoryAck (the ACK of history.append)', () => {
 
 describe('the bridge hands its live client to the primitive (wiring)', () => {
 	const bridge = readFileSync(join(__dirname, 'chatWorkerBridge.ts'), 'utf8')
-	it('appendWorkerHistoryAck is appendHistoryAck over the active client; adds only the failure code, the hook option and the success clear (no other path to a "true")', () => {
+	it('appendWorkerHistoryAck is appendHistoryAck over the active client; adds only the failure code and the success clear (no other path to a "true")', () => {
 		expect(bridge).toMatch(/export const appendWorkerHistoryAck = \(entry: Omit<HistoryEntry, 'seq'>\): Promise<boolean> => \{/)
 		expect(bridge).toMatch(/return appendHistoryAck\(activeClient, entry, \{/)
 		expect(bridge).toMatch(/import \{ appendFailureCodeOf, appendHistoryAck, clearAppendFailure, noteAppendFailure \} from '\.\/historyAppendAck'/)

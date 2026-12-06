@@ -182,27 +182,12 @@ describe('armor reuse across rejected attempts, retries, a forced reload and rec
 		endpoint.state.mode = 'ok'
 		install(endpoint)
 		setHomeHandoffEgressState('pending', '0x2222222222222222222222222222222222222222', 1)
-		const prevHook = process.env.REACT_APP_QA_ACK_ORDER_HOOK
-		process.env.REACT_APP_QA_ACK_ORDER_HOOK = 'true'
-		const trace = require('@/utils/qaAckOrder') as typeof import('@/utils/qaAckOrder')
-		const sendId = 'SENSITIVE-BROWSER-SEND-ID'
-		const attemptToken = trace.qaStartSendAttempt(sendId)!
-		const before = trace.qaSendTraceList().length
 		try {
-			const sent = await chat.sendMessage(keyPublic, 'browser synthetic message', 'SYNTHETIC-PRIV', NODES, { recipientRouteArmored: route, qaSendId: sendId, qaAttemptToken: attemptToken })
+			const sent = await chat.sendMessage(keyPublic, 'browser synthetic message', 'SYNTHETIC-PRIV', NODES, { recipientRouteArmored: route })
 			expect(sent).toBe(true)
+			// the send went out through the page POST path: exactly one entry POST
 			expect(endpoint.state.posts).toBe(1)
-			const events = trace.qaSendTraceList().slice(before)
-			expect(events.find((e) => e.stage === 'send_callsite')).toMatchObject({ mode: 'unknown', outcome: 'browser_js', reason: 'listener_not_confirmed' })
-			const start = events.find((e) => e.stage === 'entry_post_start')!
-			const result = events.find((e) => e.stage === 'entry_post_result')!
-			expect(start).toMatchObject({ mode: 'unknown', attempt: expect.any(String), request: expect.any(String), reason: 'listener_not_confirmed' })
-			expect(result).toMatchObject({ mode: 'unknown', attempt: start.attempt, request: start.request, receipt_kind: 'unknown', reason: 'listener_not_confirmed' })
-			expect(JSON.stringify(events)).not.toContain(sendId)
 		} finally {
-			trace.qaEndSendAttempt(attemptToken)
-			if (prevHook === undefined) delete process.env.REACT_APP_QA_ACK_ORDER_HOOK
-			else process.env.REACT_APP_QA_ACK_ORDER_HOOK = prevHook
 			resetHomeHandoffEgressForTests()
 		}
 	})

@@ -204,7 +204,6 @@ describe('armor reuse: a retry of the same sendId posts the first armor, never a
 		expect(answerGuardAt).toBeGreaterThan(answerAt)
 		expect(classifyAt).toBeGreaterThan(answerGuardAt)
 		expect(receiptAt).toBeGreaterThan(src.indexOf('const verdict = classification.verdict', classifyAt))
-		expect(src.slice(answerGuardAt, classifyAt)).toContain("qaSendStage('wallet_changed')")
 		expect(src.slice(answerGuardAt, classifyAt)).toContain('return false')
 		const chat = fs.readFileSync(path.join(__dirname, '../pages/chat/chat.tsx'), 'utf8')
 		expect(chat).toMatch(/const got = await armorContextFor\(\{ rowSendId: \(messagesRef\.current \|\| \[\]\)\.find\(x => x\.id === tempId\)\?\.sendId, wire, queue: sendQueueRef\.current \}\)/)
