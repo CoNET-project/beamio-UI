@@ -1,6 +1,7 @@
 import { BrowserChatHost, BrowserChatOutlet } from '@/components/BrowserChatHost'
 import { closeBrowserVoiceCall, switchBrowserVoiceAccount } from '@/services/browserVoiceCallLifecycle'
-import { switchVoiceV4RecipientAccount } from '@/services/voiceV4RecipientKeys'
+import { accountPgpKeyIds, switchVoiceV4RecipientAccount } from '@/services/voiceV4RecipientKeys'
+import { cachedOwnPgpPublic } from '@/services/ownPgpPublic'
 import { isUnknownVoiceProtocolChatType, isV4VoiceSignalText } from '@/utils/voiceCallSignal'
 import type { VoiceCallSignal } from '@/utils/voiceCallSession'
 import { classifyProtectedV4, publishBrowserV4Accept } from '@/services/voiceV4Inbox'
@@ -2613,6 +2614,8 @@ function AppShell() {
 						})
 						return !!(row?.status === 'answered' || row?.answeredAt)
 					},
+					// the account's own key IDs from the synchronous cache only (no shell request, no storage read)
+					accountKeyIds: () => accountPgpKeyIds(cachedOwnPgpPublic(profile).publicArmor),
 				},
 			)
 			if (protectedV4?.kind === 'retired') {

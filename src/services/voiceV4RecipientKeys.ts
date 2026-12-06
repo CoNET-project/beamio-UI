@@ -155,6 +155,29 @@ export async function voiceV4RecipientIds(armor: unknown): Promise<string[]> {
   }
 }
 
+/** Read PKESK recipient key IDs without decrypting: every ID as written (the anonymous wildcard included); undefined when the armor does not parse. */
+export async function voiceV4RawRecipientIds(armor: string): Promise<string[] | undefined> {
+  try {
+    const {readMessage} = await import('openpgp')
+    const message = await readMessage({ armoredMessage: armor })
+    return message.getEncryptionKeyIDs().map(id => id.toHex())
+  } catch {
+    return undefined
+  }
+}
+
+/** The account's own PGP key IDs: the primary key and every subkey, lowercase hex. undefined when the material is empty or unreadable. */
+export async function accountPgpKeyIds(publicArmor: string): Promise<ReadonlySet<string> | undefined> {
+  if (!publicArmor) return undefined
+  try {
+    const {readKey} = await import('openpgp')
+    const key = await readKey({ armoredKey: publicArmor })
+    return new Set(key.getKeyIDs().map(id => id.toHex()))
+  } catch {
+    return undefined
+  }
+}
+
 export async function matchingVoiceV4Recipients<T extends RecipientChannel>(
   channels: readonly T[], recipientIds: readonly string[],
 ): Promise<T[]> {

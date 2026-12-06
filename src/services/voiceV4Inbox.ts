@@ -1,6 +1,6 @@
 /** Protected pre-connection callbacks and the current browser call. */
 import type { V4Channel } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
-import { knownVoiceV4Recipients, loadVoiceV4Recipients, matchingVoiceV4Recipients, rememberVoiceV4Recipients, voiceV4RecipientIds } from './voiceV4RecipientKeys'
+import { knownVoiceV4Recipients, loadVoiceV4Recipients, matchingVoiceV4Recipients, rememberVoiceV4Recipients, voiceV4RawRecipientIds } from './voiceV4RecipientKeys'
 import { acceptV4SchemaOk, controlV4SchemaOk, type V4Accept, type V4Control, type V4Offer } from './voiceV4Schema'
 import { verifyAcceptV4 } from './voiceV4Verification'
 import { createBrowserVoiceEphemeralV4 } from './voiceEphemeralV4'
@@ -44,6 +44,35 @@ type ProtectedV4Disposition = {kind:'chat' | 'retired' | 'rejected'} | {kind:'si
 export type ClassifyProtectedV4Options = {
   /** True when this callId/sessionId is already answered on this device (5A pre-connect gate). */
   isCallAnswered?: (callId: string, sessionId: string) => boolean
+  /**
+   * The account's own PGP key IDs (primary and subkeys). Without them, or when they cannot be read (undefined), an armor
+   * addressed to no known key keeps the chat classification.
+   */
+  accountKeyIds?: () => Promise<ReadonlySet<string> | undefined>
+}
+
+const ZERO_KEY_ID = '0000000000000000'
+const KEY_ID_HEX = /^[0-9a-f]{16}$/
+
+/**
+ * An armor addressed only to keys that are neither the account's nor retained is a temporary-key frame whose key is no
+ * longer retained (for example a ringing, reject, timeout or end frame that arrives after its recipient record has lapsed). It is rejected here,
+ * not stored as chat. Anything less certain keeps the chat classification: no account key set, an anonymous (wildcard)
+ * recipient, a non-hex ID, or an ID that belongs to the account or to a retained key.
+ */
+async function isUnretainedTemporaryFrame(
+  rawIds: readonly string[] | undefined, known: ReadonlyMap<string, number>, opts?: ClassifyProtectedV4Options,
+): Promise<boolean> {
+  if (!opts?.accountKeyIds || !rawIds?.length) return false
+  if (!rawIds.every(id => KEY_ID_HEX.test(id) && id !== ZERO_KEY_ID)) return false
+  let accountIds: ReadonlySet<string> | undefined
+  try {
+    accountIds = await opts.accountKeyIds()
+  } catch {
+    return false
+  }
+  if (!accountIds?.size) return false
+  return rawIds.every(id => !accountIds.has(id) && !known.has(id))
 }
 
 const CONTROL_PRE_CONNECT_TYPES = new Set([
@@ -58,15 +87,18 @@ export async function classifyProtectedV4(
   opts?: ClassifyProtectedV4Options,
 ): Promise<ProtectedV4Disposition> {
   if (typeof armor !== 'string' || !armor.trimStart().startsWith('-----BEGIN PGP MESSAGE-----')) return {kind:'chat'}
+  // One read of the PKESK recipient IDs serves the read-failure branch and every check below.
+  const rawIds = await voiceV4RawRecipientIds(armor)
+  const ids = (rawIds ?? []).filter(id => id !== ZERO_KEY_ID)
   let knownAtStart: ReadonlyMap<string, number> | undefined
   try {
     knownAtStart = await loadVoiceV4Recipients(localAccount, now)
   } catch {
     // A failed read cannot prove that a real OpenPGP body is ordinary chat.
-    return {kind:(await voiceV4RecipientIds(armor)).length ? 'rejected' : 'chat'}
+    return {kind:ids.length ? 'rejected' : 'chat'}
   }
+  if (knownAtStart && await isUnretainedTemporaryFrame(rawIds, knownAtStart, opts)) return {kind:'rejected'}
   if (!knownAtStart?.size) return {kind:'chat'}
-  const ids = await voiceV4RecipientIds(armor)
   if (!ids.some(id => knownAtStart.has(id))) return {kind:'chat'}
   const knownDisposition = (): ProtectedV4Disposition => {
     const known = knownVoiceV4Recipients(localAccount, now)
