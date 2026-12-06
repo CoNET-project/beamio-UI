@@ -10,8 +10,8 @@ export type NativePresence = 'has' | 'confirmed_none' | 'unknown'
 export type NativePresenceInput = {
 	/** walletStatus status, or 'unknown' when the snapshot is not known. */
 	ws: 'unlocked' | 'locked' | 'phrase_only' | 'not_ready' | 'no_key' | 'unknown'
-	/** walletStatus notReadyReason, read only on not_ready. key_only: the record is confirmed to hold no valid mnemonic (CONFIRMED_NONE). */
-	reason?: 'g1_uninitialized' | 'key_only' | 'unreadable' | 'passcode_not_provided'
+	/** walletStatus notReadyReason, read only on not_ready. Any other value, a retired one from an old shell included, is no reason (not unreadable). */
+	reason?: 'g1_uninitialized' | 'unreadable' | 'passcode_not_provided'
 	/** identityPublic kPresent: true, false, or absent (undefined). */
 	kPresent?: boolean
 	/** The snapshot is not known (native answered not_ready for an unknown snapshot). */
@@ -27,10 +27,9 @@ export function nativePresence(input: NativePresenceInput): NativePresence {
 	// a phrase_only answer (the native record holds a mnemonic) with an eoa is present (Y.117).
 	if (input.ws === 'phrase_only') return 'has'
 	if (input.ws === 'not_ready') {
-		// TS-02: an uninitialised record (G1) is present. key_only: the record holds no valid mnemonic (CONFIRMED_NONE).
+		// TS-02: an uninitialised record (G1) is present.
 		// TS-04: unreadable, or no reason, or an unknown reason, is unknown.
 		if (input.reason === 'g1_uninitialized') return 'has'
-		if (input.reason === 'key_only') return 'confirmed_none'
 		return 'unknown'
 	}
 	if (input.ws === 'no_key') {
@@ -76,7 +75,7 @@ export function nativePresenceOfState(native: NativeWalletStatusAnswer, kPresent
 /** The walletStatus answer shape the presence reads (queryNativeWalletStatus). Structural, so no native module is imported. */
 export type NativeWalletStatusAnswer =
 	| { status: 'no_key' | 'unknown' }
-	| { status: 'not_ready'; notReadyReason?: 'g1_uninitialized' | 'key_only' | 'unreadable' | 'passcode_not_provided'; unreadableExplicit?: true; reasonCategory?: string }
+	| { status: 'not_ready'; notReadyReason?: 'g1_uninitialized' | 'unreadable' | 'passcode_not_provided'; unreadableExplicit?: true; reasonCategory?: string }
 	| { status: 'locked' | 'unlocked' | 'phrase_only'; eoa: string }
 
 /**
@@ -126,16 +125,13 @@ export function parseWalletStatusResult(result: unknown, isAddress: (value: stri
 	const r = result as { status?: unknown; accountKey?: unknown; notReadyReason?: unknown; reason?: unknown }
 	const st = r.status
 	if (st === 'no_key') return { status: 'no_key' }
-	// `notReadyReason` is read only on a not_ready answer. An unknown reason, or none, is normalised to unreadable (unknown; R-29).
+	// `notReadyReason` is read only on a not_ready answer. A missing or null reason stays unreadable (R-29). An unknown or retired reason is no reason at all (J404): not unreadable, no explicit field.
 	if (st === 'not_ready') {
 		const reason = r.notReadyReason
-		// The normalised notReadyReason is unchanged (R-29): every answer that is not an explicit 'unreadable' returns exactly as before.
-		if (reason !== 'unreadable') {
-			return {
-				status: 'not_ready',
-				notReadyReason: reason === 'g1_uninitialized' || reason === 'key_only' || reason === 'passcode_not_provided' ? reason : 'unreadable',
-			}
-		}
+		// Only a missing reason is normalised to unreadable; the explicit 'unreadable' keeps its additive fields below.
+		if (reason === 'g1_uninitialized' || reason === 'passcode_not_provided') return { status: 'not_ready', notReadyReason: reason }
+		if (reason === undefined || reason === null) return { status: 'not_ready', notReadyReason: 'unreadable' }
+		if (reason !== 'unreadable') return { status: 'not_ready' }
 		// PM r3 F1 (2026-12-04): additive fields for an explicit unreadable answer only. `unreadableExplicit` is the raw value 'unreadable' (before
 		// the normalisation above can make a missing or unknown reason look the same). `reasonCategory` is kept only for a non-empty category of
 		// at most 64 characters from [a-z0-9_]; anything else is not kept (the gate then waits). The category is never logged as a value.

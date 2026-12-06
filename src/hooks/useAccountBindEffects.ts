@@ -2,9 +2,9 @@
  * The account effects that write to CoNET or to the chain once an account is entered (approach a′): the AA ensure
  * (GET /api/ensureAAForEOAOnConet, a server-side write) and the stashed referrer / share-referee binds (contract writes).
  *
- * A key-only account (entered without a local mnemonic, see the key-only branch of App's init) makes none of these calls. The
- * `keyOnlyEntered` flag is checked by every effect below; a mnemonic account keeps the previous behaviour. Moved here from App
- * unchanged apart from the flag, so the rule can be tested with the real effect logic (see useAccountBindEffects.test.tsx).
+ * The effects run for the entered account only. A record without a valid mnemonic is never entered (see holdsBrowserStart in
+ * App's init), so no separate flag is needed here. Moved here from App; the rule can be tested with the real effect logic
+ * (see useAccountBindEffects.test.tsx).
  */
 import { useEffect } from 'react'
 import { ethers } from 'ethers'
@@ -16,21 +16,19 @@ import { bindStashedAgentInviteReferrerIfNeeded } from '@/utils/agentInviteRefer
 import { resolveSigningPrivateKeyArmor } from '@/utils/resolveSigningPrivateKeyArmor'
 
 type SetProfiles = Parameters<typeof ensureConetAaForProfileAndPersist>[1]
-/** The account's profile; the mnemonic field is read by the key-only route (the profile type does not declare it). */
+/** The account's profile; the mnemonic field is read by the account route (the profile type does not declare it). */
 type AccountProfile = profile & { mnemonicPhrase?: string }
 
 export function useAccountBindEffects(opts: {
 	isInitialLoading: boolean
 	profiles: AccountProfile[] | undefined
 	setProfiles: SetProfiles
-	/** True when the account was entered as key-only (no local mnemonic). Then no AA ensure and no bind runs. */
-	keyOnlyEntered: boolean
 }): void {
-	const { isInitialLoading, profiles, setProfiles, keyOnlyEntered } = opts
+	const { isInitialLoading, profiles, setProfiles } = opts
 
 	/** 钱包解锁后静默 ensure CoNET AA（任意路由；深链 /discover 不再仅限 Home `/`）。 */
 	useEffect(() => {
-		if (isInitialLoading || keyOnlyEntered) return
+		if (isInitialLoading) return
 		const profile = profiles?.[0]
 		const eoa = profile?.keyID?.trim()
 		if (!eoa || !ethers.isAddress(eoa)) return
@@ -43,11 +41,11 @@ export function useAccountBindEffects(opts: {
 			return
 		}
 		void ensureConetAaForProfileAndPersist(profile, setProfiles)
-	}, [isInitialLoading, keyOnlyEntered, profiles?.[0]?.keyID, profiles?.[0]?.aaAccount, setProfiles])
+	}, [isInitialLoading, profiles?.[0]?.keyID, profiles?.[0]?.aaAccount, setProfiles])
 
 	/** Agent invite `invite=0x` → offline RegisterReferrer under introducer. */
 	useEffect(() => {
-		if (isInitialLoading || keyOnlyEntered) return
+		if (isInitialLoading) return
 		const profile = profiles?.[0]
 		const eoa = profile?.keyID?.trim()
 		if (!eoa || !ethers.isAddress(eoa)) return
@@ -56,7 +54,6 @@ export function useAccountBindEffects(opts: {
 		void bindStashedAgentInviteReferrerIfNeeded(eoa)
 	}, [
 		isInitialLoading,
-		keyOnlyEntered,
 		profiles?.[0]?.keyID,
 		profiles?.[0]?.privateKeyArmor,
 		profiles?.[0]?.mnemonicPhrase,
@@ -65,7 +62,6 @@ export function useAccountBindEffects(opts: {
 	useEffect(() => {
 		if (typeof window === 'undefined') return
 		const onStashed = () => {
-			if (keyOnlyEntered) return
 			const profile = profiles?.[0]
 			const eoa = profile?.keyID?.trim()
 			if (!eoa || !ethers.isAddress(eoa)) return
@@ -74,11 +70,11 @@ export function useAccountBindEffects(opts: {
 		}
 		window.addEventListener(AGENT_INVITE_INTRODUCER_STASHED_EVENT, onStashed)
 		return () => window.removeEventListener(AGENT_INVITE_INTRODUCER_STASHED_EVENT, onStashed)
-	}, [keyOnlyEntered, profiles?.[0]?.keyID, profiles?.[0]?.privateKeyArmor, profiles?.[0]?.mnemonicPhrase])
+	}, [profiles?.[0]?.keyID, profiles?.[0]?.privateKeyArmor, profiles?.[0]?.mnemonicPhrase])
 
 	/** Share-link `ref=` binds need the opener's AA, which usually appears after the first open. */
 	useEffect(() => {
-		if (isInitialLoading || keyOnlyEntered) return
+		if (isInitialLoading) return
 		const profile = profiles?.[0]
 		const eoa = profile?.keyID?.trim()
 		const aa = profile?.aaAccount?.trim()
@@ -87,12 +83,11 @@ export function useAccountBindEffects(opts: {
 		const privateKeyArmor = resolveSigningPrivateKeyArmor(profile)
 		if (!privateKeyArmor) return
 		void bindStashedShareRefereesIfNeeded(privateKeyArmor)
-	}, [isInitialLoading, keyOnlyEntered, profiles?.[0]?.keyID, profiles?.[0]?.aaAccount])
+	}, [isInitialLoading, profiles?.[0]?.keyID, profiles?.[0]?.aaAccount])
 
 	useEffect(() => {
 		if (isInitialLoading) return
 		const retryBind = () => {
-			if (keyOnlyEntered) return
 			const profile = profiles?.[0]
 			const eoa = profile?.keyID?.trim()
 			const aa = profile?.aaAccount?.trim()
@@ -104,5 +99,5 @@ export function useAccountBindEffects(opts: {
 		}
 		window.addEventListener(DISCOVER_SHARE_REFERRER_STASHED_EVENT, retryBind)
 		return () => window.removeEventListener(DISCOVER_SHARE_REFERRER_STASHED_EVENT, retryBind)
-	}, [isInitialLoading, keyOnlyEntered, profiles?.[0]?.keyID, profiles?.[0]?.aaAccount])
+	}, [isInitialLoading, profiles?.[0]?.keyID, profiles?.[0]?.aaAccount])
 }

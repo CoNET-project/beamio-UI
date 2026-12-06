@@ -15,7 +15,7 @@
  * - import_not_done: §25.52K.4;
  * - not_supported, locked, no_key: v164 §184.3 (the clauses that cover each native answer);
  * - too_large: the status of an answer over its size limit only (never a request code);
- * - not_reported, key_only, unknown, present, unavailable: v164 §184.3, the walletState and walletStatus entries.
+ * - not_reported, unknown, present, unavailable: v164 §184.3, the walletState and walletStatus entries.
  * Removed by v164 §184.3 (printed as other): unknown_command, timeout, unlocked, corrupt.
  * bad_answer and native_unavailable were removed by v164 but are reinstated as PWA-internal reasons (interface, 0.53.44; see below).
  */
@@ -27,7 +27,7 @@ export const DIAGNOSTIC_CODES: ReadonlySet<string> = new Set([
 	'bad_request', 'key_over_bridge_refused', 'not_trusted', 'record_unreadable', 'wallet_copy_not_approved', 'legacy_store_unreadable',
 	'address_mismatch', 'conflict', 'pgp_private_in_payload',
 	// refusals and native states the shell really returns (provenance above)
-	'untrusted_source', 'origin_refused', 'import_not_done', 'not_supported', 'locked', 'no_key', 'not_reported', 'key_only',
+	'untrusted_source', 'origin_refused', 'import_not_done', 'not_supported', 'locked', 'no_key', 'not_reported',
 	'unknown', 'present', 'unavailable', 'too_large',
 	// 0.53.44: a page write refused by the overwrite floor (counted; no UI)
 	'page_record_overwrite_refused',

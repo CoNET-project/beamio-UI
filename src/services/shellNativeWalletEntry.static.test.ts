@@ -92,8 +92,8 @@ describe('shell wallet entry on the native wallet', () => {
 		// (A): the in-memory seed is read again after the storage read (the native wallet may arrive during the read).
 		expect(a).toContain('const fromStore = await checkStorage()')
 		expect(a).toContain('isShellContext() && CoNET_Data?.profiles?.length ? CoNET_Data : fromStore')
-		// The key-only decision is shell-aware: a shell build is never key-only (keyOnlyEntry.test.ts covers the decision).
-		expect(a).toContain('keyOnlyEntryDecision(temp, isShellContext())')
+		// The key-only decision is shell-aware: a shell build is never key-only (browserStartHold.test.ts covers the decision).
+		expect(a).toContain('holdsBrowserStart(temp, isShellContext())')
 	})
 
 	it('the public seed holds no key, passphrase, mnemonic or recovery material', () => {

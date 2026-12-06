@@ -91,7 +91,7 @@ import { isRemovedNfcLinkUrl } from '@/services/nfcLinkRemoved'
 import { beginChatWrite, isChatWriting, deferWhileWriting } from '@/services/chatWriteLock'
 import { checkStorage, storeSystemData, storeSystemDataAndWait, storeSystemDataNow, runAutoBUnitFreeClaimIfEligible, ensureProfilePrivateKeyArmorFromMnemonic, bootstrapProfileLocaleCurrencyIfUnset, mergeLocalLocaleLanguageOntoChainProfile } from "@/services/beamio"
 import { hasLocalPlaintextMnemonic } from "@/utils/consumerWalletGate"
-import { keyOnlyEntryDecision } from "@/utils/keyOnlyEntry"
+import { holdsBrowserStart } from "@/utils/browserStartHold"
 import { setShellInitPending } from "@/services/shellInitPending"
 import { SHELL_ENTRY_RESET_EVENT } from "@/services/shellEntryReset"
 import { VAULT_LOCKED_EVENT } from "@/services/walletVaultEvents"
@@ -479,8 +479,6 @@ function AppShell() {
   const accountInfoEpochRef = useRef(0)
   const initialOpenClaimUrlProcessedRef = useRef(false)
   const initialDiscoverMerchantUrlProcessedRef = useRef(false)
-  /** (a′): the account was entered as key-only (no local mnemonic); the account network effects stay off. */
-  const [keyOnlyEntered, setKeyOnlyEntered] = useState(false)
   const routeLockHashRef = useRef<string>("")
   const routeLockApplyingRef = useRef(false)
 
@@ -493,7 +491,7 @@ function AppShell() {
     stashAgentInviteIntroducerFromCurrentUrl()
   }, [])
 
-  useAccountBindEffects({ isInitialLoading, profiles, setProfiles, keyOnlyEntered })
+  useAccountBindEffects({ isInitialLoading, profiles, setProfiles })
 
   // 直接打开 redeem URL（如 https://beamio.ca/app/?beamiocard=...&redeemcode=...）时先打开确认页
   useEffect(() => {
@@ -528,7 +526,7 @@ function AppShell() {
 
   // Discover merchant deep link (?beamiocard=&discover=open) → open merchant detail on /discover
   useEffect(() => {
-    if (isInitialLoading || keyOnlyEntered || initialDiscoverMerchantUrlProcessedRef.current) return
+    if (isInitialLoading || initialDiscoverMerchantUrlProcessedRef.current) return
     if (typeof window === 'undefined') return
 
     const parsed = parseDiscoverMerchantFromParams(collectDeepLinkSearchParams(window.location.href))
@@ -543,11 +541,11 @@ function AppShell() {
       navigate,
       setShowFooter,
     })
-  }, [isInitialLoading, keyOnlyEntered, navigate, profiles?.[0], setShowFooter])
+  }, [isInitialLoading, navigate, profiles?.[0], setShowFooter])
 
   const couponShareClickRecordedRef = useRef(false)
   useEffect(() => {
-    if (isInitialLoading || keyOnlyEntered || couponShareClickRecordedRef.current || !couponClaimIntent) return
+    if (isInitialLoading || couponShareClickRecordedRef.current || !couponClaimIntent) return
     const privateKeyArmor = resolveSigningPrivateKeyArmor(profiles?.[0])
     if (!privateKeyArmor) return
     couponShareClickRecordedRef.current = true
@@ -557,7 +555,7 @@ function AppShell() {
       referrerEoa: couponClaimIntent.referrerEoa ?? readDiscoverShareReferrer(couponClaimIntent.cardAddress),
       couponId: couponClaimIntent.couponId,
     })
-  }, [isInitialLoading, keyOnlyEntered, couponClaimIntent, profiles?.[0]])
+  }, [isInitialLoading, couponClaimIntent, profiles?.[0]])
 
   useEffect(() => {
     if (!couponClaimIntent) {
@@ -1030,15 +1028,13 @@ function AppShell() {
 			return 
 		}
 
-		const keyOnlyEntry = keyOnlyEntryDecision(temp, isShellContext())
-		if (keyOnlyEntry === 'hold_no_key') {
+		if (holdsBrowserStart(temp, isShellContext())) {
 			// Per: "只要没有助记词，就进入 onboarding 页面": a record without a valid mnemonic is not an account, so it is
 			// not an entry and binds no push. The loading flag is not set here: the entry gate decides (onboarding when both sides confirm none;
 			// unknown is kept and retried). The record is kept; nothing is written or deleted here.
 			publishNativePwaLog('info', '[AppShell] init skip: no valid mnemonic — not an entry (entry gate decides)')
 			setCoNET_Data(temp)
 			setProfiles(profiles)
-			setKeyOnlyEntered(false)
 			return
 		}
 		// Candidates before r9 could save decrypted signaling as a chat row.
@@ -1059,10 +1055,9 @@ function AppShell() {
 				}
 				if (enteredKey) shellEnteredAccountRef.current = enteredKey
 			}
-			// (2026-11-17) a key without a valid mnemonic never enters in the browser: keyOnlyEntryDecision holds it; the gate decides.
+			// (2026-11-17) a record without a valid mnemonic never enters in the browser: holdsBrowserStart holds it; the gate decides.
 
 		// an active gossip for ANOTHER account is not kept: the start goes on, and chat.ts stops the old client first.
-		setKeyOnlyEntered(false)
 		if (gossipActiveRef.current && gossipStartDecision({ gossip: true, bound: boundAccountOfActiveClient(), account: historyAccountNow(), shell: isShellContext() }) === 'skip') {
 			// Onboard LoadingPage may have already started gossip — still bind push here.
 			publishNativePwaLog('info', '[AppShell] init skip chat (gossip active); ensuring push bind')

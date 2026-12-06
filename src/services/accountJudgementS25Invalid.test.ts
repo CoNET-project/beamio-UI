@@ -30,8 +30,9 @@ describe('S25 D1: nativeStartRoute with a native invalid phrase (the gate confir
 		expect(nativeStartRoute({ ...base, pre: { kind: 'invalid' }, walletStatus: 'no_key' })).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
 	})
 
-	it('invalid with walletStatus not_ready → onboard (key_only only when the notReadyReason says so)', () => {
-		expect(nativeStartRoute({ ...base, pre: { kind: 'invalid' }, walletStatus: 'not_ready', notReadyReason: 'key_only' })).toEqual({ route: 'onboard', reason: 'key_only' })
+	it('invalid with walletStatus not_ready → onboard (confirmed_absent); a retired reason value from an old shell does not change the route', () => {
+		expect(nativeStartRoute({ ...base, pre: { kind: 'invalid' }, walletStatus: 'not_ready', notReadyReason: 'unreadable' })).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
+		expect(nativeStartRoute({ ...base, pre: { kind: 'invalid' }, walletStatus: 'not_ready', notReadyReason: 'key_only' })).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
 	})
 
 	it('invalid with walletStatus unknown → retry (read_failed), never onboarding', () => {

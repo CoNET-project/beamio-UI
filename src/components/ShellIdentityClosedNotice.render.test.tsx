@@ -20,7 +20,6 @@ jest.mock('../services/beamio', () => ({
 		if (mockLocalPage.next === 'no_mnemonic' || mockLocalPage.next === 'address_only') return { status: 'unknown', reason: 'no_mnemonic_record' }
 		return { status: 'valid', eoa: '0x' + '11'.repeat(20), phrase: 'synthetic', data: {} }
 	},
-	readPageIdbKeyState: async () => (mockLocalPage.next === 'no_mnemonic' ? 'key_only' : 'unknown'),
 }))
 jest.mock('../services/shellIdentityClosed', () => {
 	const actual = jest.requireActual('../services/shellIdentityClosed')
@@ -157,14 +156,15 @@ describe('the stopped-retries notice', () => {
 		expect(retryMock).toHaveBeenCalledTimes(1)
 	})
 
-	it('a refused reset on a key-only account (a private key, no phrase here): the key-only copy, no backup entry, no retry (the decision)', async () => {
+	it('a refused reset on a record with a private key and no phrase here: the neutral line, no backup entry, no retry (0.53.83: no separate copy)', async () => {
 		mockLocalPage.next = 'no_mnemonic'
 		setIdentityClosed({ reason: 'clear_failed', source: 'clear' })
 		clearMock.mockResolvedValue({ kind: 'refused' })
 		render(<ShellIdentityClosedNotice />)
 		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_failed.entry' }))
 		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_confirm.ok' }))
-		expect(await screen.findByText('chat.refused_key_only.body', {}, { timeout: 4000 })).toBeTruthy()
+		expect(await screen.findByText('chat.refused_unknown.body', {}, { timeout: 4000 })).toBeTruthy()
+		expect(screen.queryByText('chat.refused_key_only.body')).toBeNull()
 		expect(screen.queryByRole('button', { name: 'chat.clear_refused.backup_entry' })).toBeNull()
 		expect(screen.queryByText('chat.clear_refused.body')).toBeNull()
 		expect(getIdentityClosed()).not.toBeNull()

@@ -1,0 +1,14 @@
+{
+  "_note": "SYNTHETIC page record for W13/W16: a private key and no mnemonic. Not a user account. The key is the public test pattern 0x11 repeated.",
+  "profiles": [
+    {
+      "keyID": "0x1111111111111111111111111111111111111111",
+      "isPrimary": true,
+      "privateKeyArmor": "0x1111111111111111111111111111111111111111111111111111111111111111",
+      "chats": []
+    }
+  ],
+  "beamio": {
+    "accountName": "synthtag"
+  }
+}
