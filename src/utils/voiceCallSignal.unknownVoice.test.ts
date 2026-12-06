@@ -106,10 +106,15 @@ describe('isUnknownVoiceProtocolChatType', () => {
 		expect(isUnknownVoiceProtocolChatType(envelopeWithWraps(6, { type: 'voice_end_v2' }))).toBe(true)
 	})
 
-	it('null at the hard-cap layer is a non-refusal (null is checked before the cap, as in the Android guard)', () => {
-		// A null array item sits at layer 32 and is kept; a number item at the same layer refuses the line.
-		expect(isUnknownVoiceProtocolChatType(envelopeWithWraps(28, [null]))).toBe(false)
+	it('a JSON null array item is a layer: at layer 32 it refuses the line, at layer 31 it is kept (as the Android guard)', () => {
+		// wraps 28 ⇒ the array sits at layer 31, its null item at layer 32 (refused); wraps 27 ⇒ the null item is at layer 31 (kept).
+		expect(isUnknownVoiceProtocolChatType(envelopeWithWraps(28, [null]))).toBe(true)
+		expect(isUnknownVoiceProtocolChatType(envelopeWithWraps(27, [null]))).toBe(false)
 		expect(isUnknownVoiceProtocolChatType(envelopeWithWraps(28, [1]))).toBe(true)
+	})
+
+	it('a JSON null object value is not a layer: it is never visited, so a leaf object at layer 31 with null values is kept', () => {
+		expect(isUnknownVoiceProtocolChatType(envelopeWithWraps(28, { n: null }))).toBe(false)
 	})
 
 	it('keeps the user JSON {"a":{"b":{"c":"x"}}} inside a real envelope', () => {
@@ -230,5 +235,66 @@ describe('the whole-line start is wired at each call site (static)', () => {
 		const mirror = read('..', 'services', 'chatHistoryMirror.ts')
 		expect(mirror).toContain('isUnknownVoiceProtocolChatType(entry.body)')
 		expect(mirror).not.toContain('isUnknownVoiceProtocolChatType(parsed.text)')
+	})
+})
+
+describe('byte-order mark and strict UTF-8 on the inbound walk (Android parity)', () => {
+	const BOM = '﻿'
+	const unknownJson = JSON.stringify({ type: 'voice_call_foo_v1' })
+	const b64 = (text: string) => Buffer.from(text, 'utf8').toString('base64')
+	const envelopeLine = (text: string): string => JSON.stringify({
+		timestamp: 1_700_000_000_000,
+		text,
+		from: '0x' + '11'.repeat(20),
+		signMessage: '0x' + '22'.repeat(65),
+	})
+	// A base64 JSON whose string value holds a malformed UTF-8 byte (0xFF). Lenient decoding would read the unknown name.
+	const malformedB64 = Buffer.concat([Buffer.from('{"type":"voice_call_foo_v1","x":"'), Buffer.from([0xff]), Buffer.from('"}')]).toString('base64')
+
+	it('a BOM before an unknown voice* string is removed before the parse: the line is dropped', () => {
+		expect(isUnknownVoiceProtocolChatType(BOM + unknownJson)).toBe(true)
+		expect(isUnknownVoiceProtocolChatType(envelopeLine(BOM + unknownJson))).toBe(true)
+	})
+
+	it('a BOM in base64-decoded JSON (bytes EF BB BF) is removed: the unknown voice* line is dropped', () => {
+		expect(isUnknownVoiceProtocolChatType(b64(BOM + unknownJson))).toBe(true)
+		expect(isUnknownVoiceProtocolChatType(envelopeLine(b64(BOM + unknownJson)))).toBe(true)
+	})
+
+	it('a BOM before a six-signal frame is removed and the frame is kept (the BOM adds no refusal)', () => {
+		const sixJson = JSON.stringify({ type: 'voice_end_v1' })
+		expect(isUnknownVoiceProtocolChatType(BOM + sixJson)).toBe(false)
+		expect(isUnknownVoiceProtocolChatType(b64(BOM + sixJson))).toBe(false)
+	})
+
+	it('base64 JSON with a malformed UTF-8 byte is not text: it is not walked and the line is kept (Android strict decoder)', () => {
+		expect(isUnknownVoiceProtocolChatType(malformedB64)).toBe(false)
+	})
+
+	it('base64 JSON with valid multi-byte UTF-8 is still walked: the unknown voice* name is dropped', () => {
+		expect(isUnknownVoiceProtocolChatType(b64('{"type":"voice_call_foo_v1","x":"中文"}'))).toBe(true)
+	})
+
+	describe('with a fatal TextDecoder present (the browser path)', () => {
+		let saved: unknown
+		beforeAll(() => {
+			saved = (globalThis as { TextDecoder?: unknown }).TextDecoder
+			;(globalThis as { TextDecoder?: unknown }).TextDecoder = require('util').TextDecoder
+		})
+		afterAll(() => {
+			;(globalThis as { TextDecoder?: unknown }).TextDecoder = saved
+		})
+
+		it('malformed UTF-8 is still not text with the fatal decoder', () => {
+			expect(isUnknownVoiceProtocolChatType(malformedB64)).toBe(false)
+		})
+
+		it('valid multi-byte UTF-8 is still walked with the fatal decoder', () => {
+			expect(isUnknownVoiceProtocolChatType(b64('{"type":"voice_call_foo_v1","x":"中文"}'))).toBe(true)
+		})
+
+		it('a BOM in base64-decoded JSON is still removed with the fatal decoder', () => {
+			expect(isUnknownVoiceProtocolChatType(b64(BOM + unknownJson))).toBe(true)
+		})
 	})
 })

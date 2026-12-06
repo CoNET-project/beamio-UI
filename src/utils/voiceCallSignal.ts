@@ -73,9 +73,17 @@ function voiceSignalFields(raw: unknown): Partial<VoiceCallSignal> | null {
 export const UNKNOWN_VOICE_HARD_CAP = 32
 const BASE64_COMPACT = /^[A-Za-z0-9+/]+={0,2}$/
 
+/**
+ * A U+FEFF byte-order mark at the very start is removed before any JSON parse. The JVM trim used by the Android guard keeps
+ * it, so the Android side removes it explicitly as well; the explicit removal here does not depend on String.trim().
+ */
+function stripBom(text: string): string {
+	return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+}
+
 /** Match Android `parseJson`: only objects/arrays, never bare scalars. */
 function parseJsonObjectOrArray(text: string): unknown | null {
-	const trimmed = text.trim()
+	const trimmed = stripBom(text).trim()
 	if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null
 	try {
 		return JSON.parse(trimmed)
@@ -85,20 +93,37 @@ function parseJsonObjectOrArray(text: string): unknown | null {
 }
 
 /**
- * Strict standard base64 decode (the Android guard's decodeBase64Utf8 rule: whole groups, base64 alphabet only).
- * Avoid `TextDecoder({ fatal: true })` — jsdom/Jest can throw on valid UTF-8 JSON bytes.
+ * Strict UTF-8 decode, as the Android guard's `Charsets.UTF_8.newDecoder()` (malformed input is not text). With a
+ * TextDecoder present it is the fatal decoder. Where there is none (Jest jsdom), decode, re-encode and compare: a malformed
+ * byte decodes to U+FFFD and the round trip then differs. Either way a malformed byte sequence gives null.
+ */
+function decodeStrictUtf8(bytes: Uint8Array): string | null {
+	if (typeof TextDecoder !== 'undefined') {
+		try {
+			return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+		} catch {
+			return null
+		}
+	}
+	const text = Buffer.from(bytes).toString('utf8')
+	return Buffer.from(text, 'utf8').equals(Buffer.from(bytes)) ? text : null
+}
+
+/**
+ * Strict standard base64 decode (the Android guard's decodeBase64Utf8 rule: whole groups, base64 alphabet only), then the
+ * strict UTF-8 decode above.
  */
 function decodeBase64Utf8(text: string): string | null {
 	const compact = text.replace(/\s+/g, '')
 	if (!compact || compact.length % 4 !== 0 || !BASE64_COMPACT.test(compact)) return null
 	try {
 		if (typeof Buffer !== 'undefined') {
-			return Buffer.from(compact, 'base64').toString('utf8')
+			return decodeStrictUtf8(Buffer.from(compact, 'base64'))
 		}
 		const binary = atob(compact)
 		const bytes = new Uint8Array(binary.length)
 		for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
-		return new TextDecoder('utf-8').decode(bytes)
+		return decodeStrictUtf8(bytes)
 	} catch {
 		return null
 	}
@@ -123,11 +148,14 @@ function isAllowedVoiceName(key: 'type' | 'command', name: string): boolean {
  */
 export function isUnknownVoiceProtocolChatType(raw: unknown): boolean {
 	const visit = (value: unknown, depth: number): boolean => {
-		// Same order as the Android guard: null is a non-refusal first, then the hard cap.
-		if (value == null) return false
+		// `undefined` is not JSON. A JSON null is a layer like any other value: reaching the hard cap refuses the line, so a null
+		// array item at layer 32 refuses it (the Android guard sees JSONObject.NULL in arrays, which is not a Kotlin null). A null
+		// object value is never visited, as in the Android guard.
+		if (value === undefined) return false
 		if (depth >= UNKNOWN_VOICE_HARD_CAP) return true
+		if (value === null) return false
 		if (typeof value === 'string') {
-			const trimmed = value.trim()
+			const trimmed = stripBom(value).trim()
 			const asJson = parseJsonObjectOrArray(trimmed)
 			if (asJson != null) return visit(asJson, depth + 1)
 			const decoded = decodeBase64Utf8(trimmed)
