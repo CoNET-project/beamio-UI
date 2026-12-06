@@ -98,12 +98,12 @@ export interface ShellChatStartDeps {
 async function readNodesOrUnavailable(deps: ShellChatStartDeps): Promise<nodeInfo[] | null> {
 	try {
 		const nodes = await deps.getNodes()
-		
+
 		if (nodes.length) return nodes
-		
+
 		deps.log('warn', 'shell chat: the node list is empty: unavailable; the start is retried')
 	} catch (err) {
-		
+
 		deps.log('warn', `shell chat: the node list could not be read (${err instanceof Error ? err.message : String(err)}): unavailable; the start is retried`)
 	}
 	deps.setGossip(false)
@@ -173,7 +173,7 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 	const mailboxDomains = deps.mailboxDomainsFor(nodes, route)
 	const candidates = nodes.filter((n) => !mailboxDomains.has(n.domain))
 	const entryNodes = await deps.pickEntries(candidates.length ? candidates : nodes)
-	
+
 	if (!entryNodes.length) {
 		deps.setGossip(false)
 		deps.log('warn', 'shell chat: no healthy entry C; the start is retried')

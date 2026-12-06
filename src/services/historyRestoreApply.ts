@@ -166,8 +166,7 @@ export function mergeRestoreIntoProfile(current: profile | undefined, plan: Rest
 		const beforeCount = Array.isArray(chats[idx].messages) ? chats[idx].messages.length : 0
 		const { messages, added } = mergeHistoryEntriesIntoMessages(chats[idx].messages, es)
 		held.push(...historyEntriesHeld(messages, es))
-		// hook variant only (G1-b, first-copy source): the messages this App-level restore ADDED to the page's chat are marked `app_history` (ids only, in memory; nothing is printed)
-		
+
 		for (const entry of es) {
 			try {
 				const callRecord = (JSON.parse(entry.body) as ChatMessage)?.callRecord

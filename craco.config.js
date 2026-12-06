@@ -91,14 +91,11 @@ module.exports = {
         },
         configure: (webpackConfig) => {
             webpackConfig.cache = { type: 'filesystem' };
-            // A future-sample QA build starts in a separate, inert setup entry.
-            // The default and every non-QA build keep CRA's original index.tsx entry untouched.
+            // Every build keeps CRA's original index.tsx entry.
             webpackConfig.plugins = webpackConfig.plugins || [];
             webpackConfig.plugins.push(new BuildProgressPlugin());
             webpackConfig.plugins.push(new WholeChatWorkerPlugin());
             webpackConfig.plugins.push(new ForceAsyncSplitPlugin());
-            // QA boot markers: the switch is a build-time constant, so a Release bundle folds the marker branch away
-            // and the "[BeamioBoot]" literal is not shipped. Only a build with REACT_APP_BEAMIO_BOOT_TRACE=true keeps it.
             // 正式构建的 QA 相关构建期常量已随 QA 代码删除（B1 路线）；PGP 身份创建开关显式关闭（J122 裁定）
             webpackConfig.plugins.push(new webpack.DefinePlugin({
                 'process.env.REACT_APP_PGP_IDENTITY_CREATE_ENABLED': '"false"',

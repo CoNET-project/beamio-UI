@@ -74,7 +74,6 @@ describe('the held "Verify and send" after a reload (BCHAT 40)', () => {
 	it('a verify press with the key already on screen (pinned) is not a panel: it goes to the send path', () => {
 		expect(verifyModeDecision({ mode: 'verify', hasPinned: true, trust: 'first_fetch_pending' })).toBe('send')
 	})
-
 })
 
 describe('the held bubble follows the stored trust (BCHAT 43)', () => {

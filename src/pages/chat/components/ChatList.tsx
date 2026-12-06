@@ -431,13 +431,10 @@ export default function ChatList({
 	// a shell's list is "loading" until its full history read has settled; only a settled read with no rows is the empty state
 	const historyStatus = useSyncExternalStore(subscribeHistoryListStatus, getHistoryListStatus, getHistoryListStatus)
 	const { resolvePeerSearchResult, ensureProfilesForAddresses, profileMap } = useBeamioTagDatabase()
-	// QA only: the rows the list shows against the rows of the stored record (a list row that is not in the stored record is lost on a restart).
-	// Logged when either count changes (the stored count is read at that moment, so a later change is seen too).
+	// empty effect: a diagnostic log was removed; the slot stays so the hook order is unchanged
 	const listRowCount = Array.isArray(profiles?.[0]?.chats) ? profiles[0].chats.length : 0
 	const storedRowCount = Array.isArray(CoNET_Data?.profiles?.[0]?.chats) ? CoNET_Data!.profiles![0].chats!.length : -1
-	useEffect(() => {
-		
-	}, [listRowCount, storedRowCount])
+	useEffect(() => {}, [listRowCount, storedRowCount])
 	const routeRefreshAtRef = useRef(0)
 	const tagEnrichAtRef = useRef(0)
 	const touchGestureRef = useRef<{

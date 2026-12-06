@@ -2155,7 +2155,6 @@ export const connectToGossipNode = async (
         pgpPublicKeyArmored: pgpPublicArmored,
         nodes,
         rootSignal,
-			...({}),
 		onLine: (line) => {
           // A wake bounce may abort this signal while the offer is already decrypted.
           // Deliver the line first; dropping it leaves CallStyle on the generic title.

@@ -57,7 +57,7 @@ export function inboundMirrorFor<M extends { sendId?: unknown }>(input: InboundM
 			input.ack(input.peer, added, 'in').then(
 				(ok) => {
 					// diagnostics only: the append was confirmed (sendId tail; the time is the event's own)
-					
+
 					return ok
 				},
 				() => false,

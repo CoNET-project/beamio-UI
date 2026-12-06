@@ -82,7 +82,7 @@ export function useFirstIdentitySetup(): FirstIdentitySetup {
 	return useSyncExternalStore(subscribeFirstIdentitySetup, getFirstIdentitySetup, getFirstIdentitySetup)
 }
 
-/** QA builds: the SDK is setting up the first chat identity. No button: nothing is asked of the user. */
+/** The SDK is setting up the first chat identity. No button: nothing is asked of the user. */
 export function FirstIdentitySettingUpNotice() {
 	return (
 		<div role="status" aria-busy="true" data-testid="first-identity-setting-up" className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[#071126] px-6 text-center text-white">
@@ -94,7 +94,7 @@ export function FirstIdentitySettingUpNotice() {
 	)
 }
 
-/** QA builds: the first chat identity could not be set up (a final answer). No button, no retry, nothing is overwritten. */
+/** The first chat identity could not be set up (a final answer). No button, no retry, nothing is overwritten. */
 export function FirstIdentityFailedNotice() {
 	return (
 		<div role="status" data-testid="first-identity-failed" className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[#071126] px-6 text-center text-white">

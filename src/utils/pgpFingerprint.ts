@@ -29,7 +29,7 @@ export function formatFingerprintForCompare(fingerprint: string): string {
 
 /**
  * The fingerprint as it is stored with the chat copy (`chatData.keyFingerprint`). The value carries its scheme, so a value stored before the
- * OpenPGP fingerprint was used (an armor SHA-256, from a QA build) is never read as a baseline: it has no scheme and is treated as none
+ * OpenPGP fingerprint was used (an armor SHA-256, from an earlier build) is never read as a baseline: it has no scheme and is treated as none
  * (an old value compared with an OpenPGP fingerprint always differs).
  */
 const STORED_SCHEME = 'openpgp:'

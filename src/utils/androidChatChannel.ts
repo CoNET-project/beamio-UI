@@ -62,7 +62,7 @@ export function androidChatModulePresent(): boolean {
 
 /** Sends one chat-module command. False when the channel cannot take it. */
 export function postAndroidChatCommand(cmd: Record<string, unknown>): boolean {
-	
+
 	const host = beamioChatHost()
 	if (host) {
 		if (typeof host.postMessage !== 'function') return false

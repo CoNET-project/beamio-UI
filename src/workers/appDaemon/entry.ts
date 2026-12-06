@@ -49,7 +49,6 @@ const ctx = self as unknown as {
 	onmessage: ((ev: MessageEvent<AppDaemonWorkerInbound>) => void) | null
 }
 
-// QA builds only: count this worker's own chain-read requests per minute and hand the line to the page (the page cannot see them)
 
 
 function post(msg: AppDaemonWorkerOutbound): void {

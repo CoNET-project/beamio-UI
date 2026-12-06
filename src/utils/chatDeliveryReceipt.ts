@@ -264,8 +264,8 @@ export async function sendDeliveryReceiptToSender(args: SendDeliveryReceiptArgs)
 			{ beamioNoPush: true, mailboxRoutePublicKey: senderMailboxRoutePublicKey },
 		)
 		if (ok) receiptedSendIds.add(sendId)
-		// QA only: this send is the protocol delivery receipt (beamio_chat_delivery_receipt_v1, beamioNoPush), not a user message
-		
+		// this send is the protocol delivery receipt (beamio_chat_delivery_receipt_v1, beamioNoPush), not a user message
+
 		return ok
 	} catch (e: any) {
 		console.warn('[sendDeliveryReceiptToSender]', e?.message ?? e)

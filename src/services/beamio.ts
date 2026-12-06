@@ -1691,20 +1691,20 @@ const lockedOwnPageRaw = async (docId: string): Promise<string | null> => {
 const persistPageIdbCopy = async (written: encrypt_keys_object, options: { replaceRetained?: { raw: string } } = {}): Promise<void> => {
   let read: { title: string | null; rev: string | null }
   let docId: string
-  
+
   try {
     docId = await docForRecord(written)
     read = await readDocTitleWithRev(docId)
   } catch (err) {
-    
+
     throw new Error('page_idb_unknown')
   }
   // D F2: a retained locked copy is replaced only while the document still holds the exact bytes that were retained; the record is then written as absent
   if (options.replaceRetained && read.title !== options.replaceRetained.raw) throw new Error('page_idb_target_changed')
   const existing = options.replaceRetained ? null : read.title ? parseInitRaw(read.title) : null
-  
+
   const record = (await wrapForDisk(pageIdbWalletStores(existing), written as unknown as Loose)) as Loose
-  
+
   try {
     await putDocDurable(docId, encodeInitRaw(record), { rev: read.rev })
   } catch (err) {
@@ -1712,7 +1712,7 @@ const persistPageIdbCopy = async (written: encrypt_keys_object, options: { repla
     throw err
   }
   await activateAfterRestoreWrite(docId)
-  
+
   const phrase = typeof (written as Loose).mnemonicPhrase === 'string' ? ((written as Loose).mnemonicPhrase as string).trim() : ''
   if (phrase) {
     const back = await readPageIdbInit(docId)
@@ -1730,7 +1730,7 @@ const floorOptionsFor = (record: unknown): { keepMessages: boolean } => {
 
 export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void> => {
   if (isShellContext()) {
-    
+
     // the page record of the wallet being saved: another wallet's record is neither the floor nor a reason to refuse
     let ownDoc: string
     try {
@@ -1752,7 +1752,7 @@ export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void
     }
     // an invalid mnemonic in the page record is refused here too (fail-closed): nothing is written over it
     if (pageState.status === 'invalid') throw new Error('page_idb_unknown')
-    
+
     // the refusal floor holds against both copies: the page IndexedDB (the start copy) and the native copy (a valid account there is never replaced)
     // A native read that fails (any answer other than ok or absent) means the native state is unknown, not that the save failed: the page copy is
     // still written under the page-side refusal rules, and the native copy is synced afterwards by syncShellNativeCopy, which has its own
@@ -1764,7 +1764,7 @@ export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void
       markPendingSync('native_profile_sync')
       publishNativePwaLog('warn', `[persistInitRecord] native state unknown before the page save (${diagnosticCode(err instanceof Error ? err.message : 'failed')}): the page copy is saved first`)
     }
-    
+
     const byPage = await assertPageRecordNotOverwritten(temp, pageState.status === 'valid' ? pageState.data : null)
     // D (DESIGN-D-r1 §二): inside the onboarding scope of this record's owner, a native record of another account does not refuse the save.
     // The page copy's own rules (byPage) and the same-account merge still apply; a native record of the same owner is checked as before.
@@ -1774,13 +1774,13 @@ export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void
     // The shell write whitelist refuses a copy whose chat rows carry the peer's PGP public armor (TR-37), so the persisted copy drops exactly that
     // field (memory is not touched; verifiedFingerprint and every other field stay). The chats floor: the stored rows (page copy and native copy)
     // are kept, a copy never makes them fewer (refused with chats_floor when they cannot be merged safely).
-    
+
     // the floor's source is the page copy only: the native record owns its own chats and is not merged in (it could bring back rows the page removed)
-    
+
     const withFloor = keepStoredChats(withoutPeerArmorForShell(merged), pageState.status === 'valid' ? pageState.data : null, floorOptionsFor(merged))
     const written = withoutPeerArmorForShell(withFloor)
     // the shell write whitelist (PGP private and public fields, size) is checked here, synchronously, as before the save resolves
-    
+
     buildShellRecordWriteCommand(0, written as unknown as Loose, 0)
     await persistPageIdbCopy(written, replaceRetained ? { replaceRetained } : {})
     const sync = syncShellNativeCopy(written)
@@ -1810,7 +1810,7 @@ const syncShellNativeCopy = async (written: encrypt_keys_object): Promise<void> 
     }
   } catch (err) {
     markPendingSync('native_profile_sync')
-    
+
     publishNativePwaLog('warn', `[persistInitRecord] native copy sync pending (${diagnosticCode(err instanceof Error ? err.message : 'failed')}): the page copy is saved`)
   }
 }
@@ -2884,7 +2884,7 @@ let explicitRestoreTreatAsEmpty = false
 
 /** AppEntryGate sets the permit (null = closed). */
 export const setPageWritePermit = (permit: PageWritePermit | null): void => {
-  
+
   pageWritePermit = permit
 }
 
@@ -2908,7 +2908,7 @@ export const consultPageWriteGate = (code: string): boolean => {
   if (pageWritePermit !== null || restoreWriteWindow) return true
   pageWriteDiscarded += 1
   pageWriteLastDiscardCode = code
-  
+
   console.warn(`[pageWriteGate] save discarded (${code}): the page write gate is closed`)
   return false
 }
@@ -2974,7 +2974,7 @@ export const storeSystemData = async () => {
         return true
       })
     } catch (ex) {
-      
+
       console.warn(`[storeSystemData] Error:`, ex)
       // 0.53.44: a refused overwrite is final for this save. One attempt, no retry notice (a retry would be refused the same way).
       if (!(ex instanceof Error && ex.message === PAGE_RECORD_OVERWRITE_REFUSED)) {

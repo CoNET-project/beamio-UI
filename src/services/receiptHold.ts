@@ -1,9 +1,9 @@
 /**
  * the bookkeeping of the receipt step of one inbound batch (receiptEvidence.ts, inboundBatchSettle.ts, App.tsx). Pure, in memory, no storage, no logging.
  *
- *  - ReceiptHoldStats: counters (numbers only) of what the step held and why; the hook variant prints them in its QA state line (`rh`). No sendId, no tag, no address.
+ *  - ReceiptHoldStats: counters (numbers only) of what the step held and why. No sendId, no tag, no address.
  *  - UnreadableTracker: how long a queue document of one sendId has been unreadable while the key IS known (page memory, a reload starts again). Three readings in a row, or ten minutes since the first, make it
- *    PERMANENT. Permanent only COUNTS (and shows in the QA state line): the receipt is NOT written and the line is NOT ACKed (the product rule: the only way out of the queue is a receipt that binds
+ *    PERMANENT. Permanent only COUNTS: the receipt is NOT written and the line is NOT ACKed (the product rule: the only way out of the queue is a receipt that binds
  *    the same message AND a safely stored local copy; a decryption failure never produces business success). The bad line stays pending and is retried with the back-off below, the rest of the batch goes on.
  *  - HeldLineTracker: how many times one mailbox line has been held, and when to put it into the normal path again (5 s, 15 s, 60 s, then 5 minutes at most).
  */
@@ -23,7 +23,7 @@ export interface ReceiptHoldStats {
 }
 
 export const newReceiptHoldStats = (): ReceiptHoldStats => ({ held: 0, heldNoKey: 0, heldUnreadable: 0, heldDisk: 0, permanent: 0, permanentActive: 0 })
-/** the page-wide counters (read by the QA state line) */
+/** the page-wide counters */
 export const receiptHoldStats: ReceiptHoldStats = newReceiptHoldStats()
 export const receiptHoldStatsSnapshot = (): ReceiptHoldStats => ({ ...receiptHoldStats })
 export const resetReceiptHoldStatsForTest = (): void => { Object.assign(receiptHoldStats, newReceiptHoldStats()) }

@@ -168,7 +168,7 @@ export function startDurableAck(
 					// without the library row would make the redelivery after a kill look handled and be ACKed with no append)
 					try { deps.markHashes([item.hash]) } catch { /* the ACK still goes: the append is confirmed */ }
 					// diagnostics only: the wait's own ACK (sendId tail, hash tail); the time is the event's own
-					
+
 					deps.ackMailbox([item.hash]) // the LAST step: only after the confirmed append
 					clearUnsaved(item.hash) // saved: the "not saved" mark goes by itself
 					counters.confirmed += 1
@@ -183,7 +183,7 @@ export function startDurableAck(
 				if (why && why !== 'local') {
 					markRemoteUnsent(item.hash, item.mirror.sendId)
 					// diagnostics only: sendId tail, hash tail 8 and the step code (never a text)
-					
+
 				} else markUnsaved(item.hash, item.mirror.sendId) // displayed but not saved: the chat says so until the append is confirmed
 				say(`history append not confirmed, mailbox ACK held (the mailbox keeps the line); attempt=${attempt + 1} pending=${pending.size} failures=${counters.failures}`)
 				// (no marker was set before the confirmation, so nothing is taken back here)

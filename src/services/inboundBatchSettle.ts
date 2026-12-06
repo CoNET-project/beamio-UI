@@ -149,13 +149,13 @@ export async function settleInboundBatch(input: InboundBatchInput, deps: Inbound
 			for (const hash of hashesOfLine.get(line) ?? []) durableItems.push({ hash, mirror })
 		}
 		// diagnostics only (counts and short ids; nothing else): which branch each message line took
-		
+
 		if (noWait) {
 			try { deps.durableOptions?.log?.(`${noWait} message line(s) have no history append to wait for: no ACK is sent, the mailbox sends them again`) } catch { /* a log line never decides anything */ }
 		}
 		const ackNow = dropHashes.filter((h) => !isDurablePending(h))
 		// diagnostics only (counts): after this change the number of waits equals the number of message lines that have an append, and ackNow holds dropped lines only
-		
+
 		if (durableItems.length) {
 			void startDurableAck(
 				durableItems,
@@ -164,7 +164,7 @@ export async function settleInboundBatch(input: InboundBatchInput, deps: Inbound
 			).catch(() => undefined)
 		}
 		if (ackNow.length) {
-			
+
 			deps.target.ackMailbox(ackNow)
 		}
 		return true

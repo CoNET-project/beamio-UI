@@ -741,7 +741,7 @@ export function dispatchNativeSystemCallAction(
 		| 'voiceV4Hangup',
 	payload: Record<string, unknown>,
 ): boolean {
-	
+
 	const w = cashTreesNativeWindow()
 	if (!w) return false
 	if (hasBeamioShell()) return postBeamioShell(action, { ...payload })
@@ -768,7 +768,7 @@ export function dispatchNativeSystemCallAction(
 function tryNativeOpenUrl(url: string, onRefused?: (error: string) => void): boolean {
 	const w = cashTreesNativeWindow()
 	if (!w) return false
-	
+
 
 	if (typeof w.CashTreesIOS?.openURL === 'function') {
 		try {

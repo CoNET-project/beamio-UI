@@ -164,7 +164,7 @@ const IOS_NATIVE_CHAT_BRIDGE: NativeChatBridge = {
 	idempotentInitKeepsHistoryKey: true,
 	historyReadyWaitMs: IOS_HISTORY_READY_WAIT_MS,
 	postCommand(cmd) {
-		
+
 		const ios = (window as Window & {
 			CashTreesIOS?: { chatModuleCommand?: (p: Record<string, unknown>) => void }
 		}).CashTreesIOS
@@ -773,7 +773,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 				this.features = features
 				const offered = (result as { capabilities?: unknown } | null)?.capabilities
 				this.helloOffered = Array.isArray(offered) ? offered.filter((c): c is string => typeof c === 'string') : []
-				
+
 				if (features.status === 'negotiated') {
 					this.helloRaw = result
 					this.log(
@@ -927,7 +927,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 			.filter((r) => r && r.address && r.userPublicKeyArmored && r.routerArmoredPublicKey)
 			.map((r) => ({ eoaAddress: String(r.address).toLowerCase(), userPublicKeyArmored: r.userPublicKeyArmored, routerArmoredPublicKey: r.routerArmoredPublicKey }))
 		this.postNoReply({ type: 'setRoutes', eoa, routes: list })
-		
+
 	}
 
 	setNodes(nodes: NodeInfo[]): void {
@@ -959,7 +959,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 		// The same sendId on every attempt: the native layer de-duplicates by it.
 		const out = await this.requestWithGeneration(
 			(g) => {
-				
+
 				return withInboundGeneration({ type: 'send', to, payload, sendId, beamioNoPush: opts?.beamioNoPush }, g)
 			},
 			60_000,
@@ -1195,7 +1195,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 		if (this.helloAnswer) await this.helloAnswer
 		const negotiated = this.features.status === 'negotiated'
 		const declared = negotiated && this.helloOffered.includes(INBOUND_GENERATION_CAPABILITY)
-		
+
 		return declared
 	}
 

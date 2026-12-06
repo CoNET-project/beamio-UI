@@ -328,3 +328,8 @@ describe('a wait for the entry nodes is `waiting` for the queue, not a hold', ()
 	})
 })
 
+describe('a receipt is not refused for want of a queue item (sendStatus rule, 2026-12-02)', () => {
+	it('chat.tsx carries no no_queue_item refusal; the own message is the guard (negative pin moved from deliveryReceiptBus.test.ts)', () => {
+		expect(chat).not.toMatch(/'no_queue_item'/)
+	})
+})

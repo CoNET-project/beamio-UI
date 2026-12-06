@@ -52,8 +52,6 @@ let current: Preheat | null = null
 /** Status line: codes and timing only. */
 const emit = (log: (line: string) => void, state: ChatPreheatState, startedAt: number, now: () => number): void => {
 	log(`[sdk] preheat state=${state} ms=${Math.max(0, now() - startedAt)}`)
-	// hook variant only: the console line above is removed from a production-style build, so the state change is also an event (preheat_requested / preheat_ready / preheat_failed)
-	
 }
 
 /**

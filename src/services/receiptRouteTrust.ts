@@ -42,7 +42,7 @@ export function createReceiptRouteTrust(deps: RouteTrustDeps) {
 			const key = readKeyOfDecision(decision as never)
 			const definitive = !decision.ok && DEFINITIVE_NO_KEY.has(decision.code)
 			if (!key?.fingerprint && !definitive) {
-				
+
 				return
 			}
 			const mem = deps.memoryRow(address)
@@ -56,7 +56,7 @@ export function createReceiptRouteTrust(deps: RouteTrustDeps) {
 				chainTrusted: decision.ok && decision.firstPin === true,
 			})
 			deps.apply(address, eligibility, key)
-			
+
 		},
 		/**
 		 * Reads a known contact's key and applies the rule. A contact the STORED copy shows as unverified is judged without any network read (removed if it
@@ -68,14 +68,14 @@ export function createReceiptRouteTrust(deps: RouteTrustDeps) {
 			const stored = await deps.storedTrust(address).catch((): StoredTrust => ({ readable: false, hasRow: false }))
 			if (!mem.hasRow && !stored.hasRow) return
 			if (!stored.readable) {
-				
+
 				return
 			}
 			// no immediate 'remove' for a contact whose stored copy has no verified value. The read decides (observe: a chain-trusted key is offered,
 			// any other key removes it, a failed read keeps what was there). While the offer gate skips the read (it spaces reads of one contact by 3 minutes), the
 			// previous judgement stays: a route is not removed before the new read answers
 			// (true, false, true) for a chain-trusted contact that only receives.
-			
+
 			await deps.gate.run(address, () => deps.readKey(address), opts?.force === true)
 		},
 	}

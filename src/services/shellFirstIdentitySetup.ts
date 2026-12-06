@@ -1,4 +1,4 @@
-/** What the chat shows while the SDK sets up the first chat identity (QA builds): nothing, "setting up" (no button), or a failure (no button). */
+/** What the chat shows while the SDK sets up the first chat identity: nothing, "setting up" (no button), or a failure (no button). */
 export type FirstIdentitySetup = 'idle' | 'setting_up' | 'failed'
 let value: FirstIdentitySetup = 'idle'
 const listeners = new Set<(v: FirstIdentitySetup) => void>()

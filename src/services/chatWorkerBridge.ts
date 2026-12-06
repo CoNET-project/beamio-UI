@@ -774,7 +774,6 @@ export const localChatMigrationState = async (): Promise<string | null> => {
 	if (!h || typeof h.migrationState !== 'function') return null
 	try {
 		const answer = await h.migrationState()
-		// hook variant only: the first time the library answers with a state (the event says when)
 		return answer
 	} catch {
 		return null
@@ -1151,7 +1150,6 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 	unsubs.push(
 		client.on('log', (l) => {
 			p.onLog?.(l.level, l.message)
-			// hook variant only: the worker's legacy-plaintext purge line becomes two count events (junk is readable on a real account)
 		}),
 	)
 	if (!useIosNative && !useAndroidNative) unsubs.push(client.on('voiceV4Terminal', (event) => {

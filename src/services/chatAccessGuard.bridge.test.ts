@@ -152,7 +152,6 @@ beforeEach(() => {
 	mockCreateChatSdkClient.mockReset()
 	mockInvokeWorkerFactoryOnInit = false
 	mockAlreadyAckedHashes.clear()
-	delete (window as unknown as Record<string, unknown>).__beamioQaBrowserSendTrace
 })
 afterEach(() => {
 	jest.restoreAllMocks()

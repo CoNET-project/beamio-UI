@@ -244,7 +244,7 @@ export function newIdempotencyKey(): string {
  * The user's click on the failure entry (`pgpIdentityCreate`). The native layer shows its own confirmation, checks the chain, and
  * answers; the result comes as `pgpIdentityCreateResult`. `ok` and `idempotent` both mean the identity was written once.
  */
-/** Build-time switch: true only in the QA build; see pgpIdentityCreateFlag.ts. While false, the click sends no command. */
+/** Build-time switch (`false` in every build, see pgpIdentityCreateFlag.ts). While false, the click sends no command. */
 export { PGP_IDENTITY_CREATE_ENABLED }
 
 export async function nativeGenerateNewPgpKey(accountKey: string, idempotencyKey: string = newIdempotencyKey()): Promise<PgpCreateOutcome> {

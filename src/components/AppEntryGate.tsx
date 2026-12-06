@@ -285,10 +285,8 @@ export default function AppEntryGate() {
 	const [storageUnavailable, setStorageUnavailable] = useState<string | null>(null)
 	/** an error line for the native recovery exit on the unavailable screen (existing copy keys only). */
 	const [nativeRecoveryNotice, setNativeRecoveryNotice] = useState('')
-	// QA boot marker (request) : the splash is the first screen of every launch. Only a QA build prints it.
-	useEffect(() => {
-		
-	}, [])
+	// no effect: the hook slot stays so the hook order is unchanged
+	useEffect(() => {}, [])
 	// While deletion is paused the page sends no old-account cleanup in any state: nothing is resumed at start, and a marker an earlier version stored is left as it is.
 	// while the unavailable screen offers the native recovery exit, its result enters the app (the native side keeps the key).
 	useEffect(() => {
@@ -438,7 +436,7 @@ export default function AppEntryGate() {
 	const enterApp = () => {
 		startupRoundsRef.current = 0
 		setStartupRetryOffered(false)
-		
+
 		markDecided()
 		homeShownRef.current = true
 		homeSeenInSessionRef.current = true
@@ -469,7 +467,7 @@ export default function AppEntryGate() {
 	const goOnboarding = (needRecover: boolean, beamioTagCreate = false) => {
 		startupRoundsRef.current = 0
 		setStartupRetryOffered(false)
-		
+
 		markDecided()
 		setBootResolved(true)
 		setRequireWalletRecover(needRecover)
@@ -2940,7 +2938,7 @@ export default function AppEntryGate() {
 						// in a shell the bar waits for the App's init to load the account, as on enterApp (no clear here).
 						if (!isShellContext()) setIsInitialLoading(false)
 						// onboarding / recover 成功后允许进入主 App。
-						
+
 						homeSeenInSessionRef.current = true
 						setGateDecided(true)
 						// Per spec 44(1)(c): onboarding success enters the home, then the page mnemonic is synced to the shell
