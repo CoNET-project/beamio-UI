@@ -14,6 +14,7 @@ import { rememberedRingingV4Offers, sameCallId, type VoiceCallSignal } from '@/u
 import { normalizeAddressKey } from '@/utils/beamioAddressProfileRegistry'
 import { useBeamioTagDatabase } from '@/providers/BeamioTagDatabaseProvider'
 import { tu } from '@/locale/beamioLocale'
+import { decideMountedAcceptHandoff } from '@/pages/chat/incomingVoiceAcceptGuards'
 
 type ChatRouteLocationState = {
 	chatBackToDiscoverMerchantCard?: string
@@ -128,23 +129,27 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 
 		// S2 latent: Chat already mounted — still hand off Accept (same peer) or open the caller's thread.
 		if (chatAlreadyOpen) {
-			if (routeAction === 'accept' && routeOffer) {
+			const handoff = decideMountedAcceptHandoff({
+				chatAlreadyOpen: true,
+				hasAcceptAction: routeAction === 'accept',
+				hasOffer: !!routeOffer,
+				samePeer: normalizeAddressKey(chatData!.address) === peer,
+				offerStillRinging: routeOffer ? offerStillRinging(routeOffer) : false,
+			})
+			if (handoff.kind === 'noop') return
+			if (handoff.kind === 'inline_held' || handoff.kind === 'forward_accept') {
 				navigate(location.pathname, { replace: true, state: restOfState })
-				if (normalizeAddressKey(chatData!.address) === peer) {
-					if (!offerStillRinging(routeOffer)) {
-						setHandoffVoiceError(tu('call.held.answer'))
-						return
-					}
-					setAutoVoiceCallAction('accept')
-					setAutoVoiceCallOffer(routeOffer)
-					setThreadHidden(false)
-					setShowFooter(false)
+				if (handoff.kind === 'inline_held') {
+					setHandoffVoiceError(tu('call.held.answer'))
 					return
 				}
-				// Different peer with Accept: fall through and open that peer's thread.
-			} else {
+				setAutoVoiceCallAction('accept')
+				setAutoVoiceCallOffer(routeOffer)
+				setThreadHidden(false)
+				setShowFooter(false)
 				return
 			}
+			// open_other_peer: fall through and open that peer's thread.
 		}
 
 		let thread: chatData | null

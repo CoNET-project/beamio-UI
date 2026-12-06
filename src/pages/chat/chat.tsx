@@ -279,6 +279,13 @@ import {
 	timeoutIncomingVoiceOffer,
 	type VoiceCallController,
 } from '@/services/voiceCallController'
+import {
+	PEER_MATERIAL_ACCEPT_TIMEOUT_MS,
+	acceptFailMessageForEndedOrTimeout,
+	beginCallBlockedMessage,
+	missingCallerAcceptOutcome,
+	racePeerMaterialAccept,
+} from '@/pages/chat/incomingVoiceAcceptGuards'
 import { useReliableTapHandler, RELIABLE_TAP_BUTTON_CLASS } from '@/utils/reliableTap'
 import { isCallToolsPanelBackgroundTap } from '@/utils/callToolsPanelTap'
 import {
@@ -3890,7 +3897,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			return
 		}
 		if (!offer || !callerEoa) {
-			setVoiceError(callHeldText('answer'))
+			const missing = missingCallerAcceptOutcome(callHeldText('answer'))
+			setVoiceError(missing.alert)
 			return
 		}
 		if (offer.proto === 4 && isCashTreesNativeWebView() && !nativeV4HostRuntimeReady(offer.to || '')) {
@@ -3899,9 +3907,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}
 		if (!beginCall()) {
 			setVoiceError(
-				hasBrowserVoiceCall()
-					? tu('recovery.native.busy')
-					: tu('account.unavailable.no_account'),
+				beginCallBlockedMessage(hasBrowserVoiceCall(), {
+					busy: tu('recovery.native.busy'),
+					noAccount: tu('account.unavailable.no_account'),
+				}),
 			)
 			return
 		}
@@ -4012,26 +4021,19 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}
 		// the answer goes to the CALLER's verified key and route, read from the caller's own chat record. The open chat is
 		// not the caller's record, so its copy is never used here. A caller without a verified key gets no answer (held).
-		// S1: do not change the 3988 key gate. S2: bound resolve with a timeout so Accept cannot hang forever.
-		const PEER_MATERIAL_ACCEPT_TIMEOUT_MS = 15_000
-		let peerTimedOut = false
-		let timeoutId: number | undefined
-		const callerPeer = await Promise.race([
-			resolvePeerVoiceMaterialAsync(profiles?.[0]?.chats, callerEoa, privateKey),
-			new Promise<{ peerPgp: string; peerRoute: string }>((resolve) => {
-				timeoutId = window.setTimeout(() => {
-					peerTimedOut = true
-					resolve({ peerPgp: '', peerRoute: '' })
-				}, PEER_MATERIAL_ACCEPT_TIMEOUT_MS) as unknown as number
-			}),
-		])
-		if (timeoutId !== undefined) window.clearTimeout(timeoutId)
+		// S1: do not change the key gate. S2: bound resolve with a timeout so Accept cannot hang forever.
+		const { material: callerPeer, timedOut: peerTimedOut } = await racePeerMaterialAccept(
+			() => resolvePeerVoiceMaterialAsync(profiles?.[0]?.chats, callerEoa, privateKey),
+			PEER_MATERIAL_ACCEPT_TIMEOUT_MS,
+			(fn, ms) => window.setTimeout(fn, ms) as unknown as number,
+			(id) => window.clearTimeout(id),
+		)
 		if (answerEnded()) {
-			failAccept(tu('pgp.temporary.body'))
+			failAccept(acceptFailMessageForEndedOrTimeout(tu('pgp.temporary.body')))
 			return
 		}
 		if (peerTimedOut) {
-			failAccept(tu('pgp.temporary.body'))
+			failAccept(acceptFailMessageForEndedOrTimeout(tu('pgp.temporary.body')))
 			return
 		}
 		let route = ''

@@ -37,7 +37,8 @@ describe('chat call button on an old shell', () => {
 		const gate = answer.indexOf('if (!callAllowed(answerCapability))')
 		expect(probe).toBeGreaterThan(0)
 		expect(gate).toBeGreaterThan(probe)
-		expect(answer.slice(gate, answer.indexOf('createVoiceCallController'))).toMatch(/setVoiceError\(tu\('call\.upgrade\.incoming'\)\)[\s\S]*?return/)
+		// S2: upgrade gate uses failAccept so Accept chrome returns to idle with a visible alert.
+		expect(answer.slice(gate, answer.indexOf('createVoiceCallController'))).toMatch(/failAccept\(tu\('call\.upgrade\.incoming'\)\)[\s\S]*?return/)
 	})
 	it('the header gets the old-shell state, so the button stays tappable offline; the tap path is the guarded one', () => {
 		expect(chat).toMatch(/oldShell=\{callCapState === 'old_shell'\}/)

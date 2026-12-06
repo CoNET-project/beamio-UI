@@ -32,7 +32,9 @@ describe('call signalling sends only to the verified material', () => {
 describe('the answer is judged on the caller\'s own record', () => {
 	it('the answer resolves the caller from the profile chats, not from the open chat', () => {
 		const s = text('pages/chat/chat.tsx')
-		expect(s).toContain('const callerPeer = await resolvePeerVoiceMaterialAsync(profiles?.[0]?.chats, callerEoa, privateKey)')
+		// S2: wrapped in racePeerMaterialAccept for hang timeout; still resolves from profile chats.
+		expect(s).toContain('resolvePeerVoiceMaterialAsync(profiles?.[0]?.chats, callerEoa, privateKey)')
+		expect(s).toContain('racePeerMaterialAccept(')
 		expect(s).not.toContain('resolveTrustedRoute({ address: callerEoa, chatData: chatData.chatData }')
 	})
 })
