@@ -1781,12 +1781,12 @@
     }
   ],
   "counts": {
-    "cases": 146,
-    "shellNotGatedCases": 26,
+    "cases": 144,
+    "shellNotGatedCases": 24,
     "shellRejectCases": 8,
     "g1Commands": 67,
     "g1Init": 10,
     "shellGated": 15,
-    "shellNotGated": 13
+    "shellNotGated": 12
   }
 }

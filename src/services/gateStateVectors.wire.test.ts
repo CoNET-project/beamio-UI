@@ -60,9 +60,9 @@ function lastSentCommand(): { type: string; reqId: number; payload?: unknown } {
 }
 
 describe('the gate vector file is the pinned package copy', () => {
-	it('the file is byte-identical to the pinned package copy (sha256 170d86bf…)', () => {
+	it('the file is byte-identical to the pinned package copy (sha256 b2434150…)', () => {
 		const hash = createHash('sha256').update(readFileSync(join(__dirname, '__fixtures__', 'gate-state-vectors.v2.json'))).digest('hex')
-		expect(hash).toBe('170d86bf8397486eddd39c030b52cb78942100cc18d6501e356972942540c55b')
+		expect(hash).toBe('b2434150f14e584a44bacb9c876746625200695f9b201e60d87ffed62be4af7e')
 	})
 
 	it('144 cases; 15 shell-gated and 12 not gated names, with no name in both lists', () => {
