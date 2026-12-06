@@ -1644,9 +1644,15 @@ export const retainedDocIdFor = (owner: string, at: Date = new Date()): string =
  * The name is checked as absent: a taken name is refused and the existing copy is not touched. Any failure throws page_idb_retain_failed,
  * and the caller writes nothing.
  */
-export const retainLockedPageCopy = async (raw: string, owner: string): Promise<string> => {
+export const retainLockedPageCopy = (raw: string, owner: string): Promise<string> =>
+  retainPageCopyWhen(raw, owner, (state) => state.status === 'unknown' && state.reason === 'locked')
+
+/** F1: the same retention, for a deterministic damage only (see isDeterministicDamage). The bytes are kept; nothing is deleted. */
+export const retainDamagedPageCopy = (raw: string, owner: string): Promise<string> => retainPageCopyWhen(raw, owner, isDeterministicDamage)
+
+const retainPageCopyWhen = async (raw: string, owner: string, accepts: (state: PageIdbState) => boolean): Promise<string> => {
   const state = await classifyPageIdbRaw(raw)
-  if (!(state.status === 'unknown' && state.reason === 'locked')) throw new Error('page_idb_retain_failed')
+  if (!accepts(state)) throw new Error('page_idb_retain_failed')
   // F-1 (PWA review R3, J73): a copy of this owner with the same bytes already exists → it is reused and nothing is saved again. Judged by the bytes only:
   // nothing is decrypted or read as plaintext. A failed listing or read is a failed retention (the caller writes nothing).
   let kept: string[]
@@ -1747,11 +1753,22 @@ export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void
       if (raw === null) throw new Error('page_idb_unknown')
       await retainLockedPageCopy(raw, ownerOfRecord(temp))
       replaceRetained = { raw }
+    } else if (inOnboardingScopeFor(temp) && isDeterministicDamage(pageState) && validMnemonicEoa(temp as never) !== '' && validMnemonicEoa(temp as never) === ownerOfRecord(temp)) {
+      // F1 (onboarding import, shell): a deterministic damage of this owner's page record (invalid, unparseable, no mnemonic), with a valid
+      // mnemonic of the owner, is kept aside byte for byte first, then replaced. A failed retention writes nothing: the refusal stands.
+      const damaged = await readPageIdbTarget(ownDoc)
+      if (damaged.raw === null || !isDeterministicDamage(damaged.state)) throw new Error('page_idb_unknown')
+      try {
+        await retainDamagedPageCopy(damaged.raw, ownerOfRecord(temp))
+      } catch {
+        throw new Error('page_idb_unknown')
+      }
+      replaceRetained = { raw: damaged.raw }
     } else if (pageState.status === 'unknown') {
       throw new Error('page_idb_unknown')
     }
-    // an invalid mnemonic in the page record is refused here too (fail-closed): nothing is written over it
-    if (pageState.status === 'invalid') throw new Error('page_idb_unknown')
+    // an invalid mnemonic in the page record is refused here too (fail-closed): nothing is written over it, unless it is replaced above
+    if (pageState.status === 'invalid' && replaceRetained === null) throw new Error('page_idb_unknown')
 
     // the refusal floor holds against both copies: the page IndexedDB (the start copy) and the native copy (a valid account there is never replaced)
     // A native read that fails (any answer other than ok or absent) means the native state is unknown, not that the save failed: the page copy is
@@ -2448,7 +2465,7 @@ export const readPageCipherEnvelope = async (): Promise<Record<string, unknown> 
 }
 
 /** A checked page read: the state, the document revision, and the stored record as it was read (the same read the check saw). */
-type PageIdbTarget = { state: PageIdbState; rev: string | null; stored: Loose | null }
+type PageIdbTarget = { state: PageIdbState; rev: string | null; stored: Loose | null; raw: string | null }
 
 /** One document read under the read deadline. The timer is cleared when the read settles (no open handle after the read; 2026-11-22). */
 const readCappedTitle = async (read: () => Promise<{ title: string | null; rev: string | null }>): Promise<{ title: string | null; rev: string | null } | { error: 'timeout' | 'read_failed' }> => {
@@ -2472,9 +2489,17 @@ export const readPageIdbInit = async (docId?: string): Promise<PageIdbState> => 
 /** The page's own document read with its revision: the check and the checked write use this one read. */
 const readPageIdbTarget = async (docId: string): Promise<PageIdbTarget> => {
   const read = await readCappedTitle(() => readDocTitleWithRev(docId))
-  if ('error' in read) return { state: { status: 'unknown', reason: read.error === 'timeout' ? 'timeout' : 'read_failed' }, rev: null, stored: null }
-  return { state: await classifyPageIdbRaw(read.title), rev: read.rev, stored: read.title === null ? null : parseInitRaw(read.title) }
+  if ('error' in read) return { state: { status: 'unknown', reason: read.error === 'timeout' ? 'timeout' : 'read_failed' }, rev: null, stored: null, raw: null }
+  return { state: await classifyPageIdbRaw(read.title), rev: read.rev, stored: read.title === null ? null : parseInitRaw(read.title), raw: read.title }
 }
+
+/**
+ * F1: a page record whose damage the bytes decide: an invalid mnemonic, an unparseable copy, or a record with no mnemonic. Only these may be
+ * replaced by a valid mnemonic of the account, and only after their bytes are kept aside. Any other unknown (locked, unreadable, timeout,
+ * derive_unavailable, unrecognized_secret) is never replaced.
+ */
+const isDeterministicDamage = (state: PageIdbState): boolean =>
+  state.status === 'invalid' || (state.status === 'unknown' && (state.reason === 'corrupt_record' || state.reason === 'no_mnemonic_record'))
 
 const classifyPageIdbRaw = async (raw: string | null): Promise<PageIdbState> => {
   if (raw === null) return { status: 'absent' }
@@ -2587,11 +2612,11 @@ export const persistPageIdbPasscodeRecord = async (record: Loose, phrase: string
   return String(env.eoa ?? '').toLowerCase() === want ? 'verified' : 'readback_mismatch'
 }
 
-export const persistPageIdbMnemonic = async (record: Loose, phrase: string, eoa: string, opts?: { canCommit?: () => boolean }): Promise<PageIdbWriteResult> => {
+export const persistPageIdbMnemonic = async (record: Loose, phrase: string, eoa: string, opts?: { canCommit?: () => boolean; replaceDamaged?: boolean }): Promise<PageIdbWriteResult> => {
   const canCommit = opts?.canCommit
   const want = eoa.trim().toLowerCase()
   const before = await readPageIdbInit()
-  if (before.status === 'unknown') return 'unknown_before'
+  if (before.status === 'unknown' && opts?.replaceDamaged !== true) return 'unknown_before'
   if (before.status === 'valid' && before.eoa !== want) return 'refused_other_account'
   // one checked read of the account's own document: its state decides, its stored secrets keep their place on the wrap, and the write is bound
   // to its revision. A document that changed after this read is refused by the store (target_changed): never overwritten with a newer record.
@@ -2603,11 +2628,33 @@ export const persistPageIdbMnemonic = async (record: Loose, phrase: string, eoa:
   } catch {
     return 'unknown_before'
   }
+  // F1 (adoption of a pre-read mnemonic only): a deterministic damage of the account's own document is replaced. The new mnemonic must be
+  // valid and derive this account; the damaged bytes are kept aside first (never deleted). A failed check or a failed retention writes nothing and
+  // keeps the refusal this record had.
+  const replacing = opts?.replaceDamaged === true && isDeterministicDamage(target.state)
   const targetRefusal = pageIdbTargetRefusal(target.state, want)
-  if (targetRefusal) return targetRefusal
+  if (targetRefusal && !replacing) return targetRefusal
+  if (before.status === 'unknown') {
+    // a damaged active record is replaced only when the active document is this account's own document
+    let activeIsOwn = false
+    try {
+      activeIsOwn = (await activeDoc()) === ownDoc
+    } catch {
+      activeIsOwn = false
+    }
+    if (!replacing || !isDeterministicDamage(before) || !activeIsOwn) return 'unknown_before'
+  }
+  if (replacing) {
+    if (target.raw === null || validMnemonicEoa({ mnemonicPhrase: phrase.trim() } as never) !== want) return targetRefusal ?? 'unknown_before'
+    try {
+      await retainDamagedPageCopy(target.raw, want)
+    } catch {
+      return targetRefusal ?? 'unknown_before'
+    }
+  }
   let docCommitted = false
   try {
-    const wrapped = (await wrapForDisk(pageIdbWalletStores(target.stored), record as Loose)) as Loose
+    const wrapped = (await wrapForDisk(pageIdbWalletStores(replacing ? null : target.stored), record as Loose)) as Loose
     // r5: the caller's ownership is asked right before the document put (nothing written when it is lost), and again before the active pointer moves:
     // a record already committed stays as written, but a caller that lost ownership does not make it the record the app reads.
     // r6: the pointer is a write of its own: ownership is asked after the active record is read, right before every actual put of the pointer

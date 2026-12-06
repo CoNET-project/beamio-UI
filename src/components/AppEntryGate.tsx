@@ -1613,7 +1613,8 @@ export default function AppEntryGate() {
 		// the single cipher+passcode sync is sent by that write. A plaintext pre-read keeps the plaintext page record and the phrase sync.
 		const verdict = cipherSync
 			? await persistPageIdbPasscodeRecord(recoveredPageRecord(publicWalletSeed(eoa), phrase), phrase, eoa, cipherSync.passcode)
-			: await persistPageIdbMnemonic(recoveredPageRecord(publicWalletSeed(eoa), phrase), phrase, eoa, owns ? { canCommit: owns } : undefined)
+			// F1: the adoption may replace a deterministic damage of this account's page record (invalid, unparseable, no mnemonic) after its bytes are kept
+			: await persistPageIdbMnemonic(recoveredPageRecord(publicWalletSeed(eoa), phrase), phrase, eoa, { ...(owns ? { canCommit: owns } : {}), replaceDamaged: true })
 		publishNativePwaLog('info', `[startup] reqId=${reqId} writeback=${verdict}`)
 		// r5: superseded before the commit: nothing was written. Committed, then superseded: the record is kept as written and recorded as it is; the active
 		// pointer, the write permit, the route and the shell sync (not yet happened) are not done by this adoption. Neither waits or re-runs: it is not the owner.
