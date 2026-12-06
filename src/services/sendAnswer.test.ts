@@ -132,7 +132,7 @@ describe('decideReceipt: an accepted answer (bound receipt or empty 200) is conf
 		expect(chat).toMatch(/decision === 'confirmed' \? \{ kind: 'sent', persisted \} : \{ kind: 'awaiting', persisted \}/)
 		// a delivered message is let go only after its delivered mark is durable (markDeliveredDurable), and then only with the sender's copy persisted
 		expect(chat).not.toMatch(/if \(m\.status === 'delivered'\) return \{ kind: 'sent'/) // the row status is no evidence: only the receipt releases (receiptRelease.test.ts)
-		expect(chat).toMatch(/if \(m\.status === 'sent' \|\| m\.status === 'delivered'\) \{[\s\S]*?return deliverText\(m\.id as string, wire, Date\.now\(\), qaAttemptToken\)/)
+		expect(chat).toMatch(/if \(m\.status === 'sent' \|\| m\.status === 'delivered'\) \{[\s\S]*?return deliverText\(m\.id as string, wire, Date\.now\(\)\)/)
 	})
 })
 

@@ -76,7 +76,7 @@ describe('wiring in chat.tsx (static)', () => {
 	})
 	it('the resend goes through deliverText (a full new send) with the rebuilt wire, after marking the message sending and storing that', () => {
 		expect(body).toContain('bubbleRetryPlan(m, m.sendId ? sendQueueRef.current?.wireOf(m.sendId) : undefined)')
-		expect(body).toMatch(/await deliverText\(id, plan\.wire, t0(, qaAttemptToken)?\)/)
+		expect(body).toMatch(/await deliverText\(id, plan\.wire, t0\)/)
 		expect(body.indexOf('markSendingById(')).toBeLessThan(body.indexOf('deliverText('))
 		// no cached failure, no timer: nothing here reads a saved lookup result
 		expect(body).not.toMatch(/setTimeout|lastSendCodeRef\.current = |heldSendsRef/)

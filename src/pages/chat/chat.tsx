@@ -11,7 +11,6 @@ import { formatFingerprintForCompare, readStoredKeyFingerprint, storedKeyFingerp
 import { oneTimeVerifyPromptDue } from "@/services/verifyPrompt"
 import React, { useEffect, useMemo, useRef, useState, useLayoutEffect, useCallback, startTransition, useSyncExternalStore } from "react"
 import { isShellContext } from '@/services/shellContext'
-import { qaLine, qaTakeSendStage } from '@/utils/qaLog'
 import { probeHasSigner } from '@/services/mailboxProbeSigning'
 import { CHAT_WINDOW_INITIAL, anchoredScrollTop, hiddenCount, nextWindowCount, shouldExpandWindow, viewportForScroller, windowTail } from "@/utils/chatWindow"
 import { shortAddressLabel } from "@/utils/accountNameGuard"
@@ -37,9 +36,7 @@ import { createChatDocStores } from '@/services/chatDocStores'
 import { type ReceiptStore } from '@/services/receiptEvidence'
 import { applyDeliveredMarks, type DeliveredStore } from '@/services/deliveredMarks'
 import { MAX_UNKNOWN_STATE_RETRIES, UNKNOWN_STATE_RETRY_MS, awaitBounded, awaitChatPreheat, chatPreheatState, isMigratedState, preheatWaitPlan, resolveLibraryState, unknownStateRetryOf } from '@/services/chatPreheat'
-import { qaPlainCacheKeyCount } from '@/utils/qaPlainCache'
 import { nextPeerChatData, routeFieldsDiffer, applyPeerRouteToRows, pinnedChatDataForOpenChat, FIRST_PIN_APPLIED_EVENT, type FirstPinAppliedDetail } from '@/services/peerRouteRecord'
-import { recordVerifyTrace } from '@/services/verifyTrace'
 import { IpfsImg } from '@/components/IpfsImg'
 import {
 	beginBrowserVoiceCall, bindBrowserVoiceCall, attachBrowserVoiceController, finishBrowserVoiceCall,
@@ -133,7 +130,7 @@ import { followUpOlderPending } from '@/services/chatLocalSyncOnce'
 import { ChatAccessBoundary } from '@/services/passcode/chatAccessBoundary'
 import { PlusActionMenu } from "./components/PlusActionMenu"
 import { useDaemonContext } from "@/providers/DaemonProvider"
-import { storeSystemData, storeSystemDataAndWait, commitForChat, chatDraftDocAdapter, readStoredProfilesForVerify, AuthorizationSign, pageWriteGateStatus } from '@/services/beamio'
+import { storeSystemData, storeSystemDataAndWait, commitForChat, chatDraftDocAdapter, readStoredProfilesForVerify, AuthorizationSign } from '@/services/beamio'
 import { heldWireFromMessage } from '@/services/heldWire'
 import { bubbleRetryPlan, retryTapFor, tapFailedBubble, markSendingById, settleStaleSending } from '@/services/failedRetry'
 import { isChatWriting, chatWriteVersion, readIsStale, deferWhileWriting, noteMessageDropped, noteDraftDirty, noteDraftSaved, setQueueHold } from '@/services/chatWriteLock'
@@ -147,9 +144,6 @@ import { createSendQueue, webLocksClaim, type AttemptResult, type QueueItem, typ
 import { decideReceipt } from '@/services/sendReceiptPolicy'
 import { failureCodeOf, withBubbleNote, withoutBubbleNote, type BubbleNotes } from '@/services/bubbleNotes'
 import { heldSettleOf, resumeClassOf, resumeEntryOf, resumeResultOf, mapDeliverFailure, statusAfterPostAnswered } from '@/services/sendResultMapping'
-import { QA_BROWSER_SEND_TRACE, qaEndSendAttempt, qaEvent, qaHoldAck, qaRegisterProbe, qaQueueReadbackOutcome, qaStartSendAttempt, qaTraceBrowserQueue, qaTraceBrowserSendComplete, qaTraceClick } from '@/utils/qaAckOrder'
-import { QA_FUTURE_SAMPLE_TRACE } from '@/utils/qaFutureSampleTrace'
-import { qaClassifyCopies, qaClassifyCopyNames, qaNoteCopy, qaSendIdOfEntry, qaSetFirstCopySource } from '@/utils/qaCopySource'
 import { mergeOwnRowIntoCurrent, pickCurrentProfiles, tombstonesOf } from '@/services/chatRowMerge'
 import { hasDeliveryReceipt, onDeliveryReceipt, recordReceiptOutcome } from '@/services/deliveryReceiptBus'
 import { releaseDecisionOf } from '@/services/releaseDecision'
@@ -2043,13 +2037,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	// newest text rows are merged into the list. Media rows are not in the library response; they stay with the list.
 	const [libraryOlderPending, setLibraryOlderPending] = useState(false)
 	const [historyRereadTick, setHistoryRereadTick] = useState(0)
-	// (QA hook only): when this conversation mounted, when each message first showed (ms after the mount), and whether the library read has answered: where a late copy waited
-	const qaMountAtRef = useRef(0)
-	const qaSeenRef = useRef(new Map<string, number>())
-	const qaLibraryReadRef = useRef('')
-	const qaNodesReadyRef = useRef(false)
 	const [localHistoryRead, setLocalHistoryRead] = useState<LocalHistoryRead>({ kind: 'not_read' })
-	if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaLibraryReadRef.current = `${localHistoryRead.kind}`
 	//a history client not ready yet (not_read) is read again once it is ready: 1 s steps, up to 10 times; the read result replaces not_read.
 	useEffect(() => {
 		if (localHistoryRead.kind !== 'not_read' || historyRereadTick >= 10) return
@@ -2059,58 +2047,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	// the worker becoming ready also asks for a re-read. The 1 s steps above stop after 10 tries (~10 s); a worker that is ready later
 	// still gets the conversation read. The re-read runs the same effect as a tick; it changes nothing else.
 	useEffect(() => onWorkerReady(() => setHistoryRereadTick((t) => t + 1)), [])
-	// hook variant only: the 10 re-reads were used up while the library is still not read (the event says when)
 	const unknownStateRetryRef = useRef(0)
-	const qaRereadExhaustedRef = useRef(false)
-	// hook variant only: the moment the first copy of a message shows after the mount, ONE read-only boolean: does the stored account record hold a body for any of the messages shown
-	// (true / false, never the body), and how many plaintext history-cache keys the worker's database holds (a number). Nothing else leaves.
-	const qaFirstCopyRef = useRef(false)
-	// hook variant only: the stored-record snapshot is started at the EARLIEST moment, the mount of this conversation (this effect runs before the first-copy effect below, in the same commit), so it is read before the page's own first
-	// persistence after a message shows can strip the bodies (the race the first-copy boolean had). The sendIds that the stored record holds WITH a body for this peer; ids only, in memory. A read that is slow can still lose to a
-	// write that landed first: the snapshot then says what the record held when the read ran (named in the receipt).
-	const qaRecordSnapshotRef = useRef<Promise<Set<string>> | null>(null)
-	useEffect(() => {
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK !== 'true') return
-		const peerSnap = String(chatData.address || '').toLowerCase()
-		qaRecordSnapshotRef.current = (async () => {
-			const ids = new Set<string>()
-			try {
-				const stored = (await readStoredProfilesForVerify()) as Array<{ chats?: Array<{ address?: string; messages?: Array<{ sendId?: string; text?: unknown }> }> }> | null
-				const chat = (stored?.[0]?.chats ?? []).find((c) => String(c?.address || '').toLowerCase() === peerSnap)
-				for (const m of chat?.messages ?? []) if (typeof m?.sendId === 'string' && typeof m.text === 'string' && m.text.length > 0) ids.add(m.sendId)
-			} catch { /* an unreadable record is an empty snapshot */ }
-			return ids
-		})()
-	}, [chatData.address])
-	useEffect(() => {
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK !== 'true' || qaFirstCopyRef.current || messages.length === 0) return
-		qaFirstCopyRef.current = true
-		const peerLower = String(chatData.address || '').toLowerCase()
-		const shownIds = new Set(messages.map((m) => m.sendId).filter((id): id is string => typeof id === 'string' && !!id))
-		void (async () => {
-			let recordHasBody = false
-			const recordIds = new Set<string>()
-			try {
-				// the snapshot taken at the mount (not a read now, after the first message and the page's own persistence)
-				const snapshot = (await qaRecordSnapshotRef.current) ?? new Set<string>()
-				for (const id of shownIds) if (snapshot.has(id)) recordIds.add(id)
-				recordHasBody = recordIds.size > 0
-			} catch {
-				recordHasBody = false
-			}
-			qaEvent('first_copy_record_body', undefined, `rec_${recordHasBody ? 'true' : 'false'}`)
-			// where the copy came from: record / queue (put back) / library (library read merge) / app_history (App-level history overwrite); only the NAME of the source, never an id or a body
-			const sourceNames = qaClassifyCopyNames(shownIds, recordIds)
-			qaSetFirstCopySource(peerLower, qaClassifyCopies(shownIds, recordIds))
-			for (const name of sourceNames) qaEvent('first_copy_src', undefined, name)
-			qaEvent('first_copy_plain_keys', undefined, `n${Math.max(0, await qaPlainCacheKeyCount())}`)
-		})()
-	}, [messages.length])
-	useEffect(() => {
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK !== 'true') return
-		if (localHistoryRead.kind === 'not_read' && historyRereadTick >= 10 && !qaRereadExhaustedRef.current) { qaRereadExhaustedRef.current = true; qaEvent('history_reread_exhausted') }
-		if (localHistoryRead.kind !== 'not_read') qaRereadExhaustedRef.current = false
-	}, [localHistoryRead.kind, historyRereadTick])
 	useEffect(() => {
 		let cancelled = false
 		const address = chatData.address
@@ -2119,14 +2056,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			// G1-b: the library read does not wait for the whole preheat (its tail signal may never come: ~90 s). The library state is read FIRST; a library that already answers
 			// (switched / purged) is read at once, anything else joins the prepared history for at most PREHEAT_JOIN_MAX_MS (chatPreheat.ts preheatWaitPlan)
 			const stateBefore = await readLibraryStateBounded(localChatMigrationState) // bounded: no answer within the bound is "unknown" (null), which then takes the 3 s join below
-			if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('library_read_start')
 			const waitPlan = preheatWaitPlan(stateBefore)
 			let waited = false
 			if (waitPlan.wait && chatPreheatState() === 'requested') {
-				if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('preheat_await_begin')
 				await awaitBounded(awaitChatPreheat(), waitPlan.boundMs)
 				waited = true
-				if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('preheat_await_end')
 			}
 			if (cancelled) return
 			// the state is read AGAIN after a wait, and `migrated` is computed from THAT: a state that was unknown before and `switched` now must merge the library page (freeze blocker 1)
@@ -2145,7 +2079,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const page = await openLocalChatPage(address, viewport).catch(() => null)
 			// the page's own read result, for every chat: a read without items is empty, a failed or non-local read is unreadable
 			const readResult = historyReadOf(await readLocalChatHistory(address, viewport))
-			if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('library_read_end', undefined, readResult.kind)
 			if (!cancelled) setLocalHistoryRead(readResult)
 			// still unknown although the library page came back local: ask once more shortly (the read above may have run before the state was known); at most MAX_UNKNOWN_STATE_RETRIES per mount
 			if (!cancelled && unknownStateRetryOf({ state, pageLocal: !!page && page.source === 'local', retries: unknownStateRetryRef.current })) {
@@ -2161,11 +2094,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				.filter((it) => it.kind === 'text' && typeof it.body === 'string')
 				.map((it) => ({ seq: 0, ts: it.sortTs, peer: address, dir: it.dir, body: it.body as string }))
 			if (entries.length) setMessages((prev) => {
-				// hook variant only (first-copy source): the entries this library read ADDS to the shown list are marked `library` (ids in memory only)
-				if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') {
-					const had = new Set(prev.map((m) => m.sendId).filter((x): x is string => typeof x === 'string'))
-					qaNoteCopy('library', entries.map(qaSendIdOfEntry).filter((x): x is string => !!x && !had.has(x)))
-				}
 				return mergeHistoryEntriesIntoMessages(prev, entries).messages
 			})
 		})()
@@ -6214,7 +6142,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		setVerifyPrompt(null)
 		if (!held) return
 		const current = chatDataRef.current
-		recordVerifyTrace('verify-confirm', { heldMessages: (messagesRef.current || []).filter(m => m.status === 'first_fetch_pending').length })
 		const saved = await applyPeerRoute(current, held, true)
 		patchStoredChatRow(current.address, { verifyPromptSeen: true })
 		// The held messages go out only when the trust is stored: the send gate then reads the stored value.
@@ -6294,7 +6221,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const moved = routeFieldsDiffer(before, next)
 		current.chatData = next as chatData['chatData']
 		memVerifiedWriterRef.current = nextMemoryTrustWriter(memVerifiedWriterRef.current, { trusted, hadVerified: !!before?.verifiedFingerprint, hasVerified: !!next.verifiedFingerprint })
-		recordVerifyTrace('trust-write', { trusted, moved, verified: !!next.verifiedFingerprint })
 		setRouteHydrateGen(g => g + 1)
 		setProfiles(prev => {
 			if (!prev?.length) return prev
@@ -6307,12 +6233,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		})
 		let persisted: Promise<boolean> = Promise.resolve(true)
 		const stored = CoNET_Data
-		if (trusted) {
-			// QA only: whether the stored record holds a row for this contact (a trust write with no row used to write nothing and say saved)
-			const rowsNow = Array.isArray(stored?.profiles?.[0]?.chats) ? stored!.profiles![0].chats! : []
-			const hasRow = rowsNow.some((c) => String((c as { address?: string })?.address || '').toLowerCase() === addr.toLowerCase())
-			if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[persist]', `trust_write row=${hasRow ? 1 : 0} chats=${rowsNow.length} gate=${pageWriteGateStatus().open ? 1 : 0}`)
-		}
 		if (stored?.profiles?.length) {
 			const cur = stored.profiles[0]
 			const curRows = Array.isArray(cur?.chats) ? cur.chats : []
@@ -6339,17 +6259,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}
 		if (trusted) {
 			void persisted.then(async (saved) => {
-				recordVerifyTrace('trust-persist', { trusted, verified: !!next.verifiedFingerprint, saved })
 				if (!saved) setChatError('The verified key could not be saved on this device. Verify again.')
 				// the user verified this contact: its route is offered to the native receipt path now (the trust rule is checked again with a fresh read)
 				else void offerContactRoute(addr, { force: true })
-				if (process.env.REACT_APP_BEAMIO_BOOT_TRACE === 'true') {
-					// QA only: read the stored profile back and record whether the row holds the verified fingerprint (no content is recorded)
-					const profiles = await readStoredProfilesForVerify()
-					const first = Array.isArray(profiles) ? (profiles[0] as { chats?: Array<{ address?: string; chatData?: { verifiedFingerprint?: string } }> } | undefined) : undefined
-					const row = (first?.chats ?? []).find(c => String(c?.address || '').toLowerCase() === addr.toLowerCase())
-					recordVerifyTrace('trust-readback', { saved, found: !!row?.chatData?.verifiedFingerprint, rows: first?.chats?.length ?? 0 })
-				}
 			})
 		}
 		return persisted
@@ -6367,12 +6279,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		return row?.chatData?.verifiedFingerprint || null
 	}
 
-	/** The send gate's copy of the contact, with the stored trust. Traced with booleans only (QA): memory, stored and the last memory writer. */
+	/** The send gate's copy of the contact, with the stored trust. */
 	async function trustGateCopy(current: chatData): Promise<chatData> {
 		const addr = (current.address || '').trim()
 		const stored = await storedVerifiedFingerprintOf(addr).catch(() => null)
-		const { gate, trace } = gateCopyWithStore(current, stored, memVerifiedWriterRef.current)
-		recordVerifyTrace('trust-gate', trace)
+		const { gate } = gateCopyWithStore(current, stored, memVerifiedWriterRef.current)
 		return gate
 	}
 
@@ -6393,17 +6304,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}
 		return false
 	}
-	async function sendChatToRecipient(text: string, opts?: { viaCachedRoute?: boolean; pinned?: HeldKey; armor?: SendArmorContext; onReceipt?: (r: SendReceipt) => void; onNotDelivered?: (code: string) => void; qaSendId?: string; qaAttemptToken?: string; qaSampleSendId?: string }): Promise<boolean> {
+	async function sendChatToRecipient(text: string, opts?: { viaCachedRoute?: boolean; pinned?: HeldKey; armor?: SendArmorContext; onReceipt?: (r: SendReceipt) => void; onNotDelivered?: (code: string) => void }): Promise<boolean> {
 		const current = chatDataRef.current
 		// a queued text message carries its stored armor context (the retry posts the first armor) and hears the entry's receipt
 		const send = (pgp: string, body: string, pk: string, nodes: typeof allNodes) => {
-			const traceOn = QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true'
-			const hasQaFields = traceOn && !!(opts?.qaSendId || opts?.qaAttemptToken)
-			const qaFields = traceOn ? { ...(opts?.qaSendId ? { qaSendId: opts.qaSendId } : {}), ...(opts?.qaAttemptToken ? { qaAttemptToken: opts.qaAttemptToken } : {}) } : {}
-			if (!QA_FUTURE_SAMPLE_TRACE || !opts?.qaSampleSendId) {
-				return sendMessage(pgp, body, pk, nodes ?? [], opts?.armor || opts?.onReceipt || hasQaFields ? { armor: opts?.armor, onReceipt: opts?.onReceipt, ...qaFields } : undefined)
-			}
-			return sendMessage(pgp, body, pk, nodes ?? [], { ...(opts?.armor || opts?.onReceipt || hasQaFields ? { armor: opts?.armor, onReceipt: opts?.onReceipt, ...qaFields } : {}), qaSampleSendId: opts.qaSampleSendId })
+			return sendMessage(pgp, body, pk, nodes ?? [], opts?.armor || opts?.onReceipt ? { armor: opts?.armor, onReceipt: opts?.onReceipt } : undefined)
 		}
 		//every send fetches the recipient's key and route first; a network error holds the send.: a key the user has not verified is held
 		// (first_fetch_pending), or another key is held (fingerprint_changed). The user's verification or acceptance sends the key on screen (pinned,
@@ -6421,8 +6326,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					send,
 					onRefreshed: (r) => applyPeerRoute(current, r),
 					// the product rule: a first contact trusted from the chain (chainPgpTrust.ts) is sent with no notice; its fingerprint becomes the first pinned value
-					// a pin that does not persist already shows applyPeerRoute's notice; the trace records the outcome either way (booleans only)
-					onFirstPinned: (r) => { void applyPeerRoute(current, r, true).then((saved) => recordVerifyTrace('first-pin', { saved }), () => recordVerifyTrace('first-pin', { saved: false })) },
+					// a pin that does not persist already shows applyPeerRoute's notice
+					onFirstPinned: (r) => { void applyPeerRoute(current, r, true).then(() => undefined, () => undefined) },
 				})
 		lastSendHeldRef.current = result.ok ? undefined : result.held
 		if (result.ok) {
@@ -6490,7 +6395,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const trust = await resolveTrustedRoute(await trustGateCopy(cur), lookupRecipientRecord)
 			const code = trust.ok ? 'ok' : trust.code === 'first_fetch_pending' ? 'first_fetch_pending' : 'other'
 			if (verifyModeDecision({ mode, hasPinned: false, trust: code }) === 'open_panel' && !trust.ok && trust.held) {
-				recordVerifyTrace('held-retry', { mode: 'panel', pinned: false })
 				setVerifyPrompt(trust.held)
 				return
 			}
@@ -6498,7 +6402,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		let held = heldSendsRef.current.get(tempId)
 		if (!held) {
 			const rebuilt = heldRecordFromMessage(tempId)
-			recordVerifyTrace('held-rebuild', { rebuilt: !!rebuilt })
 			if (!rebuilt) {
 				// Not in memory and not a text that can be rebuilt: the user sends again (visible, not silent).
 				noteOnBubble(tempId, tu('chat.held.lost'))
@@ -6514,7 +6417,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		// No key in memory (a reload, or a new page): the key is read again. Trust is never written by a send: a held key opens the verify panel,
 		// and "Verified, continue" writes the trust (BCHAT 38, R86 item 1).
 		const effective: 'fresh' | 'cached' | 'accept' | 'verify' = wantsPinned && !pinned ? 'fresh' : mode
-		recordVerifyTrace('held-retry', { mode: effective, pinned: !!pinned })
 		// a held retry follows the same rules as every other send of this sendId: the stored armor is reused (no second ciphertext) and the queue lets the item go ONLY on a bound receipt for this
 		// sendId, never on `ok` alone
 		const heldSid = (messagesRef.current || []).find(x => x.id === tempId)?.sendId
@@ -6529,7 +6431,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const heldKey = lastSendHeldRef.current
 		// the kind of answer is stored with the item as on every other send path (diagnostic: it releases nothing)
 		{ const answered = heldReceipt as SendReceipt | null; if (heldSid && answered) await heldQueue?.recordReceipt(heldSid, answered.kind).catch(() => undefined) }
-		recordVerifyTrace('held-retry', { mode: effective, ok, code: code ?? '' })
 		const heldBefore = (messagesRef.current || []).find(m => m.id === tempId)
 		const next: ChatMessage[] = (messagesRef.current || []).map(m => {
 			if (m.id !== tempId) return m
@@ -7791,14 +7692,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	useEffect(() => {
 		messagesRef.current = messages
 	}, [messages])
-	// (QA hook only): the first time each message of this conversation shows, in ms after the conversation mounted
-	useEffect(() => {
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK !== 'true' || !qaMountAtRef.current) return
-		for (const m of messages) {
-			const id = m.sendId || m.id
-			if (id && !qaSeenRef.current.has(id)) qaSeenRef.current.set(id, Date.now() - qaMountAtRef.current)
-		}
-	}, [messages])
 
 	useLayoutEffect(() => {
 		if (!chatRouteVisible) return
@@ -8055,16 +7948,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const prev = lastSentGuardRef.current
 		if (prev.text === t && nowGuard - prev.at < 900) return
 		lastSentGuardRef.current = { text: t, at: nowGuard }
-		const qaTraceOn = QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true'
-		const qaClickContext = qaTraceOn ? qaTraceClick() : undefined
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('click')
 
 		// the text becomes a queue item (its own document per sendId) and is written at once; the input is cleared, and the send accepted, only after it has landed, and nothing is sent when
 		// it did not. The sendId was made when the draft was created and stays the same. Without a queue (account or key not ready) nothing is accepted: the input keeps its text (acceptOutgoingText).
 		const sendQueue = sendQueueRef.current
 		const begun = await acceptOutgoingText({
 			autosaver: draftAutosaverRef.current,
-			...(qaClickContext === undefined ? {} : { traceContext: qaClickContext }),
 			queueReady: !!sendQueue,
 			currentText: t,
 			clearInput: () => {
@@ -8077,8 +7966,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		})
 		if (!begun.ok) return
 		const sendId: string = begun.sendId // the queue item's sendId (a plain string)
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('accepted', begun.sendId)
-		if (qaTraceOn) qaTraceBrowserQueue('accepted', sendId, qaClickContext, 'queue_accepted')
 
 		const mode = isUrl(t)
 		void mode
@@ -8117,7 +8004,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const payload = { sendId, from: 'me' as const, text: t, createdAt: now, ...(quoteForSend ? { quote: quoteForSend } : {}) }
 		// the `sending` record must be on disk before anything leaves the device (outgoingSend.ts). A write that failed: no network request at all, the message becomes
 		// failed (persist_failed) with Retry, and the lock is already released.
-		const firstAttempt = async (_queueItem?: QueueItem, qaAttemptToken?: string): Promise<AttemptResult> => {
+		const firstAttempt = async (_queueItem?: QueueItem): Promise<AttemptResult> => {
 			let result: AttemptResult = { kind: 'failed' }
 			const outcome = await sendWithRecord({
 				record: storedSendingRef.current,
@@ -8150,7 +8037,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					}
 					// 发送后清除引用草稿（只在发送真正开始之后，和原来一样）
 					setReplyTo(null)
-					result = await deliverText(tempId, JSON.stringify(payload), now, qaAttemptToken)
+					result = await deliverText(tempId, JSON.stringify(payload), now)
 				},
 			})
 			return outcome === 'persist_failed' ? { kind: 'failed' } : result
@@ -8168,13 +8055,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	 * stays as it is: a failed bubble is never removed or turned back into input text.
 	 */
 	/** The attempt that sends a failed text message again (null for what cannot be rebuilt as a text wire). The retry button and the automatic resume run this same attempt. */
-	function retryAttemptFor(m: ChatMessage): ((item?: QueueItem, qaAttemptToken?: string) => Promise<AttemptResult>) | null {
+	function retryAttemptFor(m: ChatMessage): ((item?: QueueItem) => Promise<AttemptResult>) | null {
 		const id = m.id as string
 		// a file or voice message is sent again from the payload stored with its queue item (same sendId, same stored armor)
 		const plan = bubbleRetryPlan(m, m.sendId ? sendQueueRef.current?.wireOf(m.sendId) : undefined)
 		if (plan.kind !== 'resend') return null
 		const t0 = Date.now()
-		return async (_queueItem?: QueueItem, qaAttemptToken?: string): Promise<AttemptResult> => {
+		return async (_queueItem?: QueueItem): Promise<AttemptResult> => {
 			let result: AttemptResult = { kind: 'failed' }
 			// the same rule as a first send: the `sending` record is on disk before the request goes out; a failed write sends nothing and leaves the message failed with Retry
 			const outcome = await retryWithRecord({
@@ -8202,7 +8089,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 						await storageData()
 						return
 					}
-					result = await deliverText(id, plan.wire, t0, qaAttemptToken)
+					result = await deliverText(id, plan.wire, t0)
 				},
 			})
 			return outcome === 'persist_failed' ? { kind: 'failed' } : result
@@ -8219,7 +8106,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}
 
 	/** messages waiting for the entry nodes (shell, the native chat start not finished): nodeWait.ts. Memory only; a kill leaves none and the stored message is retried by the resume. */
-	const deliverTextRef = useRef<(tempId: string, wire: string, t0: number, qaAttemptToken?: string) => Promise<AttemptResult>>(async () => ({ kind: 'failed' }))
+	const deliverTextRef = useRef<(tempId: string, wire: string, t0: number) => Promise<AttemptResult>>(async () => ({ kind: 'failed' }))
 	const nodeWaiterRef = useRef<NodeWaiter | null>(null)
 	if (nodeWaiterRef.current === null) {
 		nodeWaiterRef.current = createNodeWaiter({
@@ -8237,7 +8124,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				return deliverTextRef.current(id, wire, t0)
 			},
 			onExpire: (tempId, t0) => {
-				if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', `failed stage=no_nodes ms=${Date.now() - t0}`)
 				// the window is used up: not sent, tap to retry, the content stays (a retryable state, not a final failure)
 				const next: ChatMessage[] = (messagesRef.current || []).map(m =>
 					m.id === tempId ? { ...m, status: 'failed' as const, sendError: 'identity_not_ready' } : m)
@@ -8250,7 +8136,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		})
 	}
 	function waitSendForNodes(tempId: string, wire: string, t0: number) {
-		if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', 'waiting stage=no_nodes')
 		nodeWaiterRef.current?.wait(tempId, wire, t0)
 	}
 	useEffect(() => () => {
@@ -8260,12 +8145,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	// the nodes arrived (the chat start finished): the waiting sends go out, no second tap
 	useEffect(() => {
 		if (!allNodes?.length) return
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && !qaNodesReadyRef.current) { qaNodesReadyRef.current = true; qaEvent('native_chat_ready') }
 		nodeWaiterRef.current?.nodesArrived()
 	}, [allNodes])
 
-	async function deliverText(tempId: string, wire: string, t0: number, qaAttemptToken?: string): Promise<AttemptResult> {
-		const result = await deliverTextInner(tempId, wire, t0, qaAttemptToken)
+	async function deliverText(tempId: string, wire: string, t0: number): Promise<AttemptResult> {
+		const result = await deliverTextInner(tempId, wire, t0)
 		// the queue item of this message follows the outcome (idempotent: the attempt that called this settles it again with the same result)
 		const sid = (messagesRef.current || []).find(x => x.id === tempId)?.sendId
 		if (sid) void sendQueueRef.current?.settle(sid, result)
@@ -8274,7 +8158,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		return result
 	}
 
-	async function deliverTextInner(tempId: string, wire: string, t0: number, qaAttemptToken?: string): Promise<AttemptResult> {
+	async function deliverTextInner(tempId: string, wire: string, t0: number): Promise<AttemptResult> {
 		let ok = false
 		let receipt: SendReceipt | null = null
 		// the armor of this sendId: stored by the first attempt before the request leaves, posted again by every retry (never encrypted a second time)
@@ -8292,22 +8176,14 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			noteArmorContextUnreadable()
 		}
 		try {
-			const traceOn = QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true'
-			if (armorUnreadable) { lastSendCodeRef.current = 'send_failed'; ok = false } else ok = await sendChatToRecipient(wire, { armor: armorCtx, onNotDelivered: () => undefined, onReceipt: (r) => { receipt = r }, ...(traceOn ? { qaSendId: sendIdOfThis ?? undefined, ...(qaAttemptToken ? { qaAttemptToken } : {}) } : {}), ...(QA_FUTURE_SAMPLE_TRACE ? { qaSampleSendId: sendIdOfThis ?? undefined } : {}) })
-			if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaTraceBrowserSendComplete(sendIdOfThis ?? undefined, qaAttemptToken, ok ? 'accepted' : 'failed')
-			if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent(ok ? 'post_answer' : 'post_failed', sendIdOfThis ?? undefined)
+			if (armorUnreadable) { lastSendCodeRef.current = 'send_failed'; ok = false } else ok = await sendChatToRecipient(wire, { armor: armorCtx, onNotDelivered: () => undefined, onReceipt: (r) => { receipt = r } })
 		} catch {
 			ok = false
-			if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaTraceBrowserSendComplete(sendIdOfThis ?? undefined, qaAttemptToken, 'threw')
 		}
 
 		if (!ok) {
 			const failCode = lastSendCodeRef.current
 			const held = failCode === 'route_unconfirmed' || failCode === 'fingerprint_changed' || failCode === 'first_fetch_pending'
-			{
-				const early = qaTakeSendStage()
-				if (process.env.REACT_APP_QA_BRIDGE_COUNTER === 'true') qaLine('[send]', `failed stage=${held ? `held:${failCode}` : early || `send_failed${failCode ? `:${failCode}` : ''}`} ms=${Date.now() - t0}`)
-			}
 			if (held) heldSendsRef.current.set(tempId, { text: wire, attempt: 0, pinned: lastSendHeldRef.current })
 			const next: ChatMessage[] = (messagesRef.current || []).map(m =>
 			m.id === tempId ? { ...m, status: statusOfUnsentCode(failCode), sendError: failureCodeOf(lastSendCodeRef.current), sendFingerprint: lastSendHeldRef.current?.fingerprint } : m
@@ -8327,8 +8203,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const answered = receipt as SendReceipt | null
 			if (sendIdOfThis && answered) await sendQueueRef.current?.recordReceipt(sendIdOfThis, answered.kind).catch(() => undefined)
 		}
-		// QA build only (utils/qaAckOrder.ts, compile-time switch): the receipt of this send can be held, so two receipts can arrive out of order
-		await qaHoldAck((messagesRef.current || []).find(x => x.id === tempId)?.sendId || tempId)
+		// one microtask tick kept: the same timing as the removed receipt hold
+		await undefined
 
 		// ✅ 4) 标记 sent（同步构造 next），并用同一份 next 去落盘
 		{
@@ -8569,7 +8445,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	 */
 	const [queueProblem, setQueueProblem] = useState<null | 'load_failed' | 'unreadable'>(null)
 	const [queueReadAttempt, setQueueReadAttempt] = useState(0)
-	const resumeSendRef = useRef<(item: QueueItem, qaAttemptToken?: string) => Promise<AttemptResult>>(async () => ({ kind: 'failed' }))
+	const resumeSendRef = useRef<(item: QueueItem) => Promise<AttemptResult>>(async () => ({ kind: 'failed' }))
 	/** The recipient's delivery receipt for a queued sendId: the message turns delivered, is written, and only then does the queue let the item go. Returns whether the delivered state is on disk. */
 	const applyDeliveryReceiptRef = useRef<(sendId: string) => Promise<boolean>>(async () => false)
 	/** the durable receipt evidence of this conversation's queue (receiptEvidence.ts); read from disk on every resume entry, so a second tab and a restart see it */
@@ -8583,7 +8459,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const next = applyDeliveredMarks(messages, deliveredMarksRef.current)
 		if (next !== messages) setMessages(next)
 	}, [messages, deliveredTick])
-	resumeSendRef.current = async (item: QueueItem, qaAttemptToken?: string): Promise<AttemptResult> => {
+	resumeSendRef.current = async (item: QueueItem): Promise<AttemptResult> => {
 		// the recipient's receipt arrived (while this conversation was closed, or before this tick): positive proof for the sendId, applied and written first
 		// the receipt in memory (this page load) or on disk (an earlier page, another tab, a conversation that was closed): read from the disk on EVERY entry; the document is checked (sendId, contact, key)
 		// BEFORE the two early returns below. The proof needs neither the chat crypto nor a send; releasing the item needs only two things, both inside applyDeliveryReceipt: the message is in the list, and its delivered state persisted.
@@ -8601,7 +8477,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		if (m.status === 'sent' || m.status === 'delivered') {
 			const wire = item.wire ?? heldWireFromMessage(m)
 			if (wire === null || !allNodesRef.current?.length) return { kind: 'awaiting', persisted: true }
-			return deliverText(m.id as string, wire, Date.now(), qaAttemptToken)
+			return deliverText(m.id as string, wire, Date.now())
 		}
 		// a trust hold (key not verified / changed) waits for the user; route_unconfirmed is retried here, and every attempt reads the route again through the trust gate
 		// the class of a stored message is decided by one pure function (sendResultMapping.ts resumeClassOf): trust hold -> held (the user decides), a wait for the entry nodes that THIS page started -> held
@@ -8614,11 +8490,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			// was skipped): send it again with the same sendId. A first attempt that is really in flight is `busy` in the queue, so this tick never reaches here for it.
 			if (m.status === 'sending') {
 				const wireOfSending = heldWireFromMessage(m)
-				if (wireOfSending !== null) return deliverText(m.id as string, wireOfSending, Date.now(), qaAttemptToken)
+				if (wireOfSending !== null) return deliverText(m.id as string, wireOfSending, Date.now())
 			}
 			return { kind: 'held' } // cannot be rebuilt as a text wire (a reply): the user decides on the failed bubble
 		}
-		return attempt(item, qaAttemptToken)
+		return attempt(item)
 	}
 
 	// the draft and the send queue of this conversation. Two kinds of small documents in the account database (not the account record `init`): `chat-draft-v1:<eoa>` (the text being typed,
@@ -8652,7 +8528,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const queue = createSendQueue({
 			store: queueStore,
 			peer,
-			resume: (item, traceToken) => resumeSendRef.current(item, traceToken),
+			resume: (item) => resumeSendRef.current(item),
 			persistConfirmed: async (item) => {
 				// the receipt was seen, the sent state was not on disk: write the list again (the message is sent already; nothing is sent)
 				const m = (messagesRef.current || []).find(x => x.sendId === item.sendId && x.from === 'me')
@@ -8668,23 +8544,16 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			claim: webLocksClaim(eoa),
 			isOnline: () => typeof navigator === 'undefined' || navigator.onLine !== false,
 			onHold: (h) => setQueueHold(depthKey, h),
-			onAttemptStart: (sid) => { if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('attempt_start', sid); return QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' ? qaStartSendAttempt(sid) : undefined },
-			onAttemptEnd: (_sid, traceToken) => { if (QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEndSendAttempt(traceToken) },
-			onKick: (trigger, started) => { if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('kick', undefined, trigger) ; void started },
+			onAttemptStart: () => undefined,
+			onAttemptEnd: () => undefined,
+			onKick: () => undefined,
 		})
 		sendQueueRef.current = queue
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') { qaMountAtRef.current = Date.now(); qaSeenRef.current = new Map() }
 		// the backup notice is re-evaluated on a slow clock from the queue's own timestamps (libraryBackupNotice.ts)
 		const backupTimer = window.setInterval(() => {
 			const ids = backupPendingSendIds(queue.snapshot(), Date.now())
 			setBackupPendingIds((prev) => (prev.size === ids.length && ids.every((i) => prev.has(i)) ? prev : new Set(ids)))
 		}, LIBRARY_BACKUP_NOTICE_CHECK_MS)
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') {
-			// QA build only: read-only state export (sendId, state, attempts; the conversation as shown: sendId, status; which messages the library has ACKed)
-			qaRegisterProbe('queue', () => queue.snapshot())
-			qaRegisterProbe('kicks', () => queue.kickLog())
-			qaRegisterProbe('conversation', () => ({ address: peer, messages: (messagesRef.current || []) as unknown as Array<Record<string, unknown>>, mountAt: qaMountAtRef.current, seen: Object.fromEntries([...qaSeenRef.current.entries()].map(([k, v]) => [k.slice(-8), v])), libraryRead: qaLibraryReadRef.current, libraryAcked: [...libraryAckedRef.current], libraryMode: libraryModeRef.current, purgedFlag: libraryEvidenceRef.current?.flag ?? null, libraryState: libraryEvidenceRef.current?.state ?? null, persistMode: libraryPersistModeFor(String(profiles?.[0]?.keyID || '').toLowerCase()), capable: localChatLibraryCapable() }))
-		}
 		const applyDeliveryReceipt = async (sendId: string): Promise<boolean> => {
 			if (cancelled) return false
 			// sendStatus rule (2026-12-02): an accepted send leaves the queue at once, so the receipt is applied to THE OWN message of this sendId whether or not the queue still holds its item
@@ -8714,25 +8583,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const autosaver = createDraftAutosaver({
 			store,
 			peer,
-			enqueue: async (rec, traceContext) => {
+			enqueue: async (rec) => {
 				const intended = queueItemFromDraft(rec, peer, Date.now())
-				const traceOn = QA_BROWSER_SEND_TRACE || process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true'
-				const reusedSlot = traceOn ? queue.has(rec.sendId) : false
 				const result = await queue.enqueue(intended, { inline: true })
-				if (!traceOn) return result
-				qaTraceBrowserQueue('queue_write', rec.sendId, traceContext, !result.ok ? 'write_failed' : reusedSlot ? 'reused_slot' : 'write_ok')
-				if (!result.ok) return result
-				if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaEvent('queue_doc_landed', rec.sendId)
-				// Independent PouchDB read transaction through chatDraftDocAdapter.read; this QA-only sidecar never delays acceptance or send. Missing/quick cleanup is UNKNOWN.
-				void queueStore.inspect(rec.sendId).then((readback) => {
-					const item = readback.kind === 'item' ? readback.item : undefined
-					const matched = !!item && item.sendId === intended.sendId && item.peer.toLowerCase() === intended.peer.toLowerCase() && item.createdAt === intended.createdAt && item.queuedAt === intended.queuedAt && item.text === intended.text && JSON.stringify(item.quote ?? null) === JSON.stringify(intended.quote ?? null) && item.wire === intended.wire
-					const result = qaQueueReadbackOutcome(readback.kind, matched)
-					qaTraceBrowserQueue('queue_readback', rec.sendId, undefined, result.outcome, result.reason)
-				}).catch(() => {
-					const result = qaQueueReadbackOutcome('read_error')
-					qaTraceBrowserQueue('queue_readback', rec.sendId, undefined, result.outcome, result.reason)
-				})
 				return result
 			},
 			onDirty: () => noteDraftDirty(peer),
@@ -8767,7 +8620,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			if (restored.dropDraftSendId) await store.removeSlot(peer, 'draft', restored.dropDraftSendId).catch(() => undefined)
 			// a queued message whose list record did not land before the page died: it comes back into the list at once (state: being resumed), then the resume sends it with the same sendId
 			const unlisted = messagesForUnlisted(items, messagesRef.current || [])
-			if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') qaNoteCopy('queue', unlisted.map((u) => (u as { sendId?: string }).sendId)) // first-copy source: put back from the send queue (hook variant only)
 			if (unlisted.length) {
 				const next = [...(messagesRef.current || []), ...(unlisted as unknown as ChatMessage[])]
 				messagesRef.current = next
@@ -8790,7 +8642,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			cancelled = true
 			offReceipt()
 			window.clearInterval(backupTimer)
-			if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true') { qaRegisterProbe('queue', null); qaRegisterProbe('conversation', null); qaRegisterProbe('kicks', null) }
 			window.removeEventListener('online', onOnline)
 			document.removeEventListener('visibilitychange', onVisible)
 			void autosaver.flushNow()

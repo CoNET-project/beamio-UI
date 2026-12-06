@@ -36,11 +36,6 @@ describe('chat page wiring of the stored-trust gate (BCHAT 40)', () => {
 		expect(gate).not.toMatch(/return current\b/)
 	})
 
-	it('the gate writes a QA trace with booleans only (memory, stored, writer)', () => {
-		const gate = bodyOf('async function trustGateCopy(')
-		expect(gate).toContain("recordVerifyTrace('trust-gate', trace)")
-	})
-
 	it('the resend after "Verified, continue" waits for the saved trust (guard pinned; removing it must fail)', () => {
 		const confirm = bodyOf('async function confirmVerifyPrompt(')
 		expect(confirm).toContain('const saved = await applyPeerRoute(current, held, true)')

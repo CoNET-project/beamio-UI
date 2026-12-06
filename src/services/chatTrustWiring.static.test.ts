@@ -64,15 +64,4 @@ describe('chat page trust path (BCHAT 36)', () => {
 		expect(body).toMatch(/persisted = storeSystemDataAndWait\(\)/)
 		expect(body).toMatch(/if \(!saved\) setChatError/)
 	})
-
-	it('the QA readback of the stored row is only read in a trace build', () => {
-		expect(chatSource).toMatch(/process\.env\.REACT_APP_BEAMIO_BOOT_TRACE === 'true'\) \{\s*\/\/ QA only/)
-		expect(chatSource).toMatch(/recordVerifyTrace\('trust-readback'/)
-	})
-
-	it('the QA trace records the calls (no key material in the fields)', () => {
-		expect(chatSource).toMatch(/recordVerifyTrace\('verify-confirm'/)
-		expect(chatSource).toMatch(/recordVerifyTrace\('trust-write'/)
-		expect(chatSource).toMatch(/recordVerifyTrace\('held-retry'/)
-	})
 })

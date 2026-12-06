@@ -68,6 +68,5 @@ describe('the QA receipt trace (hook variant only)', () => {
 		expect(chat).toMatch(/if \(!m\) \{ recordReceiptOutcome\(sendId, peer, 'no_message'\); return false \}/)
 		expect(chat).toMatch(/else recordReceiptOutcome\(sendId, from, 'other_peer'\)/)
 		expect(chat).toMatch(/recordReceiptOutcome\(sendId, peer, persisted \? 'applied' : 'applied_not_durable'\)/)
-		expect(chat).toMatch(/seen: Object\.fromEntries\(\[\.\.\.qaSeenRef\.current\.entries\(\)\]\.map\(\(\[k, v\]\) => \[k\.slice\(-8\), v\]\)\), libraryRead: qaLibraryReadRef\.current/)
 	})
 })
