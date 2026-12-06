@@ -110,10 +110,13 @@ function decodeStrictUtf8(bytes: Uint8Array): string | null {
 }
 
 /**
- * Strict standard base64 decode (the Android guard's decodeBase64Utf8 rule: whole groups, base64 alphabet only), then the
- * strict UTF-8 decode above.
+ * Standard base64 decode of a string, then the strict UTF-8 decode above (protocol §5A). Whitespace is removed before the alphabet
+ * check: the ASCII set (space, \t, \n, \r, \v, \f) and the other characters that JS \s matches. The alphabet is standard base64 with
+ * padding only: url-safe and unpadded text is not decoded. A leading U+FEFF is not base64 text and is not decoded. Any failure gives
+ * null: the caller keeps the string as an ordinary string.
  */
 function decodeBase64Utf8(text: string): string | null {
+	if (text.charCodeAt(0) === 0xfeff) return null
 	const compact = text.replace(/\s+/g, '')
 	if (!compact || compact.length % 4 !== 0 || !BASE64_COMPACT.test(compact)) return null
 	try {
@@ -155,10 +158,10 @@ export function isUnknownVoiceProtocolChatType(raw: unknown): boolean {
 		if (depth >= UNKNOWN_VOICE_HARD_CAP) return true
 		if (value === null) return false
 		if (typeof value === 'string') {
-			const trimmed = stripBom(value).trim()
-			const asJson = parseJsonObjectOrArray(trimmed)
+			const asJson = parseJsonObjectOrArray(value)
 			if (asJson != null) return visit(asJson, depth + 1)
-			const decoded = decodeBase64Utf8(trimmed)
+			// base64 gets the raw string: a leading U+FEFF is not base64 text (see decodeBase64Utf8)
+			const decoded = decodeBase64Utf8(value)
 			if (decoded != null) {
 				const nested = parseJsonObjectOrArray(decoded)
 				if (nested != null) return visit(nested, depth + 1)

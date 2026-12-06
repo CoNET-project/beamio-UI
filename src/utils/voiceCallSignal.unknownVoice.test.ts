@@ -298,3 +298,81 @@ describe('byte-order mark and strict UTF-8 on the inbound walk (Android parity)'
 		})
 	})
 })
+
+describe('base64 text: ASCII whitespace, leading BOM and failed decodes (protocol §5A)', () => {
+	const unknownJson = JSON.stringify({ type: 'voice_call_foo_v1', pad: 'x'.repeat(60) })
+	const b64 = (text: string) => Buffer.from(text, 'utf8').toString('base64')
+	const sample = b64(unknownJson)
+	// insert `eol` after every `every` characters (MIME-style line breaks)
+	const wrap = (s: string, every: number, eol: string) => s.replace(new RegExp(`(.{${every}})`, 'g'), `$1${eol}`)
+	const envelopeLine = (text: string): string => JSON.stringify({
+		timestamp: 1_700_000_000_000,
+		text,
+		from: '0x' + '11'.repeat(20),
+		signMessage: '0x' + '22'.repeat(65),
+	})
+
+	it('precondition: the sample base64 is longer than 76 characters', () => {
+		expect(sample.length).toBeGreaterThan(76)
+	})
+
+	it('LF every 76 characters (MIME line breaks): the unknown voice* line is dropped', () => {
+		const text = wrap(sample, 76, '\n')
+		expect(text).toContain('\n')
+		expect(isUnknownVoiceProtocolChatType(text)).toBe(true)
+	})
+
+	it('CRLF every 76 characters: the unknown voice* line is dropped', () => {
+		const text = wrap(sample, 76, '\r\n')
+		expect(text).toContain('\r\n')
+		expect(isUnknownVoiceProtocolChatType(text)).toBe(true)
+	})
+
+	it('a space in the middle of the base64 text: dropped', () => {
+		expect(isUnknownVoiceProtocolChatType(sample.slice(0, 40) + ' ' + sample.slice(40))).toBe(true)
+	})
+
+	it('a non-breaking space (U+00A0) in the middle of the base64 text: removed as whitespace, dropped (Kotlin isWhitespace agrees)', () => {
+		expect(isUnknownVoiceProtocolChatType(sample.slice(0, 40) + '\u00a0' + sample.slice(40))).toBe(true)
+	})
+
+	it('a tab in the middle of the base64 text: dropped', () => {
+		expect(isUnknownVoiceProtocolChatType(sample.slice(0, 40) + '\t' + sample.slice(40))).toBe(true)
+	})
+
+	it('the same breaks inside a real envelope: dropped', () => {
+		expect(isUnknownVoiceProtocolChatType(envelopeLine(wrap(sample, 76, '\n')))).toBe(true)
+	})
+
+	it('a hyphen in the middle is not base64: not decoded, the string is kept', () => {
+		expect(isUnknownVoiceProtocolChatType(sample.slice(0, 40) + '-' + sample.slice(40))).toBe(false)
+	})
+
+	it('a leading BOM before the base64 text is not decoded: the string is kept', () => {
+		expect(isUnknownVoiceProtocolChatType('﻿' + sample)).toBe(false)
+	})
+
+	it('url-safe base64 is not decoded: the string is kept', () => {
+		const std = b64(JSON.stringify({ type: 'voice_call_foo_v1', p: '??>' }))
+		expect(/[+/]/.test(std)).toBe(true)
+		const urlSafe = std.replace(/\+/g, '-').replace(/\//g, '_')
+		expect(isUnknownVoiceProtocolChatType(urlSafe)).toBe(false)
+	})
+
+	it('unpadded base64 is not decoded: the string is kept', () => {
+		const unpadded = b64(JSON.stringify({ type: 'voice_call_foo_v1' })).replace(/=+$/, '')
+		expect(isUnknownVoiceProtocolChatType(unpadded)).toBe(false)
+	})
+
+	it('a base64 text whose length is not a multiple of 4 fails to decode: an ordinary string, kept', () => {
+		expect(isUnknownVoiceProtocolChatType(sample.slice(0, -1))).toBe(false)
+	})
+
+	it('base64 of text that is not JSON: an ordinary string, kept', () => {
+		expect(isUnknownVoiceProtocolChatType(b64('voice_call_foo_v1 is not JSON'))).toBe(false)
+	})
+
+	it('base64 of truncated JSON: an ordinary string, kept', () => {
+		expect(isUnknownVoiceProtocolChatType(b64('{"type":"voice_call_foo_v1"'))).toBe(false)
+	})
+})

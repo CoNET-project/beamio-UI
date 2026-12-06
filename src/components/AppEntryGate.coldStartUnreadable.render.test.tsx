@@ -94,7 +94,9 @@ jest.mock('@/services/nativeRecovery', () => ({
 jest.mock('@/utils/ephemeralCouponClaimWallet', () => ({ ensureEphemeralWalletForCouponClaim: jest.fn() }), { virtual: true })
 jest.mock('@/utils/beamioWalletReadyEvent', () => ({ BEAMIO_WALLET_READY_EVENT: 'beamio:wallet-ready', dispatchBeamioWalletReady: jest.fn() }), { virtual: true })
 jest.mock('@/utils/consumerWalletGate', () => ({
-	hasCompletedBeamioAccount: () => false,
+	// the two account predicates are the real implementations: an account record is judged by the gate's own rules
+	hasCompletedBeamioAccount: (d: unknown) => (jest.requireActual('@/utils/consumerWalletGate') as { hasCompletedBeamioAccount: (x: unknown) => boolean }).hasCompletedBeamioAccount(d),
+	hasValidMnemonic: (d: unknown) => (jest.requireActual('@/utils/consumerWalletGate') as { hasValidMnemonic: (x: unknown) => boolean }).hasValidMnemonic(d),
 	validMnemonicEoa: jest.fn(() => ''),
 	mnemonicEoaVerdict: (d: any) => {
 		const p = typeof d?.mnemonicPhrase === 'string' ? d.mnemonicPhrase.trim() : ''
@@ -130,6 +132,9 @@ beforeEach(() => {
 	;(probeNativeCapabilities as unknown as jest.Mock).mockImplementation(async () => ({ answered: true, capabilities: CAPS }))
 	;(jest.requireMock('@/services/beamio') as { checkStorageWithTransientRetry: jest.Mock }).checkStorageWithTransientRetry.mockResolvedValue({ status: 'empty' })
 	mockEmptySignal.mockClear()
+	// the real coupon-claim provision is async (a Promise, null when nothing is provisioned). craco sets resetMocks, so the
+	// implementation is set here per test; a bare jest.fn() returned undefined and the gate's .catch threw into the read_error path.
+	;(jest.requireMock('@/utils/ephemeralCouponClaimWallet') as { ensureEphemeralWalletForCouponClaim: jest.Mock }).ensureEphemeralWalletForCouponClaim.mockResolvedValue(null)
 	mockPrereadCalls = 0
 	mockPrereadQueue = [{ kind: 'unknown' }]
 	mockNativeAnswer = { status: 'unknown' }
@@ -213,5 +218,66 @@ describe('item 7 r3 F2: the start/confirmation race never sends an explicit-empt
 		renderAt('/settings')
 		expect(await screen.findByText('ONBOARDING-PAGE', undefined, { timeout: 8000 })).toBeTruthy()
 		await waitFor(() => expect(mockEmptySignal).toHaveBeenCalled(), { timeout: 3000 })
+	}, 15000)
+})
+
+/**
+ * Regression (pins the current routes, no code change): a shell with no native mnemonic and a page account record
+ * (keyID and accountName, no mnemonic) goes to the onboarding and keeps the record on the new shell, and waits on the old shell;
+ * it never opens the home. A new shell whose pre-read is absent and whose walletStatus is unlocked is held by the explicit hold.
+ */
+describe('regression: a shell with no native mnemonic and a page account record never opens the home', () => {
+	const ACCOUNT_RECORD = { profiles: [{ keyID: '0x' + '11'.repeat(20) }], beamio: { accountName: 'alice' } }
+	const logLines = (): string[] =>
+		(jest.requireMock('@/utils/cashTreesNativePwaLog') as { publishNativePwaLog: jest.Mock }).publishNativePwaLog.mock.calls.map((c) => String(c[1]))
+
+	beforeEach(() => {
+		;(jest.requireMock('@/services/beamio') as { checkStorageWithTransientRetry: jest.Mock }).checkStorageWithTransientRetry.mockResolvedValue({ status: 'loaded', data: ACCOUNT_RECORD })
+		;(jest.requireMock('@/utils/cashTreesNativePwaLog') as { publishNativePwaLog: jest.Mock }).publishNativePwaLog.mockClear()
+	})
+
+	it('new shell (pre-read absent, walletStatus no_key): the onboarding opens, the record is kept, the home is not opened', async () => {
+		mockPrereadQueue = [{ kind: 'absent' }]
+		mockNativeAnswer = { status: 'no_key' }
+		const before = JSON.stringify(ACCOUNT_RECORD)
+		renderAt('/settings')
+		expect(await screen.findByText('ONBOARDING-PAGE', undefined, { timeout: 8000 })).toBeTruthy()
+		await act(async () => { await new Promise((r) => setTimeout(r, 300)) })
+		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
+		// the record is read and kept: the same content after the onboarding opened (the object is the one the store mock returns)
+		expect(JSON.stringify(ACCOUNT_RECORD)).toBe(before)
+		// current behaviour, measured before pinning (temporary probe, removed): the page record has no mnemonic field, so the explicit-empty signal is sent once.
+		// pwaEmptySignal.ts documents that this signal alone deletes no native material. Pinned as observed; to be confirmed by the owner.
+		expect(mockEmptySignal).toHaveBeenCalledTimes(1)
+	}, 15000)
+
+	it('old shell (pre-read not supported, walletStatus no_key): the startup wait, no onboarding, the home is not opened', async () => {
+		mockPrereadQueue = [{ kind: 'unknown', reason: 'unsupported' }]
+		mockNativeAnswer = { status: 'no_key' }
+		const before = JSON.stringify(ACCOUNT_RECORD)
+		renderAt('/settings')
+		await act(async () => { await new Promise((r) => setTimeout(r, 1800)) })
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
+		expect(JSON.stringify(ACCOUNT_RECORD)).toBe(before)
+		// measured before pinning (temporary probe, removed): the old shell sends no explicit-empty signal in this state
+		expect(mockEmptySignal).not.toHaveBeenCalled()
+	}, 15000)
+})
+
+describe('regression: a new shell with the pre-read absent and walletStatus unlocked is held, never the home', () => {
+	beforeEach(() => {
+		;(jest.requireMock('@/utils/cashTreesNativePwaLog') as { publishNativePwaLog: jest.Mock }).publishNativePwaLog.mockClear()
+	})
+
+	it('the explicit hold (confirmNoMnemonicOnNative): no home, no onboarding, and the hold line is logged', async () => {
+		mockPrereadQueue = [{ kind: 'absent' }]
+		mockNativeAnswer = { status: 'unlocked' }
+		renderAt('/settings')
+		await act(async () => { await new Promise((r) => setTimeout(r, 1800)) })
+		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		const lines = (jest.requireMock('@/utils/cashTreesNativePwaLog') as { publishNativePwaLog: jest.Mock }).publishNativePwaLog.mock.calls.map((c) => String(c[1]))
+		expect(lines.some((m) => m.includes('pre-read absent but walletStatus unlocked has no readable wallet record here: hold'))).toBe(true)
 	}, 15000)
 })
