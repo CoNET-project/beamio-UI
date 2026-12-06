@@ -1,5 +1,5 @@
 /**
- * PWA console log helper. Does not call CashTreesWebConsole.relay or native debugLog.
+ * PWA console log helper; uses console only, no native log bridge.
  */
 
 export type NativePwaLogLevel = 'log' | 'info' | 'warn' | 'error' | 'debug'
