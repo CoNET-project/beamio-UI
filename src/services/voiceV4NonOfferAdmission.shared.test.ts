@@ -8,8 +8,6 @@
  *   sdk_inbound reject_unknown_voice_type   isUnknownVoiceProtocolChatType(signal line)
  * The sdk_inbound control and chat-end cases have no separately callable PWA function (the decision is inline in
  * classifyProtectedV4, after PGP decryption). They are listed as todo and are not asserted. No expectation is changed here.
- *
- * VOICE_V4_NON_OFFER_VECTOR_PATH is a test-only override, used by the negative control with a copy outside the repository.
  */
 import { createHash } from 'crypto'
 import { readFileSync } from 'fs'
@@ -19,7 +17,6 @@ import { verifyAcceptV4, verifyOfferV4 } from './voiceV4Verification'
 import type { V4Accept, V4Offer } from './voiceV4Schema'
 
 const FIXTURE = join(__dirname, '__fixtures__', 'voice-v4', 'vectors', 'wire', 'non-offer-admission-shared.json')
-const VECTOR = process.env.VOICE_V4_NON_OFFER_VECTOR_PATH || FIXTURE
 const FIXTURE_SHA256 = 'ad834624965cf9eed6560bbac7d931cf76e4fca76b97af154a827283c6a01a59'
 const FIXTURE_BYTES = 94578
 
@@ -36,7 +33,7 @@ type SharedCase = {
 	signal?: Record<string, unknown>
 }
 
-const raw = readFileSync(VECTOR)
+const raw = readFileSync(FIXTURE)
 const shared = JSON.parse(raw.toString('utf8')) as { nowMs: number; localEoa: string; cases: SharedCase[] }
 const byLayer = (layer: Layer): SharedCase[] => shared.cases.filter((c) => c.layer === layer)
 const acceptCases = shared.cases.filter((c) => c.accept !== undefined)
