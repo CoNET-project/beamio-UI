@@ -6,11 +6,14 @@
  * 输入是冻结的完整提交。用 git archive 导出到空目录，只读导出目录内的源码与清单，
  * 不读 build/、不读任何 ZIP 或网页制品（制品只核来源，不作为本检查依据）。
  *
- * 扫描范围（v5）：
+ * 扫描范围（v6）：
  *   - src/ 与 vendor/conet-chat-sdk/src/：全部非测试代码（*.ts、*.tsx、*.js、*.jsx；剔除 __tests__ 与 *.test.*），与 v4 相同。
- *   - public/ 与 scripts/：全部被跟踪的文件，不按文件名剔除测试或工具。public/ 随构建发布，scripts/ 含构建链。
- *     二进制图片、字体、音视频、压缩包按扩展名跳过，逐个列出 size 与 sha256；若其中含 NUL 字节才跳过，否则按文本扫描。
+ *   - public/、scripts/、vendor/conet-chat-sdk/scripts/：全部被跟踪的文件，不按文件名剔除测试或工具。public/ 随构建发布，scripts/ 含构建链。
+ *   - 仓库根与 vendor/conet-chat-sdk 的顶层文件（构建配置：craco、package.json、tsconfig、lock 等）：内容扫描；*.md 文档不做内容扫描，路径门禁照常适用。
+ *   - package-lock.json：结构化扫描，去掉 integrity 字段值（随机 base64 摘要），保留键名与其余字符串；解析失败则原文扫描。
+ *   - 二进制图片、字体、音视频、压缩包按扩展名跳过，逐个列出 size 与 sha256；若其中含 NUL 字节才跳过，否则按文本扫描。
  *   - 符号链接不被扫描，存在即 FAIL（scanIssues）。
+ * 路径门禁（清单 pathGates，全部被跟踪文件）：路径中出现 QA 目录或 QA 命名模块即 FAIL（pathHits），仅豁免检查器与清单两项。
  * 注释处理：.js/.jsx/.ts/.tsx/.mjs/.cjs 用 AST 剔除注释；.html/.htm/.svg 剔除 HTML 注释，内联 <script>（无 src）正文按 JS 剔除注释；
  *   其他文本（.sh、.json、.md、.css 等）不剔除注释，注释命中计门禁（更严）。
  * 注释命中单列为提示 advisory，不计门禁。标识符与字符串字面量计入。
@@ -74,15 +77,24 @@ function exportCommit(repo, sha, dir) {
 	return { commit: full, tree }
 }
 
-// 扫描根：src 与 vendor 沿用 v4 规则；public 与 scripts 按全部文件扫描
+// 扫描根（v6）：
+//   CODE_ROOTS：src 与 vendor/conet-chat-sdk/src，沿用 v4 规则（代码扩展名，剔除测试与 __tests__）。
+//   FULL_ROOTS：public、scripts、vendor/conet-chat-sdk/scripts，按全部被跟踪文件扫描。
+//   TOP_DIRS：仓库根与 vendor/conet-chat-sdk 的顶层文件（不递归），即构建配置（craco、package.json、tsconfig、lock 等）；
+//             *.md 文档不做内容扫描，但路径门禁照常适用。
 const CODE_ROOTS = ['src', 'vendor/conet-chat-sdk/src']
-const FULL_ROOTS = ['public', 'scripts']
+const FULL_ROOTS = ['public', 'scripts', 'vendor/conet-chat-sdk/scripts']
+const TOP_DIRS = ['', 'vendor/conet-chat-sdk']
 const CODE = /\.(ts|tsx|js|jsx)$/
 const TEST = /\.(static\.)?test\.(ts|tsx|js|jsx)$/
 const JS_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/
 const MARKUP_EXT = /\.(html?|svg|xhtml)$/i
+const LOCK = /(^|\/)package-lock\.json$/
 const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|eot|mp3|mp4|m4a|wav|ogg|webm|pdf|zip|gz)$/i
 const DOC_EXT = /\.md$/i
+const TOP_ROOT = '(root)'
+const VENDOR_TOP = 'vendor/conet-chat-sdk (top)'
+const ALL_ROOTS = [TOP_ROOT, VENDOR_TOP, ...CODE_ROOTS, ...FULL_ROOTS]
 
 // 豁免：路径精确匹配，仅此两项。豁免文件不得被非文档文件引用（见 exemptIssuesOf）。
 const EXEMPT = {
@@ -107,7 +119,14 @@ function walkAll(root) {
 
 function rootOf(rel) {
 	if (rel.startsWith('vendor/conet-chat-sdk/src/')) return 'vendor/conet-chat-sdk/src'
+	if (rel.startsWith('vendor/conet-chat-sdk/scripts/')) return 'vendor/conet-chat-sdk/scripts'
+	if (rel.startsWith('vendor/conet-chat-sdk/') && !rel.slice('vendor/conet-chat-sdk/'.length).includes('/')) return VENDOR_TOP
+	if (!rel.includes('/')) return TOP_ROOT
 	return rel.split('/')[0]
+}
+
+function isTopLevelFile(rel) {
+	return TOP_DIRS.some((d) => (d === '' ? !rel.includes('/') : rel.startsWith(d + '/') && !rel.slice(d.length + 1).includes('/')))
 }
 
 // 选出参与扫描的文件；按扩展名跳过且含 NUL 的二进制单列
@@ -119,6 +138,11 @@ function selectScanFiles(root, all) {
 		if (CODE_ROOTS.some((r) => rel.startsWith(r + '/'))) {
 			if (/(^|\/)__tests__\//.test(rel)) continue
 			if (CODE.test(rel) && !TEST.test(path.basename(rel))) scan.push(rel)
+			continue
+		}
+		if (isTopLevelFile(rel)) {
+			if (DOC_EXT.test(rel)) continue
+			scan.push(rel)
 			continue
 		}
 		if (!FULL_ROOTS.some((r) => rel.startsWith(r + '/'))) continue
@@ -176,10 +200,42 @@ function splitMarkup(TS, rel, text) {
 	return { code, comments: comments.join('\n') }
 }
 
+// package-lock.json：结构化扫描。去掉 integrity 字段值（随机 base64 摘要，误报源，且不可执行），
+// 保留包名（键）、版本与 resolved 等字符串；JSON 解析失败则退回原文扫描（更严）。
+function lockView(text) {
+	let obj
+	try { obj = JSON.parse(text) } catch (e) { return text }
+	const out = []
+	const walk = (v) => {
+		if (typeof v === 'string') out.push(v)
+		else if (Array.isArray(v)) v.forEach(walk)
+		else if (v && typeof v === 'object') {
+			for (const k of Object.keys(v)) { out.push(k); if (k !== 'integrity') walk(v[k]) }
+		}
+	}
+	walk(obj)
+	return out.join('\n')
+}
+
 function stripForScan(TS, rel, text) {
+	if (LOCK.test(rel)) return { code: lockView(text), comments: '' }
 	if (JS_EXT.test(rel)) return splitCommentsAndCode(TS, rel, text)
 	if (MARKUP_EXT.test(rel)) return splitMarkup(TS, rel, text)
 	return { code: text, comments: '' }
+}
+
+// 路径门禁（清单 pathGates）：被跟踪文件的路径出现 QA 目录或 QA 命名模块即 FAIL；仅豁免检查器与清单两项
+function pathHitsOf(all, pathGates) {
+	const byRule = {}
+	for (const g of pathGates) byRule[g.id] = 0
+	const hits = []
+	for (const rel of all) {
+		if (Object.prototype.hasOwnProperty.call(EXEMPT, rel)) continue
+		for (const g of pathGates) {
+			if (g.re.test(rel)) { byRule[g.id]++; hits.push({ file: rel, rule: g.id }) }
+		}
+	}
+	return { total: hits.length, byRule, hits }
 }
 
 function buildGates(list) {
@@ -237,9 +293,12 @@ function main() {
 	const list = JSON.parse(fs.readFileSync(listPath, 'utf8'))
 	const listIssues = []
 	if (fs.existsSync(exportList) && sha256(exportList) !== sha256(TOOL_LIST)) listIssues.push('冻结提交内清单与检查器同目录清单字节不一致（须同版本，不得在提交中放宽清单）')
+	if (!Array.isArray(list.pathGates) || list.pathGates.length === 0) listIssues.push('清单缺少 pathGates（路径门禁不得被删除）')
+	const pathGates = (Array.isArray(list.pathGates) ? list.pathGates : []).map((g) => ({ id: g.id, re: new RegExp(g.pattern, g.flags || '') }))
 
 	const { files: allFiles, symlinks } = walkAll(root)
 	const { scan, skippedBinary } = selectScanFiles(root, allFiles)
+	const pathHits = pathHitsOf(allFiles, pathGates)
 	const gates = buildGates(list)
 	const advisory = (list.advisory || []).map((a) => ({ id: a.id, pattern: a.pattern }))
 
@@ -248,7 +307,7 @@ function main() {
 	for (const g of gates) hitsByGate[g.id] = 0
 	const hitsByRoot = {}
 	const filesByRoot = {}
-	for (const r of [...CODE_ROOTS, ...FULL_ROOTS]) { hitsByRoot[r] = 0; filesByRoot[r] = 0 }
+	for (const r of ALL_ROOTS) { hitsByRoot[r] = 0; filesByRoot[r] = 0 }
 	const advisoryByGate = {}
 	for (const a of advisory) advisoryByGate[a.id] = 0
 	let total = 0
@@ -293,13 +352,14 @@ function main() {
 	const exemptIssues = exemptIssuesOf(root, allFiles)
 	const scanIssues = symlinks.map((s) => s + ' 为符号链接，未被扫描')
 
-	const pass = total === 0 && pgpOk && scriptIssues.length === 0 && exemptIssues.length === 0 && listIssues.length === 0 && scanIssues.length === 0
+	const pass = total === 0 && pathHits.total === 0 && pgpOk && scriptIssues.length === 0 && exemptIssues.length === 0 && listIssues.length === 0 && scanIssues.length === 0
 	const report = {
-		tool: { name: 'scripts/qa-freeze-check.js (checker-scope v5)', sha256: TOOL_SHA },
-		list: { source: listSource, path: listPath, version: list.listVersion, sha256: sha256(listPath), toolSha256: sha256(TOOL_LIST), gateCount: gates.length, exportNames: list.exportNames.length },
+		tool: { name: 'scripts/qa-freeze-check.js (checker-scope v6)', sha256: TOOL_SHA },
+		list: { source: listSource, path: listPath, version: list.listVersion, sha256: sha256(listPath), toolSha256: sha256(TOOL_LIST), gateCount: gates.length, pathGateCount: pathGates.length, exportNames: list.exportNames.length },
 		commit: ex.commit, tree: ex.tree,
 		verdict: pass ? 'PASS' : 'FAIL',
 		filesScanned: scan.length, filesByRoot, filesWithHits, totalHits: total, hitsByGate, hitsByRoot,
+		pathHits: { total: pathHits.total, byRule: pathHits.byRule, files: pathHits.hits },
 		commentHitsAdvisory: commentHits, advisoryByGate,
 		pgp: { key: 'REACT_APP_PGP_IDENTITY_CREATE_ENABLED', explicitFalse: pgpOk },
 		scripts: { issues: scriptIssues },
@@ -310,8 +370,8 @@ function main() {
 		topFiles: Object.entries(perFile).sort((a, b) => b[1].total - a[1].total).slice(0, 60).map(([f, v]) => ({ file: f, ...v })),
 	}
 	if (o.out) fs.writeFileSync(o.out, JSON.stringify(report, null, 1) + '\n')
-	process.stdout.write('verdict=' + report.verdict + ' commit=' + ex.commit + ' totalHits=' + total + ' files=' + scan.length + ' filesWithHits=' + filesWithHits + ' pgpExplicitFalse=' + pgpOk + ' scriptIssues=' + scriptIssues.length + ' exemptIssues=' + exemptIssues.length + ' listIssues=' + listIssues.length + ' scanIssues=' + scanIssues.length + ' binarySkipped=' + skippedBinary.length + '\n')
-	process.stdout.write('hitsByRoot=' + JSON.stringify(hitsByRoot) + ' filesByRoot=' + JSON.stringify(filesByRoot) + '\n')
+	process.stdout.write('verdict=' + report.verdict + ' commit=' + ex.commit + ' totalHits=' + total + ' pathHits=' + pathHits.total + ' files=' + scan.length + ' filesWithHits=' + filesWithHits + ' pgpExplicitFalse=' + pgpOk + ' scriptIssues=' + scriptIssues.length + ' exemptIssues=' + exemptIssues.length + ' listIssues=' + listIssues.length + ' scanIssues=' + scanIssues.length + ' binarySkipped=' + skippedBinary.length + '\n')
+	process.stdout.write('hitsByRoot=' + JSON.stringify(hitsByRoot) + ' filesByRoot=' + JSON.stringify(filesByRoot) + ' pathHitsByRule=' + JSON.stringify(pathHits.byRule) + '\n')
 	process.stdout.write('hitsByGate=' + JSON.stringify(hitsByGate) + '\n')
 	process.exit(pass ? 0 : 1)
 }

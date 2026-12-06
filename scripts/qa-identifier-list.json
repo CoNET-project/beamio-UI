@@ -1,5 +1,5 @@
 {
- "listVersion": "qa-identifier-list/v5 (2026-12-05, checker-scope；扫描范围扩至 public/ 与 scripts/；新增 G15 分隔符标识；G12 收窄为 QA 相关键)",
+ "listVersion": "qa-identifier-list/v6 (2026-12-05, checker-scope；扫描范围增至 vendor/conet-chat-sdk/scripts、仓库与 vendor 顶层构建配置；lock 结构化扫描；新增 pathGates 路径门禁；v5 为扩至 public/ 与 scripts/ 并新增 G15)",
  "gates": [
   {
    "id": "G01_QA_PREFIX_IDENT",
@@ -92,6 +92,32 @@
    "id": "A06_OTHER_REACT_APP_KEYS",
    "pattern": "REACT_APP_(?!QA_|BEAMIO_BOOT_TRACE|NEW_ACCOUNT_REGISTRATION|PGP_IDENTITY_CREATE_ENABLED)[A-Z0-9_]+",
    "what": "非 QA 构建期键名（不计门禁，仅列清单）"
+  }
+ ],
+ "pathGates": [
+  {
+   "id": "P01_QA_DIR",
+   "pattern": "(^|/)qa(/|$)",
+   "flags": "i",
+   "what": "任一路径段恰为 qa（不分大小写），如 src/qa/、public/QA/"
+  },
+  {
+   "id": "P02_QA_BASENAME_PREFIX",
+   "pattern": "(^|/)qa(?![a-z])",
+   "flags": "",
+   "what": "路径段以小写 qa 开头且其后不是小写字母，如 qaLog.ts、qa-freeze.sh、qa_x.js（quality、qanon 不命中）"
+  },
+  {
+   "id": "P03_QA_CAMEL_SEGMENT",
+   "pattern": "(^|/)[^/]*[Qq]a[A-Z][^/]*(/|$)",
+   "flags": "",
+   "what": "路径段中含 qa 或 Qa 后接大写字母的驼峰命名，如 QaPlainCacheClear.tsx、QaRemoteFaultSwitch.tsx、chatQaBridge.ts"
+  },
+  {
+   "id": "P04_QA_SEPARATED_TOKEN",
+   "pattern": "(^|[/._-])qa([/._-]|$)",
+   "flags": "i",
+   "what": "以分隔符（/ . _ -）隔开的 qa 词段，如 inject-qa-update-json.js、build-qa.sh、docs/QA-guide.md"
   }
  ],
  "exportNames": [
