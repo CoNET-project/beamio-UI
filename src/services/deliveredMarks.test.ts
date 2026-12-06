@@ -81,7 +81,7 @@ describe('the documents', () => {
 	})
 	it('the file never logs', () => {
 		const src = readFileSync(join(__dirname, 'deliveredMarks.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-		expect(src).not.toMatch(/console\.|qaLine|debugLog/)
+		expect(src).not.toMatch(/console\.|debugLog/)
 		expect(deliveredDocPrefix(EOA)).toBe(`chat-delivered-v1:${EOA}:`)
 	})
 })
@@ -201,7 +201,7 @@ describe('in the conversation (chat.tsx)', () => {
 		expect(chat).toMatch(/const \{ tags, queueStore, receiptStore, deliveredStore \} = stores/)
 	})
 	it('the mark is written in the same step as the delivered state, BEFORE the sender copy check, the queue release and the receipt document delete; a failed write returns false before any of them', () => {
-		const at = chat.indexOf("if (!(await markDeliveredDurable(sendId))) { recordReceiptOutcome(sendId, peer, 'delivered_mark_failed'); return false }")
+		const at = chat.indexOf("if (!(await markDeliveredDurable(sendId))) { return false }")
 		expect(at).toBeGreaterThan(0)
 		const after = chat.slice(at, at + 1400)
 		const iPersist = after.indexOf('senderCopyPersisted(sendId')

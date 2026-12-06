@@ -2405,7 +2405,7 @@ export const sendMessage = async (
 	text: string,
 	privateKeyArmor: string,
 	entryNodes: nodeInfo[],
-	opts?: { beamioNoPush?: boolean; mailboxRoutePublicKey?: string; recipientRouteArmored?: string; armor?: SendArmorContext; onReceipt?: (receipt: SendReceipt) => void; qaSendId?: string; qaAttemptToken?: string; qaSampleSendId?: string; nativeSendId?: string; requireNativeArmorReuse?: boolean },
+	opts?: { beamioNoPush?: boolean; mailboxRoutePublicKey?: string; recipientRouteArmored?: string; armor?: SendArmorContext; onReceipt?: (receipt: SendReceipt) => void; nativeSendId?: string; requireNativeArmorReuse?: boolean },
 ): Promise<boolean> => {
 	// unit e: the UI lock refuses the send before signing or any bridge request.
 	if (chatAccessRefused('send')) {

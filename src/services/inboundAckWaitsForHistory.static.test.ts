@@ -76,7 +76,7 @@ describe('inbound mailbox ACK: the wiring', () => {
 
 	it('the SDK append request waits at least as long as the page\'s own wait (120 s), so a serial queue of appends is not cut at 20 s (a longer timeout is not evidence of a fix: it only avoids repeated "not saved")', () => {
 		const client = readFileSync(join(srcRoot, '..', 'vendor/conet-chat-sdk/src/client.ts'), 'utf8')
-		const m = client.match(/type: 'historyAppend', reqId: 0, entry, \.\.\.\(process\.env\.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && opts\?\.qaRemoteFault \? \{ qaRemoteFault: opts\.qaRemoteFault \} : \{\}\) \}, ([0-9_]+)\)/)
+		const m = client.match(/type: 'historyAppend', reqId: 0, entry \}, ([0-9_]+)\)/)
 		expect(m).not.toBeNull()
 		expect(Number((m as RegExpMatchArray)[1].replace(/_/g, ''))).toBeGreaterThanOrEqual(120_000)
 	})

@@ -32,7 +32,7 @@ describe('chat page wiring of the stored-trust gate (BCHAT 40)', () => {
 
 	it('trustGateCopy returns the helper with the stored value (the memory copy is never the gate)', () => {
 		const gate = bodyOf('async function trustGateCopy(')
-		expect(gate).toContain('gateCopyWithStore(current, stored, memVerifiedWriterRef.current)')
+		expect(gate).toContain('gateChatFromStore(current, stored)')
 		expect(gate).not.toMatch(/return current\b/)
 	})
 

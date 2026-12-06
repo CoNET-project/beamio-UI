@@ -231,11 +231,7 @@ describe('chat bridge access guard (real chatWorkerBridge, counting client)', ()
 		}
 	})
 
-	test('QA-off browser mailbox keeps the original SDK command and installs no browser trace exporter', async () => {
-		const prevBrowser = process.env.REACT_APP_QA_BROWSER_SEND_TRACE
-		const prevLegacy = process.env.REACT_APP_QA_ACK_ORDER_HOOK
-		delete process.env.REACT_APP_QA_BROWSER_SEND_TRACE
-		delete process.env.REACT_APP_QA_ACK_ORDER_HOOK
+	test('browser mailbox ACK posts the original SDK command (command, wallet, hash, timestamp)', async () => {
 		jest.resetModules()
 		const oldPost = mockOverrides.postOwnMailboxCommand
 		const postOwnMailboxCommand = jest.fn(async () => true)
@@ -256,13 +252,9 @@ describe('chat bridge access guard (real chatWorkerBridge, counting client)', ()
 				armorHash: hash,
 				timestamp: expect.any(Number),
 			})
-			expect((window as unknown as Record<string, unknown>).__beamioQaBrowserSendTrace).toBeUndefined()
 			bridge.stopWorkerGossip()
 		} finally {
 			mockOverrides.postOwnMailboxCommand = oldPost
-			if (prevBrowser === undefined) delete process.env.REACT_APP_QA_BROWSER_SEND_TRACE; else process.env.REACT_APP_QA_BROWSER_SEND_TRACE = prevBrowser
-			if (prevLegacy === undefined) delete process.env.REACT_APP_QA_ACK_ORDER_HOOK; else process.env.REACT_APP_QA_ACK_ORDER_HOOK = prevLegacy
-			delete (window as unknown as Record<string, unknown>).__beamioQaBrowserSendTrace
 		}
 	})
 

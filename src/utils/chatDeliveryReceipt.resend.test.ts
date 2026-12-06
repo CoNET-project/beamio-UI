@@ -25,7 +25,7 @@ it('without resend a second call posts nothing and still answers true; with rese
 	expect(posts).toBe(2)
 })
 
-describe('the sender receipt outcome (moved from receiveCounters.test.ts, P4)', () => {
+describe('the sender receipt outcome (P4)', () => {
 	it('the sender receipt reports what it did (sent / failed / skipped) so "sent" is a fact and not a guess', () => {
 		const r = readFileSync(join(__dirname, 'chatDeliveryReceipt.ts'), 'utf8')
 		expect(r).toMatch(/Promise<DualReceiptOutcome>/)

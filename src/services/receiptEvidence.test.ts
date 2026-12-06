@@ -310,7 +310,7 @@ describe('codec and logging', () => {
 	})
 	it('receiptEvidence.ts never logs', () => {
 		const src = readFileSync(join(__dirname, 'receiptEvidence.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-		expect(src).not.toMatch(/console\.|qaLine|debugLog/)
+		expect(src).not.toMatch(/console\.|debugLog/)
 	})
 })
 
@@ -556,8 +556,8 @@ describe('resumeSendRef checks the receipt evidence before its early returns', (
 		const a = chat.indexOf('const applyDeliveryReceipt = async (sendId: string): Promise<boolean> => {')
 		const apply = chat.slice(a, chat.indexOf('applyDeliveryReceiptRef.current = applyDeliveryReceipt', a))
 		expect(apply).not.toContain('chatActionsRef')
-		expect(apply).toMatch(/if \(!m\) \{ recordReceiptOutcome\(sendId, peer, 'no_message'\); return false \}/)
-		expect(apply).toMatch(/if \(!\(await markDeliveredDurable\(sendId\)\)\) \{ recordReceiptOutcome\(sendId, peer, 'delivered_mark_failed'\); return false \}/)
+		expect(apply).toMatch(/if \(!m\) \{ return false \}/)
+		expect(apply).toMatch(/if \(!\(await markDeliveredDurable\(sendId\)\)\) \{ return false \}/)
 		expect(apply).toMatch(/await queue\.settle\(sendId, \{ kind: 'sent', persisted \}\)/)
 	})
 	it('a queue item whose receipt evidence is on disk but whose message is not in the list yet is NOT resent and not released: `sent, persisted false` keeps it as confirmed (only the persistence is retried)', async () => {
@@ -734,32 +734,11 @@ describe('the receipt step is row by row (a bad line stays pending; the rest of 
 	})
 })
 
-describe('the tags are quasi-identifiers: not in a log line, not in the hook output', () => {
-	it('the hook state line has no tag: no 32-hex group, no peerTag / sendTag / docTagger in qaAckOrder.ts', async () => {
-		const src = readFileSync(join(__dirname, '../utils/qaAckOrder.ts'), 'utf8')
-		expect(src).not.toMatch(/docTaggerFor|peerTag|sendTag|DocTagger|sendQueueCodec|receiptDocId|deliveredDocId/)
-		jest.resetModules()
-		process.env.REACT_APP_QA_ACK_ORDER_HOOK = 'true'
-		const mod = await import('../utils/qaAckOrder')
-		const tg = docTaggerFor('-----SYNTHETIC ARMOR FOR LINE-----', EOA)
-		const tagsOfState = [tg.peerTag(PEER), tg.sendTag('1767225600000-aaaa1111')]
-		const state = {
-			chats: [], queueDocs: [receiptDocId(EOA, tg, PEER, 's1'), `chat-queue-v1:${EOA}:1767225600000-aaaa1111`], lock: { writing: false },
-			queue: [{ sendId: '1767225600000-aaaa1111', state: 'awaiting', attempts: 2, confirmedSince: 0, lastAttemptAt: 5 }],
-			kicks: [], confirmedUnbacked: { count: 0, oldestAgeMs: 0 }, receipts: [{ at: 7, id: 'aaaa1111', from: 'abcdef', outcome: 'applied' }], events: [], conversation: null,
-			receiptHold: { held: 1, noKey: 0, unreadable: 1, disk: 0, permanent: 0 },
-			transportFault: { mode: 'off', hits: 0 },
-			receiveCounters: { totals: { arr: 1, dd: 0, ra: 0, re: 1, ro: 1, rf: 0, rk: 0, rn: 0 }, ids: [{ id: 'aaaa1111', arr: 1, dd: 0, ra: 0, re: 1, ro: 1, rf: 0, rk: 0, rn: 0 }] },
-		}
-		const line = mod.qaStateLine(state as never, 1)
-		for (const t of tagsOfState) expect(line).not.toContain(t)
-		expect(line).not.toMatch(/[0-9a-f]{32}/)
-		delete process.env.REACT_APP_QA_ACK_ORDER_HOOK // (node environment: there is no window, so the hook global is never installed)
-	})
-	it('no source logs a document id or a tag: the three document modules, the codec and the step never log; the receipt trace has no tag', () => {
+describe('the tags are quasi-identifiers: not in a log line', () => {
+	it('no source logs a document id or a tag: the three document modules, the codec and the step never log; the receipt bus has no tag', () => {
 		for (const f of ['receiptEvidence.ts', 'deliveredMarks.ts', 'sendQueueCodec.ts', 'receiptHold.ts', 'chatDocStores.ts']) {
 			const src = readFileSync(join(__dirname, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-			expect(src).not.toMatch(/console\.|debugLog|qaLine/)
+			expect(src).not.toMatch(/console\.|debugLog/)
 		}
 		const bus = readFileSync(join(__dirname, 'deliveryReceiptBus.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
 		expect(bus).not.toMatch(/peerTag|sendTag|docTagger/)
@@ -767,7 +746,7 @@ describe('the tags are quasi-identifiers: not in a log line, not in the hook out
 })
 
 describe(' the product rule: the permanently unreadable ones are visible on their own, and the loop is bounded and counted', () => {
-	it('stats.permanentActive follows the tracker (a gauge), stats.permanent counts streaks once; the QA line prints both (rh.p, rh.pa)', async () => {
+	it('stats.permanentActive follows the tracker (a gauge), stats.permanent counts streaks once', async () => {
 		const ARMOR = '-----SYNTHETIC ARMOR FOR GAUGE-----'
 		const d = disk()
 		const writer = createQueueStore({ eoa: EOA, doc: d.adapter, codec: queueCodecFor(ARMOR) })
@@ -782,8 +761,6 @@ describe(' the product rule: the permanently unreadable ones are visible on thei
 		expect(stats).toMatchObject({ permanent: 2, permanentActive: 2, heldUnreadable: 6 })
 		await persistReceiptEvidence({ receipts: [{ sendId: 's1', from: PEER, line: 'L1' }], queueDoc: (s) => writer.inspect(s), store, unreadable: tracker, stats }) // s1 became readable
 		expect(stats.permanentActive).toBe(1)
-		const qa = readFileSync(join(__dirname, '../utils/qaAckOrder.ts'), 'utf8')
-		expect(qa).toMatch(/p: state\.receiptHold\.permanent, pa: state\.receiptHold\.permanentActive/)
 	})
 	it('the loop: a held line is put back into the normal path after 5 s, 15 s, 60 s and then EVERY 5 MINUTES for as long as the page lives; every pass is counted (held, heldUnreadable) so it never idles silently', () => {
 		// eslint-disable-next-line @typescript-eslint/no-var-requires

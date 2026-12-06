@@ -6,7 +6,6 @@
  * can be retried and is not an empty history; only messages a conversation holds are recorded as merged. Real scheduler, applier rules and
  * merge; SYNTHETIC values only.
  */
-jest.mock('@/utils/qaLog', () => ({ qaLine: () => {} }))
 jest.mock('./chatWorkerBridge', () => ({ appendWorkerHistory: async () => {} }))
 jest.mock('@/services/beamioTagWorkerBridge', () => ({}), { virtual: true })
 

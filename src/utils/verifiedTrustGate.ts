@@ -10,14 +10,6 @@
  * Pure: no page state, no storage. The page supplies the stored value.
  */
 
-/**
- * The gate copy with the stored trust, and the QA trace fields (booleans and the writer label only). The page reads the stored value and passes it.
- */
-export function gateCopyWithStore<T extends { chatData?: object | null }>(chat: T, storedVerified: string | null | undefined, memWriter: string): { gate: T; trace: { memory: boolean; stored: boolean; memWriter: string } } {
-	const memory = !!(chat.chatData as { verifiedFingerprint?: string } | null | undefined)?.verifiedFingerprint
-	return { gate: gateChatFromStore(chat, storedVerified), trace: { memory, stored: !!storedVerified, memWriter } }
-}
-
 export type HeldTrustCode = 'ok' | 'first_fetch_pending' | 'other'
 export type VerifyModeDecision = 'open_panel' | 'send'
 
@@ -38,18 +30,6 @@ export function verifyModeDecision(input: { mode: 'fresh' | 'cached' | 'accept' 
 	const wantsPinned = input.mode === 'verify' || input.mode === 'accept'
 	if (wantsPinned && !input.hasPinned && input.trust === 'first_fetch_pending') return 'open_panel'
 	return 'send'
-}
-
-/**
- * Where the verified fingerprint on the memory copy came from, for the QA trace (no content): the last trust write of this session, a
- * refresh that carried an older value, or none.
- */
-export type MemoryTrustWriter = 'trust' | 'carried' | 'none'
-export function nextMemoryTrustWriter(prev: MemoryTrustWriter, input: { trusted: boolean; hadVerified: boolean; hasVerified: boolean }): MemoryTrustWriter {
-	if (input.trusted && input.hasVerified) return 'trust'
-	if (input.hasVerified && input.hadVerified) return prev === 'trust' ? 'trust' : 'carried'
-	if (!input.hasVerified) return 'none'
-	return prev
 }
 
 /**

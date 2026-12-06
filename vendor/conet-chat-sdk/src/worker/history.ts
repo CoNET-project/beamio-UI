@@ -1033,18 +1033,13 @@ export class HistoryStore {
 	 * Uploads the fragment of EVERY pending record (from the local cipher cache), then the index, then moves the on-chain pointer. All three must succeed (a failure, a timeout or a non-2xx is the failing step); only then is the
 	 * pending list cleared. The local copy is never touched here (nothing is deleted or rolled back on a failure).
 	 */
-	private async commitRemoteAll(qaFault?: 'upload' | 'pointer' | 'timeout', required?: { cid?: string; sendId?: string }): Promise<RemoteCommitStep> {
+	private async commitRemoteAll(required?: { cid?: string; sendId?: string }): Promise<RemoteCommitStep> {
 		if (!this.manifest || !this.indexKey) return 'index_upload'
 		const holdsRequired = (records: ReadonlyArray<{ cid: string; sendId?: string }>): boolean => !required || records.some((r) => (!!required.cid && r.cid === required.cid) || (!!required.sendId && r.sendId === required.sendId))
 		// the record this append is about must be in the index; otherwise nothing is confirmed (the retry stores it again)
 		if (!holdsRequired(this.manifest.records)) return 'record_missing'
 		// all three or no confirmation: the LOCAL index is (re)written first on every commit (before the head sync, which reads it back), so a resume after a failed local write cannot confirm a record that is not on this device's disk (a failure throws)
 		await this.persistManifestLocal({ ...this.manifest, records: [...this.manifest.records] })
-		// QA hook builds only (the page's "remote commit fault" switch): one step fails, the way a failed request does
-		if (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && qaFault) {
-			if (qaFault === 'timeout') await new Promise((r) => setTimeout(r, this.remoteStepTimeoutMs))
-			return qaFault === 'upload' ? 'upload' : 'pointer'
-		}
 		// new records and resumes alike: first bring the index up to the head. A head that cannot be read or merged: publish NOTHING (an older local list must not replace it)
 		if (!this.lockOfAccount()) return 'pointer'
 		const headSynced = await this.syncHeadForPublish()
@@ -1084,7 +1079,7 @@ export class HistoryStore {
 		await this.storeVerified(this.localIndexKey(), await aesGcmEncryptString(this.indexKey, JSON.stringify(manifest)))
 	}
 	/** a duplicate of a record whose remote commit is still pending: retry it now (the mailbox redelivery and the page's retry both come here); throws with the failing step */
-	private async finishRemoteIfPending(entry: { dir: 'in' | 'out' }, sid: string, qaFault?: 'upload' | 'pointer' | 'timeout'): Promise<void> {
+	private async finishRemoteIfPending(entry: { dir: 'in' | 'out' }, sid: string): Promise<void> {
 		if (!this.remoteRequiredFor(entry)) return
 		// confirmed only on positive evidence; a record that a pending list does not name is NOT thereby committed
 		if (await this.isPublished(sid)) {
@@ -1093,7 +1088,7 @@ export class HistoryStore {
 			if (held.length) { await this.notePublished([sid, ...held.map((p) => p.cid)]); await this.clearRemotePending(held) }
 			return
 		}
-		const step = await this.commitRemoteAll(qaFault, { sendId: sid })
+		const step = await this.commitRemoteAll({ sendId: sid })
 		if (step !== 'ok') throw new Error(`remote_commit_failed:${step}`)
 	}
 
@@ -1102,9 +1097,7 @@ export class HistoryStore {
 		return this.manifest.records.some((record) => record.sendId === sendId)
 	}
 
-	async append(entry: Omit<HistoryEntry, 'seq'>, opts?: { qaRemoteFault?: 'upload' | 'pointer' | 'timeout' }): Promise<void> {
-		// QA hook builds only: the compile-time test is inline, so a product bundle holds neither the option nor the fault branch
-		const qaFault = process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' ? opts?.qaRemoteFault : undefined
+	async append(entry: Omit<HistoryEntry, 'seq'>): Promise<void> {
 		// the encrypted library row first, started at the call and outside the queue behind which an append waits while another one is on the network: a page that ends meanwhile still has the message on this device
 		const rowFirst = this.writeRowFirst(entry)
 		await this.mutate(async () => {
@@ -1120,7 +1113,7 @@ export class HistoryStore {
 			await this.loadLocalManifest()
 			if (sid && this.hasSendId(sid)) {
 				await this.ensureLibraryRow(entry, sid)
-				await this.finishRemoteIfPending(entry, sid, qaFault)
+				await this.finishRemoteIfPending(entry, sid)
 				return
 			}
 			const headRead = await this.syncHeadForPublish()
@@ -1129,7 +1122,7 @@ export class HistoryStore {
 			if (sid && records.some((record) => record.sendId === sid)) {
 				this.emit.log('info', `[history] append skipped existing sendId=${diagnosticCid(sid)}`)
 				await this.ensureLibraryRow(entry, sid)
-				await this.finishRemoteIfPending(entry, sid, qaFault)
+				await this.finishRemoteIfPending(entry, sid)
 				return
 			}
 			const seq = records.length ? records[records.length - 1].seq + 1 : 0
@@ -1166,7 +1159,7 @@ export class HistoryStore {
 			let remoteStep: RemoteCommitStep = 'ok'
 			if (needRemote) {
 				// commitRemoteAll writes the local copy first (kept whatever the remote does), then runs the remote commit
-				remoteStep = await this.commitRemoteAll(qaFault, { cid, sendId: sid || undefined })
+				remoteStep = await this.commitRemoteAll({ cid, sendId: sid || undefined })
 			} else if (headRead || !this.opts.apiBaseUrl) {
 				await this.persistManifest()
 			} else {

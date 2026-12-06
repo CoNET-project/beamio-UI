@@ -161,7 +161,7 @@ describe('the lost-flag start window (a write that runs before the evidence read
 	})
 })
 
-describe('the worker becoming ready asks the conversation for a re-read (moved from qaTransportFault.test.tsx, P3)', () => {
+describe('the worker becoming ready asks the conversation for a re-read (P3)', () => {
 	const srcFile = (rel: string) => readFileSync(join(__dirname, rel), 'utf8')
 	const chat = srcFile('../pages/chat/chat.tsx')
 	it('chat.tsx re-reads on the worker-ready event, through the same tick the 10 one-second retries use', () => {

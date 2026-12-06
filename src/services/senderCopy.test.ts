@@ -80,7 +80,7 @@ describe('the purged flag is lost at a SIGKILL; the library\'s own state decides
 	it('chat.tsx decides from the flag AND the library state it just read', () => {
 		// eslint-disable-next-line @typescript-eslint/no-var-requires
 		const chat = require('fs').readFileSync(require('path').join(__dirname, '../pages/chat/chat.tsx'), 'utf8') as string
-		expect(chat).toMatch(/const flag = isChatBodiesPurgedFor\(eoa\)\s*const libState = await readLibraryStateBounded\(localChatMigrationState\)/)
+		expect(chat).toMatch(/const libState = await readLibraryStateBounded\(localChatMigrationState\)\s*const capableNow = localChatLibraryCapable\(\)\s*noteLibraryEvidence\(\{ eoa, capable: capableNow, state: libState \}\)/)
 		expect(chat).toMatch(/const holds = libraryHoldsForClient\(\{ mode: libraryPersistModeFor\(eoa\), capable: capableNow, nativeShell: isShellContext\(\) \}\)/)
 	})
 })

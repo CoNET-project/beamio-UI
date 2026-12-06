@@ -7,7 +7,7 @@
  */
 import { generateKey } from 'openpgp'
 import { fingerprintOfArmor, resolveTrustedRoute, sendWithFreshRoute } from './recipientPublicKey'
-import { gateChatFromStore, nextMemoryTrustWriter, verifyModeDecision } from './verifiedTrustGate'
+import { gateChatFromStore, verifyModeDecision } from './verifiedTrustGate'
 import { storedKeyFingerprint } from './pgpFingerprint'
 
 const ADDRESS = '0x3333333333333333333333333333333333333333'
@@ -75,12 +75,6 @@ describe('the held "Verify and send" after a reload (BCHAT 40)', () => {
 		expect(verifyModeDecision({ mode: 'verify', hasPinned: true, trust: 'first_fetch_pending' })).toBe('send')
 	})
 
-	it('the trust writer label: a trust confirmation sets trust; a refresh of an existing value is carried; none without a value', () => {
-		expect(nextMemoryTrustWriter('none', { trusted: true, hadVerified: false, hasVerified: true })).toBe('trust')
-		expect(nextMemoryTrustWriter('none', { trusted: false, hadVerified: true, hasVerified: true })).toBe('carried')
-		expect(nextMemoryTrustWriter('trust', { trusted: false, hadVerified: true, hasVerified: true })).toBe('trust')
-		expect(nextMemoryTrustWriter('carried', { trusted: false, hadVerified: false, hasVerified: false })).toBe('none')
-	})
 })
 
 describe('the held bubble follows the stored trust (BCHAT 43)', () => {
@@ -102,14 +96,12 @@ describe('the held bubble follows the stored trust (BCHAT 43)', () => {
 })
 
 describe('the gate copy helper (R90)', () => {
-	const { gateCopyWithStore } = require('./verifiedTrustGate')
-	it('a memory-only fingerprint is not trust: the gate copy has none, the trace says memory only', () => {
-		const { gate, trace } = gateCopyWithStore(memoryChat(FP_A), null, 'trust')
+	it('a memory-only fingerprint is not trust: the gate copy has none', () => {
+		const gate = gateChatFromStore(memoryChat(FP_A), null)
 		expect(gate.chatData.verifiedFingerprint).toBeUndefined()
-		expect(trace).toEqual({ memory: true, stored: false, memWriter: 'trust' })
 	})
 	it('the stored value is the gate value', () => {
-		const { gate } = gateCopyWithStore(memoryChat(), storedKeyFingerprint(FP_A), 'none')
+		const gate = gateChatFromStore(memoryChat(), storedKeyFingerprint(FP_A))
 		expect(gate.chatData.verifiedFingerprint).toBe(storedKeyFingerprint(FP_A))
 	})
 })

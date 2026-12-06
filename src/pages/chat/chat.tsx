@@ -28,7 +28,7 @@ import { backfillChatMessagesToHistory, mergeHistoryEntriesIntoMessages, mirrorC
 import { libraryHoldsForClient, readLibraryStateBounded, senderCopyDurable } from '@/services/senderCopy'
 import { remoteUnsentInboundSendIds, subscribeUnsavedInbound, unsavedInboundSendIds } from '@/services/inboundDurable'
 import { LIBRARY_BACKUP_NOTICE_CHECK_MS, LIBRARY_BACKUP_NOTICE_COPY_KEY, backupPendingSendIds } from '@/services/libraryBackupNotice'
-import { isChatBodiesPurgedFor, libraryPersistModeFor, noteLibraryEvidence } from '@/services/chatLocalPurge'
+import { libraryPersistModeFor, noteLibraryEvidence } from '@/services/chatLocalPurge'
 import { ensureLibraryEvidenceRetry } from '@/services/chatLocalMigration'
 import { createNodeWaiter, type NodeWaiter } from '@/services/nodeWait'
 import { mayCleanChatDocs } from '@/services/sendQueueCodec'
@@ -145,10 +145,10 @@ import { decideReceipt } from '@/services/sendReceiptPolicy'
 import { failureCodeOf, withBubbleNote, withoutBubbleNote, type BubbleNotes } from '@/services/bubbleNotes'
 import { heldSettleOf, resumeClassOf, resumeEntryOf, resumeResultOf, mapDeliverFailure, statusAfterPostAnswered } from '@/services/sendResultMapping'
 import { mergeOwnRowIntoCurrent, pickCurrentProfiles, tombstonesOf } from '@/services/chatRowMerge'
-import { hasDeliveryReceipt, onDeliveryReceipt, recordReceiptOutcome } from '@/services/deliveryReceiptBus'
+import { hasDeliveryReceipt, onDeliveryReceipt } from '@/services/deliveryReceiptBus'
 import { releaseDecisionOf } from '@/services/releaseDecision'
 import { durableCommitError } from '@/services/durableCommit'
-import { gateCopyWithStore, heldBubble, nextMemoryTrustWriter, verifyModeDecision, type HeldBubble, type MemoryTrustWriter } from '@/utils/verifiedTrustGate'
+import { gateChatFromStore, heldBubble, verifyModeDecision, type HeldBubble } from '@/utils/verifiedTrustGate'
 import { useBeamioTagDatabase } from '@/providers/BeamioTagDatabaseProvider'
 import { fiatPrefix } from '@/services/currency'
 import { beginCallTiming, markCallTiming, timeCallStep } from '@/utils/callTiming'
@@ -2433,10 +2433,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	/** sendIds whose message the history worker has ACKed into the local library (senderCopy.ts: in library mode that, not the record write, is the sender's copy) */
 	const libraryAckedRef = useRef<Set<string>>(new Set())
 	const libraryAckInFlightRef = useRef<Map<string, Promise<boolean>>>(new Map())
-	/** the last answer about the library mode (for the QA state export) */
-	const libraryModeRef = useRef<boolean | null>(null)
-	/** what the last library-mode decision was made from (QA export): the purged flag and the library's own state (null: unreadable) */
-	const libraryEvidenceRef = useRef<{ flag: boolean; state: string | null } | null>(null)
 	// sendIds that show the "backup pending" notice
 	const [backupPendingIds, setBackupPendingIds] = useState<ReadonlySet<string>>(() => new Set())
 	// displayed inbound messages whose library write is not confirmed (inboundDurable.ts): their status line says "not saved" until the page saved them (it clears itself)
@@ -6065,8 +6061,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const lastSendCodeRef = useRef<string | undefined>(undefined)
 	/** the fingerprint read with the last held send (shown for the comparison; undefined when sent). */
 	const lastSendHeldRef = useRef<HeldKey | undefined>(undefined)
-	/** Where the memory copy's verified fingerprint came from, for the QA trace only (BCHAT 40, R87). */
-	const memVerifiedWriterRef = useRef<MemoryTrustWriter>('none')
 	/** The stored verified fingerprint of this contact: the held bubbles follow it (BCHAT 43). Re-read when the route or trust is written. */
 	const [storedVerifiedFp, setStoredVerifiedFp] = useState<string | null>(null)
 	useEffect(() => {
@@ -6220,7 +6214,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const next = nextPeerChatData(before, r, trusted)
 		const moved = routeFieldsDiffer(before, next)
 		current.chatData = next as chatData['chatData']
-		memVerifiedWriterRef.current = nextMemoryTrustWriter(memVerifiedWriterRef.current, { trusted, hadVerified: !!before?.verifiedFingerprint, hasVerified: !!next.verifiedFingerprint })
 		setRouteHydrateGen(g => g + 1)
 		setProfiles(prev => {
 			if (!prev?.length) return prev
@@ -6283,7 +6276,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	async function trustGateCopy(current: chatData): Promise<chatData> {
 		const addr = (current.address || '').trim()
 		const stored = await storedVerifiedFingerprintOf(addr).catch(() => null)
-		const { gate } = gateCopyWithStore(current, stored, memVerifiedWriterRef.current)
+		const gate = gateChatFromStore(current, stored)
 		return gate
 	}
 
@@ -8203,7 +8196,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const answered = receipt as SendReceipt | null
 			if (sendIdOfThis && answered) await sendQueueRef.current?.recordReceipt(sendIdOfThis, answered.kind).catch(() => undefined)
 		}
-		// one microtask tick kept: the same timing as the removed receipt hold
+		// intentional: preserves one microtask tick (same timing as the removed receipt hold); not dead code
 		await undefined
 
 		// ✅ 4) 标记 sent（同步构造 next），并用同一份 next 去落盘
@@ -8558,7 +8551,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			if (cancelled) return false
 			// sendStatus rule (2026-12-02): an accepted send leaves the queue at once, so the receipt is applied to THE OWN message of this sendId whether or not the queue still holds its item
 			const m = (messagesRef.current || []).find(x => x.sendId === sendId && x.from === 'me')
-			if (!m) { recordReceiptOutcome(sendId, peer, 'no_message'); return false } // the message is not in the list (yet): nothing to mark; the restore / next tick finds the receipt in the bus
+			if (!m) { return false } // the message is not in the list (yet): nothing to mark; the restore / next tick finds the receipt in the bus
 			if (m.status !== 'delivered') {
 				const next: ChatMessage[] = (messagesRef.current || []).map(x => (x.sendId === sendId && x.from === 'me' ? { ...x, status: 'delivered' as const, sendError: undefined } : x))
 				messagesRef.current = next
@@ -8566,19 +8559,18 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				chatData.messages = next
 			}
 			// in library mode the delivered state is written to its own small document in THIS step, before the queue item is released and before the receipt document is deleted; a failed write keeps both (the evidence stays)
-			if (!(await markDeliveredDurable(sendId))) { recordReceiptOutcome(sendId, peer, 'delivered_mark_failed'); return false }
+			if (!(await markDeliveredDurable(sendId))) { return false }
 			const persisted = await senderCopyPersisted(sendId, await persistOutgoing().then(() => true, () => false))
 			await queue.settle(sendId, { kind: 'sent', persisted })
 			// release order (receiptEvidence.ts): the queue document is gone first (settle), only then the receipt document; a kill in between leaves at most one orphan receipt document, never an item without its proof
 			if (persisted && !queue.has(sendId)) await receiptStore.remove(peer, sendId).catch(() => undefined)
 			// the message is delivered and durable: the failure banner of an earlier failed send (sendStatus rule) is cleared, and only that banner
 			clearBubbleNote(m.id as string) // delivered: the notice under its bubble goes
-			recordReceiptOutcome(sendId, peer, persisted ? 'applied' : 'applied_not_durable')
 			return persisted
 		}
 		applyDeliveryReceiptRef.current = applyDeliveryReceipt
 		// only a receipt from THIS conversation's contact counts (the bus carries the sender of the receipt)
-		const offReceipt = onDeliveryReceipt((sendId, from) => { if (from === peer) { void applyDeliveryReceipt(sendId) } else recordReceiptOutcome(sendId, from, 'other_peer') })
+		const offReceipt = onDeliveryReceipt((sendId, from) => { if (from === peer) { void applyDeliveryReceipt(sendId) } })
 		const store = stores.draftStore
 		const autosaver = createDraftAutosaver({
 			store,
@@ -8675,16 +8667,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	/** Does the next page load read the sender's copy from the local library (or can that not be told)? senderCopy.ts */
 	const libraryHoldsNow = async (): Promise<boolean> => {
 		const eoa = String(profiles?.[0]?.keyID || '').toLowerCase()
-		const flag = isChatBodiesPurgedFor(eoa)
 		const libState = await readLibraryStateBounded(localChatMigrationState)
-		libraryEvidenceRef.current = { flag, state: libState }
 		const capableNow = localChatLibraryCapable()
 		noteLibraryEvidence({ eoa, capable: capableNow, state: libState }) // the persistence rule (chatLocalPurge.ts) follows what this decision just read
 		if (capableNow && libState === null) ensureLibraryEvidenceRetry(eoa) // an unknown read is asked again in 10 s, like the migration start does
 		// the sender's copy is judged by the SAME rule as the persisted record (libraryPersistModeFor): a client without a library (a native shell) is record-based, an unknown read keeps the last known state
 		// a native shell without a library is never library mode (senderCopy.ts libraryHoldsForClient)
 		const holds = libraryHoldsForClient({ mode: libraryPersistModeFor(eoa), capable: capableNow, nativeShell: isShellContext() })
-		libraryModeRef.current = holds
 		return holds
 	}
 	/** The library ACK of one message (one append in flight per sendId; the append is idempotent). */

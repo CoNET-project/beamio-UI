@@ -6,19 +6,6 @@
  */
 type Listener = (sendId: string, from: string) => void
 
-/**
- * QA trace of the receipts (hook variant only; the switch is a compile-time constant, so a production build keeps none of it): what arrived, from whom (last 6 characters), what the open conversation did
- * with it: whether the receipt reached the page, whether it was taken for another contact, and what the queue did.
- */
-export interface ReceiptTraceEntry { at: number; id: string; from: string; outcome: string }
-const trace: ReceiptTraceEntry[] = []
-export function recordReceiptOutcome(sendId: string, from: string, outcome: string): void {
-	if (process.env.REACT_APP_QA_ACK_ORDER_HOOK !== 'true') return
-	trace.push({ at: Date.now(), id: String(sendId || '').slice(-8), from: String(from || '').toLowerCase().slice(-6), outcome: String(outcome || '').replace(/[^a-z_]/g, '').slice(0, 24) })
-	if (trace.length > 40) trace.shift()
-}
-export const receiptTrace = (): ReceiptTraceEntry[] => (process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' ? [...trace] : [])
-
 const MAX_REMEMBERED = 1000
 const received = new Set<string>()
 const listeners = new Set<Listener>()
@@ -26,7 +13,6 @@ const listeners = new Set<Listener>()
 export function emitDeliveryReceipt(sendId: string, from: string): void {
 	const id = keyOf(sendId, from)
 	if (!id) return
-	recordReceiptOutcome(sendId, from, 'emitted')
 	received.add(id)
 	if (received.size > MAX_REMEMBERED) {
 		const oldest = received.values().next().value as string

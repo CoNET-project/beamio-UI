@@ -55,7 +55,7 @@ describe('an index that does not hold the record', () => {
 	})
 })
 
-// P2（PM J131）：自 qaRemoteFault.test.tsx 改写保留的产品用例。QA 选项透传断言与 QA 复位已删除。
+// P2（PM J131）：原 QA 文件改写保留的产品用例；QA 选项透传断言与 QA 复位已删除。
 const src = (rel: string) => readFileSync(join(__dirname, rel), 'utf8')
 const code = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
 

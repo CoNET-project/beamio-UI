@@ -100,7 +100,7 @@ describe('an APPLICATION-requested reload that is held is shown, without any key
 	it('index.tsx mounts the line in production code (it is not behind the hook switch)', () => {
 		const index = readFileSync(join(__dirname, '../index.tsx'), 'utf8')
 		expect(index).toMatch(/<App \/>\s*<ReloadHoldStatus \/>/)
-		expect(index).not.toMatch(/process\.env\.REACT_APP_QA_ACK_ORDER_HOOK === 'true' && <ReloadHoldStatus/)
+		expect(index).not.toMatch(/process\.env\.[A-Z_]+ === 'true' && <ReloadHoldStatus/)
 	})
 })
 

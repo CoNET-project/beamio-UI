@@ -154,8 +154,8 @@ describe('the delivery receipt reaches the queue as an event', () => {
 		expect(app).toMatch(/import \{ emitDeliveryReceipt \} from '@\/services\/deliveryReceiptBus'/)
 	})
 	it('the conversation marks the message delivered, writes it, and only then settles the item; the open queue listens, and a receipt from while it was closed is applied at load and at resume', () => {
-		expect(chat).toMatch(/const persisted = await senderCopyPersisted\(sendId, await persistOutgoing\(\)\.then\(\(\) => true, \(\) => false\)\)\s*await queue\.settle\(sendId, \{ kind: 'sent', persisted \}\)[\s\S]{0,640}?recordReceiptOutcome\(sendId, peer, persisted \? 'applied' : 'applied_not_durable'\)\s*return persisted/)
-		expect(chat).toMatch(/const offReceipt = onDeliveryReceipt\(\(sendId, from\) => \{ if \(from === peer\) \{? ?void applyDeliveryReceipt\(sendId\);? ?\}? ?else recordReceiptOutcome\(sendId, from, 'other_peer'\) \}\)/)
+		expect(chat).toMatch(/const persisted = await senderCopyPersisted\(sendId, await persistOutgoing\(\)\.then\(\(\) => true, \(\) => false\)\)\s*await queue\.settle\(sendId, \{ kind: 'sent', persisted \}\)[\s\S]{0,640}?return persisted/)
+		expect(chat).toMatch(/const offReceipt = onDeliveryReceipt\(\(sendId, from\) => \{ if \(from === peer\) \{ void applyDeliveryReceipt\(sendId\) \} \}\)/)
 		// changed 2026-12-02 (sendStatus rule): the lookup covers the queue items and the own sent messages (an accepted send has left the queue)
 		expect(chat).toMatch(/for \(const sid of receiptCandidates\) if \(hasDeliveryReceipt\(sid, peer\) \|\| \(await receiptStore\.has\(peer, sid\)\.catch\(\(\) => false\)\)\) await applyDeliveryReceipt\(sid\)/)
 		expect(chat).toMatch(/const entry = resumeEntryOf\(\{ evidenceInMemory, evidenceOnDisk, chatReady: !!chatActionsRef\.current, messageInList: !!m \}\)\s*if \(entry === 'apply_evidence'\) return \{ kind: 'sent', persisted: await applyDeliveryReceiptRef\.current\(item\.sendId\) \}/)

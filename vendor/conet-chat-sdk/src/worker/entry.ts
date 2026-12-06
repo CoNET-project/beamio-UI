@@ -435,7 +435,7 @@ async function handle(cmd: WorkerInbound): Promise<void> {
 		}
 		case 'historyAppend': {
 			try {
-				await history!.append(cmd.entry as Omit<HistoryEntry, 'seq'>, process.env.REACT_APP_QA_ACK_ORDER_HOOK === 'true' ? { qaRemoteFault: cmd.qaRemoteFault } : undefined)
+				await history!.append(cmd.entry as Omit<HistoryEntry, 'seq'>)
 				post({ type: 'ack', reqId: cmd.reqId, ok: true })
 			} catch (ex) {
 				post({ type: 'ack', reqId: cmd.reqId, ok: false, error: (ex as Error)?.message ?? String(ex) })

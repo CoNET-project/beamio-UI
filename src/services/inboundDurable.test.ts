@@ -6,7 +6,6 @@
  */
 import { settleInboundBatch, type InboundBatchSettleDeps } from './inboundBatchSettle'
 import { durablePendingCount, durableStats, isDurablePending, remoteUnsentInboundSendIds, resetDurablePendingForTest, startDurableAck, subscribeUnsavedInbound, unsavedInboundSendIds, type DurableMirror } from './inboundDurable'
-import { qaEventList } from '../utils/qaAckOrder'
 import { newInboundLists, recordInboundLine, settleInputOf } from './inboundRowRecord'
 
 const H = (n: number) => `0x${n.toString(16).padStart(64, '0')}`
@@ -489,42 +488,31 @@ describe('an abandoned wait (the account changed) makes the page forget the line
 })
 
 describe('an append that failed at a REMOTE step is "saved here, remote not committed", not "not saved"', () => {
-	const HOOK = 'REACT_APP_QA_ACK_ORDER_HOOK'
-	const saved = process.env[HOOK]
-	afterEach(() => { if (saved === undefined) delete process.env[HOOK]; else process.env[HOOK] = saved })
-	const run = async (failure: DurableMirror['failure'], hook: boolean) => {
-		if (hook) process.env[HOOK] = 'true'; else delete process.env[HOOK]
+	const run = async (failure: DurableMirror['failure']) => {
 		const acked: string[] = []
 		let stage: 'down' | 'up' = 'down'
 		const seenRemote: boolean[] = []
 		const seenLocal: boolean[] = []
 		const mirror: DurableMirror = { done: Promise.resolve(false), retry: async () => { seenRemote.push(remoteUnsentInboundSendIds().has('send-r3')); seenLocal.push(unsavedInboundSendIds().has('send-r3')); return stage === 'up' }, sendId: 'send-r3', failure }
-		const before = qaEventList().length
 		await startDurableAck([{ hash: H(0xabcdef12), mirror }], { ackMailbox: (h) => acked.push(...h), markHashes: () => undefined, unmarkHashes: () => undefined }, {
 			sleep: async () => { stage = 'up' },
 			waitMs: 50, backoffMs: [1],
 		})
-		return { acked, seenRemote, seenLocal, events: qaEventList().slice(before) }
+		return { acked, seenRemote, seenLocal }
 	}
 	it('a remote step code: the remote mark is set (not the unsaved one) while it fails, both clear on the confirmed append, the ACK follows only then', async () => {
-		const r = await run(() => 'pointer', true)
+		const r = await run(() => 'pointer')
 		expect(r.seenRemote).toEqual([true])
 		expect(r.seenLocal).toEqual([false])
 		expect(r.acked).toEqual([H(0xabcdef12)])
 		expect([remoteUnsentInboundSendIds().has('send-r3'), unsavedInboundSendIds().has('send-r3')]).toEqual([false, false])
 	})
-	it('not a hook build: the same failure emits no event (the inline gate)', async () => {
-		const r = await run(() => 'pointer', false)
-		expect(r.events).toEqual([])
-		expect(r.seenRemote).toEqual([true]) // the page behaviour itself does not depend on the hook
-	})
-	it('a local failure, an unknown reason, or a failure function that throws: "not saved", and no remote_fail event', async () => {
+	it('a local failure, an unknown reason, or a failure function that throws: "not saved"', async () => {
 		for (const f of [() => 'local' as const, () => undefined, () => { throw new Error('x') }, undefined]) {
 			resetDurablePendingForTest()
-			const r = await run(f as DurableMirror['failure'], true)
+			const r = await run(f as DurableMirror['failure'])
 			expect(r.seenLocal).toEqual([true])
 			expect(r.seenRemote).toEqual([false])
-			expect(r.events.filter((x) => x.n === 'remote_fail')).toEqual([])
 			expect(r.acked).toEqual([H(0xabcdef12)])
 		}
 	})
