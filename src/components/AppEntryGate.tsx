@@ -115,7 +115,7 @@ import {
 	type FirstHomeAnswer,
 	type PageForFirstHome,
 } from '@/services/coldStartSync'
-import { passcodeSessionUnlocked } from '@/services/passcode/walletVault'
+import { pageRecordHasPasscode, passcodeSessionUnlocked } from '@/services/passcode/walletVault'
 import { registerShellImportRestoreEntry } from '@/services/restoreRetryEntry'
 
 /** Unit (b): the first re-request of an unknown pre-read (the Android first call only starts the read). Later unknowns back off (startupRetryPolicy). */
@@ -827,7 +827,10 @@ export default function AppEntryGate() {
 					return held.code === 'eoa_mismatch' ? 'eoa_mismatch' : 'retry'
 				}
 				const seed = publicWalletSeed(eoa)
-				setCoNET_Data(recoveredPageRecord(seed, answer.mnemonic, answer.blob) as never)
+				const writtenRecord = recoveredPageRecord(seed, answer.mnemonic, answer.blob)
+					setCoNET_Data(writtenRecord as never)
+					// SPEC v5 W11 (c2): the page state is the state of the record this write just stored
+					notePageRecordPasscode(eoa, writtenRecord)
 				refreshShellSessionInMemory()
 				// 0.53.44: the restore write is the one write allowed while the gate is closed (it completes the restore); the gate opens on its read-back.
 				allowRestoreWrite()
@@ -897,9 +900,16 @@ export default function AppEntryGate() {
 	// 0.53.43: a session that has read a valid page mnemonic never enters onboarding later in the same page session. Set only
 	// by a valid page read; never cleared by a later read (the gate component lives for one page session).
 	const sessionSawValidRef = useRef(false)
+	// SPEC v5 W11 (c2): the passcode state of the last page read of an account. It is taken from the record that read already holds (no extra
+	// storage read); the plaintext gates read it and hold when no read has recorded the account.
+	const pageRecordPasscodeRef = useRef<{ eoa: string | null; passcodeOn: boolean } | null>(null)
+	const notePageRecordPasscode = (eoa: string, data: unknown): void => {
+		pageRecordPasscodeRef.current = { eoa: String(eoa).trim().toLowerCase() || null, passcodeOn: pageRecordHasPasscode(data) }
+	}
 	const readPageMnemonic = async (): Promise<PageMnemonicEvidence> => {
 		try {
 			const read = await checkStorageWithTransientRetry()
+			// SPEC v5 W11 (c2): a read that loads no record keeps the state of the last loaded record; a loaded record of unknown shape clears it (null, hold).
 			// the fallback shell's terminal (confirmed empty, both capabilities absent): the update prompt, never an unknown wait
 			const terminal = terminalEvidenceOf(read as { status: string; reason?: string })
 			if (terminal) return terminal
@@ -922,34 +932,42 @@ export default function AppEntryGate() {
 				// no_key is the expected native answer for a validated copy (beamio.ts ~1697): the copy's EOA is taken; any other refusal is unknown.
 				const native = await readWalletEoaAddress().catch(() => ({ kind: 'refused' as const, code: 'error' }))
 				const evidence = copyPageEvidence(read, native)
-				return evidence?.kind === 'valid' ? evidence : UNKNOWN_PAGE_MNEMONIC
+				if (evidence?.kind !== 'valid') { pageRecordPasscodeRef.current = null; return UNKNOWN_PAGE_MNEMONIC }
+				notePageRecordPasscode(evidence.eoa, read.data)
+				return evidence
 			}
 			// f3 (walletVault): a passcode-protected page record keeps the v3 envelope in `mnemonicPhrase`. It is account evidence (never an empty
 			// record), its EOA is the record's keyID, and it is synced as stored: nothing is decrypted here.
 			const field = pageMnemonicField(read.data)
 			if (field.kind === 'envelope') {
 				const keyID = typeof read.data?.profiles?.[0]?.keyID === 'string' ? String(read.data.profiles[0].keyID).trim().toLowerCase() : ''
-				if (!keyID || keyID !== field.envelope.eoa) return UNKNOWN_PAGE_MNEMONIC
+				if (!keyID || keyID !== field.envelope.eoa) { pageRecordPasscodeRef.current = null; return UNKNOWN_PAGE_MNEMONIC }
 				sessionSawValidRef.current = true
+				pageRecordPasscodeRef.current = { eoa: String(field.envelope.eoa).trim().toLowerCase(), passcodeOn: true }
 				return { kind: 'valid_cipher', eoa: field.envelope.eoa, cipher: field.envelope }
 			}
 			// any other shape of the field is never "no mnemonic": unknown (hold, retry), never confirmed_empty and never onboarding
-			if (field.kind === 'other') return UNKNOWN_PAGE_MNEMONIC
+			if (field.kind === 'other') { pageRecordPasscodeRef.current = null; return UNKNOWN_PAGE_MNEMONIC }
 			const verdict = mnemonicEoaVerdict(read.data)
 			// 2026-11-30: a stored phrase that fails BIP-39 (length, word, checksum) is a confirmed invalid local mnemonic, not a read that is still
 			// undetermined. It holds no valid mnemonic, so the trusted native pre-read is asked (the start below); only a native absence reaches the
 			// onboarding, and nothing is written, deleted or overwritten here. A derivation that did not finish is undecidable: held (unknown), never
 			// treated as invalid and never as no mnemonic.
-			if (verdict.kind === 'invalid') return { kind: 'confirmed_empty', invalidPhrase: true }
-			if (verdict.kind === 'undecidable') return UNKNOWN_PAGE_MNEMONIC
+			if (verdict.kind === 'invalid') {
+				// a loaded record with no account (an invalid phrase) still has a passcode state: no wrap here (eoa null)
+				notePageRecordPasscode('', read.data)
+				return { kind: 'confirmed_empty', invalidPhrase: true }
+			}
+			if (verdict.kind === 'undecidable') { pageRecordPasscodeRef.current = null; return UNKNOWN_PAGE_MNEMONIC }
 			const eoa = verdict.kind === 'eoa' ? verdict.eoa : ''
 			// E7-1 (2026-11-17): the account credential is a valid mnemonic whose derived EOA equals the record's keyID. A mnemonic for another
 			// address is not this account's credential: no valid mnemonic here (the pre-read path decides), nothing is used.
 			const keyID = typeof read.data?.profiles?.[0]?.keyID === 'string' ? String(read.data.profiles[0].keyID).trim().toLowerCase() : ''
 			// 0.53.43 (the decision): a parseable mnemonic whose EOA differs from the keyID is evidence
 			// of a page account: it never leads to onboarding or a write; the start holds with the diagnostic page_mnemonic_keyid_mismatch.
-			if (eoa && keyID && keyID !== eoa) return { kind: 'confirmed_empty', keyIdMismatch: true }
+			if (eoa && keyID && keyID !== eoa) { pageRecordPasscodeRef.current = null; return { kind: 'confirmed_empty', keyIdMismatch: true } }
 			if (eoa) sessionSawValidRef.current = true
+				if (eoa) notePageRecordPasscode(eoa, read.data)
 			return eoa ? { kind: 'valid', eoa, phrase: String(read.data?.mnemonicPhrase ?? '').trim() } : { kind: 'confirmed_empty' }
 		} catch {
 			return UNKNOWN_PAGE_MNEMONIC
@@ -1088,6 +1106,13 @@ export default function AppEntryGate() {
 	}, [])
 
 	const sendPhraseOnce = async (payload: { phrase: string; eoa: string }): Promise<void> => {
+		// SPEC v5 W11 (c2): an account with a passcode never sends its plaintext. The state is the one the last page read of this account recorded
+		// (no extra storage read). Unknown (no loaded record yet, or a record of unknown shape) holds; a record of another account holds.
+		const pageState = pageRecordPasscodeRef.current
+		if (!pageState || pageState.passcodeOn || (pageState.eoa !== null && pageState.eoa !== String(payload.eoa).trim().toLowerCase())) {
+			publishNativePwaLog('info', '[sync] plaintext is not sent: the account has a passcode, or its state is not read yet')
+			return
+		}
 		if (consumeAppEntryGateHandoffClaim(payload.eoa)) {
 			publishNativePwaLog('info', '[sync] AppEntryGate send joined staged /home Path A handoff; no second seq')
 			return
@@ -1158,12 +1183,16 @@ export default function AppEntryGate() {
 				: page.kind === 'valid_cipher'
 					? cipherSyncs.current.confirmed.has(`${eoa}|${ct}`) || isCipherConfirmed(eoa, ct)
 					: false
+		// SPEC v5 W11 (c2): the passcode state of this account's last page read decides whether a plaintext may be sent; unknown counts as a passcode account
+		const pageState = pageRecordPasscodeRef.current
+		const passcodeAccount = page.kind !== 'valid' || !pageState || pageState.passcodeOn || (pageState.eoa !== null && pageState.eoa !== eoa.trim().toLowerCase())
 		const action = decideFirstHomeSync({
 			shell: isCashTreesNativeWebView(),
 			pathA,
 			page,
 			alreadyConfirmed,
 			heldPasscode: eoa ? heldPasscodeFor(eoa, ct) : undefined,
+			passcodeAccount,
 		})
 		switch (action.kind) {
 			case 'send_plain':
@@ -1179,7 +1208,7 @@ export default function AppEntryGate() {
 				return 'retry'
 			case 'hold':
 				// a passcode account whose unlock sync could not be made (no readable cipher): nothing is sent without its passcode (decision 12)
-				publishNativePwaLog('warn', '[sync] first /home entry: passcode account with no passcode in memory: not sent (no cipher without its passcode)')
+				publishNativePwaLog('warn', `[sync] first /home entry: passcode account, nothing sent (${action.reason})`)
 				return 'done'
 			case 'skip':
 				publishNativePwaLog('info', `[sync] first /home entry: nothing sent (${action.reason})`)
@@ -1682,7 +1711,10 @@ export default function AppEntryGate() {
 			startupWait('pre-read write-back not confirmed', 'write_failed')
 			return
 		}
-		setCoNET_Data(recoveredPageRecord(publicWalletSeed(eoa), phrase) as never)
+		const writtenRecord = recoveredPageRecord(publicWalletSeed(eoa), phrase)
+		setCoNET_Data(writtenRecord as never)
+		// SPEC v5 W11 (c2): the page state is the state of the record this write just stored
+		notePageRecordPasscode(eoa, writtenRecord)
 		refreshShellSessionInMemory()
 		// r6/r7: the write permit, the home route record and the shell sync wait for the pending-create verdict (when there is one) and are done only by an
 		// adoption that still owns its read when it arrives; with no pending create they run at once, in the same order as before
@@ -1930,7 +1962,8 @@ export default function AppEntryGate() {
 					return
 				}
 				if ((await confirmNoMnemonicOnNative(reqId)) === 'handled') return
-				publishNativePwaLog('warn', `[startup] reqId=${reqId} page read unavailable (${first.reason}); native explicitly confirmed no usable wallet: onboarding`)
+				// 守则第 7 条: the unreadable local wallet goes to onboarding at once; the real reason is kept in the diagnostic (never replaced), nothing is written
+				publishNativePwaLog('warn', `${startReasonLine(shellWaitCodeOf(first.reason))} [startup] reqId=${reqId} page read unavailable (${first.reason}); native explicitly confirmed no usable wallet: onboarding`)
 				logStartRoute(reqId, 'onboarding')
 				setStorageUnavailable(null)
 				noKeyCtl.storageRead(false)

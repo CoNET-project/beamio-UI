@@ -1,4 +1,7 @@
 /**
+ * @jest-environment node
+ */
+/**
  * H-3 (PM J68 ①): a pwaWalletSync is not in flight while a pgpRestore is pending. The gate module is checked on its own (order of the
  * calls), and the cipher sync sender is checked through the same shell transport the other sync tests mock: a sync requested during a
  * restore reaches the shell only after the restore has finished, with the same reqId, seq and reply mapping as before.
@@ -15,6 +18,12 @@ import { throughPwaSyncGate, withPgpRestoreGate } from './pwaSyncRestoreGate'
 import { sendPwaWalletSyncCipher } from './pwaWalletSyncTransport'
 import { pwaWalletSyncReqIdFor } from './reqIdSpaces'
 
+// This test is about the restore gate only. The send side opens the cipher before it sends (SPEC v4 §3), so openMnemonicV3 is stubbed here to open to a
+// qualifying phrase (the public BIP-39 test phrase). The cipher itself is covered by pwaWalletSyncCipher.test.ts.
+jest.mock('./passcode/mnemonicCipherV3', () => ({
+	...jest.requireActual('./passcode/mnemonicCipherV3'),
+	openMnemonicV3: async () => ({ code: 'ok', phrase: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about' }),
+}))
 const ENV = { v: 3, mode: 'passcode', eoa: '0xd49251e1e9f4d4d5bac808861fa4ce23053c986f', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'AAECAwQFBgcICQoLDA0ODw==', iv: 'AAECAwQFBgcICQoL', alg: 'AES-256-GCM', ct: 'diJrzOt3Kj4OV+2RgkYviy/MVT7Zv9/sEdeDl58hRg1GChr8OLJv/xs5AEXM9cvzWIZVCHKjDsW1UB8AqBKhqhVUpOImaTLkmq816W0abAHJvt5SzkAnyYQEys0=' }
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
@@ -133,19 +142,20 @@ describe('U-8: failed and overlapping restores', () => {
 })
 
 describe('the cipher sync sender: a request made during a restore reaches the shell only after it', () => {
-	it('is held until the restore ends; the request keeps its reqId and seq and its reply is mapped as before', async () => {
+	it('is held until the restore ends; the request keeps its reqId (no seq, SPEC v4 §1.1) and its reply is mapped as before', async () => {
 		let finishRestore: () => void = () => undefined
 		const restore = withPgpRestoreGate(() => new Promise<void>((resolve) => {
 			finishRestore = resolve
 		}))
 		await tick()
-		const reply = sendPwaWalletSyncCipher('pwaWalletSync', 21, ENV)
+		const reply = sendPwaWalletSyncCipher('pwaWalletSync', 21, ENV, '482913')
 		await tick()
 		expect(mockSent).toHaveLength(0)
 		finishRestore()
 		await restore
 		await expect(reply).resolves.toEqual({ code: 'ok' })
 		expect(mockSent).toHaveLength(1)
-		expect(mockSent[0]).toMatchObject({ type: 'pwaWalletSync', reqId: pwaWalletSyncReqIdFor(21), seq: 21 })
+		expect(mockSent[0]).toMatchObject({ type: 'pwaWalletSync', reqId: pwaWalletSyncReqIdFor(21) })
+		expect('seq' in mockSent[0]).toBe(false)
 	})
 })

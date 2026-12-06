@@ -10,7 +10,7 @@
 import { nextShellTxSeq } from './shellTxSeq'
 import { mnemonicEoa } from './shellLegacyIdbInit'
 import { setShellSyncState } from './shellSyncStatus'
-import { pwaWalletSyncTransportAvailable, sendPwaWalletSync, sendPwaWalletSyncCipher, type PwaSyncReply } from './pwaWalletSyncTransport'
+import { isRetryableSyncCode, pwaWalletSyncTransportAvailable, sendPwaWalletSync, sendPwaWalletSyncCipher, type PwaSyncReply } from './pwaWalletSyncTransport'
 import { readWalletEoaAddress } from './walletEoaAddress'
 import { NO_KEY_ERROR } from './nativeKeyState'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
@@ -128,16 +128,10 @@ export function createShellMnemonicSync(deps: ShellMnemonicSyncDeps): ShellMnemo
 					}
 					return { kind: 'synced', tx }
 				}
-				// stale_seq while this is still the latest transaction: the shell's number is ahead of this one. Not confirmed: shown as retryable (a
-				// retry takes a new number); nothing is cleared. A newer transaction started first is superseded (above), and it owns the state.
-				if (answer === 'stale_seq') {
-					code = 'stale_seq'
-					retryable = true
-					break
-				}
 				code = answer
-				// untrusted_source and bad_request do not change with a retry; write_failed and no_answer may
-				retryable = answer === 'write_failed' || answer === 'no_answer'
+				// the one retry rule (SPEC v4 §3, send side): only no_answer and write_failed are retried; every other code is final.
+				// The request carries no seq any more, so stale_seq is not a retry answer (a newer transaction still supersedes this one above).
+				retryable = isRetryableSyncCode(answer)
 				if (!retryable) break
 				// a failed write is not retried by itself (E5.1: the native side answers write_failed/internal_state for a phrase-only state): the
 				// failure is shown with a manual retry, which re-reads first
@@ -183,7 +177,7 @@ export function createShellMnemonicSync(deps: ShellMnemonicSyncDeps): ShellMnemo
 				}
 				code = reply.code as ShellSyncCode
 				// no_answer is retried on the schedule; write_failed is not retried by itself (30.4); the passcode-branch codes are not retried
-				retryable = code === 'no_answer' || code === 'write_failed' || code === 'stale_seq'
+				retryable = isRetryableSyncCode(code)
 				if (code !== 'no_answer') break
 				deps.log(`[shellMnemonicSync] cipher transaction ${tx} attempt ${attempt + 1} not confirmed (${code}); retry`)
 			}
@@ -223,7 +217,7 @@ export const shellMnemonicSync: ShellMnemonicSync = createShellMnemonicSync({
 	send: (command, txId, mnemonic, eoa) => {
 		// one counting line per legacy delivery (source tag and seq only; no phrase, no address)
 		publishNativePwaLog('info', `[syncSender] src=shellMnemonicSync.send seq=${txId}`)
-		return bridgeSender ? bridgeSender(command, txId, mnemonic, eoa) : sendPwaWalletSync(command, txId, mnemonic, eoa)
+		return bridgeSender ? bridgeSender(command, txId, mnemonic, eoa) : sendPwaWalletSync(command, txId, mnemonic)
 	},
 	reread: () => rereadNativeAccountState(),
 	retryDelaysMs: RETRY_DELAYS_MS,

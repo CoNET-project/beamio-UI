@@ -70,14 +70,15 @@ it('keeps restored B pending and visibly retryable when the shell does not confi
 	expect(peekPendingHomeMnemonicHandoff()).toMatchObject({ eoa: ACCOUNT_B, seq: 42 })
 	expect(mockNotifyNativeWalletReady).not.toHaveBeenCalled()
 	expect(mockRememberNativeEoa).not.toHaveBeenCalled()
-	expect(mockSendPwaWalletSync).toHaveBeenCalledWith('pwaWalletSync', 42, PHRASE, ACCOUNT_B)
+	// SPEC v5 (Peter-approved, Q5): the request carries no eoa; the account is never sent to the shell
+expect(mockSendPwaWalletSync).toHaveBeenCalledWith('pwaWalletSync', 42, PHRASE)
 
 	// Owner decision: until the shell confirms B is durable, show pending/failure and a user-visible retry.
 	expect(screen.getByText('New wallet is waiting to sync')).toBeTruthy()
 	expect(screen.getByText('This wallet has not been confirmed on this device yet. The current chat stays hidden until the write is confirmed.')).toBeTruthy()
 	fireEvent.click(screen.getByRole('button', { name: 'Retry wallet sync' }))
 	await waitFor(() => expect(mockSendPwaWalletSync).toHaveBeenCalledTimes(2))
-	expect(mockSendPwaWalletSync).toHaveBeenNthCalledWith(2, 'pwaWalletSync', 42, PHRASE, ACCOUNT_B)
+	expect(mockSendPwaWalletSync).toHaveBeenNthCalledWith(2, 'pwaWalletSync', 42, PHRASE)
 	await waitFor(() => expect(mockNotifyNativeWalletReady).toHaveBeenCalledWith('synthetic-B', ACCOUNT_B))
 })
 

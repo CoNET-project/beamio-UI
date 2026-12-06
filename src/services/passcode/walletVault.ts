@@ -533,6 +533,14 @@ export async function disableWalletPasscode(
 }
 
 /** True when the stored wallet is passcode-protected (from the wrap records). */
+/**
+ * Whether a page record that has already been read holds a passcode wrap record (a passcode account). Reads nothing: the caller passes the data it
+ * holds from its own read, so the plaintext-send gate needs no extra storage read (SPEC v5 W11).
+ */
+export function pageRecordHasPasscode(data: unknown): boolean {
+	return !!data && typeof data === 'object' && passcodeRecordsIn(data as Loose)
+}
+
 export async function passcodeEnabled(stores: WalletStores): Promise<boolean> {
 	const init = await probeRead(stores)
 	return !!init && passcodeRecordsIn(init)

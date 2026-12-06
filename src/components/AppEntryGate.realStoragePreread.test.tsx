@@ -449,16 +449,16 @@ describe('real storage read chain: a locally invalid page mnemonic', () => {
 		expect(g.__pouchPuts).toEqual([])
 		expect(writeGateOpened()).toBe(false)
 	})
-	it('R10 page envelope whose EOA is not the record keyID (identity conflict): hold, no pre-read, record kept, no onboarding', async () => {
+	it('R10 page envelope whose EOA is not the record keyID (identity conflict): the local wallet is unreadable, so onboarding (守则第 7 条); the native pre-read is asked once (SPEC v5 §3); record kept, nothing written', async () => {
 		const cipher = { v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id', salt: 'c2FsdA==', iv: 'aXY=', ct: 'Y3Q=', eoa: EOA_OTHER }
 		seedInit({ mnemonicPhrase: cipher, profiles: [{ keyID: EOA_LOCAL, isPrimary: true }], beamio: {} })
 		const before = JSON.stringify(initRecord())
 		g.__prereadAnswers = [{ kind: 'absent' }]
 		renderAt('/settings')
 		await settle(400)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeTruthy()
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
-		expect(g.__calls.preread).toBe(0)
+		expect(g.__calls.preread).toBe(1)
 		expect(JSON.stringify(initRecord())).toBe(before)
 		expect(g.__pouchPuts).toEqual([])
 	})
@@ -544,17 +544,17 @@ describe('real storage read chain: a runtime derivation fault, ciphertext routes
 		release({ kind: 'unknown', reason: 'read_timeout' })
 	})
 
-	it('R13 a local passcode envelope of this account (locked, no passcode here) + native absent: a wait on the page unknown; no native read, no onboarding, record kept, nothing written', async () => {
+	it('R13 a local passcode envelope of this account (locked, no passcode here) + native absent: the local wallet is unreadable, so onboarding (守则第 7 条); the native pre-read is asked once (SPEC v5 §3); record kept, nothing written', async () => {
 		const cipher = { v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id', salt: 'c2FsdA==', iv: 'aXY=', ct: 'Y3Q=', eoa: EOA_LOCAL }
 		seedInit({ mnemonicPhrase: cipher, profiles: [{ keyID: EOA_LOCAL, isPrimary: true }], beamio: {} })
 		const before = JSON.stringify(initRecord())
 		g.__prereadAnswers = [{ kind: 'absent' }]
 		renderAt('/settings')
-		// the sealed page record cannot be opened without the passcode: the page is unknown (not absent), so the native side is not asked
-		await waitFor(() => expect(gateLogs().some((l) => l.includes('idb=unknown preread=not_called'))).toBe(true), { timeout: 3000 })
+		// the sealed page record cannot be opened without the passcode: the local wallet is unreadable (守则第 7 条), so onboarding; the native pre-read is asked once
+		await waitFor(() => expect(screen.queryByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 3000 })
 		await settle(200)
-		expect(g.__calls.preread).toBe(0)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(g.__calls.preread).toBe(1)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeTruthy()
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
 		expect(JSON.stringify(initRecord())).toBe(before)
 		expect(g.__pouchPuts).toEqual([])

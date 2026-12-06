@@ -48,16 +48,17 @@ describe('the first /home decision does not depend on any native passcode state'
 })
 
 describe('the plaintext send: shape and reply handling are as before', () => {
-	it('sends {type, reqId, eoa, phrase, seq} with no passcode and no new field', async () => {
+	it('sends {type, reqId, phrase} with no passcode, no eoa and no seq (SPEC v4 §1.1)', async () => {
 		mockAnswer = { kind: 'payload', payload: { type: 'ack', ok: true, result: {} } }
-		const reply = await sendPwaWalletSync('pwaWalletSync', 5, PHRASE, EOA)
+		const reply = await sendPwaWalletSync('pwaWalletSync', 5, PHRASE)
 		expect(reply).toEqual({ code: 'ok' })
 		expect(mockSent).toHaveLength(1)
-		expect(Object.keys(mockSent[0]).sort()).toEqual(['eoa', 'phrase', 'reqId', 'seq', 'type'])
+		expect(Object.keys(mockSent[0]).sort()).toEqual(['phrase', 'reqId', 'type'])
 	})
 	it('each existing reply code maps as before (no new code, nothing treated as a completion except ok)', () => {
 		expect(mapSyncReply({ ok: true, result: {} })).toEqual({ code: 'ok' })
-		expect(mapSyncReply({ ok: true, result: { code: 'x' } })).toEqual({ code: 'no_answer' })
+		// SPEC v5 §1.2: result.code is not read; an ok answer is ok
+		expect(mapSyncReply({ ok: true, result: { code: 'x' } })).toEqual({ code: 'ok' })
 		for (const code of ['untrusted_source', 'key_over_bridge_refused', 'bad_request', 'stale_seq', 'locked']) {
 			expect(mapSyncReply({ ok: false, error: code })).toEqual({ code })
 		}

@@ -79,25 +79,25 @@ describe('entry point 1: prepareShellEntry (the sealed credential is not held fo
 	})
 })
 
-describe('a store that is migrating is a wait at the entry, never a native entry', () => {
+describe('the native retry answer waits at the entry; a store state never decides the entry (SPEC v4 §3)', () => {
 	it('the native retry answer: retry, and the blob hold is not called', async () => {
 		const hold = jest.fn(async (): Promise<ShellSessionResult> => ({ kind: 'ok' }))
 		expect(await decidePrepareEntry({ status: 'unavailable', reason: 'native_retry' }, eoa1, hold)).toBe('retry')
 		expect(hold).not.toHaveBeenCalled()
 	})
 
-	it('the store-pending answer (migrating or import not done): retry, not enter, and the blob hold is not called', async () => {
+	it('the store-pending answer (migrating or import not done) does not hold the entry: enter, and the blob hold is not called', async () => {
 		const hold = jest.fn(async (): Promise<ShellSessionResult> => ({ kind: 'ok' }))
-		expect(await decidePrepareEntry({ status: 'unavailable', reason: 'native_store_pending' }, eoa1, hold)).toBe('retry')
+		expect(await decidePrepareEntry({ status: 'unavailable', reason: 'native_store_pending' }, eoa1, hold)).toBe('enter')
 		expect(hold).not.toHaveBeenCalled()
 	})
 
-	it('the shell message of a migrating store reaches the entry as a wait, for both store-pending messages', async () => {
+	it('the shell messages of a migrating store map to the store-pending reason, which does not hold the entry', async () => {
 		for (const message of ['shell_record_migrating', 'shell_record_import_not_done']) {
 			const reason = shellStorePendingReason(message)
 			expect(reason).toBe('native_store_pending')
 			const hold = jest.fn(async (): Promise<ShellSessionResult> => ({ kind: 'ok' }))
-			expect(await decidePrepareEntry({ status: 'unavailable', reason: 'native_store_pending' }, eoa1, hold)).toBe('retry')
+			expect(await decidePrepareEntry({ status: 'unavailable', reason: 'native_store_pending' }, eoa1, hold)).toBe('enter')
 			expect(hold).not.toHaveBeenCalled()
 		}
 	})

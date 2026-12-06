@@ -124,9 +124,9 @@ describe('MP-15 / MP-16 / MP-18: an account switch (updated) is a success, not a
 		expect(mapSyncReply({ type: 'ack', ok: false, error: 'write_failed', reason: 'internal_state' })).toEqual({ code: 'write_failed', reason: 'internal_state' })
 		expect(mapSyncReply({ type: 'ack', ok: false, error: 'write_failed', reason: 'storage_write' })).toEqual({ code: 'write_failed', reason: 'storage_write' })
 	})
-	it('the SDK shapes of a wrong passcode and a failed identity check ({ok:true, result:{code}}) map to their closed codes, not to no_answer', () => {
-		expect(mapCipherSyncReply({ type: 'ack', ok: true, result: { code: 'unlock_failed' } }, true)).toEqual({ code: 'unlock_failed' })
-		expect(mapCipherSyncReply({ type: 'ack', ok: true, result: { code: 'verify_failed' } }, true)).toEqual({ code: 'verify_failed' })
+	it('the retired shape ({ok:true, result:{code}}) is not read: a wrong passcode and a failed identity check come as ok:false, error (SPEC v5 §1.2)', () => {
+		expect(mapCipherSyncReply({ type: 'ack', ok: true, result: { code: 'unlock_failed' } }, true)).toEqual({ code: 'ok' })
+		expect(mapCipherSyncReply({ type: 'ack', ok: true, result: { code: 'verify_failed' } }, true)).toEqual({ code: 'ok' })
 		// the older envelope-error shape stays
 		expect(mapCipherSyncReply({ type: 'ack', ok: false, error: 'unlock_failed' }, true)).toEqual({ code: 'unlock_failed' })
 		expect(mapCipherSyncReply({ type: 'ack', ok: false, error: 'verify_failed' }, true)).toEqual({ code: 'verify_failed' })

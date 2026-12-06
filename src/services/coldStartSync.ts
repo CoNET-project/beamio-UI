@@ -30,7 +30,7 @@ export type FirstHomeAction =
 	| { kind: 'send_plain'; eoa: string; phrase: string }
 	| { kind: 'send_cipher'; eoa: string; cipher: Record<string, unknown>; passcode: string }
 	| { kind: 'retry'; reason: 'page_unknown' }
-	| { kind: 'hold'; reason: 'passcode_not_in_memory' }
+	| { kind: 'hold'; reason: 'passcode_not_in_memory' | 'passcode_account_plain' }
 	| { kind: 'none'; reason: 'no_page_mnemonic' }
 
 export function decideFirstHomeSync(input: {
@@ -41,13 +41,18 @@ export function decideFirstHomeSync(input: {
 	alreadyConfirmed: boolean
 	/** The passcode held in memory for this account (set when the cipher sync is not yet confirmed). */
 	heldPasscode: string | undefined
+	/** The account has a passcode (or its state cannot be read). Such an account never sends its plaintext (SPEC v4 W11). */
+	passcodeAccount: boolean
 }): FirstHomeAction {
 	if (!input.shell) return { kind: 'skip', reason: 'not_shell' }
 	if (input.pathA !== 'idle') return { kind: 'skip', reason: 'path_a_owns' }
 	if (input.page.kind === 'unknown') return { kind: 'retry', reason: 'page_unknown' }
 	if (input.page.kind === 'none') return { kind: 'none', reason: 'no_page_mnemonic' }
 	if (input.alreadyConfirmed) return { kind: 'skip', reason: 'confirmed' }
-	if (input.page.kind === 'valid') return { kind: 'send_plain', eoa: input.page.eoa, phrase: input.page.phrase }
+	if (input.page.kind === 'valid') {
+		if (input.passcodeAccount) return { kind: 'hold', reason: 'passcode_account_plain' }
+		return { kind: 'send_plain', eoa: input.page.eoa, phrase: input.page.phrase }
+	}
 	if (!input.heldPasscode) return { kind: 'hold', reason: 'passcode_not_in_memory' }
 	return { kind: 'send_cipher', eoa: input.page.eoa, cipher: input.page.cipher, passcode: input.heldPasscode }
 }

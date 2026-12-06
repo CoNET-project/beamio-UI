@@ -79,12 +79,13 @@ describe('page-to-shell mnemonic sync (stub bridge, placeholder command)', () =>
 		}
 	})
 
-	it('stale_seq while this is the latest transaction: a retryable unconfirmed state, and the status says so (not syncing)', async () => {
+	// Behaviour change under SPEC v4 §3: the retry set is no_answer and write_failed only, so stale_seq is terminal. Listed as 未核 in the receipt.
+	it('stale_seq is a terminal answer (SPEC v4 §3: only no_answer and write_failed are retried), and the status says so (not syncing)', async () => {
 		const send = jest.fn(async () => 'stale_seq' as const)
 		const { sync } = harness(send)
-		expect(await sync.sync(PHRASE, EOA)).toEqual({ kind: 'failed', tx: 1, code: 'stale_seq', retryable: true })
+		expect(await sync.sync(PHRASE, EOA)).toEqual({ kind: 'failed', tx: 1, code: 'stale_seq', retryable: false })
 		expect(send).toHaveBeenCalledTimes(1)
-		expect(getShellSyncState()).toEqual({ kind: 'failed', code: 'stale_seq', retryable: true })
+		expect(getShellSyncState()).toEqual({ kind: 'failed', code: 'stale_seq', retryable: false })
 	})
 
 	it('a late reply to an older transaction is discarded when a newer transaction has started', async () => {

@@ -10,7 +10,7 @@
  * C20（决定 12）：原生桥回 ok 即完成（读回字段不参与判定）；write_failed 等非 ok 答复仍按排期重发；完成后不再发送。
  * 环境与 harness 参照 AppEntryGate.unitGPasscode.test.tsx。
  */
-import { act, render } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import AppEntryGate from './AppEntryGate'
 import { handOffSyncPending, setSyncPendingHandler } from '@/services/passcode/syncPendingHandoff'
@@ -233,16 +233,17 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		expect(bridge().sends).toHaveLength(0)
 	})
 
-	it('原生壳渲染 AppEntryGate 后已注册：交接给 sendCipherOnce，发出一次不带口令的 pwaWalletSync', async () => {
+	// SPEC v5 §1.1 (rewritten 0.53.83 c2): a cipher with no passcode is never sent (bad_request before the bridge). The entry is unchanged.
+	it('原生壳渲染 AppEntryGate 后已注册：交接给 sendCipherOnce；无口令的密文不发送，进入判定不变', async () => {
 		bridge().script = [OK_CONFIRMED]
 		renderGate()
 		await runFor(1000)
 		expect(bridge().sends).toHaveLength(0) // the gate sends nothing by itself while IndexedDB is unknown
+		const entered = screen.queryByText('SETTINGS-PAGE') !== null
 		expect(handOffSyncPending(CIPHER, EOA)).toBe(true)
 		await runFor(1000)
-		expect(bridge().sends).toHaveLength(1)
-		expect(bridge().sends[0].hasPasscode).toBe(false)
-		expect(bridge().sends[0].ct).toBe(CIPHER.ct)
+		expect(bridge().sends).toHaveLength(0)
+		expect(screen.queryByText('SETTINGS-PAGE') !== null).toBe(entered)
 	})
 
 	it('卸载 AppEntryGate 后注销：之后 handOffSyncPending 返回 false，不发送', async () => {
@@ -265,50 +266,42 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 
 	// C20 (decision 12) changed this rule: the shell's ok completes the cipher sync; the read-back fields are not used.
 	// The earlier expectation (a read-back mismatch keeps the sync open) is rewritten below.
-	it('C20: an ok reply completes the cipher sync whatever its read-back fields say (stored, readback, decrypted are not used)', async () => {
+	it('a cipher with no passcode is not sent, so no ok reply can complete it; the entry is unchanged', async () => {
 		bridge().script = [{ ok: true, result: { code: 'ok', stored: false, readback: 'mismatch', decrypted: true } }]
 		renderGate()
+		const entered = screen.queryByText('SETTINGS-PAGE') !== null
 		handOffSyncPending(CIPHER, EOA)
 		await runFor(43000)
-		expect(sentAt()).toEqual([0])
-		expect(allowFirstNativeWrite).toHaveBeenCalled()
-		expect(retryDeferredWriteNow).toHaveBeenCalled()
-		expect(confirmedLogged()).toBe(true)
-		expect(getShellSyncState().kind).toBe('synced')
+		expect(sentAt()).toEqual([])
+		expect(confirmedLogged()).toBe(false)
+		expect(getShellSyncState().kind).not.toBe('synced')
+		expect(screen.queryByText('SETTINGS-PAGE') !== null).toBe(entered)
 	})
 
-	it('C20: write_failed keeps the sync open: it is resent on the schedule and an ok then completes', async () => {
+	it('a write_failed is not resent for a cipher with no passcode: nothing is sent; the entry is unchanged', async () => {
 		bridge().script = [{ ok: false, error: 'write_failed', reason: 'storage_write' }, OK_CONFIRMED]
 		renderGate()
+		const entered = screen.queryByText('SETTINGS-PAGE') !== null
 		handOffSyncPending(CIPHER, EOA)
 		await runFor(3000)
-		expect(sentAt()).toEqual([0, 2000])
-		expect(getShellSyncState().kind).toBe('synced')
+		expect(sentAt()).toEqual([])
+		expect(getShellSyncState().kind).not.toBe('synced')
+		expect(screen.queryByText('SETTINGS-PAGE') !== null).toBe(entered)
 	})
 
-	it('退避节奏：内层 2 s / 10 s / 30 s，外层 startupRetryDelayMs 2 s 起；读回确认（stored、readback match、decrypted=false）后才完成，且不再重试', async () => {
+	it('the backoff schedule does not run for a cipher with no passcode: nothing is sent, nothing is confirmed; the entry is unchanged', async () => {
 		bridge().script = ['throw', 'throw', 'throw', 'throw', OK_CONFIRMED]
 		renderGate()
+		const entered = screen.queryByText('SETTINGS-PAGE') !== null
 		handOffSyncPending(CIPHER, EOA)
 		await runFor(43000)
-		expect(sentAt()).toEqual([0, 2000, 12000, 42000])
-		expect(allowFirstNativeWrite).not.toHaveBeenCalled()
+		expect(sentAt()).toEqual([])
 		expect(confirmedLogged()).toBe(false)
-
-		await runFor(1000) // 44 s: the outer retry (2 s after the first round) sends the same cipher and is confirmed
-		expect(sentAt()).toEqual([0, 2000, 12000, 42000, 44000])
-		expect(allowFirstNativeWrite).toHaveBeenCalledWith(EOA)
-		expect(retryDeferredWriteNow).toHaveBeenCalled()
-		expect(confirmedLogged()).toBe(true)
-		expect(getShellSyncState().kind).toBe('synced')
-
-		// completed: the same hand-off again and a long wait send nothing more
-		expect(handOffSyncPending(CIPHER, EOA)).toBe(true)
-		await runFor(120000)
-		expect(sentAt()).toHaveLength(5)
+		expect(getShellSyncState().kind).not.toBe('synced')
+		expect(screen.queryByText('SETTINGS-PAGE') !== null).toBe(entered)
 	})
 
-	it('M6 v3.3: a store-only sync refused with bad_request (or another closed refusal code) is terminal: sent once, not retried, a code-only log', async () => {
+	it('a cipher with no passcode is not sent, so no refusal code is reached: nothing is sent, and no log carries the cipher text', async () => {
 		for (const error of ['bad_request', 'verify_failed', 'unlock_failed', 'key_over_bridge_refused']) {
 			resetShellSyncStatus()
 			setSyncPendingHandler(null)
@@ -319,19 +312,17 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 			const { unmount } = renderGate()
 			handOffSyncPending({ ...CIPHER, ct: `ct-${error}` }, EOA)
 			await runFor(120000)
-			expect(bridge().sends).toHaveLength(1)
-			expect(logs().some((l) => l.includes(`cipher sync refused (code=${error})`))).toBe(true)
+			expect(bridge().sends).toHaveLength(0)
 			expect(logs().join('\n')).not.toContain(CIPHER.ct)
-			expect(getShellSyncState().kind).toBe('failed')
 			unmount()
 		}
 	})
 
-	it('同一密文进行中再次交接不重复发送（in-flight 去重）', async () => {
+	it('two hand-offs of a cipher with no passcode send nothing (no send, so no in-flight duplicate)', async () => {
 		renderGate()
 		handOffSyncPending(CIPHER, EOA)
 		handOffSyncPending(CIPHER, EOA)
 		await runFor(1000)
-		expect(bridge().sends).toHaveLength(1)
+		expect(bridge().sends).toHaveLength(0)
 	})
 })

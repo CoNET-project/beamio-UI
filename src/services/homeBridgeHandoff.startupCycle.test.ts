@@ -96,7 +96,8 @@ describe('homeBridgeHandoff: one valid handoff per start cycle', () => {
 		expect(await runColdStartHomeHandoffOnce()).toBe('ok')
 		expect(mockSend).toHaveBeenCalledTimes(2)
 		expect(mockSend.mock.calls[0][1]).toBe(mockSend.mock.calls[1][1])
-		expect(mockSend.mock.calls[0][3]).toBe(EOA)
+		// SPEC v4 §1.1: the sender takes (command, seq, phrase); the account is derived from the phrase, not sent
+		expect(mockSend.mock.calls[0][2]).toBe(PHRASE)
 		expect(await runColdStartHomeHandoffOnce()).toBe('skipped')
 		expect(mockSend).toHaveBeenCalledTimes(2)
 	})
@@ -109,7 +110,7 @@ describe('homeBridgeHandoff: one valid handoff per start cycle', () => {
 		expect(staged?.eoa).toBe(ethers.Wallet.fromPhrase(PHRASE).address)
 		expect(await runColdStartHomeHandoffOnce()).toBe('ok')
 		expect(mockSend).toHaveBeenCalledTimes(1)
-		expect(mockSend.mock.calls[0][3]).toBe(staged?.eoa)
+		expect(mockSend.mock.calls[0][2]).toBe(staged?.phrase)
 	})
 
 	it('browser: no bridge at all', async () => {

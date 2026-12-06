@@ -44,6 +44,8 @@ jest.mock('./nativeChatRouteRegister', () => ({
 
 jest.mock('./passcode/mnemonicCipherV3', () => ({
 	sealMnemonicV3: (...args: unknown[]) => mockSealMnemonicV3(...args),
+	// The send side opens the cipher before it sends (SPEC v4 §3). The fixture envelope is not a real seal, so it opens here to the public phrase.
+	openMnemonicV3: async () => ({ code: 'ok', phrase: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about' }),
 }))
 
 jest.mock('./nativeWallet', () => ({
@@ -99,7 +101,7 @@ describe('C19 shell import uses pwaWalletSync with no recovery capability', () =
 		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'x', origin: 'import' })
 		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('ok')
 		expect(mockSendShellWalletSyncCommand).toHaveBeenCalledTimes(1)
-		expect(mockSendShellWalletSyncCommand).toHaveBeenCalledWith({ type: 'pwaWalletSync', reqId: REQ_ID, eoa: EOA, phrase: PHRASE, seq: SEQ })
+		expect(mockSendShellWalletSyncCommand).toHaveBeenCalledWith({ type: 'pwaWalletSync', reqId: REQ_ID, phrase: PHRASE })
 		expect(sentTypes()).toEqual(['pwaWalletSync'])
 		expect(getHomeHandoffView()).toMatchObject({ kind: 'awaiting_init', eoa: EOA, seq: SEQ, origin: 'import' })
 		expect(mockRememberNativeEoa).toHaveBeenCalledWith(EOA)
@@ -112,7 +114,7 @@ describe('C19 shell import uses pwaWalletSync with no recovery capability', () =
 		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('ok')
 		expect(mockSealMnemonicV3).toHaveBeenCalledWith(PHRASE, EOA, '123456')
 		expect(mockSendShellWalletSyncCommand).toHaveBeenCalledTimes(1)
-		expect(mockSendShellWalletSyncCommand).toHaveBeenCalledWith({ type: 'pwaWalletSync', reqId: REQ_ID, seq: SEQ, cipher: ENVELOPE, passcode: '123456' })
+		expect(mockSendShellWalletSyncCommand).toHaveBeenCalledWith({ type: 'pwaWalletSync', reqId: REQ_ID, cipher: ENVELOPE, passcode: '123456' })
 		expect(sentTypes()).toEqual(['pwaWalletSync'])
 		expect(getHomeHandoffView()).toMatchObject({ kind: 'awaiting_init', eoa: EOA, seq: SEQ, origin: 'import' })
 		expect(mockNotifyNativeWalletReady).toHaveBeenCalledWith('x', EOA)

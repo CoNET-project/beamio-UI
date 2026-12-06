@@ -55,8 +55,7 @@ export async function decidePrepareEntry(
 	hold: (blob: string, eoa: string) => Promise<ShellSessionResult>,
 ): Promise<PrepareEntry> {
 	if (pre.status === 'unavailable' && pre.reason === 'eoa_mismatch') return 'eoa_mismatch'
-	// a recoverable native state waits: a store that is migrating or whose import is not done is a retry, never an entry
-	if (pre.status === 'unavailable' && (pre.reason === 'native_retry' || pre.reason === 'native_store_pending')) return 'retry'
+	if (pre.status === 'unavailable' && pre.reason === 'native_retry') return 'retry'
 	if (pre.status === 'unavailable' && pre.reason === 'app_update_required') return 'update_required'
 	// a failed page-record read does not hold the native entry: the background copy decides (and shows the record-unavailable state).
 	if (pre.status !== 'loaded') return 'enter'

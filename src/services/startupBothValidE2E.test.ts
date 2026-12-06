@@ -126,7 +126,7 @@ afterEach(() => {
 /** The sync the gate runs after the home is entered: the production sender over the real transport, fast retries. */
 const sync = () =>
 	createShellMnemonicSync({
-		send: (command, txId, mnemonic, eoa) => sendPwaWalletSync(command, txId, mnemonic, eoa),
+		send: (command, txId, mnemonic) => sendPwaWalletSync(command, txId, mnemonic),
 		reread: (seq) => sendNativeMnemonicPreread(seq),
 		retryDelaysMs: [1, 1, 1],
 		wait: async () => undefined,
@@ -152,7 +152,8 @@ describe('B: two valid wallets at different addresses (A native, B PWA): enter t
 		expect(await sync().sync(PHRASE_B, EOA_B)).toEqual({ kind: 'synced', tx: 1 })
 		expect(sent.length).toBe(1)
 		expect(sent[0].type).toBe('pwaWalletSync')
-		expect(sent[0].eoa).toBe(EOA_B)
+		// SPEC v5 (Peter-approved, Q5): the request carries no eoa
+		expect(sent[0]).not.toHaveProperty('eoa')
 		expect(getShellSyncState()).toEqual({ kind: 'synced' })
 		expect(mockDbWrites).toEqual([])
 		expect(srs.shellRecordWrite).not.toHaveBeenCalled()
@@ -188,8 +189,8 @@ describe('B: two valid wallets at different addresses (A native, B PWA): enter t
 		mockLegacyTitle = legacyTitleB()
 		installShell(() => ({ ok: false, error: 'stale_seq' }))
 		expect((await bx.checkStorageWithStatus()).status).toBe('loaded')
-		expect(await sync().sync(PHRASE_B, EOA_B)).toEqual({ kind: 'failed', tx: 1, code: 'stale_seq', retryable: true })
-		expect(getShellSyncState()).toEqual({ kind: 'failed', code: 'stale_seq', retryable: true })
+		expect(await sync().sync(PHRASE_B, EOA_B)).toEqual({ kind: 'failed', tx: 1, code: 'stale_seq', retryable: false })
+		expect(getShellSyncState()).toEqual({ kind: 'failed', code: 'stale_seq', retryable: false })
 		expect(mockLegacyTitle).toBe(legacyTitleB())
 	})
 

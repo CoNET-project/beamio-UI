@@ -268,7 +268,7 @@ describe('unit g runtime: a native passcode_not_provided answer does not change 
 		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 	})
 
-	it('IDB unknown is still held (not passcode): no pre-read, no onboarding, no home', async () => {
+	it('IDB unknown (native_retry): the native pre-read is asked once (SPEC v5 §3); with no confirmed native absence (identity not declared) it waits, never the home or onboarding', async () => {
 		const g = globalThis as Record<string, any>
 		g.__idbPage = { status: 'unavailable', reason: 'native_retry' }
 		g.__prereadAnswers = [{ kind: 'absent' }]
@@ -276,7 +276,7 @@ describe('unit g runtime: a native passcode_not_provided answer does not change 
 		await settle(300)
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
 		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
-		expect(g.__calls.preread).toBe(0)
+		expect(g.__calls.preread).toBe(1)
 	})
 })
 

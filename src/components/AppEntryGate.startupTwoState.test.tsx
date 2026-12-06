@@ -731,7 +731,7 @@ describe('no stuck shell screens: each class re-enters on its own and reaches a 
 		['ambiguous_accounts', 'ambiguous_accounts'],
 		['not_ready_persistent', 'not_ready_persistent'],
 		['unreadable', 'unreadable_nonretryable'],
-	])('%s: re-reads until the store answers, then onboarding (silent), with reason=%s logged', async (reason, code) => {
+	])('%s: the unreadable local wallet goes to onboarding at once (守则第 7 条), with reason=%s logged', async (reason, code) => {
 		g.__pageSeq = [{ status: 'unavailable', reason }, { status: 'unavailable', reason }]
 		g.__idbPage = { status: 'empty' }
 		g.__walletStatus = 'no_key'
@@ -785,7 +785,7 @@ describe('no stuck shell screens: each class re-enters on its own and reaches a 
 		await waitFor(() => expect(screen.getByText('HOME-PAGE')).toBeTruthy(), { timeout: 20_000 })
 	}, 60_000)
 
-	it('returning to the foreground re-reads at once (before the next scheduled read)', async () => {
+	it('returning to the foreground: the unreadable local wallet is already onboarding (守则第 7 条); the reason is kept', async () => {
 		g.__pageSeq = Array.from({ length: 30 }, () => ({ status: 'unavailable', reason: 'storage_locked' }))
 		g.__idbPage = { status: 'empty' }
 		g.__walletStatus = 'no_key'
@@ -798,7 +798,7 @@ describe('no stuck shell screens: each class re-enters on its own and reaches a 
 		await settle(400)
 		// the first scheduled read is 2 s away: the foreground read lands before it
 		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 1500 })
-		expect(g.__logs.some((l: string) => /reason=foreground_reread/.test(l))).toBe(true)
+		expect(g.__logs.some((l: string) => /reason=storage_locked/.test(l))).toBe(true)
 	}, 20_000)
 })
 
@@ -949,27 +949,27 @@ describe('drop paths: a late answer after a decision, and a late status read, ar
 	}, 20_000)
 })
 
-// item 2: a field of another shape, or an envelope whose EOA is not the record's keyID, is held (unknown), never onboarding, never synced.
-describe('page mnemonicPhrase of another shape, or an envelope for another account: held, never onboarding, never synced', () => {
-	it('an other-shape field with a key armor and native absent: no onboarding, no sync, no write', async () => {
+// item 2 (c2, 守则第 7 条): a field of another shape, or an envelope whose EOA is not the record's keyID, is an unreadable local wallet: onboarding at once; nothing is synced and nothing is written.
+describe('page mnemonicPhrase of another shape, or an envelope for another account: onboarding (守则第 7 条), never synced', () => {
+	it('an other-shape field with a key armor and native absent: onboarding (守则第 7 条), no sync, no write', async () => {
 		g.__idbPage = { status: 'loaded', data: { mnemonicPhrase: { foo: 'x' }, profiles: [{ keyID: EOA_CIPHER, privateKeyArmor: '-----BEGIN PGP PRIVATE KEY BLOCK-----' }], beamio: {} } }
 		g.__prereadAnswers = [{ kind: 'absent' }]
 		renderAt('/home')
 		await settle(1500)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeTruthy()
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 		expect(g.__cipherCalls.length).toBe(0)
 		expect(g.__syncCalls.length).toBe(0)
 		expect(g.__persistCalls.n).toBe(0)
 	}, 20_000)
 
-	it('an envelope whose EOA is not the record keyID: held, not the home, nothing synced', async () => {
+	it('an envelope whose EOA is not the record keyID: onboarding (守则第 7 条), not the home, nothing synced', async () => {
 		g.__idbPage = { status: 'loaded', data: { mnemonicPhrase: CIPHER_ENVELOPE, profiles: [{ keyID: EOA_NATIVE }], beamio: {} } }
 		g.__prereadAnswers = [{ kind: 'absent' }]
 		renderAt('/home')
 		await settle(1500)
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeTruthy()
 		expect(g.__cipherCalls.length).toBe(0)
 	}, 20_000)
 })

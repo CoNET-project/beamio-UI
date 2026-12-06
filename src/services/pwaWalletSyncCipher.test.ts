@@ -1,62 +1,76 @@
 /**
- * Spec §30 (confirmed 2026-11-22): the pwaWalletSync cipher request and its reply. Completed only on ok with stored:true,
- * readback:"match" and decrypted equal to whether a passcode was sent. Nothing here decrypts or writes; the shell does.
+ * @jest-environment node
+ *
+ * Spec §30 (confirmed 2026-11-22), as narrowed by SPEC v4 (PWA 0.53.83): the pwaWalletSync cipher request and its reply.
+ * The request is {type, reqId, cipher, passcode}; it is sent only after the cipher opens with the passcode and the phrase is qualifying.
+ * Nothing is sent without a passcode. Node environment: the cipher is sealed and opened here.
  */
 const sent: Array<Record<string, unknown>> = []
-let nextAnswer: Record<string, unknown> = { kind: 'payload', payload: { type: 'ack', ok: true, result: {} } }
 jest.mock('./shellRecordTransport', () => ({
 	sendShellWalletSyncCommand: async (cmd: Record<string, unknown>) => {
 		sent.push(cmd)
 		return (globalThis as { __nextAnswer?: unknown }).__nextAnswer ?? { kind: 'payload', payload: { type: 'ack', ok: true, result: {} } }
 	},
 }))
+import { webcrypto } from 'crypto'
+import { sha256 } from '@noble/hashes/sha256'
+import { setMnemonicKdfForTest, sealMnemonicV3 } from './passcode/mnemonicCipherV3'
 import { mapCipherSyncReply, sendPwaWalletSyncCipher, isMnemonicCipherEnvelope } from './pwaWalletSyncTransport'
 
-const EOA = '0xd49251e1e9f4d4d5bac808861fa4ce23053c986f'
-const ENV = { v: 3, mode: 'passcode', eoa: EOA, kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'AAECAwQFBgcICQoLDA0ODw==', iv: 'AAECAwQFBgcICQoL', alg: 'AES-256-GCM', ct: 'diJrzOt3Kj4OV+2RgkYviy/MVT7Zv9/sEdeDl58hRg1GChr8OLJv/xs5AEXM9cvzWIZVCHKjDsW1UB8AqBKhqhVUpOImaTLkmq816W0abAHJvt5SzkAnyYQEys0=' }
+// the Jest node page does not expose WebCrypto as a global; the sealing and the checks use node's webcrypto (the same API)
+if (!(globalThis as { crypto?: { subtle?: unknown } }).crypto?.subtle) Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true })
+
+const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
+const PASS = '482913'
+let SEALED: Record<string, unknown> = {}
+
 const ack = (result: unknown) => ({ kind: 'payload', payload: { type: 'ack', ok: true, result } })
-const err = (error: string, extra: Record<string, unknown> = {}) => ({ kind: 'payload', payload: { type: 'ack', ok: false, error, ...extra } })
 const setAnswer = (a: unknown) => {
 	;(globalThis as { __nextAnswer?: unknown }).__nextAnswer = a
 }
 
+beforeAll(async () => {
+	// a fast deterministic KDF for the test only; seal and open use the same injected KDF
+	setMnemonicKdfForTest(async (pw: Uint8Array, salt: Uint8Array) => sha256(Uint8Array.from([...pw, ...salt])))
+	SEALED = (await sealMnemonicV3(PHRASE, EOA, PASS)) as unknown as Record<string, unknown>
+})
+afterAll(() => {
+	setMnemonicKdfForTest(null)
+})
 beforeEach(() => {
 	sent.length = 0
 	setAnswer(undefined)
 })
 
-describe('the request shape (spec 30.6): {type, reqId, seq, cipher}, the cipher exactly as stored; passcode only when given', () => {
+describe('the request shape (SPEC v4 §1.1): {type, reqId, cipher, passcode}; the cipher exactly as stored; nothing sent without a passcode', () => {
 	it('trustedOrigin is not set by the page: the shell adds it on its side (Android NativeSyncAck.trusted reads body.trustedOrigin set by the shell)', async () => {
-		setAnswer(ack({ code: 'ok', stored: true, readback: 'match', decrypted: false }))
-		await sendPwaWalletSyncCipher('pwaWalletSync', 10, ENV)
+		setAnswer(ack({ sync: 'updated' }))
+		await sendPwaWalletSyncCipher('pwaWalletSync', 10, SEALED, PASS)
+		expect(sent).toHaveLength(1)
 		expect('trustedOrigin' in sent[0]).toBe(false)
 	})
-	it('no passcode: the stored envelope is sent unchanged and no phrase, eoa or passcode field is added', async () => {
-		setAnswer(ack({ code: 'ok', stored: true, readback: 'match', decrypted: false }))
-		await sendPwaWalletSyncCipher('pwaWalletSync', 7, ENV)
-		expect(sent).toHaveLength(1)
-		expect(Object.keys(sent[0]).sort()).toEqual(['cipher', 'reqId', 'seq', 'type'])
-		expect(JSON.stringify(sent[0].cipher)).toBe(JSON.stringify(ENV))
-		expect(sent[0].type).toBe('pwaWalletSync')
-	})
-
-	it('with a passcode: the passcode is added (the decrypted reply is then required)', async () => {
-		setAnswer(ack({ code: 'ok', stored: true, readback: 'match', decrypted: true }))
-		const r = await sendPwaWalletSyncCipher('pwaWalletSync', 8, ENV, '482913')
-		expect(sent[0].passcode).toBe('482913')
+	it('with a passcode: the stored envelope is sent unchanged with the passcode; no phrase, eoa or seq field', async () => {
+		setAnswer(ack({ sync: 'updated' }))
+		const r = await sendPwaWalletSyncCipher('pwaWalletSync', 8, SEALED, PASS)
 		expect(r).toEqual({ code: 'ok' })
+		expect(Object.keys(sent[0]).sort()).toEqual(['cipher', 'passcode', 'reqId', 'type'])
+		expect(sent[0].passcode).toBe(PASS)
+		expect(JSON.stringify(sent[0].cipher)).toBe(JSON.stringify(SEALED))
 	})
-
-	it('a malformed envelope is bad_request and nothing is sent', async () => {
-		expect(await sendPwaWalletSyncCipher('pwaWalletSync', 9, { ...ENV, v: 2 })).toEqual({ code: 'bad_request' })
-		expect(await sendPwaWalletSyncCipher('pwaWalletSync', 0, ENV)).toEqual({ code: 'bad_request' })
+	it('no passcode: nothing is sent and the answer is bad_request', async () => {
+		expect(await sendPwaWalletSyncCipher('pwaWalletSync', 7, SEALED)).toEqual({ code: 'bad_request' })
 		expect(sent).toHaveLength(0)
-		expect(isMnemonicCipherEnvelope(ENV)).toBe(true)
+	})
+	it('a malformed envelope is bad_request and nothing is sent', async () => {
+		expect(await sendPwaWalletSyncCipher('pwaWalletSync', 9, { ...SEALED, v: 2 }, PASS)).toEqual({ code: 'bad_request' })
+		expect(await sendPwaWalletSyncCipher('pwaWalletSync', 0, SEALED, PASS)).toEqual({ code: 'bad_request' })
+		expect(sent).toHaveLength(0)
+		expect(isMnemonicCipherEnvelope(SEALED)).toBe(true)
 	})
 })
 
 // C20 (decision 12) changed this rule: the shell's ok completes the sync; the read-back fields are not required and not read.
-// The previous expectations (completed only on stored and readback match) are rewritten to the new rule; the closed codes are tested below.
 describe('no-passcode cipher reply (C20): the shell ok completes; read-back fields are not used', () => {
 	it('ok, stored:true, readback match, decrypted false: completed', () => {
 		expect(mapCipherSyncReply({ ok: true, result: { code: 'ok', stored: true, readback: 'match', decrypted: false } }, false)).toEqual({ code: 'ok' })
@@ -87,11 +101,12 @@ describe('passcode branch (spec 30.3): a failed decrypt or a failed address chec
 	})
 })
 
-describe('write_failed position (spec 30.4, pending v286/v291): kept as it is; never a completion', () => {
+describe('write_failed position (spec 30.4) and the answer placement (SPEC v4 §1.2)', () => {
 	it('the envelope error write_failed keeps the existing mapping', () => {
 		expect(mapCipherSyncReply({ ok: false, error: 'write_failed', reason: 'storage_write' }, false)).toEqual({ code: 'write_failed', reason: 'storage_write' })
 	})
-	it('a result.code write_failed is not a completion (placement not decided)', () => {
-		expect(mapCipherSyncReply({ ok: true, result: { code: 'write_failed', stored: false, readback: 'mismatch', decrypted: false } }, false)).toEqual({ code: 'no_answer' })
+	// SPEC v5 §1.2: result.code is not read; the ok answer completes.
+	it('a result.code write_failed on an ok answer is a completion (result.code is not read)', () => {
+		expect(mapCipherSyncReply({ ok: true, result: { code: 'write_failed', stored: false, readback: 'mismatch', decrypted: false } }, false)).toEqual({ code: 'ok' })
 	})
 })

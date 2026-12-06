@@ -35,13 +35,15 @@ describe('C20 cipher completion', () => {
 		expect(mapCipherSyncReply({ ok: true, result: { code: 'ok' } }, true)).toEqual({ code: 'ok' })
 		expect(mapCipherSyncReply({ ok: true, result: { code: 'ok', stored: true, readback: 'match', decrypted: true } }, true)).toEqual({ code: 'ok' })
 	})
-	it('a result.code write_failed is still not a completion', () => {
-		expect(mapCipherSyncReply({ ok: true, result: { code: 'write_failed' } }, false)).toEqual({ code: 'no_answer' })
+	// SPEC v5 §1.2 (Peter 2026-12-06): result.code is not read; the ok answer completes.
+	it('a result.code write_failed on an ok answer is a completion (result.code is not read)', () => {
+		expect(mapCipherSyncReply({ ok: true, result: { code: 'write_failed' } }, false)).toEqual({ code: 'ok' })
 	})
 	it('the closed passcode codes are kept and never a completion', () => {
 		expect(mapCipherSyncReply({ ok: false, error: 'unlock_failed' }, true)).toEqual({ code: 'unlock_failed' })
 		expect(mapCipherSyncReply({ ok: false, error: 'verify_failed' }, true)).toEqual({ code: 'verify_failed' })
-		expect(mapCipherSyncReply({ ok: true, result: { code: 'unlock_failed' } }, true)).toEqual({ code: 'unlock_failed' })
+		// SPEC v5 §1.2: the wrong-passcode refusal is ok:false, error unlock_failed (see the next test); the retired ok shape is not read
+		expect(mapCipherSyncReply({ ok: true, result: { code: 'unlock_failed' } }, true)).toEqual({ code: 'ok' })
 	})
 	it('an ok without the ok flag is not a completion', () => {
 		expect(mapCipherSyncReply({ result: { code: 'ok' } }, false)).toEqual({ code: 'no_answer' })

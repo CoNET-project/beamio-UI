@@ -311,7 +311,7 @@ async function attemptHomeHandoff(generation: number): Promise<HandoffOutcome> {
 			if (handoffGeneration !== generation || pending?.eoa.toLowerCase() !== p.eoa.toLowerCase() || pending?.seq !== seq) {
 				return { result: 'skipped', stage: 'stale_before_send', code: 'none', seq, mode }
 			}
-			reply = await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, seq, p.phrase, p.eoa)
+			reply = await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, seq, p.phrase)
 		}
 		const code = String(reply?.code ?? 'none')
 		if (handoffGeneration !== generation || pending?.eoa.toLowerCase() !== p.eoa.toLowerCase() || pending?.seq !== seq) {

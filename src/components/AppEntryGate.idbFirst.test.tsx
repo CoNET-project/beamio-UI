@@ -242,16 +242,18 @@ describe('IndexedDB first: a valid local mnemonic enters the home without any na
 	})
 })
 
-describe('IndexedDB unknown: held, no pre-read, no onboarding', () => {
-	it('a timeout or read failure (unknown) never calls the pre-read and never onboards', async () => {
+// 甲类 (c2, PM 裁定): 守则第 7 条（Peter 2026-12-04）：冷启动时本地钱包暂时读不到，直接进入 onboarding。旧的 "held, never onboards" 已被裁掉。
+describe('IndexedDB unknown: onboarding (守则第 7 条), no pre-read', () => {
+	// SPEC v5 §3: the retrieval from native happens only in the branch where the PWA has no qualifying mnemonic (unknown is such a branch): one pre-read, then onboarding.
+	it('a timeout or read failure (unknown) asks native once (SPEC v5 §3 retrieval) and goes to onboarding (守则第 7 条)', async () => {
 		const g = globalThis as Record<string, any>
 		g.__idbPage = { status: 'unavailable', reason: 'native_retry' }
 		g.__prereadAnswers = [{ kind: 'absent' }]
 		renderAt('/settings')
 		await settle(300)
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
-		expect(g.__calls.preread).toBe(0)
+		expect(screen.queryByText('ONBOARDING-PAGE')).not.toBeNull()
+		expect(g.__calls.preread).toBe(1)
 	})
 })
 

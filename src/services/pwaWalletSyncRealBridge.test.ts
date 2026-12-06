@@ -57,7 +57,7 @@ const noWait = async () => undefined
 /** The production sender and re-read with the fast retry policy (the shipped policy is 2 s, 10 s, 30 s). */
 function syncOverRealBridge() {
 	return createShellMnemonicSync({
-		send: (command, txId, mnemonic, eoa) => sendPwaWalletSync(command, txId, mnemonic, eoa),
+		send: (command, txId, mnemonic) => sendPwaWalletSync(command, txId, mnemonic),
 		reread: (seq) => sendNativeMnemonicPreread(seq),
 		retryDelaysMs: [1, 1, 1],
 		wait: noWait,
@@ -78,14 +78,12 @@ beforeEach(() => {
 afterAll(() => removeShell())
 
 describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () => {
-	it('the request is {type, reqId, eoa, phrase, seq}; updated is ok; the state is synced', async () => {
+	it('the request is {type, reqId, phrase} (SPEC v4 §1.1: no eoa, no seq); updated is ok; the state is synced', async () => {
 		installShell(() => OK_UPDATED)
 		expect(await syncOverRealBridge().sync(PHRASE, EOA)).toEqual({ kind: 'synced', tx: 1 })
 		expect(sent.length).toBe(1)
-		expect(Object.keys(sent[0]).sort()).toEqual(['eoa', 'phrase', 'reqId', 'seq', 'type'])
+		expect(Object.keys(sent[0]).sort()).toEqual(['phrase', 'reqId', 'type'])
 		expect(sent[0].type).toBe(SHELL_MNEMONIC_SYNC_COMMAND)
-		expect(sent[0].seq).toBe(1)
-		expect(sent[0].eoa).toBe(EOA)
 		expect(sent[0].phrase).toBe(PHRASE)
 		expect(getShellSyncState()).toEqual({ kind: 'synced' })
 	})
@@ -157,7 +155,7 @@ describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () 
 			},
 		}
 		;(window as unknown as { BeamioShellRecord?: unknown }).BeamioShellRecord = host
-		const out = await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, 7, PHRASE, EOA)
+		const out = await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, 7, PHRASE)
 		expect(out).toEqual({ code: 'stale_seq' })
 		expect(sent.length).toBe(1)
 	})
@@ -177,12 +175,14 @@ describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () 
 		}
 	})
 
-	it('stale_seq while this is the latest transaction: a retryable unconfirmed state (not superseded, not syncing); the page shows it', async () => {
+	// Behaviour change under SPEC v4 §3: the retry set is no_answer and write_failed only, so stale_seq is a terminal answer. Its business effect is
+	// listed as 未核 in the receipt and awaits review.
+	it('stale_seq is a terminal answer (SPEC v4 §3: only no_answer and write_failed are retried); not superseded, not syncing; the page shows it', async () => {
 		installShell(() => fail('stale_seq'))
 		const out = await syncOverRealBridge().sync(PHRASE, EOA)
-		expect(out).toEqual({ kind: 'failed', tx: 1, code: 'stale_seq', retryable: true })
+		expect(out).toEqual({ kind: 'failed', tx: 1, code: 'stale_seq', retryable: false })
 		expect(sent.length).toBe(1)
-		expect(getShellSyncState()).toEqual({ kind: 'failed', code: 'stale_seq', retryable: true })
+		expect(getShellSyncState()).toEqual({ kind: 'failed', code: 'stale_seq', retryable: false })
 		expect(getShellSyncState().kind).not.toBe('syncing')
 	})
 
@@ -215,11 +215,10 @@ describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () 
 		expect(getShellSyncState()).toEqual({ kind: 'idle' })
 	})
 
-	it('a malformed request is never sent: bad_request without a request (bad seq, bad eoa, bad phrase)', async () => {
+	it('a malformed request is never sent: bad_request without a request (bad seq, phrase that is not a qualifying mnemonic)', async () => {
 		installShell(() => OK_UPDATED)
-		expect(await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, 0, PHRASE, EOA)).toEqual({ code: 'bad_request' })
-		expect(await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, 1, PHRASE, '0xABC')).toEqual({ code: 'bad_request' })
-		expect(await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, 1, 'Not A Phrase!', EOA)).toEqual({ code: 'bad_request' })
+		expect(await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, 0, PHRASE)).toEqual({ code: 'bad_request' })
+		expect(await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, 1, 'Not A Phrase!')).toEqual({ code: 'bad_request' })
 		expect(sent.length).toBe(0)
 	})
 })
