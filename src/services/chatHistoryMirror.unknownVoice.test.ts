@@ -71,4 +71,16 @@ describe('history merge drops unknown voice* (live classifier)', () => {
 		)
 		expect(messages.map((m) => m.sendId).sort()).toEqual(['hist-ok', 'local'])
 	})
+
+	it('history keeps a user JSON text nested 20 layers deep (the walk starts at the stored body, depth is not a refusal)', () => {
+		let user: unknown = 'x'
+		for (let i = 0; i < 20; i += 1) user = { l: user }
+		expect(historyEntryMessage(entry(body({ sendId: 'deep-user', text: JSON.stringify(user) })))?.sendId).toBe('deep-user')
+	})
+
+	it('history drops an unknown voice* name nested deep in the stored text', () => {
+		let nested: unknown = { type: 'voice_call_foo_v1' }
+		for (let i = 0; i < 10; i += 1) nested = { wrap: nested }
+		expect(historyEntryMessage(entry(body({ sendId: 'deep-voice', text: JSON.stringify(nested) })))).toBeNull()
+	})
 })

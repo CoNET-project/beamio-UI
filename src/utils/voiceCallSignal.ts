@@ -66,7 +66,11 @@ function voiceSignalFields(raw: unknown): Partial<VoiceCallSignal> | null {
 	return null
 }
 
-const UNKNOWN_VOICE_MAX_DEPTH = 8
+/**
+ * Stack-safety bound of the whole-line walk. Depth alone never refuses a line; a walk that reaches this layer refuses the
+ * whole line (the Beamio Chat call protocol, §5A).
+ */
+export const UNKNOWN_VOICE_HARD_CAP = 32
 const BASE64_COMPACT = /^[A-Za-z0-9+/]+={0,2}$/
 
 /** Match Android `parseJson`: only objects/arrays, never bare scalars. */
@@ -81,7 +85,7 @@ function parseJsonObjectOrArray(text: string): unknown | null {
 }
 
 /**
- * Match Android `decodeBase64Utf8` (BeamioVoiceInboundGuard.kt L92–97).
+ * Strict standard base64 decode (the Android guard's decodeBase64Utf8 rule: whole groups, base64 alphabet only).
  * Avoid `TextDecoder({ fatal: true })` — jsdom/Jest can throw on valid UTF-8 JSON bytes.
  */
 function decodeBase64Utf8(text: string): string | null {
@@ -101,17 +105,27 @@ function decodeBase64Utf8(text: string): string | null {
 }
 
 /**
- * Plaintext chat whose nested `type` looks like a voice* protocol frame but is
- * not one of the six signals and not a chat voice bar (`voice_message_v1`).
- * Aligned with Android `BeamioVoiceInboundGuard` / iOS `BeamioVoiceMailboxGuard`:
- * lowercase `voice` prefix, depth 8, allow-list names case-sensitive, JSON + base64 nesting.
- * Does not read `voiceMessage`.
+ * `voice_message_v1` is allowed as a `type` only. The six call-signal names are allowed as `type` or `command`.
+ * Matching is case-sensitive, as in the Android guard.
+ */
+function isAllowedVoiceName(key: 'type' | 'command', name: string): boolean {
+	if (KNOWN_VOICE_CALL_SIGNAL_TYPES.has(name as VoiceCallSignal['type'])) return true
+	return key === 'type' && name === 'voice_message_v1'
+}
+
+/**
+ * Whole-line guard for unknown voice* frames (the Beamio Chat call protocol, §5A; the Android guard `BeamioVoiceInboundGuard`).
+ * The argument is the decrypted line, the signed envelope string: layer 0 is that string, layer 1 the envelope object,
+ * layer 2 its `text` string. The walk covers every nested layer: JSON objects, arrays, JSON strings that parse to an object
+ * or an array, and strict base64 strings that decode to UTF-8 JSON. A `type` or `command` that starts with `voice` (any
+ * case) and is not allowed refuses the whole line at any layer. Depth alone never refuses; reaching
+ * UNKNOWN_VOICE_HARD_CAP refuses the whole line (a stack-safety bound).
  */
 export function isUnknownVoiceProtocolChatType(raw: unknown): boolean {
 	const visit = (value: unknown, depth: number): boolean => {
-		// Depth budget 8 (0..7). At depth >= 8 refuse the whole frame (strict, matches iOS).
-		if (depth >= UNKNOWN_VOICE_MAX_DEPTH) return true
+		// Same order as the Android guard: null is a non-refusal first, then the hard cap.
 		if (value == null) return false
+		if (depth >= UNKNOWN_VOICE_HARD_CAP) return true
 		if (typeof value === 'string') {
 			const trimmed = value.trim()
 			const asJson = parseJsonObjectOrArray(trimmed)
@@ -132,8 +146,7 @@ export function isUnknownVoiceProtocolChatType(raw: unknown): boolean {
 			const name = candidate[key]
 			if (typeof name !== 'string') continue
 			if (!name.toLowerCase().startsWith('voice')) continue
-			if (key === 'type' && name === 'voice_message_v1') continue
-			if (KNOWN_VOICE_CALL_SIGNAL_TYPES.has(name as VoiceCallSignal['type'])) continue
+			if (isAllowedVoiceName(key, name)) continue
 			return true
 		}
 		for (const nested of Object.values(candidate)) {

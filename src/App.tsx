@@ -2593,8 +2593,9 @@ function AppShell() {
 				for (const hash of inboundArmorHashesOf([raw])) hashes.add(hash)
 				if (hashes.size > 5000) hashes.delete(hashes.values().next().value!)
 			}
-			// Protocol §5A: plaintext unknown voice* types are dropped whole (no chat row, unread, or history).
-			if (isUnknownVoiceProtocolChatType(displayText)) {
+			// Protocol §5A: the whole decrypted line (the signed envelope string) is layer 0 of the walk; unknown voice* at any layer
+			// drops the line whole (no chat row, unread, or history). Depth is not a refusal reason.
+			if (isUnknownVoiceProtocolChatType(raw)) {
 				recordRejectedLine(inboundLists, raw)
 				const rejectedKey = getMsgKey(raw)
 				if (rejectedKey) processedIdsRef.current.delete(rejectedKey)

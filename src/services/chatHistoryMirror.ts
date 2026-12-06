@@ -126,9 +126,9 @@ export const historyEntryMessage = (entry: HistoryEntry | undefined): ChatMessag
 		parsed = null
 	}
 	if (!parsed || typeof parsed !== 'object') return null
-	// Drop V4 control/callback text and unknown voice* frames. The classifier input is the message text, as on the live
-	// inbound path (App addNewMessage: displayText), so history and live share one rule and one depth budget.
-	if (isV4VoiceSignalText(parsed.text) || isUnknownVoiceProtocolChatType(parsed.text)) {
+	// Drop V4 control/callback text and unknown voice* frames. The walk starts at the stored message body string (layer 0:
+	// the body object is layer 1, its text layer 2), the same layering as the live line (App addNewMessage).
+	if (isV4VoiceSignalText(parsed.text) || isUnknownVoiceProtocolChatType(entry.body)) {
 		return null
 	}
 	// The local voice marker never comes from history (v70 §77).

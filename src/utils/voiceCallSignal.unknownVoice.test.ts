@@ -1,4 +1,6 @@
-import { isUnknownVoiceProtocolChatType } from './voiceCallSignal'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+import { isUnknownVoiceProtocolChatType, UNKNOWN_VOICE_HARD_CAP } from './voiceCallSignal'
 
 const SIX = [
 	'voice_call_offer_v1',
@@ -59,34 +61,73 @@ describe('isUnknownVoiceProtocolChatType', () => {
 		expect(isUnknownVoiceProtocolChatType({ type: 'voice_message_v1', fragmentHash: '0xab' })).toBe(false)
 	})
 
-	it.each([5, 6, 7, 8] as const)('true when unknown voice* sits at nesting layer %s (depth budget 8)', (layer) => {
-		// 1-indexed layer k ⇒ object depth k-1 when visit starts at 0 (Android L33/L46).
+	it.each([5, 6, 7, 8] as const)('true when unknown voice* sits at nesting layer %s (whole-line walk)', (layer) => {
+		// 1-indexed layer k ⇒ object depth k-1 when the walk starts at 0.
 		let nested: unknown = { type: 'voice_call_foo_v1' }
 		for (let i = 1; i < layer; i += 1) nested = { wrap: nested }
 		expect(isUnknownVoiceProtocolChatType(nested)).toBe(true)
 	})
 
-	it('true at depth >= 8 even without a voice* leaf (strict ceiling, same as iOS)', () => {
-		// 9 wraps ⇒ visit reaches depth 8 before inspecting the leaf → refuse whole frame.
+	it('keeps a frame whose deep layer holds no voice* name (depth is not a refusal reason)', () => {
+		// 9 wraps ⇒ the plain leaf sits at depth 9 and its string is visited at depth 10: nothing to refuse, the line is kept.
 		let nested: unknown = { type: 'plain_text_ok' }
 		for (let i = 0; i < 9; i += 1) nested = { wrap: nested }
-		expect(isUnknownVoiceProtocolChatType(nested)).toBe(true)
+		expect(isUnknownVoiceProtocolChatType(nested)).toBe(false)
 	})
 
-	it('depth boundary: leaf at depth 7 is inspected (kept), leaf at depth 8 refuses the frame', () => {
-		// Serialised chat text: the root string is depth 0 and each object wrap adds one level. The leaf carries only a number,
-		// because the walk visits every string value of an object one level deeper (a string leaf at depth 8 already refuses).
-		// 6 wraps put the leaf object at depth 7 (kept); 7 wraps put it at depth 8 (refused).
-		const wrappedText = (wraps: number): string => {
-			let nested: unknown = { n: 1 }
-			for (let i = 0; i < wraps; i += 1) nested = { wrap: nested }
-			return JSON.stringify(nested)
-		}
-		expect(isUnknownVoiceProtocolChatType(wrappedText(6))).toBe(false)
-		expect(isUnknownVoiceProtocolChatType(wrappedText(7))).toBe(true)
+	/**
+	 * A real decrypted line: the envelope string is layer 0, the envelope object layer 1, its `text` layer 2. `text` holds the
+	 * user body (or the object wraps) as JSON. With `wraps` object wraps the leaf sits at layer 3 + wraps.
+	 */
+	const envelopeLine = (text: string): string => JSON.stringify({
+		timestamp: 1_700_000_000_000,
+		text,
+		from: '0x' + '11'.repeat(20),
+		signMessage: '0x' + '22'.repeat(65),
+	})
+	const envelopeWithWraps = (wraps: number, leaf: unknown = { n: 1 }): string => {
+		let nested: unknown = leaf
+		for (let i = 0; i < wraps; i += 1) nested = { wrap: nested }
+		return envelopeLine(JSON.stringify(nested))
+	}
+
+	it('hard cap: a leaf at layer 31 keeps the line, a leaf at layer 32 refuses the whole line', () => {
+		// wraps 28 ⇒ leaf at layer 31 (kept); wraps 29 ⇒ leaf at layer 32 (refused). The leaf carries only a number.
+		expect(isUnknownVoiceProtocolChatType(envelopeWithWraps(28))).toBe(false)
+		expect(isUnknownVoiceProtocolChatType(envelopeWithWraps(29))).toBe(true)
 	})
 
-	it('real PWA send shapes stay under depth 8 (per-class evidence, depth counted from the root string = 0)', () => {
+	it('an unknown voice* name at layer 31 is still refused by name', () => {
+		expect(isUnknownVoiceProtocolChatType(envelopeWithWraps(28, { type: 'voice_call_foo_v1' }))).toBe(true)
+	})
+
+	it('an unknown voice* name at depth >= 8 drops the line', () => {
+		// wraps 6 ⇒ the named leaf sits at layer 9.
+		expect(isUnknownVoiceProtocolChatType(envelopeWithWraps(6, { type: 'voice_end_v2' }))).toBe(true)
+	})
+
+	it('null at the hard-cap layer is a non-refusal (null is checked before the cap, as in the Android guard)', () => {
+		// A null array item sits at layer 32 and is kept; a number item at the same layer refuses the line.
+		expect(isUnknownVoiceProtocolChatType(envelopeWithWraps(28, [null]))).toBe(false)
+		expect(isUnknownVoiceProtocolChatType(envelopeWithWraps(28, [1]))).toBe(true)
+	})
+
+	it('keeps the user JSON {"a":{"b":{"c":"x"}}} inside a real envelope', () => {
+		expect(isUnknownVoiceProtocolChatType(envelopeLine('{"a":{"b":{"c":"x"}}}'))).toBe(false)
+	})
+
+	it('keeps a user JSON nested 20 layers deep', () => {
+		let user: unknown = 'x'
+		for (let i = 0; i < 20; i += 1) user = { l: user }
+		expect(isUnknownVoiceProtocolChatType(envelopeLine(JSON.stringify(user)))).toBe(false)
+	})
+
+	it('voice_message_v1 is allowed as a type only, not as a command', () => {
+		expect(isUnknownVoiceProtocolChatType({ type: 'voice_message_v1' })).toBe(false)
+		expect(isUnknownVoiceProtocolChatType({ command: 'voice_message_v1' })).toBe(true)
+	})
+
+	it('real PWA send shapes are kept, with the deepest visited layer under the hard cap (layer 0 = the envelope string)', () => {
 		// Mirrors the classifier's JSON walk: a string at depth d that parses adds its object at d+1; object values that are
 		// strings or objects and every array item are visited at d+1. The result is the deepest visited node.
 		const visitDepth = (value: unknown, depth = 0): number => {
@@ -108,7 +149,7 @@ describe('isUnknownVoiceProtocolChatType', () => {
 			{
 				label: 'plain text',
 				wire: JSON.stringify({ sendId: 's1', from: 'me', text: 'hello', createdAt: 1 }),
-				depth: 2,
+				depth: 4,
 				source: 'chat.tsx:7975 payload, sent as JSON.stringify(payload) at chat.tsx:7507 and :7995',
 			},
 			{
@@ -120,13 +161,13 @@ describe('isUnknownVoiceProtocolChatType', () => {
 						mime: 'audio/webm', fragmentHash: '0x' + 'ab'.repeat(32), durationMs: 1200, sizeBytes: 40,
 					},
 				}),
-				depth: 3,
+				depth: 5,
 				source: 'chat.tsx:7019-7028 wirePayload, wire at chat.tsx:7026, deliverText at chat.tsx:8063, sendMessage body at chat.tsx:6282',
 			},
 			{
 				label: 'quote reply',
 				wire: JSON.stringify({ sendId: 's2', from: 'me', text: 'reply', createdAt: 1, quote: { id: 's1', text: 'hello', from: 'them' } }),
-				depth: 3,
+				depth: 5,
 				source: 'chat.tsx:7945-7950 quoteForSend (text ≤ 240 chars), payload at chat.tsx:7975',
 			},
 			{
@@ -135,8 +176,8 @@ describe('isUnknownVoiceProtocolChatType', () => {
 					sendId: 'r1', from: 'me', createdAt: 1,
 					text: JSON.stringify({ type: 'beamio_chat_delivery_receipt_v1', sendId: 's1', armorHash: '0x' + 'cd'.repeat(32), deliveredAt: 1, from: '0x' + '11'.repeat(20) }),
 				}),
-				depth: 4,
-				source: 'chatDeliveryReceipt.ts:253-261 payload with text JSON(inner); inner = vendor/conet-chat-sdk/dist/wire.js deliveryReceipt',
+				depth: 6,
+				source: 'chatDeliveryReceipt.ts:253-261 payload with text JSON(inner); inner = vendor/conet-chat-sdk/src/wire.ts:34 deliveryReceipt',
 			},
 			{
 				label: 'payment card',
@@ -144,20 +185,22 @@ describe('isUnknownVoiceProtocolChatType', () => {
 					id: 'p1', from: 'me', text: '', createdAt: 1, status: 'sent',
 					paymentCard: { amount: 1, currency: 'USD', title: 'Dinner', timeStamp: 1, usdcAmount: 1, cashcodeUrl: 'https://beamio.ca/x', cardType: 'paymentRequest', requestUrl: 'https://beamio.ca/pay', walletLabel: 'Main', memo: 'Split' },
 				}),
-				depth: 3,
+				depth: 5,
 				source: 'sendMerchantGiftRedeemChat.ts:132-135 JSON.stringify(msg) for card messages; paymentCard scalars per types.d.ts:156-176',
 			},
 			{
 				label: 'group body',
 				wire: 'hello group',
-				depth: 0,
+				depth: 2,
 				source: 'conetGroupChat.ts:239-247 body is plain text (no JSON wrapper built by the PWA)',
 			},
 		]
 		for (const { label, wire, depth, source } of fixtures) {
-			expect({ label, unknown: isUnknownVoiceProtocolChatType(wire) }).toEqual({ label, unknown: false })
-			expect({ label, source, depth: visitDepth(wire) }).toEqual({ label, source, depth })
-			expect(visitDepth(wire)).toBeLessThan(8)
+			// The decrypted line of this send: the envelope string that carries `text: wire`.
+			const line = envelopeLine(wire)
+			expect({ label, unknown: isUnknownVoiceProtocolChatType(line) }).toEqual({ label, unknown: false })
+			expect({ label, source, depth: visitDepth(line) }).toEqual({ label, source, depth })
+			expect(visitDepth(line)).toBeLessThan(UNKNOWN_VOICE_HARD_CAP)
 		}
 	})
 
@@ -165,5 +208,27 @@ describe('isUnknownVoiceProtocolChatType', () => {
 		const inner = Buffer.from(JSON.stringify({ type: 'voice_end_v2' }), 'utf8').toString('base64')
 		expect(isUnknownVoiceProtocolChatType({ text: inner })).toBe(true)
 		expect(isUnknownVoiceProtocolChatType(inner)).toBe(true)
+	})
+
+	// Shared non-offer admission vectors are produced by the Android review and copied byte-for-byte, with their sha256
+	// pinned, in a later dispatch once that review passes. The copy has not landed in this change, so the case is skipped.
+	it.skip('matches every shared non-offer admission vector (skipped: the shared vector file is not copied yet)', () => {
+		// Placeholder for the loader: read the copied vector file, run each case through the guard, compare the expected discard.
+	})
+})
+
+describe('the whole-line start is wired at each call site (static)', () => {
+	const read = (...parts: string[]) => readFileSync(join(__dirname, ...parts), 'utf8')
+
+	it('the live inbound path walks the whole decrypted line (layer 0 = the envelope string)', () => {
+		const app = read('..', 'App.tsx')
+		expect(app).toContain('isUnknownVoiceProtocolChatType(raw)')
+		expect(app).not.toContain('isUnknownVoiceProtocolChatType(displayText)')
+	})
+
+	it('the history path walks the stored message body string (layer 0 = the body)', () => {
+		const mirror = read('..', 'services', 'chatHistoryMirror.ts')
+		expect(mirror).toContain('isUnknownVoiceProtocolChatType(entry.body)')
+		expect(mirror).not.toContain('isUnknownVoiceProtocolChatType(parsed.text)')
 	})
 })
