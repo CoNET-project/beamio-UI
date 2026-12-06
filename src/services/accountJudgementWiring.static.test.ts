@@ -20,9 +20,9 @@ describe('the storage read: browser residuals reach the entry classifier', () =>
 	})
 })
 
-describe('the native state after J246: queryNativePasscodeStatus is not_reported only', () => {
+describe('the native state after passcode retirement: queryNativePasscodeStatus is not_reported only', () => {
 	it('never sends shell passcodeStatus; always returns not_reported', () => {
-		expect(native).toContain('shell passcodeStatus removed (J246)')
+		expect(native).toContain('shell passcodeStatus removed; page status is walletVault.passcodeEnabled')
 		expect(native).toContain("return { walletState: 'not_reported', hasKey: 'not_reported' }")
 		expect(native).not.toContain("export const NATIVE_PASSCODE_STATUS_COMMAND = 'passcodeStatus'")
 		expect(native).not.toContain('const walletState = parsePasscodeStatus(p.result)')

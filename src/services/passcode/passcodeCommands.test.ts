@@ -1,5 +1,5 @@
 /**
- * After J246: six passcode commands and wallet.passcode.v1 are gone.
+ * After passcode retirement: six passcode commands and wallet.passcode.v1 are gone.
  * Only nativeIdentityCheck remains on the shared builder.
  */
 import { buildPasscodeCommand, CREDENTIAL_FIELDS, nextPasscodeReqId, PASSCODE_COMMAND_FIELDS, passcodeCapabilityDeclared } from './passcodeCommands'
@@ -7,7 +7,7 @@ import { buildPasscodeCommand, CREDENTIAL_FIELDS, nextPasscodeReqId, PASSCODE_CO
 const EOA = '0x1111111111111111111111111111111111111111'
 const BASE = { reqId: 1, eoa: EOA }
 
-describe('PASSCODE_COMMAND_FIELDS after J246', () => {
+describe('PASSCODE_COMMAND_FIELDS after passcode retirement', () => {
 	it('only lists nativeIdentityCheck', () => {
 		expect(Object.keys(PASSCODE_COMMAND_FIELDS).sort()).toEqual(['nativeIdentityCheck'])
 		expect(PASSCODE_COMMAND_FIELDS.nativeIdentityCheck).toEqual(['type', 'reqId', 'eoa'])
@@ -17,7 +17,7 @@ describe('PASSCODE_COMMAND_FIELDS after J246', () => {
 	})
 })
 
-describe('buildPasscodeCommand after J246', () => {
+describe('buildPasscodeCommand after passcode retirement', () => {
 	it('refuses the deleted six passcode commands', () => {
 		for (const type of ['passcodeProvision', 'passcodeUnlock', 'passcodeChange', 'passcodeDisable', 'nativeRepairProvide', 'passcodeStatus']) {
 			expect(buildPasscodeCommand(type, { ...BASE, passcode: '123456' })).toEqual({ ok: false, reason: 'unknown_command' })
@@ -34,7 +34,7 @@ describe('buildPasscodeCommand after J246', () => {
 	})
 })
 
-describe('passcodeCapabilityDeclared after J246', () => {
+describe('passcodeCapabilityDeclared after passcode retirement', () => {
 	it('always false (wallet.passcode.v1 removed)', () => {
 		expect(passcodeCapabilityDeclared([])).toBe(false)
 		expect(passcodeCapabilityDeclared(['wallet.passcode.v1'])).toBe(false)

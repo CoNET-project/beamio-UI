@@ -28,7 +28,7 @@ export function decideNativeIdentityCheck(reply: unknown): NativeIdentityCheckAc
 		return 'hold'
 	}
 	if (r.ok === false) {
-		// v43 §47: the failures are locked (native locked: the passcodeUnlock path) and bad_request (hold). Anything else holds.
+		// v43 §47: the failures are locked (native locked: normal unlock path, no passcode command) and bad_request (hold). Anything else holds.
 		if (r.error === 'locked') return 'normal_unlock'
 		return 'hold'
 	}

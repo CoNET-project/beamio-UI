@@ -131,7 +131,7 @@ function request(
 ): Promise<{ kind: 'payload'; payload: Loose } | { kind: 'timeout' } | { kind: 'unavailable' }> {
 	if (typeof window === 'undefined') return Promise.resolve({ kind: 'unavailable' })
 	const reqId = cmd.reqId as number
-	const generation = (cmd.type === 'passcodeUnlock' || cmd.type === 'nativeIdentityCheck') ? cmd.generation : undefined
+	const generation = cmd.type === 'nativeIdentityCheck' ? cmd.generation : undefined
 	ensureConcludedWatch()
 	openReqIds.add(reqId)
 	return new Promise((resolve) => {

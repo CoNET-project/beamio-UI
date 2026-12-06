@@ -1,6 +1,6 @@
 import { reportUiLocked, uiUnlockStep, UI_LOCKED_COMMAND } from './uiLockState'
 
-describe('uiLockState report (rev2 §3.2) after J246', () => {
+describe('uiLockState report (rev2 §3.2) after passcode retirement', () => {
 	test('command body unchanged', () => {
 		expect(UI_LOCKED_COMMAND).toEqual({ type: 'uiLockState', locked: true })
 	})

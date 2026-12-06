@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { webcrypto } from 'crypto'
 import { runInThisContext } from 'node:vm'
-import { Wallet } from 'ethers'
+import { Wallet, getAddress } from 'ethers'
 import { createMessage, encrypt, readKey } from 'openpgp'
 import { createBrowserVoiceEphemeralV4 } from './voiceEphemeralV4'
 import { createOfferV4, createAcceptV4, encryptForPeerTemporary } from './voiceV4Flow'
@@ -159,4 +159,92 @@ test('an account switch during trial decryption rejects the stale result but pre
     release()
     detachOriginStore()
   }
+})
+
+/** 5A control frames: created ≤ now+300s; ringing/reject/timeout only while unanswered. */
+function controlFrame(
+  offer: { callId: string; sessionId: string; from: string; to: string; expiresAt: number },
+  type: 'voice_call_ringing_v1' | 'voice_call_reject_v1' | 'voice_call_timeout_v1' | 'voice_end_v1',
+  createdAt: number,
+  extra: Record<string, unknown> = {},
+) {
+  const base = {
+    type,
+    proto: 4 as const,
+    callId: offer.callId,
+    sessionId: offer.sessionId,
+    from: offer.to.toLowerCase(),
+    to: offer.from.toLowerCase(),
+    createdAt,
+    expiresAt: offer.expiresAt,
+    timestamp: createdAt,
+    ...extra,
+  }
+  if (type === 'voice_call_reject_v1') return { ...base, reason: 'declined' as const }
+  if (type === 'voice_call_timeout_v1') return { ...base, reason: 'timeout' as const }
+  return base
+}
+
+test('5A: control createdAt within +300s is admitted; beyond window is rejected', async () => {
+  const ca = createBrowserVoiceEphemeralV4(), now = 1796256000000
+  const offer = await createOfferV4(sign(caller), callee.address, ca, now)
+  await retainOutgoingV4(offer, ca, now)
+  const ok = controlFrame(offer, 'voice_call_ringing_v1', now + 299_000)
+  const late = controlFrame(offer, 'voice_call_ringing_v1', now + 300_001)
+  const okArmor = await encryptForPeerTemporary(offer.cv, JSON.stringify(ok))
+  const lateArmor = await encryptForPeerTemporary(offer.cv, JSON.stringify(late))
+  expect(await classifyProtectedV4(okArmor, offer.to, offer.from, now)).toEqual({ kind: 'signal', signal: ok })
+  expect(await classifyProtectedV4(lateArmor, offer.to, offer.from, now)).toEqual({ kind: 'rejected' })
+  forgetOutgoingV4(offer.callId)
+})
+
+test('5A: ringing/reject/timeout rejected after answered; voice_end still signals', async () => {
+  const ca = createBrowserVoiceEphemeralV4(), now = 1796256000000
+  const offer = await createOfferV4(sign(caller), callee.address, ca, now)
+  await retainOutgoingV4(offer, ca, now)
+  const answered = () => true
+  for (const type of ['voice_call_ringing_v1', 'voice_call_reject_v1', 'voice_call_timeout_v1'] as const) {
+    const frame = controlFrame(offer, type, now + 1_000)
+    const armor = await encryptForPeerTemporary(offer.cv, JSON.stringify(frame))
+    expect(await classifyProtectedV4(armor, offer.to, offer.from, now + 1_000, { isCallAnswered: answered }))
+      .toEqual({ kind: 'rejected' })
+    expect(await classifyProtectedV4(armor, offer.to, offer.from, now + 1_000))
+      .toEqual({ kind: 'signal', signal: frame })
+  }
+  const end = controlFrame(offer, 'voice_end_v1', now + 1_000)
+  const endArmor = await encryptForPeerTemporary(offer.cv, JSON.stringify(end))
+  expect(await classifyProtectedV4(endArmor, offer.to, offer.from, now + 1_000, { isCallAnswered: answered }))
+    .toEqual({ kind: 'signal', signal: end })
+  forgetOutgoingV4(offer.callId)
+})
+
+/** Outer recovered address in EIP-55 checksum form (ethers.verifyMessage output) against the lowercase inner `from`. */
+test('5A: checksum outer signer is compared lowercase; accept and control frames are admitted', async () => {
+  const ca = createBrowserVoiceEphemeralV4(), cb = createBrowserVoiceEphemeralV4(), now = 1796256000000
+  const offer = await createOfferV4(sign(caller), callee.address, ca, now)
+  const accept = await createAcceptV4(sign(callee), offer, cb, now + 1000)
+  await retainOutgoingV4(offer, ca, now)
+  const checksumPeer = getAddress(callee.address)
+  expect(checksumPeer).not.toBe(callee.address.toLowerCase())
+  const acceptArmor = await encryptForPeerTemporary(offer.cv, JSON.stringify(accept))
+  expect(await classifyProtectedV4(acceptArmor, checksumPeer, caller.address.toLowerCase(), now + 1000))
+    .toEqual({ kind: 'signal', signal: accept })
+  const ringing = controlFrame(offer, 'voice_call_ringing_v1', now + 1_000)
+  const ringArmor = await encryptForPeerTemporary(offer.cv, JSON.stringify(ringing))
+  expect(await classifyProtectedV4(ringArmor, checksumPeer, offer.from, now + 1_000))
+    .toEqual({ kind: 'signal', signal: ringing })
+  forgetOutgoingV4(offer.callId)
+})
+
+test('5A: a different recovered address is refused, checksum or lowercase', async () => {
+  const ca = createBrowserVoiceEphemeralV4(), now = 1796256000000
+  const offer = await createOfferV4(sign(caller), callee.address, ca, now)
+  await retainOutgoingV4(offer, ca, now)
+  const stranger = new Wallet('0x' + '33'.repeat(32)).address
+  expect(stranger).not.toBe(callee.address)
+  const ringing = controlFrame(offer, 'voice_call_ringing_v1', now + 1_000)
+  const ringArmor = await encryptForPeerTemporary(offer.cv, JSON.stringify(ringing))
+  expect(await classifyProtectedV4(ringArmor, getAddress(stranger), offer.from, now + 1_000)).toEqual({ kind: 'rejected' })
+  expect(await classifyProtectedV4(ringArmor, stranger.toLowerCase(), offer.from, now + 1_000)).toEqual({ kind: 'rejected' })
+  forgetOutgoingV4(offer.callId)
 })

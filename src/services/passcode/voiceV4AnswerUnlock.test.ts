@@ -1,6 +1,6 @@
 /** @jest-environment node */
 /**
- * J246: afterUiUnlock never sends passcodeStatus / passcodeUnlock.
+ * After passcode retirement: afterUiUnlock never sends passcodeStatus / passcodeUnlock.
  * Incoming-call answer confirmation still uses confirmV4AnswerUnlock → nativeIdentityCheck
  * (not one of the six deleted commands; called from App.tsx, not afterUiUnlock).
  */
@@ -23,7 +23,7 @@ function waitingBridge() {
 	return bridge
 }
 
-describe('afterUiUnlock with waiting V4 answer (J246)', () => {
+describe('afterUiUnlock with waiting V4 answer (after passcode retirement)', () => {
 	it('with v3 cipher: only syncCipher; never passcodeStatus / passcodeUnlock; continue', async () => {
 		const bridge = waitingBridge()
 		const sent: Record<string, unknown>[] = []

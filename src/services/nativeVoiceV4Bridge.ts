@@ -11,7 +11,7 @@ type Identity = { callId:string; sessionId:string; eoa:string; generation:string
 type PendingUnlock = {
   request: IncomingUnlockRequest
   deadline: number
-  inFlight?: { reqId: number; type: 'passcodeUnlock' | 'nativeIdentityCheck' }
+  inFlight?: { reqId: number; type: 'nativeIdentityCheck' }
   unlocked?: boolean
   resumeSent?: boolean
 }
@@ -132,22 +132,21 @@ export class NativeVoiceV4Bridge {
     const {reqId,type}=command
     if(!pending||!current||!same(current,id)||pending.inFlight||command.eoa!==id.eoa||
       typeof reqId!=='number'||!Number.isSafeInteger(reqId)||reqId<=0||
-      (type!=='passcodeUnlock'&&type!=='nativeIdentityCheck'))return 'refused'
-    const inFlight: NonNullable<PendingUnlock['inFlight']> = {reqId,type}
+      type!=='nativeIdentityCheck')return 'refused'
+    const inFlight: NonNullable<PendingUnlock['inFlight']> = {reqId,type:'nativeIdentityCheck'}
     pending.inFlight=inFlight
     const call=this.call
     try {
       const ack=object(await send({...command,...current}))
       if(this.pendingUnlock!==pending||this.call!==call||pending.inFlight!==inFlight||
         !this.answerUnlockContext(id.eoa)||ack?.type!=='ack'||ack.reqId!==reqId)return 'refused'
-      if(type==='nativeIdentityCheck'&&ack.ok===false&&ack.error==='locked'&&
+      if(ack.ok===false&&ack.error==='locked'&&
         (ack.generation===undefined||ack.generation===id.generation))return 'locked'
       if(ack.generation!==id.generation||ack.ok!==true)return 'refused'
       const result=object(ack.result)
       if(!result||result.ok===false)return 'refused'
-      if(type==='nativeIdentityCheck'&&result.match===false)return 'mismatch'
-      if(result.eoa!==id.eoa||
-        (type==='passcodeUnlock'?result.unlocked!==true:result.match!==true))return 'refused'
+      if(result.match===false)return 'mismatch'
+      if(result.eoa!==id.eoa||result.match!==true)return 'refused'
       pending.unlocked=true
       return 'unlocked'
     } catch {

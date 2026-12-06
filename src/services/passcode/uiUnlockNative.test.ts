@@ -18,7 +18,7 @@ function deps(over: Partial<UiUnlockNativeDeps> & { sent?: Record<string, unknow
 	}
 }
 
-describe('afterUiUnlock J246 (no passcodeStatus / passcodeUnlock)', () => {
+describe('afterUiUnlock after passcode retirement (no passcodeStatus / passcodeUnlock)', () => {
 	test('browser continues without sending', async () => {
 		const d = deps()
 		expect(await afterUiUnlock({ shell: false, eoa: EOA, passcode: P }, d)).toBe('continue')

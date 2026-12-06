@@ -2604,7 +2604,15 @@ function AppShell() {
 			const looksLikeVoiceSignal = typeof displayText === 'string' &&
 				(Boolean(parseVoiceCallSignal(displayText)) || isV4VoiceSignalText(displayText))
 			const protectedV4 = looksLikeVoiceSignal ? null : await classifyProtectedV4(
-				displayText, claimedFrom === signAddr ? signAddr : null, corpusAccountOf(profile),
+				displayText, claimedFrom === signAddr ? signAddr : null, corpusAccountOf(profile), Date.now(),
+				{
+					isCallAnswered: (callId, sessionId) => {
+						const row = findPhoneCallByIds(Array.isArray(profile.phoneCalls) ? profile.phoneCalls : [], {
+							callId, sessionId,
+						})
+						return !!(row?.status === 'answered' || row?.answeredAt)
+					},
+				},
 			)
 			if (protectedV4?.kind === 'retired') {
 				consumeV4Voice()

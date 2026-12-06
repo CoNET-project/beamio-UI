@@ -795,7 +795,7 @@ async function queryNativeMnemonicPrereadRound(
 }
 
 /**
- * J246: shell `passcodeStatus` removed. Callers that still import this shape get
+ * Shell `passcodeStatus` removed (passcode retirement). Callers that still import this shape get
  * `not_reported` (nothing asked of the shell). Page passcode on/off is
  * `walletVault.passcodeEnabled` — not this bridge report.
  */
@@ -806,7 +806,7 @@ export interface NativePasscodeReport {
 
 /**
  * Historical shape classifier kept for tests that still assert unknown reasons.
- * Production no longer sends or reads shell passcodeStatus (J246).
+ * Production no longer sends or reads shell passcodeStatus.
  */
 export function passcodeUnknownReason(payload: { type?: unknown; ok?: unknown; result?: unknown } | null, answered: boolean): string | null {
 	if (!answered) return 'not_answered'
@@ -829,9 +829,9 @@ export function passcodeUnknownReason(payload: { type?: unknown; ok?: unknown; r
 const PASSCODE_STATUS_FIELD_NAMES: ReadonlySet<string> = new Set(['set', 'locked', 'hasKey', 'walletState', 'nativeLocked'])
 const PASSCODE_WALLET_STATE_NAMES: ReadonlySet<string> = new Set(['present', 'absent', 'not_ready', 'locked', 'unavailable', 'corrupt'])
 
-/** J246: never sends shell passcodeStatus; always not_reported. */
+/** Never sends shell passcodeStatus; always not_reported. */
 export async function queryNativePasscodeStatus(): Promise<NativePasscodeReport> {
-	publishNativePwaLog('info', '[passcodeStatus] not_reported: shell passcodeStatus removed (J246); page status is walletVault.passcodeEnabled')
+	publishNativePwaLog('info', '[passcodeStatus] not_reported: shell passcodeStatus removed; page status is walletVault.passcodeEnabled')
 	return { walletState: 'not_reported', hasKey: 'not_reported' }
 }
 

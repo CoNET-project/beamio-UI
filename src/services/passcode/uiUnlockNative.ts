@@ -1,5 +1,5 @@
 /**
- * The native side of a UI unlock (J246 / OUTLINE-J245).
+ * The native side of a UI unlock (after passcode retirement).
  *
  * After the page's own unlock succeeded:
  *   - browser (not a shell): continue (no native wallet).
@@ -7,7 +7,7 @@
  *     (including incoming-call / callId context). Never passcodeStatus / passcodeUnlock.
  *   - shell without a cipher: continue; plaintext sync stays on existing non-passcode paths.
  *
- * `hold` is unused after J246 for this path (page unlock already succeeded).
+ * `hold` is unused after passcode retirement for this path (page unlock already succeeded).
  */
 import { buildNativeIdentityCheck } from './nativeIdentityCheck'
 import { shellPasscodeReqIdFor } from '../reqIdSpaces'
@@ -16,7 +16,7 @@ import type { NativeVoiceV4Bridge } from '../nativeVoiceV4Bridge'
 export type NativeAfterUnlock = 'continue' | 'mismatch' | 'hold'
 
 export type UiUnlockNativeDeps = {
-	/** The shell's declared capabilities (hello ack). Kept for call sites; unused after J246. */
+	/** The shell's declared capabilities (hello ack). Kept for call sites; unused after passcode retirement. */
 	probe: () => Promise<{ answered: boolean; capabilities: readonly string[] }>
 	/** Sends one command and returns the reply payload (the shell's ack), or null when there is no reply. */
 	send: (cmd: Record<string, unknown>) => Promise<unknown>
@@ -85,7 +85,7 @@ export async function afterUiUnlock(
 		await deps.syncCipher(cipher, eoa, args.passcode).catch(() => undefined)
 		return true
 	}
-	// J246: page-local unlock then only pwaWalletSync when a v3 cipher exists (call context included).
+	// Page-local unlock, then only pwaWalletSync when a v3 cipher exists (call context included).
 	if (args.eoa && await syncCipher(args.eoa)) return 'continue'
 	// No cipher: existing plaintext paths elsewhere; never send passcodeStatus / passcodeUnlock.
 	return 'continue'

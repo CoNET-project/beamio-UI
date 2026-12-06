@@ -14,7 +14,7 @@
  */
 import type { HistoryEntry } from '@conet.project/chat-sdk'
 import { appendWorkerHistory, appendWorkerHistoryAck } from './chatWorkerBridge'
-import { isV4VoiceSignalText } from '@/utils/voiceCallSignal'
+import { isUnknownVoiceProtocolChatType, isV4VoiceSignalText } from '@/utils/voiceCallSignal'
 
 /**
  * `voiceVerified` is a local marker written only by the chat ingestion gate (v70 §77). It never travels in history: a history
@@ -125,7 +125,12 @@ export const historyEntryMessage = (entry: HistoryEntry | undefined): ChatMessag
 	} catch {
 		parsed = null
 	}
-	if (!parsed || typeof parsed !== 'object' || isV4VoiceSignalText(parsed.text)) return null
+	if (!parsed || typeof parsed !== 'object') return null
+	// Drop V4 control/callback text and unknown voice* frames. The classifier input is the message text, as on the live
+	// inbound path (App addNewMessage: displayText), so history and live share one rule and one depth budget.
+	if (isV4VoiceSignalText(parsed.text) || isUnknownVoiceProtocolChatType(parsed.text)) {
+		return null
+	}
 	// The local voice marker never comes from history (v70 §77).
 	parsed = withoutLocalVoiceMarker(parsed)
 

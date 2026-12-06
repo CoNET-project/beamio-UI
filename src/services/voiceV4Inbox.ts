@@ -41,9 +41,21 @@ export function pendingBrowserV4Accept(callId?: string, sessionId?: string): V4A
 
 type ProtectedV4Disposition = {kind:'chat' | 'retired' | 'rejected'} | {kind:'signal'; signal:V4Accept | V4Control}
 
+export type ClassifyProtectedV4Options = {
+  /** True when this callId/sessionId is already answered on this device (5A pre-connect gate). */
+  isCallAnswered?: (callId: string, sessionId: string) => boolean
+}
+
+const CONTROL_PRE_CONNECT_TYPES = new Set([
+  'voice_call_ringing_v1',
+  'voice_call_reject_v1',
+  'voice_call_timeout_v1',
+])
+
 /** Match temporary PKESK metadata before trying any live call's private key. */
 export async function classifyProtectedV4(
   armor: unknown, outerSigner: string | null, localAccount: string, now=Date.now(),
+  opts?: ClassifyProtectedV4Options,
 ): Promise<ProtectedV4Disposition> {
   if (typeof armor !== 'string' || !armor.trimStart().startsWith('-----BEGIN PGP MESSAGE-----')) return {kind:'chat'}
   let knownAtStart: ReadonlyMap<string, number> | undefined
@@ -63,7 +75,10 @@ export async function classifyProtectedV4(
   }
   const incoming = knownDisposition()
   if (incoming.kind === 'rejected') return incoming
-  if (!outerSigner) return {kind:'rejected'}
+  // The outer recovered address may arrive in EIP-55 checksum form (ethers.verifyMessage). The inner `from`/`to` are
+  // lowercase by schema (voiceV4Schema address()), so the outer address is lowercased once here and compared as such.
+  const outer = outerSigner ? outerSigner.toLowerCase() : null
+  if (!outer) return {kind:'rejected'}
 
   const snapshot = current
   const native = !snapshot ? nativeVoiceV4Bridge.callerBinding() : null
@@ -76,7 +91,7 @@ export async function classifyProtectedV4(
     ? current === snapshot && snapshot.generation === generation
     : !!native && nativeVoiceV4Bridge.currentOffer(native.callId,native.sessionId,native.eoa,native.generation) === offer
   if (!stillCurrent() || matching.length === 0) return knownDisposition()
-  if (matching.length !== 1 || outerSigner !== (snapshot?.peer ?? offer.to)) return {kind:'rejected'}
+  if (matching.length !== 1 || outer !== (snapshot?.peer ?? offer.to)) return {kind:'rejected'}
 
   let text: string | undefined
   if (snapshot) {
@@ -96,11 +111,17 @@ export async function classifyProtectedV4(
   let raw: unknown
   try { raw = JSON.parse(text) } catch { return {kind:'rejected'} }
   if (acceptV4SchemaOk(raw,offer)) {
-    const verified = localAccount === offer.from && raw.from === outerSigner && await verifyAcceptV4(raw,offer,now)
+    const verified = localAccount === offer.from && raw.from === outer && await verifyAcceptV4(raw,offer,now)
     if (!stillCurrent()) return knownDisposition()
     if (verified) return {kind:'signal',signal:raw}
-  } else if (controlV4SchemaOk(raw) && raw.from === outerSigner && raw.to === localAccount &&
+  } else if (controlV4SchemaOk(raw) && raw.from === outer && raw.to === localAccount &&
     raw.callId === offer.callId && raw.sessionId === offer.sessionId && now <= raw.expiresAt) {
+    // 5A: same future-skew window as offer/accept (created ≤ now + 300s).
+    if (raw.createdAt > now + 300_000) return {kind:'rejected'}
+    // 5A: ringing / reject / timeout only while this call is still unanswered.
+    if (CONTROL_PRE_CONNECT_TYPES.has(raw.type) && opts?.isCallAnswered?.(raw.callId, raw.sessionId) === true) {
+      return {kind:'rejected'}
+    }
     return {kind:'signal',signal:raw}
   }
   return {kind:'rejected'}

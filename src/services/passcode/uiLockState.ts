@@ -3,9 +3,9 @@
  * v39 §43 not involved here). Pure: the send function is injected; nothing here reads or writes secrets.
  *
  * - The page reports only `uiLockState {locked:true}` when it shows its UI lock (any UI lock, including the hot-restore lock).
- *   The page never sends `locked:false`: the SDK sets `uiUnlocked` true only on a successful `passcodeUnlock`.
- * - After a UI unlock: when the native session is already unlocked the page does NOT send `passcodeUnlock`; it runs
- *   `nativeIdentityCheck {eoa}` instead. When the native session is locked, the page sends `passcodeUnlock`.
+ *   The page never sends `locked:false`.
+ * - After a UI unlock: the page runs `nativeIdentityCheck {eoa}` when a native check is needed. The passcode command
+ *   family (including `passcodeUnlock`) is no longer sent; `reportUiLocked` stays fail-closed (capability never declared).
  */
 import { passcodeCapabilityDeclared } from './passcodeCommands'
 
@@ -35,7 +35,7 @@ export async function reportUiLocked(
 
 export type UiUnlockStep = 'native_identity_check' | 'passcode_unlock'
 
-/** After a UI unlock: native already unlocked → same-mnemonic check only; native locked → passcodeUnlock. */
+/** After a UI unlock: native already unlocked → same-mnemonic check only; native locked → passcode_unlock step (no command is sent). */
 export function uiUnlockStep(nativeUnlocked: boolean): UiUnlockStep {
 	return nativeUnlocked ? 'native_identity_check' : 'passcode_unlock'
 }

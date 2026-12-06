@@ -109,7 +109,9 @@ function decodeBase64Utf8(text: string): string | null {
  */
 export function isUnknownVoiceProtocolChatType(raw: unknown): boolean {
 	const visit = (value: unknown, depth: number): boolean => {
-		if (depth >= UNKNOWN_VOICE_MAX_DEPTH || value == null) return false
+		// Depth budget 8 (0..7). At depth >= 8 refuse the whole frame (strict, matches iOS).
+		if (depth >= UNKNOWN_VOICE_MAX_DEPTH) return true
+		if (value == null) return false
 		if (typeof value === 'string') {
 			const trimmed = value.trim()
 			const asJson = parseJsonObjectOrArray(trimmed)

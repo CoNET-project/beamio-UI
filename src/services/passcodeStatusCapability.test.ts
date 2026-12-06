@@ -1,5 +1,5 @@
 /**
- * J246: shell passcodeStatus removed. queryNativePasscodeStatus always returns
+ * Shell passcodeStatus removed. queryNativePasscodeStatus always returns
  * not_reported and never sends a bridge command (page status = walletVault.passcodeEnabled).
  */
 import { nativeStartRoute, parsePasscodeStatus } from './accountJudgement'
@@ -21,7 +21,7 @@ beforeEach(() => {
 	ack.mockReset()
 })
 
-describe('queryNativePasscodeStatus after J246', () => {
+describe('queryNativePasscodeStatus after passcode retirement', () => {
 	it('always not_reported and never sends, even when hello lists wallet.passcode.v1', async () => {
 		probe.mockResolvedValue({ answered: true, capabilities: ['identity.native-keys.v1', 'wallet.passcode.v1'] })
 		await expect(queryNativePasscodeStatus()).resolves.toEqual({ walletState: 'not_reported', hasKey: 'not_reported' })
@@ -51,7 +51,7 @@ describe('the nativeLocked field in the status parsers (historical helpers retai
 	})
 })
 
-describe('the start route over not_reported shell status (J246)', () => {
+describe('the start route over not_reported shell status (after passcode retirement)', () => {
 	const NOT_DECLARED = { walletState: 'not_reported' as const, hasKey: 'not_reported' as const, walletStatus: 'no_key' }
 	it('not_reported, pre-read absent, walletStatus no_key: onboarding (data kept)', () => {
 		expect(nativeStartRoute({ ...NOT_DECLARED, pre: { kind: 'absent' } })).toEqual({ route: 'onboard', reason: 'confirmed_absent' })

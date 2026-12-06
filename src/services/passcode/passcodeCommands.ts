@@ -1,20 +1,19 @@
 /**
- * Command builders retained after J246: the six shell passcode commands and
- * `wallet.passcode.v1` were removed. `nativeIdentityCheck` stays (not in the six).
- * Secrets never log here.
+ * Command builders after the six shell passcode commands and `wallet.passcode.v1`
+ * were removed. `nativeIdentityCheck` stays. Secrets never log here.
  */
 import { shellPasscodeReqIdFor } from '../reqIdSpaces'
 
 /**
  * Allowlist for remaining non-passcode bridge helpers that still share this builder.
  * The six passcode commands (passcodeProvision/Unlock/Status/Change/Disable/nativeRepairProvide)
- * and wallet.passcode.v1 are deleted per Peter J246.
+ * and wallet.passcode.v1 are deleted per the passcode protocol: the PWA owns the passcode and no passcode command is sent to the shell.
  */
 export const PASSCODE_COMMAND_FIELDS: Readonly<Record<string, readonly string[]>> = {
 	nativeIdentityCheck: ['type', 'reqId', 'eoa'],
 }
 
-/** Credential field names (historical; no passcode command may carry them after J246). */
+/** Credential field names (historical; no passcode command may carry them). */
 export const CREDENTIAL_FIELDS: readonly string[] = ['phrase', 'passcode', 'oldPasscode', 'newPasscode']
 
 const REQUIRED: Readonly<Record<string, readonly string[]>> = {
@@ -24,8 +23,8 @@ const REQUIRED: Readonly<Record<string, readonly string[]>> = {
 const EOA_RE = /^0x[0-9a-f]{40}$/
 
 /**
- * J246 removed `wallet.passcode.v1`. Always false so existing callers
- * (`reportUiLocked`, `passcodeEntryOperable`) stay fail-closed without a new send path.
+ * Passcode capability is never declared on the wire. Always false so callers
+ * (`reportUiLocked`) stay fail-closed without a new send path.
  */
 export function passcodeCapabilityDeclared(_declared: readonly string[]): boolean {
 	return false
@@ -35,7 +34,7 @@ export type BuildRefusal = 'unknown_command' | 'extra_field' | 'missing_field' |
 export type BuildResult = { ok: true; command: Record<string, unknown> } | { ok: false; reason: BuildRefusal }
 
 /**
- * Builds one allowlisted command. After J246 only `nativeIdentityCheck` remains.
+ * Builds one allowlisted command. Only `nativeIdentityCheck` remains.
  */
 export function buildPasscodeCommand(type: string, fields: Record<string, unknown>): BuildResult {
 	const allowed = PASSCODE_COMMAND_FIELDS[type]
