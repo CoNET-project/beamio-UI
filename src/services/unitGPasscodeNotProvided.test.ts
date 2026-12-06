@@ -238,7 +238,7 @@ describe('unit g rev 2 (pure): SRP v2 / v291 alignment', () => {
 		expect(nativeStartRoute({ ...base, walletStatus: 'not_ready' })).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
 		expect(nativeStartRoute({ ...base, walletStatus: 'not_ready', notReadyReason: 'key_only' })).toEqual({
 			route: 'onboard',
-			reason: 'key_only',
+			reason: 'confirmed_absent',
 		})
 		expect(nativeStartRoute({ ...base, pre: { kind: 'unknown' }, walletStatus: 'not_ready' }).route).toBe('retry')
 		expect(nativeStartRoute({ ...base, walletState: 'present' as const, walletStatus: 'not_ready' }).route).toBe('onboard')

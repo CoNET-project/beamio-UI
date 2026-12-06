@@ -47,18 +47,16 @@ const openSettingsForBackup = () => {
 
 type View = 'idle' | 'confirm' | 'busy'
 /**
- * The local account state of a refused reset (the decision): key_only = a private key and no recovery phrase on this device; has_mnemonic =
- * a valid phrase here (backup not confirmed); unknown = the state cannot be read. Read from the page record only (no native call, no write).
+ * The local account state of a refused reset (the decision): has_mnemonic = a valid phrase here (backup not confirmed); unknown = no valid
+ * phrase here or the state cannot be read (the neutral line). Read from the page record only (no native call, no write).
  */
-type LocalKeyState = 'unknown' | 'key_only' | 'has_mnemonic'
+type LocalKeyState = 'unknown' | 'has_mnemonic'
 async function readLocalKeyState(): Promise<LocalKeyState> {
 	try {
 		// loaded on demand: the page store module is heavy and is not needed for the other states of this notice
-		const { readPageIdbInit, readPageIdbKeyState } = await import('../services/beamio')
+		const { readPageIdbInit } = await import('../services/beamio')
 		const st = await readPageIdbInit()
 		if (st.status === 'valid') return 'has_mnemonic'
-		// key_only needs both: no phrase here, and a private key in the record (); anything else is unknown
-		if (st.status === 'unknown' && st.reason === 'no_mnemonic_record' && (await readPageIdbKeyState()) === 'key_only') return 'key_only'
 		return 'unknown'
 	} catch {
 		return 'unknown'
@@ -128,7 +126,7 @@ export function ShellIdentityClosedNotice({
 				)}
 				{notice === 'refused' && view !== 'confirm' && (
 					<p role="alert" className="mt-3 text-sm leading-6 text-amber-200">
-						{localKey === 'key_only' ? tu('chat.refused_key_only.body') : localKey === 'has_mnemonic' ? tu('chat.clear_refused.body') : tu('chat.refused_unknown.body')}
+						{localKey === 'has_mnemonic' ? tu('chat.clear_refused.body') : tu('chat.refused_unknown.body')}
 					</p>
 				)}
 				<div className="mt-5 flex flex-wrap justify-center gap-3">

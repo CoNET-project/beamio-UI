@@ -1,8 +1,8 @@
 /**
- * (approach a′) and : a key-only account makes no AA ensure (the GET to /api/ensureAAForEOAOnConet) and no bind call
- * (the stashed referrer and share-referee binds). The control cases show that the same profile does make these calls when the
- * account is not key-only, so the zero-call result is not a broken harness. The home footer and its search stay visible for the
- * key-only account. The real hook runs; only the write functions and the browser fetch are mocked. SYNTHETIC values only.
+ * (approach a′): the account effects run for an entered account. An account without a readable address makes no AA ensure
+ * (the GET to /api/ensureAAForEOAOnConet) and no bind call (the stashed referrer and share-referee binds). The control cases show
+ * that a valid account does make these calls, so the zero-call result is not a broken harness. The home footer and its search stay
+ * visible. The real hook runs; only the write functions and the browser fetch are mocked. SYNTHETIC values only.
  */
 import { render, renderHook, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
@@ -42,32 +42,26 @@ const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon 
 const AA = '0x2222222222222222222222222222222222222222'
 const KEY = `0x${'11'.repeat(32)}`
 
-/** A key-only profile: private key present, no mnemonic, no AA recorded yet. */
-const noAaProfile = () => [{ keyID: EOA, privateKeyArmor: KEY }]
-/** The same profile with an AA that differs from the EOA: the share-referee bind is the path that runs. */
-const withAaProfile = () => [{ keyID: EOA, aaAccount: AA, privateKeyArmor: KEY }]
-/** Control fixtures: a valid account (mnemonic whose derived EOA equals keyID), so the zero-call result is not a key-only artefact. */
+/** A valid account with no AA recorded yet. */
 const accountNoAaProfile = () => [{ keyID: EOA, mnemonicPhrase: PHRASE, privateKeyArmor: KEY }]
+/** The same account with an AA that differs from the EOA: the share-referee bind is the path that runs. */
 const accountWithAaProfile = () => [{ keyID: EOA, aaAccount: AA, mnemonicPhrase: PHRASE, privateKeyArmor: KEY }]
 
 const ensureAa = ensureConetAaForProfileAndPersist as unknown as jest.Mock
 const bindInvite = bindStashedAgentInviteReferrerIfNeeded as unknown as jest.Mock
 const bindShare = bindStashedShareRefereesIfNeeded as unknown as jest.Mock
 
-function runHook(profiles: unknown[], keyOnlyEntered: boolean) {
-	return renderHook(
-		(props: { keyOnlyEntered: boolean }) =>
-			useAccountBindEffects({
-				isInitialLoading: false,
-				profiles: profiles as never,
-				setProfiles: jest.fn() as never,
-				keyOnlyEntered: props.keyOnlyEntered,
-			}),
-		{ initialProps: { keyOnlyEntered } },
+function runHook(profiles: unknown[]) {
+	return renderHook(() =>
+		useAccountBindEffects({
+			isInitialLoading: false,
+			profiles: profiles as never,
+			setProfiles: jest.fn() as never,
+		}),
 	)
 }
 
-describe('a key-only account makes no AA ensure and no bind call (a′)', () => {
+describe('the account effects of an entered account (a′)', () => {
 	let fetchSpy: jest.Mock
 
 	beforeEach(() => {
@@ -76,33 +70,32 @@ describe('a key-only account makes no AA ensure and no bind call (a′)', () => 
 		;(global as unknown as { fetch: jest.Mock }).fetch = fetchSpy
 	})
 
-	it('key-only: no AA ensure, no invite bind, no share bind, and no fetch', () => {
-		runHook(noAaProfile(), true)
-		runHook(withAaProfile(), true)
+	it('no account address: no AA ensure, no invite bind, no share bind, and no fetch', () => {
+		runHook([])
+		runHook([{ privateKeyArmor: KEY }])
 		expect(ensureAa).not.toHaveBeenCalled()
 		expect(bindInvite).not.toHaveBeenCalled()
 		expect(bindShare).not.toHaveBeenCalled()
 		expect(fetchSpy).not.toHaveBeenCalled()
 	})
 
-	it('control, not key-only: the same profile makes the AA ensure and the invite bind', () => {
-		runHook(accountNoAaProfile(), false)
+	it('a valid account without an AA: the AA ensure and the invite bind run', () => {
+		runHook(accountNoAaProfile())
 		expect(ensureAa).toHaveBeenCalledTimes(1)
 		expect(bindInvite).toHaveBeenCalledWith(EOA)
 	})
 
-	it('control, not key-only: a profile with a differing AA makes the share-referee bind', () => {
-		runHook(accountWithAaProfile(), false)
+	it('a valid account with a differing AA: the share-referee bind runs', () => {
+		runHook(accountWithAaProfile())
 		expect(bindShare).toHaveBeenCalledWith(KEY)
 	})
 
-	it('key-only home: the footer and its search are visible, and the account effects stay silent', () => {
+	it('the home footer and its search are visible, and the effects run for the account', () => {
 		function Home() {
 			useAccountBindEffects({
 				isInitialLoading: false,
-				profiles: withAaProfile() as never,
+				profiles: accountWithAaProfile() as never,
 				setProfiles: jest.fn() as never,
-				keyOnlyEntered: true,
 			})
 			return <Footer visible />
 		}
@@ -113,9 +106,6 @@ describe('a key-only account makes no AA ensure and no bind call (a′)', () => 
 		)
 		const search = screen.getByRole('button', { name: 'search' }) as HTMLButtonElement
 		expect(search.disabled).toBe(false)
-		expect(ensureAa).not.toHaveBeenCalled()
-		expect(bindInvite).not.toHaveBeenCalled()
-		expect(bindShare).not.toHaveBeenCalled()
-		expect(fetchSpy).not.toHaveBeenCalled()
+		expect(bindShare).toHaveBeenCalledWith(KEY)
 	})
 })

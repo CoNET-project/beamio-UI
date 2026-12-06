@@ -36,14 +36,9 @@ describe('Y.89 native presence (TS-01–06; TS-06 per Y.151, superseding Y.108)'
 		expect(nativePresence({ ws: 'locked', snapshotUnknown: false })).toBe('unknown')
 	})
 
-	it('key_only is confirmed none (C5 / Q3); an unknown reason is unknown; phrase_only with an eoa is has', () => {
-		expect(nativePresence({ ws: 'not_ready', reason: 'key_only', snapshotUnknown: false })).toBe('confirmed_none')
-		expect(nativePresence({ ws: 'not_ready', reason: 'unreadable', snapshotUnknown: false })).toBe('unknown')
-		expect(nativePresence({ ws: 'phrase_only', snapshotUnknown: false })).toBe('has')
-	})
-
-	it('key_only is confirmed none (C5 / Q3); an unknown reason is unknown; phrase_only with an eoa is has', () => {
-		expect(nativePresence({ ws: 'not_ready', reason: 'key_only', snapshotUnknown: false })).toBe('confirmed_none')
+	it('the retired key_only reason is no longer a confirmed none (an unknown reason is unknown); phrase_only with an eoa is has', () => {
+		// 0.53.83: key_only is not a reason the presence reads; an old shell that still sends it is an unknown reason
+		expect(nativePresence({ ws: 'not_ready', reason: 'key_only' as never, snapshotUnknown: false })).toBe('unknown')
 		expect(nativePresence({ ws: 'not_ready', reason: 'unreadable', snapshotUnknown: false })).toBe('unknown')
 		expect(nativePresence({ ws: 'phrase_only', snapshotUnknown: false })).toBe('has')
 	})

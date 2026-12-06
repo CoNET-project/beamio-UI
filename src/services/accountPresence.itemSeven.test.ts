@@ -47,8 +47,8 @@ describe('item 7 r3 F1: explicit unreadable answers keep unreadableExplicit and 
 })
 
 describe('item 7 r3 F1: normalised answers are unchanged (R-29), and gain no explicit fields', () => {
-	it('R-29: an unknown notReadyReason is still normalised to unreadable, and carries no explicit field', () => {
-		expect(parse({ status: 'not_ready', notReadyReason: 'rollback_pending' })).toEqual({ status: 'not_ready', notReadyReason: 'unreadable' })
+	it('J404: an unknown notReadyReason is no reason (not unreadable), and carries no explicit field', () => {
+		expect(parse({ status: 'not_ready', notReadyReason: 'rollback_pending' })).toEqual({ status: 'not_ready' })
 		expect(parse({ status: 'not_ready' })).toEqual({ status: 'not_ready', notReadyReason: 'unreadable' })
 	})
 	it('R-29: a missing notReadyReason with a reason is still normalised, with no explicit field (a reason alone is not explicit)', () => {
@@ -57,7 +57,7 @@ describe('item 7 r3 F1: normalised answers are unchanged (R-29), and gain no exp
 		expect(Object.keys(out)).not.toContain('unreadableExplicit')
 	})
 	it('the other reasons are returned as before, with no explicit field, even when a reason is present', () => {
-		for (const notReadyReason of ['key_only', 'g1_uninitialized', 'passcode_not_provided']) {
+		for (const notReadyReason of ['g1_uninitialized', 'passcode_not_provided']) {
 			expect(parse({ status: 'not_ready', notReadyReason, reason: 'record_unreadable' })).toEqual({ status: 'not_ready', notReadyReason })
 		}
 	})

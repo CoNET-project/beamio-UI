@@ -584,7 +584,7 @@ export function acceptNativeCreateResult(p: unknown, opened: number | null): Nat
 export const NATIVE_WALLET_STATUS_COMMAND = 'walletStatus'
 export type NativeWalletState =
 	| { status: 'no_key' | 'unknown' }
-	| { status: 'not_ready'; notReadyReason?: 'g1_uninitialized' | 'key_only' | 'unreadable' | 'passcode_not_provided'; unreadableExplicit?: true; reasonCategory?: string }
+	| { status: 'not_ready'; notReadyReason?: 'g1_uninitialized' | 'unreadable' | 'passcode_not_provided'; unreadableExplicit?: true; reasonCategory?: string }
 	| { status: 'locked' | 'unlocked'; eoa: string }
 	| { status: 'phrase_only'; eoa: string }
 

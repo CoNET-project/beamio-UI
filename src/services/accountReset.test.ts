@@ -60,10 +60,10 @@ describe('native side', () => {
 		expect(nativePresenceOfState({ status: 'no_key' }, undefined)).toBe('unknown')
 	})
 
-	it('unlocked is has; locked is unknown (LK-P7); g1 is has; key_only is confirmed none; unreadable or no reason is unknown; unknown snapshot is unknown', () => {
+	it('unlocked is has; locked is unknown (LK-P7); g1 is has; a retired key_only reason is unknown; unreadable or no reason is unknown; unknown snapshot is unknown', () => {
 		expect(nativePresenceOfState({ status: 'unlocked', eoa: '0x1111111111111111111111111111111111111111' }, undefined)).toBe('has')
 		expect(nativePresenceOfState({ status: 'locked', eoa: '0x1111111111111111111111111111111111111111' }, undefined)).toBe('unknown')
-		expect(nativePresenceOfState({ status: 'not_ready', notReadyReason: 'key_only' }, undefined)).toBe('confirmed_none')
+		expect(nativePresenceOfState({ status: 'not_ready', notReadyReason: 'key_only' as never }, undefined)).toBe('unknown')
 		expect(nativePresenceOfState({ status: 'not_ready', notReadyReason: 'g1_uninitialized' }, undefined)).toBe('has')
 		expect(nativePresenceOfState({ status: 'not_ready', notReadyReason: 'unreadable' }, undefined)).toBe('unknown')
 		expect(nativePresenceOfState({ status: 'not_ready' }, undefined)).toBe('unknown')

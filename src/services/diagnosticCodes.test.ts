@@ -5,9 +5,11 @@ import { diagnosticCode, DIAGNOSTIC_CODES } from './diagnosticCodes'
 
 describe('diagnosticCode (the spec-checked whitelist)', () => {
 	it('the codes kept with provenance are printable (v164 §184.3)', () => {
-		for (const c of ['not_supported', 'locked', 'no_key', 'not_reported', 'key_only', 'unknown', 'present', 'unavailable']) {
+		for (const c of ['not_supported', 'locked', 'no_key', 'not_reported', 'unknown', 'present', 'unavailable']) {
 			expect(diagnosticCode(c)).toBe(c)
 		}
+		// 0.53.83: the retired walletStatus reason is no longer printable; it prints as other
+		expect(diagnosticCode('key_only')).toBe('other')
 
 		for (const c of ['bad_request', 'key_over_bridge_refused', 'not_trusted', 'record_unreadable', 'wallet_copy_not_approved', 'legacy_store_unreadable', 'address_mismatch', 'conflict', 'pgp_private_in_payload', 'untrusted_source']) {
 			expect(DIAGNOSTIC_CODES.has(c)).toBe(true)

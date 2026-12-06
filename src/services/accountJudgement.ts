@@ -184,7 +184,7 @@ export const judgeShellFromNative = (input: {
 export type LocalOnlyDecision = 'enter_local' | 'keep_gate'
 export const judgeLocalOnly = (input: {
 	walletStatus: NativeWalletStatus
-	notReadyReason?: 'g1_uninitialized' | 'key_only' | 'unreadable' | 'passcode_not_provided'
+	notReadyReason?: 'g1_uninitialized' | 'unreadable' | 'passcode_not_provided'
 	walletState: NativeWalletState | 'not_reported'
 }): LocalOnlyDecision => {
 	if (input.walletStatus !== 'not_ready' || input.notReadyReason !== 'g1_uninitialized') return 'keep_gate'
@@ -212,7 +212,7 @@ export const beamioTagCreateNeeded = (_input: {
 	shell: boolean
 	presence: JudgedAccount
 	completedAccount: boolean
-	/** only a record that holds the recovery phrase opens the create page; a key-only record follows the existing route. */
+	/** only a record that holds the recovery phrase opens the create page; a record without one follows the existing route. */
 	hasMnemonic: boolean
 }): boolean => false
 
@@ -276,7 +276,8 @@ export const nativeStartRoute = (input: {
 	if (input.pre.kind === 'unknown') return { route: 'retry', reason: input.hasKey === true ? 'key_marker' : 'pre_unknown' }
 	// a passcode account exists when any source reports passcode_not_provided: never a confirmed absence
 	if (input.passcodePending === true) return { route: 'retry', reason: 'passcode_not_provided' }
-	if (input.walletStatus === 'not_ready') return { route: 'onboard', reason: input.notReadyReason === 'key_only' ? 'key_only' : 'confirmed_absent' }
+	// not_ready: onboarding whatever the reason. A retired reason value from an old shell is an unknown reason here and does not change the route.
+	if (input.walletStatus === 'not_ready') return { route: 'onboard', reason: 'confirmed_absent' }
 	if (input.walletState === 'unknown' || input.walletState === 'timeout' || input.hasKey === 'unknown' || input.walletStatus === 'unknown' || input.walletStatus === 'timeout' || input.walletStatus === 'unavailable') {
 		return { route: 'retry', reason: 'read_failed' }
 	}

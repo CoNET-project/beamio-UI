@@ -195,14 +195,14 @@ describe('native webview start route (0.53.39)', () => {
 		})
 	})
 
-	it('absent pre-read with walletStatus not_ready: key_only and every other not_ready onboard (diagnostics keep the reason); unavailable → read_failed', () => {
+	it('absent pre-read with walletStatus not_ready: every not_ready reason onboards as confirmed_absent (J404); unavailable → read_failed', () => {
 		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, walletStatus: 'not_ready' })).toEqual({
 			route: 'onboard',
 			reason: 'confirmed_absent',
 		})
 		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, walletStatus: 'not_ready', notReadyReason: 'key_only' })).toEqual({
 			route: 'onboard',
-			reason: 'key_only',
+			reason: 'confirmed_absent',
 		})
 		expect(nativeStartRoute({ ...base, pre: { kind: 'absent' }, walletStatus: 'not_ready', notReadyReason: 'unreadable' })).toEqual({
 			route: 'onboard',
@@ -259,7 +259,7 @@ describe('native lock under the project rule (2026-11-20)', () => {
 		expect(o).toEqual({ route: 'onboard', reason: 'confirmed_absent' })
 		expect(nativeStartRoute({ pre: { kind: 'absent' }, walletState: 'absent', hasKey: false, walletStatus: 'not_ready', notReadyReason: 'key_only' })).toEqual({
 			route: 'onboard',
-			reason: 'key_only',
+			reason: 'confirmed_absent',
 		})
 		expect(nativeStartRoute({ pre: { kind: 'unknown' }, walletState: 'absent', hasKey: false, walletStatus: 'not_ready' }).route).toBe('retry')
 	})
@@ -290,7 +290,7 @@ describe('fresh-install fixtures: Android (SDK 866dec70, read-only derivation)',
 		})
 		expect(nativeStartRoute({ ...ANDROID_BEFORE_SETTLE, pre: { kind: 'absent' }, walletStatus: 'not_ready', notReadyReason: 'key_only' })).toEqual({
 			route: 'onboard',
-			reason: 'key_only',
+			reason: 'confirmed_absent',
 		})
 		expect(nativeStartRoute({ ...ANDROID_BEFORE_SETTLE, pre: { kind: 'unknown' }, walletStatus: 'not_ready' }).route).toBe('retry')
 	})
