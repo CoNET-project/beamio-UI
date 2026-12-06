@@ -373,3 +373,97 @@ describe('F4: a wait ends at the 12 s read deadline and goes to the onboarding (
 		expect(g.__persistCalls.n).toBe(0)
 	})
 })
+
+describe('a wait after a recovered read failure starts its own 12 s clock (fake clock, stored data kept)', () => {
+	beforeEach(() => {
+		jest.useFakeTimers()
+	})
+	afterEach(() => {
+		jest.useRealTimers()
+	})
+
+	// Small steps: a re-read that starts in one step continues (its promise chain) before the next timer is due. A single long advance would
+	// run the deadline timer before the re-read it is waiting for.
+	const advanceSteady = async (ms: number): Promise<void> => {
+		for (let elapsed = 0; elapsed < ms; elapsed += 250) await advance(250)
+	}
+	const advanceUntil = async (done: () => boolean, maxMs = 60_000): Promise<void> => {
+		for (let elapsed = 0; elapsed < maxMs && !done(); elapsed += 250) await advance(250)
+	}
+	const logged = (fragment: string): boolean => g.__logs.some((message: string) => message.includes(fragment))
+	// the first read fails (the read clock starts), then the native side reports locked: a lock is a legitimate wait and the
+	// read failure has recovered. The lock ends after the 12 s mark of the failure.
+	const failThenLock = async (): Promise<void> => {
+		g.__prereadAnswers = [{ kind: 'unknown', reason: 'not_ready' }, { kind: 'locked' }]
+		renderAt('/home')
+		await flush()
+		await advanceSteady(13_000)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+	}
+
+	it('a persistent read failure still goes to the onboarding at the 12 s deadline', async () => {
+		g.__prereadAnswers = [{ kind: 'unknown', reason: 'not_ready' }]
+		renderAt('/home')
+		await flush()
+		await advanceSteady(11_000)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await advanceSteady(1_500)
+		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
+		expect(g.__persistCalls.n).toBe(0)
+	})
+
+	it('a definite empty answer keeps its verdict: the onboarding at once, no wait', async () => {
+		g.__prereadAnswers = [{ kind: 'absent' }]
+		g.__walletStatus = 'no_key'
+		renderAt('/home')
+		await flush()
+		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+	})
+
+	it('a hold after a recovered read failure is held until its own 12 s, not ended by the old failure', async () => {
+		await failThenLock()
+		g.__prereadAnswers = [{ kind: 'absent' }]
+		g.__walletStatus = 'unlocked'
+		await advanceUntil(() => logged('has no readable wallet record here: hold'))
+		expect(logged('has no readable wallet record here: hold')).toBe(true)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await advanceSteady(11_000)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await advanceSteady(1_500)
+		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		expect(g.__persistCalls.n).toBe(0)
+	})
+
+	it('a migration wait after a recovered read failure is held until its own 12 s, not ended by the old failure', async () => {
+		await failThenLock()
+		// an old shell (no pre-read command): the page read is empty, the storage judgement that follows reports the store as migrating
+		g.__prereadAnswers = [{ kind: 'unknown', reason: 'unsupported' }]
+		g.__pageSeq = [{ status: 'empty' }]
+		g.__idbPage = { status: 'unavailable', reason: 'native_store_pending' }
+		await advanceUntil(() => logged('native_store_pending is not a decision yet'))
+		expect(logged('native_store_pending is not a decision yet')).toBe(true)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await advanceSteady(11_000)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await advanceSteady(1_500)
+		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+	})
+
+	it('a write wait after a recovered read failure is held until its own 12 s, not ended by the old failure', async () => {
+		await failThenLock()
+		g.__writeVerdict = 'write_failed'
+		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
+		await advanceUntil(() => g.__persistCalls.n >= 1)
+		expect(g.__persistCalls.n).toBe(1)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		await advanceSteady(11_000)
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		await advanceSteady(1_500)
+		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
+		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+	})
+})

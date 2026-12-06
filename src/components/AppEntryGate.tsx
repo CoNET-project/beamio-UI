@@ -207,6 +207,9 @@ async function readPageDerivedAddress(): Promise<unknown> {
  */
 const SHELL_SCREEN_REASONS: ReadonlySet<string> = new Set([OLD_SHELL_UPGRADE_REASON, 'app_update_required', IDENTITY_CAPABILITY_MISSING])
 
+/** The waits that the read deadline can end. Each kind keeps its own clock from its first entry (readFailureDueFor). */
+type ReadWait = 'read' | 'hold' | 'write' | 'migration'
+
 export default function AppEntryGate() {
 	const { setIsInitialLoading } = useDaemonContext()
 	// Passcode lock (D19): the wallet is encrypted with a passcode and not unlocked yet. No app content mounts.
@@ -235,6 +238,15 @@ export default function AppEntryGate() {
 	/** PM 2026-12-05 forward fix: the 12 s read deadline timer of the current start (scheduleReadDeadline). Cleared by any decision (markDecided). */
 	const readDeadlineTimerRef = useRef<number | undefined>(undefined)
 	const readDeadlineFireRef = useRef<(() => void) | null>(null)
+	/** The first time the running read deadline wait was entered (readFailureDue); null when no deadline wait runs. */
+	const readFailedAtRef = useRef<number | null>(null)
+	/** The kind of the running deadline wait (ReadWait). */
+	const readFailedKindRef = useRef<ReadWait | null>(null)
+	/** The kind of the deadline wait that the next readFailureDue call belongs to ('read' unless readFailureDueFor sets another). */
+	const readWaitKindRef = useRef<ReadWait>('read')
+	/** Set by readFailureDue in the current step; startupWait consumes it. A wait without a read deadline ends the running clock. */
+	const readWaitHeldRef = useRef(false)
+	const readWaitKindChanged = (): boolean => readFailedKindRef.current !== readWaitKindRef.current
 	/** Unit (b) item 3: the first unknown pre-read of a start sequence was re-requested at once (not a verdict). Once per sequence: cleared only by a decision. */
 	const quickPrereadRetryRef = useRef(false)
 	const markDecided = () => {
@@ -243,6 +255,8 @@ export default function AppEntryGate() {
 			window.clearTimeout(readDeadlineTimerRef.current)
 			readDeadlineTimerRef.current = undefined
 		}
+		readFailedAtRef.current = null
+		readWaitHeldRef.current = false
 		boundedNotReadyRef.current = 0
 		coldBackoffRef.current.reset()
 		stopVisiblePoll()
@@ -477,9 +491,8 @@ export default function AppEntryGate() {
 		setSplashVisible(false)
 	}
 
-	/** The first time the recovery phrase could not be read in this start; cleared by any definite read answer. */
-	const readFailedAtRef = useRef<number | null>(null)
-	/** True once a read failure goes to the onboarding (services/mnemonicReadFailure.ts). A session that already read a valid phrase never does. */
+	/** True once a read failure goes to the onboarding (services/mnemonicReadFailure.ts). A session that already read a valid phrase never does.
+	 *  The clock is the running deadline wait's: each kind of wait starts its own at its first entry (readFailureDueFor); re-reads keep it. */
 	const readFailureDue = (definite: boolean): boolean => {
 		const now = Date.now()
 		// PM 2026-12-05 (3): a legitimate wait is not a read failure. No clock starts for it: a native lock, or a session
@@ -488,11 +501,27 @@ export default function AppEntryGate() {
 		// PM 2026-12-05 (R4): a read failure is an answer other than passcode_not_provided, so it ends a pending passcode sync. The 12 s clock
 		// then runs from this failure (a pending sync alone never holds the start past the deadline).
 		passcodePendingSyncRef.current = false
-		if (readFailedAtRef.current === null) {
+		if (readFailedAtRef.current === null || readWaitKindChanged()) {
 			readFailedAtRef.current = now
+			readFailedKindRef.current = readWaitKindRef.current
 			scheduleReadDeadline()
 		}
+		readWaitHeldRef.current = true
 		return readFailureStep({ definite, firstFailureAt: readFailedAtRef.current, now }) === 'onboarding'
+	}
+	/** A wait without a read deadline ends the running clock. A deadline wait entered through readFailureDue in this step keeps it. */
+	const endReadWaitUnlessHeld = (): void => {
+		if (readWaitHeldRef.current) readWaitHeldRef.current = false
+		else readFailedAtRef.current = null
+	}
+	/** A deadline wait of the given kind: the read deadline runs for it from its own first entry (readFailureDue). */
+	const readFailureDueFor = (wait: ReadWait, definite: boolean): boolean => {
+		readWaitKindRef.current = wait
+		try {
+			return readFailureDue(definite)
+		} finally {
+			readWaitKindRef.current = 'read'
+		}
 	}
 	/** PM 2026-12-05 (2): the 12 s deadline runs from the first read failure of the start by a timer, not by the next retry (on the 2/4/8 s
 	 *  backoff that check would land at about 14 s). Cleared by any decision (markDecided); checked again when it fires (readDeadlineFireRef). */
@@ -522,8 +551,8 @@ export default function AppEntryGate() {
 
 	/** F4: a wait that the 12 s read deadline ends. It starts the same clock as a read failure (readFailureDue); once the deadline has passed
 	 *  the start goes to the onboarding with its stored data kept (openOnboardingAfterReadFailure). Returns true when it went there. */
-	const endWaitAtReadDeadline = (reqId: string, cause: string): boolean => {
-		if (!readFailureDue(false)) return false
+	const endWaitAtReadDeadline = (reqId: string, cause: string, wait: ReadWait): boolean => {
+		if (!readFailureDueFor(wait, false)) return false
 		openOnboardingAfterReadFailure(reqId, cause)
 		return true
 	}
@@ -621,7 +650,7 @@ export default function AppEntryGate() {
 		if (nativeShell && !SHELL_SCREEN_REASONS.has(reason)) {
 			publishNativePwaLog('info', `[AppEntryGate] shell start: ${reason} is not a decision yet: background re-read (no screen, no button, nothing deleted)`)
 			// F4: a store that is migrating or whose import is not done ends at the 12 s read deadline: the onboarding, stored data kept
-			if (reason === 'native_store_pending' && endWaitAtReadDeadline(lateReadRef.current.startReqId ?? 'shell-store', `shell store pending (${reason})`)) return
+			if (reason === 'native_store_pending' && endWaitAtReadDeadline(lateReadRef.current.startReqId ?? 'shell-store', `shell store pending (${reason})`, 'migration')) return
 			startupWait(`shell background: ${reason}`, shellWaitCodeOf(reason))
 			return
 		}
@@ -1306,6 +1335,7 @@ export default function AppEntryGate() {
 	}
 
 	const startupWait = (reason: string, code?: StartReasonCode, backoffKey?: ColdStartKey) => {
+		endReadWaitUnlessHeld()
 		setWritePermit(null, `hold: ${reason}`)
 		publishNativePwaLog('warn', `[AppEntryGate] ${reason}: startup wait (unknown: nothing deleted, overwritten or routed)${code ? ` ${startReasonLine(code)}` : ''}`)
 		nativeWaitRef.current = true
@@ -1504,7 +1534,7 @@ export default function AppEntryGate() {
 			// no write permit is opened, and the onboarding is not entered either (the native side still holds a wallet). A hold with a retry.
 			publishNativePwaLog('warn', `[AppEntryGate] pre-read absent but walletStatus ${ws.status} has no readable wallet record here: hold (no home on the address, no write permit, no onboarding)`)
 			// F4: the hold ends at the 12 s read deadline; 'proceed_unreadable' opens the onboarding with no explicit-empty signal, stored data kept
-			if (readFailureDue(false)) return 'proceed_unreadable'
+			if (readFailureDueFor('hold', false)) return 'proceed_unreadable'
 			logStartRoute(reqId, 'none_yet')
 			startupWait(`onboarding confirmation walletStatus ${ws.status} without a readable wallet record: hold`, 'status_not_no_key')
 			return 'handled'
@@ -1514,7 +1544,7 @@ export default function AppEntryGate() {
 			return 'handled'
 		}
 		if (ws.status !== 'no_key') {
-			if (ws.status !== 'not_ready' && readFailureDue(false)) return 'proceed_unreadable'
+			if (ws.status !== 'not_ready' && readFailureDueFor('hold', false)) return 'proceed_unreadable'
 			logStartRoute(reqId, 'none_yet')
 			startupWait(`onboarding confirmation walletStatus ${ws.status}: retry, no onboarding`, 'status_not_no_key')
 			return 'handled'
@@ -1648,7 +1678,7 @@ export default function AppEntryGate() {
 			// the spec (write_failed): a real write or read-back failure keeps the data and waits; it is never reported as a missing record.
 			publishNativePwaLog('warn', `[AppEntryGate] pre-read write-back not confirmed (${verdict}): startup wait, the next read asks again`)
 			// F4: the write-back wait ends at the 12 s read deadline (onboarding, stored data kept)
-			if (endWaitAtReadDeadline(reqId, 'pre-read write-back not confirmed (12 s)')) return
+			if (endWaitAtReadDeadline(reqId, 'pre-read write-back not confirmed (12 s)', 'write')) return
 			startupWait('pre-read write-back not confirmed', 'write_failed')
 			return
 		}

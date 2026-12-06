@@ -9,7 +9,6 @@ import { createOfferV4, createAcceptV4, encryptForPeerTemporary } from './voiceV
 import { classifyProtectedV4, forgetOutgoingV4, retainOutgoingV4 } from './voiceV4Inbox'
 import type { ClassifyProtectedV4Options } from './voiceV4Inbox'
 import { accountPgpKeyIds, switchVoiceV4RecipientAccount, voiceV4RawRecipientIds } from './voiceV4RecipientKeys'
-import { requestNativeVoiceBridge } from './nativeVoiceV4Handoff'
 jest.mock('./nativeVoiceV4Handoff', () => ({ requestNativeVoiceBridge: jest.fn() }))
 if (!(globalThis as { crypto?: unknown }).crypto) (globalThis as { crypto?: unknown }).crypto = webcrypto
 Object.assign(globalThis, runInThisContext('({ DOMException, structuredClone })'))
