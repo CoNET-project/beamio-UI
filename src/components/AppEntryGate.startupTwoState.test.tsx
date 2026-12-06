@@ -641,9 +641,7 @@ describe('old-shell upgrade gate (version gate): the update prompt stays, with n
 })
 
 // G (2026-11-22, ): the PWA unlock page. Real decrypt, real passcodeBackoff counting; the write, read back and home are the gate's.
-const CT_OTHER_AAD = 'diJrzOt3Kj4OV+2RgkYviy/MVT7Zv9/sEdeDl58hRg1GChr8OLJv/xs5AEXM9cvzWIZVCHKjDsW1UB8AqBKhqhVUpOImaTLkmq816SNVFJ919dazVSo6aqSKTno='
 const CT_TAMPERED = 'dyJrzOt3Kj4OV+2RgkYviy/MVT7Zv9/sEdeDl58hRg1GChr8OLJv/xs5AEXM9cvzWIZVCHKjDsW1UB8AqBKhqhVUpOImaTLkmq816W0abAHJvt5SzkAnyYQEys0='
-const OTHER_EOA = '0x2222222222222222222222222222222222222222'
 const envWith = (ct: string, eoa: string) => ({ ...CIPHER_ENVELOPE, ct, eoa })
 
 describe('G: unlock page (PWA): correct, wrong with cooldown counting, address mismatch and tamper never write', () => {
@@ -671,15 +669,8 @@ describe('G: unlock page (PWA): correct, wrong with cooldown counting, address m
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 	}, 240_000)
 
-	it('G3 address mismatch (envelope EOA differs from the decrypted phrase): verify_failed, nothing written', async () => {
-		g.__prereadAnswers = [{ kind: 'cipher', cipher: envWith(CT_OTHER_AAD, OTHER_EOA) }]
-		renderAt('/home')
-		const input = (await screen.findByTestId('preread-passcode-input')) as HTMLInputElement
-		fireEvent.change(input, { target: { value: PASSCODE_OK } })
-		await waitFor(() => expect(screen.getByTestId('preread-passcode-message').textContent).toMatch(/does not match this account/), { timeout: 60_000 })
-		expect(g.__persistCalls.n).toBe(0)
-		expect(screen.queryByText('HOME-PAGE')).toBeNull()
-	}, 90_000)
+	// G3 retired (c3, SPEC-v5 §1.1 line 51: 旧 V3 的 eoa 只用来重建 AAD，与派生地址不符不构成错误; line 63: 派生账户只由助记词推导).
+	// The premise "envelope EOA differs from the decrypted phrase → verify_failed" is not an error under SPEC; V4 carries no eoa at all.
 
 	it('G4 tampered ciphertext: unlock_failed, nothing written', async () => {
 		g.__prereadAnswers = [{ kind: 'cipher', cipher: envWith(CT_TAMPERED, EOA_CIPHER) }]
@@ -827,19 +818,8 @@ describe('counting: a wrong passcode and a tampered record count; an address mis
 		expect(g.__persistCalls.n).toBe(0)
 	}, 90_000)
 
-	it('C3 an address mismatch is not counted, the record object is unchanged, and nothing is written', async () => {
-		const cipher = envWith(CT_OTHER_AAD, OTHER_EOA)
-		const before = JSON.stringify(cipher)
-		g.__prereadAnswers = [{ kind: 'cipher', cipher }]
-		renderAt('/home')
-		const input = (await screen.findByTestId('preread-passcode-input')) as HTMLInputElement
-		fireEvent.change(input, { target: { value: PASSCODE_OK } })
-		await waitFor(() => expect(screen.getByTestId('preread-passcode-message').textContent).toMatch(/does not match this account/), { timeout: 60_000 })
-		expect(countOf(OTHER_EOA)).toBe(0)
-		expect(g.__persistCalls.n).toBe(0)
-		expect(JSON.stringify(cipher)).toBe(before)
-		expect(screen.queryByText('HOME-PAGE')).toBeNull()
-	}, 90_000)
+	// C3 retired (c3, SPEC-v5 §1.1 line 51 and line 63, as for G3 above): an envelope eoa that differs from the derived account is no mismatch
+	// to count. The unlock is by the mnemonic alone.
 
 	it('C4 a refresh does not clear the count: two wrong inputs, a remount, then the third input locks', async () => {
 		g.__prereadAnswers = [{ kind: 'cipher', cipher: CIPHER_ENVELOPE }]
