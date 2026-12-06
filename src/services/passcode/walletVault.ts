@@ -48,11 +48,16 @@ async function sealSlot(key: CryptoKey, salt: Uint8Array, slot: Slot, value: str
 	return wrapField(key, value, slot.field, slot.eoa, salt)
 }
 
-/** Opens one record of a slot with the account key. The record must belong to the slot's account (eoa) and field. */
-async function openRecordWithKey(key: CryptoKey, rec: WrapRecord, slot: Slot): Promise<string> {
+/**
+ * Opens one record of a slot with the account key. The record must belong to the slot's account (eoa) and field.
+ * For the mnemonic slot the address derived from the opened phrase is reported through `derived` (unlockCore checks it
+ * against the envelope eoa and the page record keyID).
+ */
+async function openRecordWithKey(key: CryptoKey, rec: WrapRecord, slot: Slot, derived?: { eoa: string }): Promise<string> {
 	if (slot.field === MNEMONIC_FIELD) {
 		const r = await openMnemonicV3WithKey(key, rec)
 		if (r.code !== 'ok') throw new VaultError(r.code === 'unlock_failed' ? 'decrypt_failed' : 'verify_failed')
+		if (derived) derived.eoa = r.eoa
 		return r.phrase
 	}
 	if (rec.eoa.toLowerCase() !== slot.eoa) throw new VaultError('decrypt_failed')
@@ -289,8 +294,13 @@ async function verifyWrapped(stores: WalletStores, plain: Loose, passKey: Crypto
 // Passcode lifecycle (six digits, Argon2id; cooldown by passcodeBackoff)
 // ---------------------------------------------------------------------------
 
+/**
+ * `identity` 'mismatch': the passcode opened the envelope, but the derived address, the envelope eoa and the page record keyID do not
+ * agree. The data is not returned and no session key is kept; the attempt is not cleared. Callers must not treat it as a success.
+ */
 export type UnlockResult =
-	| { ok: true; data: Loose }
+	| { ok: true; data: Loose; identity: 'match' }
+	| { ok: true; identity: 'mismatch' }
 	| { ok: false; reason: 'format' | 'no_passcode' | 'backoff' | 'wrong_passcode' | 'error'; retryAfterMs?: number; attempts?: number }
 
 /** Six ASCII digits. Applied to the input of unlock only as a format check; the policy (checkPasscodePolicy) is for set and change. */
@@ -341,8 +351,9 @@ async function unlockCore(stores: WalletStores, passcode: string, now: number, c
 	const salt = b64dec(firstRec.salt as string)
 	const key = await passcodeWrapKey(passcode, salt)
 	let plain: Loose | null = null
+	const derived: { eoa: string } = { eoa: '' }
 	try {
-		plain = await unwrapInPlace(init, async (slot, rec) => openRecordWithKey(key, rec, slot))
+		plain = await unwrapInPlace(init, async (slot, rec) => openRecordWithKey(key, rec, slot, derived))
 	} catch {
 		plain = null
 	}
@@ -350,6 +361,12 @@ async function unlockCore(stores: WalletStores, passcode: string, now: number, c
 		const failures = counted?.failures ?? 0
 		const until = counted?.lockedUntilMs ?? 0
 		return { ok: false, reason: 'wrong_passcode', retryAfterMs: until > now ? until - now : 0, attempts: failures }
+	}
+	// The decrypted mnemonic's derived address, the envelope eoa and the page record keyID must agree. A disagreement is an
+	// account mismatch, not a wrong passcode: nothing is kept (no session key, no plaintext), and the attempt count is not cleared.
+	if (!accountIdentityAgrees(init, derived.eoa)) {
+		lockWalletSession()
+		return { ok: true, identity: 'mismatch' }
 	}
 	if (clearOnSuccess) {
 		try {
@@ -359,7 +376,18 @@ async function unlockCore(stores: WalletStores, passcode: string, now: number, c
 		}
 	}
 	session.pc = { key, salt, acct }
-	return { ok: true, data: plain }
+	return { ok: true, data: plain, identity: 'match' }
+}
+
+/**
+ * The address derived from the opened mnemonic, the mnemonic envelope eoa and the page record keyID (profiles[0]) agree, all in the
+ * lower case the vault keeps. A record without a mnemonic envelope has no derived address and is not judged here.
+ */
+function accountIdentityAgrees(init: Loose, derivedEoa: string): boolean {
+	const envelope = slotsOf(init).find((s) => s.field === MNEMONIC_FIELD)?.get(init) as { eoa?: unknown } | undefined
+	if (!envelope || typeof envelope.eoa !== 'string' || !derivedEoa) return true
+	const envelopeEoa = envelope.eoa.toLowerCase()
+	return derivedEoa === envelopeEoa && envelopeEoa === primaryAcct(init)
 }
 
 export type SetResult =
@@ -441,6 +469,8 @@ export async function changeWalletPasscode(
 ): Promise<SetResult | UnlockResult> {
 	const unlocked = await unlockWalletPasscode(stores, oldPasscode, now)
 	if (!unlocked.ok) return unlocked
+	// an account mismatch is not a passcode to change from: nothing is read or written here
+	if (unlocked.identity !== 'match') return { ok: false, reason: 'error' }
 	return setWalletPasscode(stores, newPasscode, unlocked.data, firstSync)
 }
 
@@ -468,7 +498,7 @@ export async function disableWalletPasscode(
 		const outcome = await disablePasscodeThenSync(passcode, eoa, {
 			verifyPasscode: async () => {
 				unlocked = await unlockCore(stores, passcode, now, false)
-				if (!unlocked.ok) return null
+				if (!unlocked.ok || unlocked.identity !== 'match') return null
 				plain = copyData(unlocked.data)
 				const phrase = typeof plain.mnemonicPhrase === 'string' ? plain.mnemonicPhrase : ''
 				return phrase || null

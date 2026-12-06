@@ -115,7 +115,7 @@ export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onNative
 				setDigits('')
 				setSnap(applyFlowEvent(snap, 'submit_match'))
 				// The page unlock succeeded. The native side is checked before the app content mounts (rev2 §3–4, 2026-11-20).
-				const outcome = await afterUiUnlock({ shell: isShellContext(), eoa: currentAccountEoa(), passcode }, nativeUnlockDeps())
+				const outcome = await afterUiUnlock({ shell: isShellContext(), eoa: currentAccountEoa(), passcode, identity: res.identity }, nativeUnlockDeps())
 				if (outcome === 'continue') {
 					// unit e: the UI unlock is the only unlock record for chat access (per account).
 					unlockChatAccess(currentAccountEoa() ?? '')

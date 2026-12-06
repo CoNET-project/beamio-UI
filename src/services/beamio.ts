@@ -1876,8 +1876,11 @@ const encodePersistBlob = async (temp: encrypt_keys_object): Promise<string> =>
 /** Device-key plaintext migration is removed (unit f3, 2026-11-22): no wrap is made here, so the result is always 'none'. */
 const runPlainWalletMigration = (): Promise<PlainMigration> => Promise.resolve('none' as const)
 
-/** Result of a passcode operation; `retryAfterMs` is set while a wait applies. */
-export type VaultOpResult = { ok: true } | { ok: false; reason: string; retryAfterMs?: number; attempts?: number }
+/**
+ * Result of a passcode operation; `retryAfterMs` is set while a wait applies. `identity` is set only by the unlock:
+ * 'mismatch' means the envelope, the derived address and the record keyID disagree.
+ */
+export type VaultOpResult = { ok: true; identity?: 'match' | 'mismatch' } | { ok: false; reason: string; retryAfterMs?: number; attempts?: number }
 
 /** Account has a passcode on (wrap records). */
 export const walletVaultHasPasscode = async (): Promise<boolean> => {
@@ -1893,7 +1896,7 @@ export const unlockWalletVaultWithPasscode = async (passcode: string): Promise<V
   const res = await unlockWalletPasscode(walletStores(), passcode, Date.now())
   checkStorageInFlight = null
   if (!res.ok) return res
-  return { ok: true }
+  return { ok: true, identity: res.identity }
 }
 
 /** Turns the passcode on. The caller must have the wallet loaded (the in-memory secrets are what gets wrapped). */

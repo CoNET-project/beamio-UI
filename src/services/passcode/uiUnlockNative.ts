@@ -74,9 +74,12 @@ export async function confirmV4AnswerUnlock(eoa: string, voice: NativeVoiceV4Bri
 }
 
 export async function afterUiUnlock(
-	args: { shell: boolean; eoa: string | null; passcode: string },
+	args: { shell: boolean; eoa: string | null; passcode: string; identity?: 'match' | 'mismatch' },
 	deps: UiUnlockNativeDeps,
 ): Promise<NativeAfterUnlock> {
+	// The page record's keyID, its envelope and the decrypted address disagree (walletVault unlock): the existing mismatch outcome
+	// (PasscodeLockScreen calls onNativeMismatch). Nothing is synced, in the browser or in the shell.
+	if (args.identity === 'mismatch') return 'mismatch'
 	if (!args.shell) return 'continue'
 	const syncCipher = async (eoa: string): Promise<boolean> => {
 		if (!deps.readCipher || !deps.syncCipher) return false
