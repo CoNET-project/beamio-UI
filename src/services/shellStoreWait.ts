@@ -81,6 +81,15 @@ export function notReadyClass(input: { persistent: boolean; retryable: unknown }
 /** The automatic re-reads of a bounded not_ready: 0.5, 1, 2, 4, 8 seconds, then the explicit error (no further automatic read). */
 export const NOT_READY_BOUNDED_DELAYS_MS: readonly number[] = [500, 1000, 2000, 4000, 8000]
 
+/**
+ * F4: the store is migrating or its import is not done. The same answer that shellStorageErrorReason maps to native_retry, given its own
+ * label so that the gate can end this wait at the 12 s read deadline. Every other native_retry message keeps its label (a native lock, a
+ * timeout, an untrusted source are not ended by the deadline). Null for any other message.
+ */
+export function shellStorePendingReason(message: string): 'native_store_pending' | null {
+	return /shell_record_(migrating|import_not_done)\b/.test(message) ? 'native_store_pending' : null
+}
+
 export function shellStorageErrorReason(message: string): 'native_retry' | 'native_reading' | 'native_unreadable' | 'native_recovery_needed' | 'native_record' | 'app_update_required' | 'native_locked' | 'native_not_ready_bounded' | 'native_not_ready_final' | 'native_passcode_not_provided' {
 	// v162 not_ready classes (v4): the explicit ceilings. The class is carried by the message (shell_record_not_ready_<class>).
 	if (/shell_record_not_ready_zero\b|shell_record_not_ready_persistent\b/.test(message)) return 'native_not_ready_final'

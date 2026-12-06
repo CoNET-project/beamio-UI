@@ -18,7 +18,7 @@ import { ACTIVE_RECORD_DOC, activePointerValue, activeRecordDocId, groupDocId, m
 import { keepStoredChats, keepMemoryChats, withoutPeerArmorForShell, planBrowserWrite } from './chatsFloor'
 import { fallbackStartOutcome, nativeRecordFallbackOf, noteShellRecordFallback, OLD_SHELL_UPGRADE_REASON, type ShellRecordFallbackReason } from './shellRecordFallback'
 import { buildShellRecordWriteCommand, shellRecordAsWalletRecord, shellRecordRead, shellRecordWrite, prepareShellFreshWrite, validatedCopyAccount } from './shellRecordStore'
-import { isPasscodeNotProvidedAnswer, isUntrustedSourceAnswer, shellStorageErrorReason } from './shellStoreWait'
+import { isPasscodeNotProvidedAnswer, isUntrustedSourceAnswer, shellStorageErrorReason, shellStorePendingReason } from './shellStoreWait'
 import { setShellReadHold } from './shellTerminalState'
 import { commitStoredRead, type StoredReadEffects } from './walletCopyCommit'
 import { assertNoPgpPrivate } from './shellRecordSanitizer'
@@ -1365,7 +1365,7 @@ export const createOrGetWallet = async (secretPhrase: string | null, initAccount
 export type CheckStorageResult =
   | { status: 'loaded'; data: encrypt_keys_object; copyValidated?: true }
   | { status: 'empty' }
-  | { status: 'unavailable'; reason: 'timeout' | 'indexeddb' | 'invalid_document' | 'vault_unreadable' | 'native_record' | 'native_recovery_needed' | 'native_retry' | 'native_reading' | 'native_unreadable' | 'native_locked' | 'eoa_mismatch' | 'app_update_required' | 'old_shell_upgrade_required' | 'native_not_ready_bounded' | 'native_not_ready_final' | 'native_passcode_not_provided' | 'invalid_phrase' }
+  | { status: 'unavailable'; reason: 'timeout' | 'indexeddb' | 'invalid_document' | 'vault_unreadable' | 'native_record' | 'native_recovery_needed' | 'native_retry' | 'native_store_pending' | 'native_reading' | 'native_unreadable' | 'native_locked' | 'eoa_mismatch' | 'app_update_required' | 'old_shell_upgrade_required' | 'native_not_ready_bounded' | 'native_not_ready_final' | 'native_passcode_not_provided' | 'invalid_phrase' }
   /** Encrypted with a passcode and not unlocked yet. Never treated as empty: the gate asks for the passcode. */
   | { status: 'locked' }
 
@@ -2189,7 +2189,7 @@ const shellNativeFirstRead = async (options: { probe?: boolean }): Promise<Shell
     const fallback = nativeRecordFallbackOf(msg)
     if (fallback) return { kind: 'fallback', reason: fallback.reason }
     // the store is not ready yet (migrating, import not done): a wait and a retry, never onboarding and never the old store.
-    return { kind: 'result', result: { status: 'unavailable', reason: shellStorageErrorReason(msg) } }
+    return { kind: 'result', result: { status: 'unavailable', reason: shellStorePendingReason(msg) ?? shellStorageErrorReason(msg) } }
   }
   if (validatedEoa !== null && rec) {
     // draft 21.8 step 1: the copy is validated natively. The native account must be this account (no_key is the expected answer

@@ -520,6 +520,13 @@ export default function AppEntryGate() {
 		goOnboarding(false)
 	}
 
+	/** F4: a wait that the 12 s read deadline ends. It starts the same clock as a read failure (readFailureDue); once the deadline has passed
+	 *  the start goes to the onboarding with its stored data kept (openOnboardingAfterReadFailure). Returns true when it went there. */
+	const endWaitAtReadDeadline = (reqId: string, cause: string): boolean => {
+		if (!readFailureDue(false)) return false
+		openOnboardingAfterReadFailure(reqId, cause)
+		return true
+	}
 	// PM 2026-12-05 (2): the 12 s timer's callback. The state at the firing decides: no read failure, a valid phrase, a pending passcode sync,
 	// Home already shown, or no start means nothing to do. Otherwise the start goes to the onboarding as an unreadable record (data kept).
 	readDeadlineFireRef.current = () => {
@@ -613,6 +620,8 @@ export default function AppEntryGate() {
 		// SHELL_SCREEN_REASONS keep their own screen (terminal decisions of the existing rules, or the eoa stop).
 		if (nativeShell && !SHELL_SCREEN_REASONS.has(reason)) {
 			publishNativePwaLog('info', `[AppEntryGate] shell start: ${reason} is not a decision yet: background re-read (no screen, no button, nothing deleted)`)
+			// F4: a store that is migrating or whose import is not done ends at the 12 s read deadline: the onboarding, stored data kept
+			if (reason === 'native_store_pending' && endWaitAtReadDeadline(lateReadRef.current.startReqId ?? 'shell-store', `shell store pending (${reason})`)) return
 			startupWait(`shell background: ${reason}`, shellWaitCodeOf(reason))
 			return
 		}
@@ -1494,6 +1503,8 @@ export default function AppEntryGate() {
 			// 2026-11-30: the trusted pre-read has just answered absent. An address from walletStatus is not a mnemonic: the home is not opened on it,
 			// no write permit is opened, and the onboarding is not entered either (the native side still holds a wallet). A hold with a retry.
 			publishNativePwaLog('warn', `[AppEntryGate] pre-read absent but walletStatus ${ws.status} has no readable wallet record here: hold (no home on the address, no write permit, no onboarding)`)
+			// F4: the hold ends at the 12 s read deadline; 'proceed_unreadable' opens the onboarding with no explicit-empty signal, stored data kept
+			if (readFailureDue(false)) return 'proceed_unreadable'
 			logStartRoute(reqId, 'none_yet')
 			startupWait(`onboarding confirmation walletStatus ${ws.status} without a readable wallet record: hold`, 'status_not_no_key')
 			return 'handled'
@@ -1636,6 +1647,8 @@ export default function AppEntryGate() {
 			}
 			// the spec (write_failed): a real write or read-back failure keeps the data and waits; it is never reported as a missing record.
 			publishNativePwaLog('warn', `[AppEntryGate] pre-read write-back not confirmed (${verdict}): startup wait, the next read asks again`)
+			// F4: the write-back wait ends at the 12 s read deadline (onboarding, stored data kept)
+			if (endWaitAtReadDeadline(reqId, 'pre-read write-back not confirmed (12 s)')) return
 			startupWait('pre-read write-back not confirmed', 'write_failed')
 			return
 		}
