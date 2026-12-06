@@ -105,7 +105,7 @@ describe('removed formats are refused, never decrypted, bytes unchanged', () => 
 	})
 })
 
-describe('the mnemonic record is the f1 mnemonic-cipher-format v3 envelope', () => {
+describe('the mnemonic record is the V4 envelope (write format; V3 is read only)', () => {
 	// f1 check 3 derives the address from the phrase, so this case uses a real BIP-39 test phrase and its address (public test vector)
 	const PH = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 	const PH_EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
@@ -114,8 +114,9 @@ describe('the mnemonic record is the f1 mnemonic-cipher-format v3 envelope', () 
 		const m = memoryStores(phraseWallet())
 		expect((await setWalletPasscode(m.stores, PASS, phraseWallet())).ok).toBe(true)
 		const stored = JSON.parse(m.raw() as string) as { mnemonicPhrase: Record<string, unknown> }
-		expect(stored.mnemonicPhrase).toMatchObject({ v: 3, mode: 'passcode', kdf: MCF3_KDF, alg: 'AES-256-GCM', eoa: PH_EOA })
-		expect(Object.keys(stored.mnemonicPhrase).sort()).toEqual(['alg', 'ct', 'eoa', 'iv', 'kdf', 'mode', 'salt', 'v'])
+		// c2: the write format is V4 (no eoa in the envelope; the account is known only once it is opened)
+		expect(stored.mnemonicPhrase).toMatchObject({ v: 4, mode: 'passcode', kdf: MCF3_KDF, alg: 'AES-256-GCM' })
+		expect(Object.keys(stored.mnemonicPhrase).sort()).toEqual(['alg', 'ct', 'iv', 'kdf', 'mode', 'salt', 'v'])
 		expect(await openMnemonicV3(stored.mnemonicPhrase, PASS)).toEqual({ code: 'ok', phrase: PH, eoa: PH_EOA })
 		expect(await openMnemonicV3(stored.mnemonicPhrase, WRONG)).toEqual({ code: 'unlock_failed' })
 	}, 120_000)

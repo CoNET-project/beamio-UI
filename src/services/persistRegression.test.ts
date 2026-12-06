@@ -388,7 +388,7 @@ describe('persistInitRecord through the production path, shell and browser (synt
 			const calls = (globalThis as { __cipherSyncCalls?: Array<{ command: string; cipher: Loose; passcode?: string }> }).__cipherSyncCalls ?? []
 			expect(calls).toHaveLength(1)
 			expect(calls[0].command).toBe('pwaWalletSync')
-			expect(calls[0].cipher).toMatchObject({ v: 3, mode: 'passcode', alg: 'AES-256-GCM' })
+			expect(calls[0].cipher).toMatchObject({ v: 4, mode: 'passcode', alg: 'AES-256-GCM' })
 			expect(calls[0].passcode).toBe(P1)
 		})
 
@@ -403,7 +403,7 @@ describe('persistInitRecord through the production path, shell and browser (synt
 				const res = await mod.setWalletVaultPasscode(P1)
 				expect(res).toMatchObject({ ok: false, reason: 'sync_pending' })
 				expect(calls).toHaveLength(1)
-				expect(calls[0][0]).toMatchObject({ v: 3, mode: 'passcode' })
+				expect(calls[0][0]).toMatchObject({ v: 4, mode: 'passcode' })
 				expect(calls[0][1]).toBe(base.rec.profiles[0].keyID.toLowerCase())
 			} finally {
 				;(globalThis as { __cipherReply?: string }).__cipherReply = undefined

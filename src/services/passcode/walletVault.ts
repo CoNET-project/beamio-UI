@@ -11,7 +11,7 @@ import { ethers } from 'ethers'
 import { checkPasscodePolicy, type PasscodeReason } from './passcodeRules'
 import { type AttemptState, ZERO_ATTEMPTS, afterFailure, afterRollback, gateAt, LOCK_MS } from './passcodeBackoff'
 import type { AttemptRecordStore } from './passcodeWrapStore'
-import { openMnemonicV3, openMnemonicV3WithKey, sealMnemonicV3WithKey } from './mnemonicCipherV3'
+import { openMnemonicV3, openMnemonicV3WithKey, sealMnemonicV4WithKey } from './mnemonicCipherV3'
 import { disablePasscodeThenSync } from '../passcodeDisableSync'
 import { setPasscodeThenSync } from '../passcodeSetSync'
 import { isShellContext } from '../shellContext'
@@ -35,13 +35,13 @@ import {
 const MNEMONIC_FIELD = 'mnemonicPhrase'
 
 /**
- * Seals one slot under the account key. The mnemonic is the f1 mnemonic-cipher-format v3 envelope (sealMnemonicV3WithKey, decision
+ * Seals one slot under the account key. The mnemonic is the V4 envelope, written by sealMnemonicV4WithKey (no account in it; V3 is read only, decision
  * section 0). The other passcode fields (privateKeyArmor, pgpPrivateKeyArmored) keep the wallet wrap (walletWrap.wrapField),
  * same key and same salt, AAD bound to the field name and the account (decision). Every seal uses a new random IV.
  */
 async function sealSlot(key: CryptoKey, salt: Uint8Array, slot: Slot, value: string): Promise<WrapRecord> {
 	if (slot.field === MNEMONIC_FIELD) {
-		const env = await sealMnemonicV3WithKey(key, salt, value, slot.eoa, randomBytes(12))
+		const env = await sealMnemonicV4WithKey(key, salt, value, randomBytes(12))
 		if ('code' in env) throw new VaultError('mnemonic_seal_refused')
 		return env as unknown as WrapRecord
 	}
@@ -395,7 +395,7 @@ export type SetResult =
 	| { ok: false; reason: 'weak'; problem: PasscodeReason }
 	| { ok: false; reason: 'locked' | 'error' | 'format' | 'no_passcode' | 'backoff' | 'wrong_passcode'; retryAfterMs?: number }
 	/** The record is written and read back, but the shell has not confirmed the first sync: not a completed set (f3 follow-up, item 3). */
-	| { ok: false; reason: 'sync_pending'; cipher: Loose }
+	| { ok: false; reason: 'sync_pending'; cipher: Loose; eoa: string }
 
 /**
  * The first pwaWalletSync with the passcode (set or change). Injected by the product path (beamio.ts, f2's cipher sender); absent in
@@ -452,7 +452,7 @@ export async function setWalletPasscode(stores: WalletStores, passcode: string, 
 		})
 		if (outcome === 'complete') return { ok: true }
 		// the record was written and read back before the sync: the set is pending, not complete (the UI must not show it as on)
-		if (outcome === 'sync_not_completed' && sealed) return { ok: false, reason: 'sync_pending', cipher: sealed }
+		if (outcome === 'sync_not_completed' && sealed) return { ok: false, reason: 'sync_pending', cipher: sealed, eoa: acct }
 		return { ok: false, reason: 'error' }
 	} catch {
 		return { ok: false, reason: 'error' }

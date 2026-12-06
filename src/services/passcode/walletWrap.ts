@@ -160,6 +160,8 @@ export function isLegacyWrapRecord(x: unknown): boolean {
 
 export function isWrapRecord(x: unknown): x is WrapRecord {
 	const r = x as WrapRecord | null
+	// c2: the V4 mnemonic envelope (the mnemonic slot's write format) is a passcode record with no eoa: the account is known only once it is opened
+	if (!!r && typeof r === 'object' && (r as { v?: unknown }).v === 4 && r.mode === 'passcode' && typeof r.salt === 'string' && typeof r.ct === 'string' && typeof r.iv === 'string') return true
 	return (
 		!!r &&
 		typeof r === 'object' &&

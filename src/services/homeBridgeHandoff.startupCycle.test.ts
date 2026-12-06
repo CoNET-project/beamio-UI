@@ -25,7 +25,7 @@ jest.mock('./pwaWalletSyncTransport', () => ({
 }))
 jest.mock('./nativeWallet', () => ({ notifyNativeWalletReady: jest.fn(), rememberNativeEoa: jest.fn() }))
 jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: jest.fn() }))
-jest.mock('./passcode/mnemonicCipherV3', () => ({ sealMnemonicV3: async () => ({ v: 3 }) }))
+jest.mock('./passcode/mnemonicCipherV3', () => ({ sealMnemonicV4: async () => ({ v: 4 }) }))
 let mockSeqNo = 100
 jest.mock('./shellTxSeq', () => ({ nextShellTxSeq: () => ++mockSeqNo }))
 

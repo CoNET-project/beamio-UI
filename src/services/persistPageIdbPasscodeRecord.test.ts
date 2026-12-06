@@ -263,7 +263,7 @@ describe('M6 entry (b): the page record for a ciphertext pre-read is the passcod
 		expect(json).not.toContain(key)
 		expect(json).not.toContain(key.slice(2))
 		// the mnemonic slot is the v3 envelope of this account
-		expect(rec.mnemonicPhrase).toMatchObject({ v: 3, mode: 'passcode', alg: 'AES-256-GCM', eoa })
+		expect(rec.mnemonicPhrase).toMatchObject({ v: 4, mode: 'passcode', alg: 'AES-256-GCM' })
 		// exactly one sync: the page's envelope with the passcode just typed, and no phrase
 		const calls = (globalThis as unknown as { __cipherSyncCalls: Array<{ command: string; cipher: Loose; passcode?: string }> }).__cipherSyncCalls
 		expect(calls.length).toBe(1)
@@ -283,7 +283,7 @@ describe('M6 entry (b): the page record for a ciphertext pre-read is the passcod
 		const read = await mod.readPageIdbInit()
 		expect(read.status).not.toBe('valid')
 		const env = await mod.readPageCipherEnvelope()
-		expect(env).toMatchObject({ v: 3, eoa })
+		expect(env).toMatchObject({ v: 4 })
 	})
 
 	it('a refused write (a weak passcode) writes nothing and sends nothing; the data is untouched', async () => {

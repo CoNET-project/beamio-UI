@@ -8,18 +8,22 @@
 export type PageMnemonicField =
 	| { kind: 'absent' }
 	| { kind: 'phrase'; phrase: string }
-	| { kind: 'envelope'; envelope: Record<string, unknown> & { eoa: string } }
+	| { kind: 'envelope'; envelope: Record<string, unknown> & { eoa?: string } }
 	| { kind: 'other' }
 
 const EOA_RE = /^0x[0-9a-fA-F]{40}$/
 
-/** Structural check of the v3 envelope (f1 mnemonic-cipher-format v3). Nothing is decrypted. */
-export function isMnemonicCipherEnvelope(x: unknown): x is Record<string, unknown> & { eoa: string } {
+/**
+ * Structural check of a passcode mnemonic envelope, V3 (read only, legacy: carries eoa) or V4 (the write format, no eoa: the account is
+ * only known after the passcode opens it). Nothing is decrypted. A V4 envelope's `eoa` is absent.
+ */
+export function isMnemonicCipherEnvelope(x: unknown): x is Record<string, unknown> & { eoa?: string } {
 	if (!x || typeof x !== 'object' || Array.isArray(x)) return false
 	const e = x as Record<string, unknown>
-	if (e.v !== 3 || e.mode !== 'passcode' || e.alg !== 'AES-256-GCM') return false
+	if (e.mode !== 'passcode' || e.alg !== 'AES-256-GCM') return false
 	if (typeof e.kdf !== 'string' || typeof e.salt !== 'string' || typeof e.iv !== 'string' || typeof e.ct !== 'string') return false
-	return typeof e.eoa === 'string' && EOA_RE.test(e.eoa)
+	if (e.v === 4) return true
+	return e.v === 3 && typeof e.eoa === 'string' && EOA_RE.test(e.eoa)
 }
 
 export function pageMnemonicField(data: unknown): PageMnemonicField {

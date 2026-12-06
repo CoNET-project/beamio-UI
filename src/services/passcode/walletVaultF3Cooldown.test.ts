@@ -209,7 +209,7 @@ describe('set passcode: the first pwaWalletSync with the passcode completes the 
 		expect(r).toEqual({ ok: true })
 		expect(firstSync).toHaveBeenCalledTimes(1)
 		const [env, pc] = firstSync.mock.calls[0] as unknown as [Record<string, unknown>, string]
-		expect(env).toMatchObject({ v: 3, mode: 'passcode', alg: 'AES-256-GCM', eoa: EOA.toLowerCase() })
+		expect(env).toMatchObject({ v: 4, mode: 'passcode', alg: 'AES-256-GCM' })
 		expect(pc).toBe(PASS)
 	}, 120_000)
 
@@ -251,7 +251,7 @@ describe('set passcode: the shell must inject the first sync; a pending sync is 
 		expect(r.ok).toBe(false)
 		expect(r).toMatchObject({ reason: 'sync_pending' })
 		const stored = (await h.stores.readInit()) as { mnemonicPhrase: Record<string, unknown> }
-		expect(stored.mnemonicPhrase).toMatchObject({ v: 3, mode: 'passcode' })
+		expect(stored.mnemonicPhrase).toMatchObject({ v: 4, mode: 'passcode' })
 		expect((r as { cipher: unknown }).cipher).toEqual(stored.mnemonicPhrase)
 	}, 120_000)
 })

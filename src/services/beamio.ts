@@ -118,6 +118,7 @@ import {
 	hasUnrecognizedSecret,
 } from '@/utils/consumerWalletGate'
 import { mnemonicEoaVerdict, validMnemonicEoa } from '@/utils/consumerWalletGate'
+import { openMnemonicV3 } from './passcode/mnemonicCipherV3'
 import { browserMnemonicEntrySignal, recoverAllowed, recoverSourceOf } from '@/services/accountJudgement'
 import { reuseKeepsKey } from '@/services/reuseKeepsKey'
 import { isLocallyCreatedAccount, markLocallyCreatedAccount } from '@/services/localAccountCreation'
@@ -1927,20 +1928,21 @@ const firstSyncWithPasscode = async (envelope: Loose, passcode: string): Promise
  * A pending first sync (sync_pending) goes to the app's existing background sync mechanism (passcode/syncPendingHandoff). C20 (decision 12):
  * the resend carries the passcode. The passcode is held in memory only, until that cipher sync is confirmed; it is never stored or logged.
  */
-const handOffPendingSet = (cipher: Loose, passcode: string): void => {
+const handOffPendingSet = (cipher: Loose, passcode: string, eoa: string): void => {
   // C21 (decision 18): the passcode is held with its ciphertext, and released at once when no mechanism takes it
+  // c2: the account comes from the write (the V4 envelope carries no eoa)
   handOffWithPasscodeHold({
-    eoa: String(cipher.eoa ?? ''),
+    eoa,
     ct: String(cipher.ct ?? ''),
     passcode,
-    handOff: () => handOffSyncPending(cipher, String(cipher.eoa ?? ''), passcode),
+    handOff: () => handOffSyncPending(cipher, eoa, passcode),
   })
 }
 
 export const setWalletVaultPasscode = async (passcode: string): Promise<SetResult> => {
   if (!CoNET_Data?.profiles?.length) return { ok: false, reason: 'error' }
   const res = await setWalletPasscode(walletStores(), passcode, CoNET_Data as unknown as Loose, firstSyncWithPasscode)
-  if (!res.ok && res.reason === 'sync_pending') handOffPendingSet(res.cipher, passcode)
+  if (!res.ok && res.reason === 'sync_pending') handOffPendingSet(res.cipher, passcode, res.eoa)
   checkStorageInFlight = null
   if (res.ok) {
     // C21 (decision 18): a completed passcode set leaves no held passcode behind
@@ -1952,7 +1954,7 @@ export const setWalletVaultPasscode = async (passcode: string): Promise<SetResul
 
 export const changeWalletVaultPasscode = async (oldPasscode: string, newPasscode: string): Promise<VaultOpResult | SetResult> => {
   const res = await changeWalletPasscode(walletStores(), oldPasscode, newPasscode, Date.now(), firstSyncWithPasscode)
-  if (!res.ok && 'reason' in res && res.reason === 'sync_pending') handOffPendingSet(res.cipher, newPasscode)
+  if (!res.ok && 'reason' in res && res.reason === 'sync_pending') handOffPendingSet(res.cipher, newPasscode, res.eoa)
   checkStorageInFlight = null
   // C21 (decision 18): the old passcode is no longer valid after a successful change; its held copy is released
   if (res.ok) releaseAllPasscodeHolds()
@@ -2604,12 +2606,13 @@ export const persistPageIdbPasscodeRecord = async (record: Loose, phrase: string
   } catch {
     return targetChanged ? 'target_changed' : 'write_failed'
   }
-  if (!res.ok && res.reason === 'sync_pending') handOffPendingSet(res.cipher, passcode)
+  if (!res.ok && res.reason === 'sync_pending') handOffPendingSet(res.cipher, passcode, res.eoa)
   else if (!res.ok) return 'write_failed'
   const env = await readPageCipherEnvelope()
   if (!env) return 'readback_absent'
-  void phrase
-  return String(env.eoa ?? '').toLowerCase() === want ? 'verified' : 'readback_mismatch'
+  // c2: the V4 envelope carries no eoa. The readback opens it with the passcode and compares the account derived from the phrase with this account
+  const opened = await openMnemonicV3(env, passcode)
+  return opened.code === 'ok' && opened.eoa.toLowerCase() === want && opened.phrase === phrase.trim() ? 'verified' : 'readback_mismatch'
 }
 
 export const persistPageIdbMnemonic = async (record: Loose, phrase: string, eoa: string, opts?: { canCommit?: () => boolean; replaceDamaged?: boolean }): Promise<PageIdbWriteResult> => {

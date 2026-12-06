@@ -15,7 +15,7 @@ import {
 	pwaWalletSyncTransportAvailable,
 } from './pwaWalletSyncTransport'
 import { SHELL_MNEMONIC_SYNC_COMMAND } from './shellMnemonicSync'
-import { sealMnemonicV3, type MnemonicCipherEnvelopeV3 } from './passcode/mnemonicCipherV3'
+import { sealMnemonicV4, type MnemonicCipherEnvelopeV4 } from './passcode/mnemonicCipherV3'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { setHomeHandoffEgressState } from './homeHandoffEgressGuard'
 import { ethers } from 'ethers'
@@ -256,8 +256,8 @@ export function isHomeHandoffDone(): boolean {
 
 export type HomeHandoffResult = 'browser' | 'skipped' | 'ok' | 'retry' | 'unavailable'
 
-function isEnvelope(v: unknown): v is MnemonicCipherEnvelopeV3 {
-	return !!v && typeof v === 'object' && (v as { v?: unknown }).v === 3
+function isEnvelope(v: unknown): v is MnemonicCipherEnvelopeV4 {
+	return !!v && typeof v === 'object' && (v as { v?: unknown }).v === 4
 }
 
 type HandoffOutcome = { result: HomeHandoffResult; stage: string; code: string; seq: number; mode: string }
@@ -298,7 +298,7 @@ async function attemptHomeHandoff(generation: number): Promise<HandoffOutcome> {
 	try {
 		let reply
 		if (p.passcode) {
-			const sealed = await sealMnemonicV3(p.phrase, p.eoa, p.passcode)
+			const sealed = await sealMnemonicV4(p.phrase, p.passcode)
 			if (!isEnvelope(sealed)) {
 				if (handoffGeneration === generation) publishHandoffView({ kind: 'failed', generation, eoa: p.eoa, seq, code: 'seal_failed', origin: p.origin })
 				return { result: 'unavailable', stage: 'seal', code: 'seal_failed', seq, mode }

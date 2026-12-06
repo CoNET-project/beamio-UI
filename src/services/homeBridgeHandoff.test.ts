@@ -9,7 +9,7 @@ const mockIsCashTreesNativeWebView = jest.fn(() => false)
 const mockPwaWalletSyncTransportAvailable = jest.fn(() => true)
 const mockSendPwaWalletSync = jest.fn(async () => ({ code: 'ok' as const }))
 const mockSendPwaWalletSyncCipher = jest.fn(async () => ({ code: 'ok' as const }))
-const mockSealMnemonicV3 = jest.fn(async () => ({ v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'AA==', iv: 'AA==', ct: 'AA==', eoa: EOA }))
+const mockSealMnemonicV4 = jest.fn(async () => ({ v: 4, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'AA==', iv: 'AA==', ct: 'AA==' }))
 const mockNextShellTxSeq = jest.fn(() => 42)
 
 jest.mock('@/utils/cashTreesNativeNfc', () => ({
@@ -23,7 +23,7 @@ jest.mock('./pwaWalletSyncTransport', () => ({
 }))
 
 jest.mock('./passcode/mnemonicCipherV3', () => ({
-	sealMnemonicV3: (...args: unknown[]) => mockSealMnemonicV3(...args),
+	sealMnemonicV4: (...args: unknown[]) => mockSealMnemonicV4(...args),
 }))
 
 const mockNotifyNativeWalletReady = jest.fn()
@@ -68,7 +68,7 @@ describe('homeBridgeHandoff', () => {
 		mockPwaWalletSyncTransportAvailable.mockReturnValue(true)
 		mockSendPwaWalletSync.mockResolvedValue({ code: 'ok' })
 		mockSendPwaWalletSyncCipher.mockResolvedValue({ code: 'ok' })
-		mockSealMnemonicV3.mockResolvedValue({ v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'AA==', iv: 'AA==', ct: 'AA==', eoa: EOA })
+		mockSealMnemonicV4.mockResolvedValue({ v: 4, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'AA==', iv: 'AA==', ct: 'AA==' })
 		mockNextShellTxSeq.mockReturnValue(42)
 	})
 
@@ -107,8 +107,8 @@ describe('homeBridgeHandoff', () => {
 		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'x', origin: 'import', passcode: '123456' })
 		expect(peekPendingHomeMnemonicHandoff()).toMatchObject({ origin: 'import', passcode: '123456' })
 		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('ok')
-		expect(mockSealMnemonicV3).toHaveBeenCalledWith(PHRASE, EOA, '123456')
-		expect(mockSendPwaWalletSyncCipher).toHaveBeenCalledWith('pwaWalletSync', 42, expect.objectContaining({ v: 3, eoa: EOA }), '123456')
+		expect(mockSealMnemonicV4).toHaveBeenCalledWith(PHRASE, '123456')
+		expect(mockSendPwaWalletSyncCipher).toHaveBeenCalledWith('pwaWalletSync', 42, expect.objectContaining({ v: 4 }), '123456')
 		expect(mockSendPwaWalletSync).not.toHaveBeenCalled()
 	})
 

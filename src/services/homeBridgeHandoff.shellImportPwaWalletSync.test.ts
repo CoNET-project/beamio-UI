@@ -10,14 +10,14 @@ const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon 
 const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
 const SEQ = 42
 const REQ_ID = 900000000 + SEQ
-const ENVELOPE = { v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'AA==', iv: 'AA==', ct: 'AA==', eoa: EOA }
+const ENVELOPE = { v: 4, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'AA==', iv: 'AA==', ct: 'AA==' }
 
 const mockIsCashTreesNativeWebView = jest.fn(() => true)
 const mockGetCashTreesNativeNfcHost = jest.fn(() => 'ios' as const)
 const mockShellRecordTransportKind = jest.fn(() => 'chat' as const)
 const mockSendShellWalletSyncCommand = jest.fn()
 const mockProbeNativeCapabilities = jest.fn()
-const mockSealMnemonicV3 = jest.fn(async () => ENVELOPE)
+const mockSealMnemonicV4 = jest.fn(async () => ENVELOPE)
 const mockRememberNativeEoa = jest.fn()
 const mockNotifyNativeWalletReady = jest.fn()
 const mockPublishNativePwaLog = jest.fn()
@@ -43,7 +43,7 @@ jest.mock('./nativeChatRouteRegister', () => ({
 }))
 
 jest.mock('./passcode/mnemonicCipherV3', () => ({
-	sealMnemonicV3: (...args: unknown[]) => mockSealMnemonicV3(...args),
+	sealMnemonicV4: (...args: unknown[]) => mockSealMnemonicV4(...args),
 	// The send side opens the cipher before it sends (SPEC v4 §3). The fixture envelope is not a real seal, so it opens here to the public phrase.
 	openMnemonicV3: async () => ({ code: 'ok', phrase: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about' }),
 }))
@@ -89,7 +89,7 @@ beforeEach(() => {
 	// The shell's capability answer lists no capability at all.
 	mockProbeNativeCapabilities.mockResolvedValue({ answered: true, capabilities: [] })
 	mockSendShellWalletSyncCommand.mockResolvedValue(shellAck({ sync: 'updated' }))
-	mockSealMnemonicV3.mockResolvedValue(ENVELOPE)
+	mockSealMnemonicV4.mockResolvedValue(ENVELOPE)
 })
 
 afterEach(() => {
@@ -112,7 +112,7 @@ describe('C19 shell import uses pwaWalletSync with no recovery capability', () =
 		mockSendShellWalletSyncCommand.mockResolvedValue(shellAck({ code: 'ok', stored: true, readback: 'match', decrypted: true }))
 		setPendingHomeMnemonicHandoff({ eoa: EOA, phrase: PHRASE, tag: 'x', origin: 'import', passcode: '123456' })
 		await expect(runColdStartHomeHandoffOnce()).resolves.toBe('ok')
-		expect(mockSealMnemonicV3).toHaveBeenCalledWith(PHRASE, EOA, '123456')
+		expect(mockSealMnemonicV4).toHaveBeenCalledWith(PHRASE, '123456')
 		expect(mockSendShellWalletSyncCommand).toHaveBeenCalledTimes(1)
 		expect(mockSendShellWalletSyncCommand).toHaveBeenCalledWith({ type: 'pwaWalletSync', reqId: REQ_ID, cipher: ENVELOPE, passcode: '123456' })
 		expect(sentTypes()).toEqual(['pwaWalletSync'])

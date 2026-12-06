@@ -941,10 +941,11 @@ export default function AppEntryGate() {
 			const field = pageMnemonicField(read.data)
 			if (field.kind === 'envelope') {
 				const keyID = typeof read.data?.profiles?.[0]?.keyID === 'string' ? String(read.data.profiles[0].keyID).trim().toLowerCase() : ''
-				if (!keyID || keyID !== field.envelope.eoa) { pageRecordPasscodeRef.current = null; return UNKNOWN_PAGE_MNEMONIC }
+				// V4 (c2, the write format) carries no account: it is known only once the passcode opens it, so the keyID is not compared for V4 (守则: no record field decides entry)
+				if (field.envelope.v !== 4 && (!keyID || keyID !== field.envelope.eoa)) { pageRecordPasscodeRef.current = null; return UNKNOWN_PAGE_MNEMONIC }
 				sessionSawValidRef.current = true
-				pageRecordPasscodeRef.current = { eoa: String(field.envelope.eoa).trim().toLowerCase(), passcodeOn: true }
-				return { kind: 'valid_cipher', eoa: field.envelope.eoa, cipher: field.envelope }
+				pageRecordPasscodeRef.current = { eoa: String(field.envelope.eoa ?? '').trim().toLowerCase() || null, passcodeOn: true }
+				return { kind: 'valid_cipher', eoa: field.envelope.eoa ?? '', cipher: field.envelope }
 			}
 			// any other shape of the field is never "no mnemonic": unknown (hold, retry), never confirmed_empty and never onboarding
 			if (field.kind === 'other') { pageRecordPasscodeRef.current = null; return UNKNOWN_PAGE_MNEMONIC }
