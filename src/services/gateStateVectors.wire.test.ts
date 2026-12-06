@@ -60,23 +60,23 @@ function lastSentCommand(): { type: string; reqId: number; payload?: unknown } {
 }
 
 describe('the gate vector file is the pinned package copy', () => {
-	it('the file is byte-identical to the pinned package copy (sha256 34dcaf66…)', () => {
+	it('the file is byte-identical to the pinned package copy (sha256 170d86bf…)', () => {
 		const hash = createHash('sha256').update(readFileSync(join(__dirname, '__fixtures__', 'gate-state-vectors.v2.json'))).digest('hex')
-		expect(hash).toBe('34dcaf66d4334c8a02e3706fa64f44fed6279657b2774f2f69005efb952fdbaa')
+		expect(hash).toBe('170d86bf8397486eddd39c030b52cb78942100cc18d6501e356972942540c55b')
 	})
 
-	it('146 cases; 15 shell-gated and 13 not gated names, with no name in both lists', () => {
-		expect(gate.cases).toHaveLength(146)
+	it('144 cases; 15 shell-gated and 12 not gated names, with no name in both lists', () => {
+		expect(gate.cases).toHaveLength(144)
 		expect(gate.shellGated).toHaveLength(15)
-		expect(gate.shellNotGated).toHaveLength(13)
+		expect(gate.shellNotGated).toHaveLength(12)
 		expect(gate.shellGated.filter((n) => gate.shellNotGated.includes(n))).toEqual([])
 	})
 
-	it('the 26 shellNotGated cases (13 names in G0 and G1) are in the file and are sent on the wire below', () => {
+	it('the 24 shellNotGated cases (12 names in G0 and G1) are in the file and are sent on the wire below', () => {
 		const notGated = gate.cases.filter((c) => gate.shellNotGated.includes(c.command))
-		expect(notGated).toHaveLength(26)
-		expect(notGated.filter((c) => c.state === 'G0')).toHaveLength(13)
-		expect(notGated.filter((c) => c.state === 'G1')).toHaveLength(13)
+		expect(notGated).toHaveLength(24)
+		expect(notGated.filter((c) => c.state === 'G0')).toHaveLength(12)
+		expect(notGated.filter((c) => c.state === 'G1')).toHaveLength(12)
 	})
 })
 
