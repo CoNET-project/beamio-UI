@@ -55,8 +55,6 @@ export interface ShellChatStartDeps {
 	onLine: (line: string) => void
 	onActivity: () => void
 	log: (level: 'info' | 'warn' | 'error', message: string) => void
-	/** The public EOA kept from the last ok restore or create; '' when there is none. Not an identity basis. */
-	readPersistedEoa: () => string
 	/** true: no identity source, show "retry later"; false: the identity is read, clear it. */
 	setIdentityPending: (pending: boolean) => void
 	/** G1: init with the persisted EOA only; route and PGP keys are not sent. A refusal leaves the start waiting. */

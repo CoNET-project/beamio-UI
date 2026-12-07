@@ -47,7 +47,7 @@ import { createReceiptRouteTrust, createStoredTrustReader } from '@/services/rec
 import { gossipStartDecision, listenParamsFitAccount } from '@/services/historyClientBinding'
 import { readRecipientRecord, isRecipientReadError, RecipientReadError, RecipientInternalError, type RecipientLookup } from './recipientRecord'
 import { resolveSigningPrivateKeyArmor } from '@/utils/resolveSigningPrivateKeyArmor'
-import { readPersistedShellEoa, setShellIdentityPending } from './shellIdentitySource'
+import { setShellIdentityPending } from './shellIdentitySource'
 import { identityClosedSource, setIdentityClosed } from './shellIdentityClosed'
 import { captureHomeHandoffInitContext, clearReadyHandoffForActiveAccount, getHomeHandoffView, homeHandoffFailureCameFromImport, reportHomeHandoffInitResult, type HomeHandoffInitContext } from './homeBridgeHandoff'
 import { shellPageOwnerFromProfile } from './shellPageOwner'
@@ -656,7 +656,6 @@ const shellChatStartDeps = (ctx: {
 	homeHandoffContext: HomeHandoffInitContext | null
 }): ShellChatStartDeps => ({
 	readIdentity: readNativeIdentityPublic,
-	readPersistedEoa: readPersistedShellEoa,
 	initWithPersistedEoa: SHELL_G1_INIT_ENABLED
 		? (eoa, nodes) => initShellIdentityOnly(eoa, nodes as unknown as Parameters<typeof initShellIdentityOnly>[1])
 		: undefined,

@@ -23,13 +23,6 @@ describe('the public address is kept only on an ok native recovery exit or a cre
 		const create = read('pages/Home/CreateUsernamePinScreen.tsx')
 		expect(create).toMatch(/rememberNativeEoa\(wallet\)/)
 	})
-
-	it('the start file does not read the persisted address; the account comes from the native identity only', () => {
-		const src = read('services/shellChatStart.ts')
-		// the start does not read the persisted address (the declared dependency is supplied by chat.ts and never called here)
-			expect(src).not.toMatch(/readPersistedEoa\(\)/)
-		expect(src).not.toMatch(/readPersistedEoa\(\)[^\n]*\?\s*(enter|entry|started)/)
-	})
 })
 
 describe('the gate shows the retry state before the PGP notice', () => {

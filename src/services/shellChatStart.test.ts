@@ -54,7 +54,6 @@ function fakeDeps(identity: NativeIdentityPublic, overrides: Partial<ShellChatSt
 		onActivity: () => undefined,
 		log: (level, message) => rec('log', level, message),
 		retry: (reason) => rec('retry', reason),
-		readPersistedEoa: () => EOA,
 			initWithPersistedEoa: async () => ({ ok: false as const, reason: 'address_mismatch' }),
 			setIdentityPending: (p) => rec('setIdentityPending', p),
 			evaluatePgp: async () => ({ kind: 'unavailable' }),
@@ -389,8 +388,8 @@ describe('the start file never names the create command (creation is the user cl
 })
 
 describe('no identity source after a restart', () => {
-	it('an old not_ready answer stays neutral regardless of persisted EOA or G1 initializer', async () => {
-		const { deps, calls } = fakeDeps({ kind: 'not_ready' }, { readPersistedEoa: () => '' })
+	it('an old not_ready answer stays neutral, and the G1 initializer is not invoked', async () => {
+		const { deps, calls } = fakeDeps({ kind: 'not_ready' })
 		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
 		expect(calls.setIdentityPending).toEqual([[false]])
 		expect(calls.startListen).toBeUndefined()

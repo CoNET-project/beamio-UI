@@ -44,7 +44,6 @@ function deps(overrides: Partial<ShellChatStartDeps> = {}) {
 		onActivity: () => undefined,
 		log: () => undefined,
 		retry: () => undefined,
-		readPersistedEoa: () => EOA,
 		setIdentityPending: () => undefined,
 		setFirstIdentity: () => undefined,
 		evaluatePgp: async () => ({ kind: 'unavailable' }),
