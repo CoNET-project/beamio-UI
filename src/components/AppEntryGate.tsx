@@ -49,7 +49,7 @@ import { validNativeApp } from '@/services/callCapability'
 import { reportUiLocked } from '@/services/passcode/uiLockState'
 import { IDENTITY_CAPABILITY_MISSING } from '@/services/bridgeGuard'
 import { shellNotReadyWaitReason } from '@/services/shellNotReadyWait'
-import { NATIVE_WALLET_READY_EVENT, notifyNativeWalletReady, publicWalletSeed, reachNativeWallet, releaseInitLockedHold, rememberNativeEoa, takeInitRefusal } from '@/services/nativeWallet'
+import { NATIVE_WALLET_READY_EVENT, notifyNativeWalletReady, publicWalletSeed, reachNativeWallet, releaseInitLockedHold, rememberNativeEoa, takeInitRefusal, forgetNativeEoa } from '@/services/nativeWallet'
 import { readWalletEoaAddress, type WalletEoaAddressAnswer } from '@/services/walletEoaAddress'
 import { shellMnemonicSync } from '@/services/shellMnemonicSync'
 
@@ -1265,7 +1265,11 @@ export default function AppEntryGate() {
 			if (!payload) return
 			// v10 §六.1: a held record of another account is cleared (the account changed).
 			const held = readFailureRecord(failureStore())
-			if (held && !recordMatchesAccount(held, mnemonicEoa(payload.phrase))) clearFailureRecord(failureStore())
+			if (held && !recordMatchesAccount(held, mnemonicEoa(payload.phrase))) {
+					clearFailureRecord(failureStore())
+					// the account changed without a sign-out; the kept public address of the old account is forgotten, so no G1 init sends it for the new one
+					forgetNativeEoa()
+				}
 			// C1 (v10 §五): the pre-sync read of walletState and walletStatus. Locked, corrupt, unknown or timed out: held (pendingSync), not sent.
 			if ((await runSyncPreCheck(queryNativeWalletStateForPreCheck, queryNativeWalletStatusForPreCheck)) === 'pending') {
 				markPendingSync('pre_sync_locked_or_unknown')
