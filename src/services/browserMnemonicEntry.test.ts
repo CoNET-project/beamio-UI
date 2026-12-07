@@ -20,8 +20,8 @@ describe('browser entry uses a verified local mnemonic', () => {
 		expect(judgeBrowser(browserMnemonicEntrySignal({ status: 'unavailable' }))).toEqual({ account: 'undetermined', action: 'retry' })
 		expect(judgeBrowser(browserMnemonicEntrySignal({ status: 'locked' }))).toEqual({ account: 'undetermined', action: 'unlock' })
 	})
-	it('a phrase for another stored account is unknown, not empty', () => {
-		expect(judgeBrowser(browserMnemonicEntrySignal({ status: 'loaded', data: { ...keyOnly, profiles: [{ keyID: '0x1111111111111111111111111111111111111111' }], mnemonicPhrase: phrase } }))).toEqual({ account: 'undetermined', action: 'retry' })
+	it('a stored keyID that differs from the mnemonic-derived EOA does not decide the entry: the account is the derived EOA (J501 一 4, J489 W2)', () => {
+		expect(judgeBrowser(browserMnemonicEntrySignal({ status: 'loaded', data: { ...keyOnly, profiles: [{ keyID: '0x1111111111111111111111111111111111111111' }], mnemonicPhrase: phrase } }))).toEqual({ account: 'has_account', action: 'enter' })
 	})
 	it('a checksum-invalid phrase is confirmed ineligible', () => {
 		expect(judgeBrowser(browserMnemonicEntrySignal({ status: 'loaded', data: { ...keyOnly, mnemonicPhrase: 'abandon '.repeat(11) + 'abandon' } }))).toEqual({ account: 'no_account', action: 'onboard' })

@@ -127,8 +127,8 @@ export const browserMnemonicEntrySignal = (read: { status: 'loaded' | 'locked' |
 	const verdict = mnemonicEoaVerdict(data)
 	if (verdict.kind === 'none' || verdict.kind === 'invalid') return 'absent'
 	if (verdict.kind === 'undecidable') return 'unavailable'
-	const stored = typeof data.profiles?.[0]?.keyID === 'string' ? data.profiles[0].keyID.trim().toLowerCase() : ''
-	return stored && stored === verdict.eoa ? 'valid_mnemonic' : 'corrupt'
+	// J501 一 4 (J489 W2): the account is the mnemonic-derived EOA; a stored keyID that differs does not decide the entry.
+	return 'valid_mnemonic'
 }
 
 /** The walletStatus values the gate sees. */
