@@ -3,7 +3,7 @@
  *
  * The PWA is the single authority for chat access while the UI is locked. The native SDK keeps no lock of its own.
  * - `lockChatAccess()` runs on every UI lock. It drops the in-memory passcode session key (walletVault session.pc).
- * - `unlockChatAccess(account)` runs only after a successful UI unlock for that account.
+ * - `unlockChatAccess()` runs only after a successful UI unlock. No account label is kept (D142 B1, E-04).
  * - `clearChatAccessState(passcodeOn)` runs on sign-out / account switch: the unlock is dropped, and the lock is kept only when a passcode is on.
  * - Reload: the state is module memory only, so a fresh module starts without any unlock record.
  *
@@ -15,14 +15,13 @@ import { lockWalletSession } from './walletVault'
 /** The chat operations the guard covers. */
 export type ChatAccessKind = 'send' | 'history_read' | 'history_load' | 'local_read'
 
+/** D142 B1 (E-04): no account label is kept; nothing read it. */
 export type ChatAccessState = {
 	/** true while the UI lock is shown. Chat is refused. */
 	readonly locked: boolean
-	/** the account the last successful UI unlock was for (lower case), or null. */
-	readonly unlockedAccount: string | null
 }
 
-let state: ChatAccessState = { locked: false, unlockedAccount: null }
+let state: ChatAccessState = { locked: false }
 const listeners = new Set<() => void>()
 
 const publish = (next: ChatAccessState): void => {
@@ -44,21 +43,21 @@ export const subscribeChatAccess = (cb: () => void): (() => void) => {
 /** A UI lock is shown. Drops the passcode session key and any unlock record. */
 export function lockChatAccess(): void {
 	lockWalletSession()
-	publish({ locked: true, unlockedAccount: null })
+	publish({ locked: true })
 }
 
-/** The UI unlock succeeded for `account`. Chat access resumes. */
-export function unlockChatAccess(account: string): void {
-	publish({ locked: false, unlockedAccount: account.toLowerCase() })
+/** The UI unlock succeeded. Chat access resumes. */
+export function unlockChatAccess(): void {
+	publish({ locked: false })
 }
 
 /**
- * Sign-out or account switch: the previous account's unlock record and passcode session key are dropped.
+ * Sign-out or account switch: the passcode session key is dropped.
  * `passcodeOn` says whether the UI lock must be shown again (a passcode is set). Without a passcode nothing is locked.
  */
 export function clearChatAccessState(passcodeOn: boolean): void {
 	lockWalletSession()
-	publish({ locked: passcodeOn, unlockedAccount: null })
+	publish({ locked: passcodeOn })
 }
 
 /** True when the chat operation must be refused. The caller sends no bridge request in that case. */

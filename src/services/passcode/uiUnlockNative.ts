@@ -13,7 +13,7 @@ import { buildNativeIdentityCheck } from './nativeIdentityCheck'
 import { shellPasscodeReqIdFor } from '../reqIdSpaces'
 import type { NativeVoiceV4Bridge } from '../nativeVoiceV4Bridge'
 
-export type NativeAfterUnlock = 'continue' | 'mismatch' | 'hold'
+export type NativeAfterUnlock = 'continue' | 'hold'
 
 export type UiUnlockNativeDeps = {
 	/** The shell's declared capabilities (hello ack). Kept for call sites; unused after passcode retirement. */
@@ -73,18 +73,16 @@ export async function confirmV4AnswerUnlock(eoa: string, voice: NativeVoiceV4Bri
 	return built.ok && await voice.requestAnswerUnlock(context, built.command, send) === 'unlocked'
 }
 
-export async function afterUiUnlock(
-	args: { shell: boolean; eoa: string | null; passcode: string; identity?: 'match' | 'mismatch' },
-	deps: UiUnlockNativeDeps,
-): Promise<NativeAfterUnlock> {
-	// The page record's keyID, its envelope and the decrypted address disagree (walletVault unlock): the existing mismatch outcome
-	// (PasscodeLockScreen calls onNativeMismatch). Nothing is synced, in the browser or in the shell.
-	if (args.identity === 'mismatch') return 'mismatch'
+/**
+ * After the page unlock. `eoa` is the address derived from the opened mnemonic (D142 B1, E-3): the envelope's own eoa is not compared with it
+ * (a V4 envelope carries none), so the stored cipher is sent to the shell under the derived address.
+ */
+export async function afterUiUnlock(args: { shell: boolean; eoa: string | null; passcode: string }, deps: UiUnlockNativeDeps): Promise<NativeAfterUnlock> {
 	if (!args.shell) return 'continue'
 	const syncCipher = async (eoa: string): Promise<boolean> => {
 		if (!deps.readCipher || !deps.syncCipher) return false
 		const cipher = await deps.readCipher().catch(() => null)
-		if (!cipher || typeof cipher.eoa !== 'string' || cipher.eoa.toLowerCase() !== eoa.toLowerCase()) return false
+		if (!cipher) return false
 		await deps.syncCipher(cipher, eoa, args.passcode).catch(() => undefined)
 		return true
 	}

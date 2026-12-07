@@ -104,11 +104,11 @@ describe('MP-12 / MP-14: the passcode lives only in the one request; the phrase 
 		await afterUiUnlock({ shell: true, eoa: EOA, passcode: PASSCODE }, m.deps)
 		expect(m.syncCalls.length).toBe(0)
 	})
-	it('an envelope of another account is not synced as this account', async () => {
+	it('an envelope whose stored eoa names another account is synced under the derived account: the envelope eoa is not compared (D142 B1, E-01)', async () => {
 		const other = { ...CIPHER, eoa: '0x2222222222222222222222222222222222222222' }
 		const m = make({ code: 'ok' }, { cipher: other })
 		await afterUiUnlock({ shell: true, eoa: EOA, passcode: PASSCODE }, m.deps)
-		expect(m.syncCalls.length).toBe(0)
+		expect(m.syncCalls.length).toBe(1)
 	})
 })
 

@@ -33,17 +33,17 @@ afterEach(() => {
 describe('chat access guard: state', () => {
 	test('reload: a fresh module starts with no unlock record and no lock', () => {
 		const g = loadGuard()
-		g.unlockChatAccess(ACCT_A)
-		expect(g.getChatAccessState().unlockedAccount).toBe(ACCT_A)
+		g.unlockChatAccess()
+		expect(g.getChatAccessState().locked).toBe(false)
 		const fresh = loadGuard()
-		expect(fresh.getChatAccessState()).toEqual({ locked: false, unlockedAccount: null })
+		expect(fresh.getChatAccessState()).toEqual({ locked: false })
 	})
 
 	test('re-lock clears the unlock record and drops the passcode session key', () => {
 		const g = loadGuard()
-		g.unlockChatAccess(ACCT_A)
+		g.unlockChatAccess()
 		g.lockChatAccess()
-		expect(g.getChatAccessState()).toEqual({ locked: true, unlockedAccount: null })
+		expect(g.getChatAccessState()).toEqual({ locked: true })
 		expect(mockLockWalletSession).toHaveBeenCalledTimes(1)
 		expect(g.chatAccessRefused('history_read')).toBe(true)
 	})
@@ -52,7 +52,7 @@ describe('chat access guard: state', () => {
 		const g = loadGuard()
 		g.lockChatAccess()
 		expect(g.chatAccessRefused('send')).toBe(true)
-		g.unlockChatAccess(ACCT_A)
+		g.unlockChatAccess()
 		expect(g.chatAccessRefused('send')).toBe(false)
 		expect(g.chatAccessRefused('history_read')).toBe(false)
 		expect(g.chatAccessRefused('history_load')).toBe(false)
@@ -61,21 +61,21 @@ describe('chat access guard: state', () => {
 
 	test('account switch: account A unlock is not carried to account B', () => {
 		const g = loadGuard()
-		g.unlockChatAccess(ACCT_A)
+		g.unlockChatAccess()
 		g.clearChatAccessState(true)
-		expect(g.getChatAccessState()).toEqual({ locked: true, unlockedAccount: null })
+		expect(g.getChatAccessState()).toEqual({ locked: true })
 		expect(mockLockWalletSession).toHaveBeenCalledTimes(1)
 		expect(g.chatAccessRefused('send')).toBe(true)
 		g.unlockChatAccess(ACCT_B)
-		expect(g.getChatAccessState().unlockedAccount).toBe(ACCT_B)
-		expect(g.getChatAccessState().unlockedAccount).not.toBe(ACCT_A)
+		expect(g.getChatAccessState().locked).toBe(false)
+		expect(g.chatAccessRefused('send')).toBe(false)
 	})
 
 	test('sign-out without a passcode drops the record but keeps no lock', () => {
 		const g = loadGuard()
-		g.unlockChatAccess(ACCT_A)
+		g.unlockChatAccess()
 		g.clearChatAccessState(false)
-		expect(g.getChatAccessState()).toEqual({ locked: false, unlockedAccount: null })
+		expect(g.getChatAccessState()).toEqual({ locked: false })
 		expect(g.chatAccessRefused('send')).toBe(false)
 	})
 })
@@ -89,7 +89,7 @@ describe('chat access boundary (chat page)', () => {
 
 	beforeEach(() => {
 		renders.count = 0
-		guard.unlockChatAccess(ACCT_A)
+		guard.unlockChatAccess()
 	})
 
 	test('unlocked: the chat interface renders', () => {
@@ -110,7 +110,7 @@ describe('chat access boundary (chat page)', () => {
 		guard.lockChatAccess()
 		render(<ChatAccessBoundary><ChatInterfaceSpy /></ChatAccessBoundary>)
 		expect(renders.count).toBe(0)
-		act(() => guard.unlockChatAccess(ACCT_A))
+		act(() => guard.unlockChatAccess())
 		expect(screen.getByTestId('chat-interface')).toBeTruthy()
 		expect(renders.count).toBe(1)
 	})

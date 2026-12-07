@@ -2,18 +2,18 @@
  * the spec（有口令）与 316.4：the cold start got the current v3 ciphertext and no plaintext. The PWA shows this page, decrypts the
  * record itself and hands the phrase to the gate, which then writes it to the page IndexedDB and reads it back.
  *
- * Counting (2026-11-22, the decision item 1; f3 passcodeBackoff and passcodeWrapStore):
- * - every attempt goes through attemptUnlock with the persisted passcodeAttemptStore of the account: the count is written before the
- *   judgement, so a refresh or a crash cannot skip it; a lock survives a refresh;
+ * Counting (2026-11-22, the decision item 1; f3 passcodeBackoff and passcodeWrapStore; D142 B1, J432 Q1):
+ * - every attempt goes through attemptUnlock with the device counter: one bucket for every record, the same atomic record the lock screen uses;
  * - only unlock_failed (a wrong passcode, or a tampered record: GCM authentication failed) counts;
- * - verify_failed (decrypted, but the address does not match) is not counted: the count written for it is reverted and read back, and
- *   nothing is written to the record; the account is not treated as missing and nothing is entered;
+ * - verify_failed (decrypted, but the decrypted text is not a valid mnemonic) is not counted: the count written for it is reverted and read back,
+ *   and nothing is written to the record;
  * - a failed read or write refuses the attempt (nothing is decrypted or counted).
+ * The envelope's own address is not read here (D142 B1, E-2): the account is the address derived from the opened mnemonic.
  * The shell middle page has no operable button: six digits submit on their own. Nothing is logged except reason codes.
  */
 import { useEffect, useRef, useState } from 'react'
 import { ZERO_ATTEMPTS, attemptUnlock, gateAt, type AttemptState, type AttemptStore } from '@/services/passcode/passcodeBackoff'
-import { idbKeyValueDb, passcodeAttemptStore, type KeyValueDb } from '@/services/passcode/passcodeWrapStore'
+import { PASSCODE_ATTEMPT_BUCKET, idbKeyValueDb, passcodeAttemptRecordStore, type AtomicKeyValueDb } from '@/services/passcode/passcodeWrapStore'
 import { isSixDigitPasscode, openMnemonicV3, type OpenMnemonicResult } from '@/services/passcode/mnemonicCipherV3'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { startReasonLine } from '@/services/startReasonCodes'
@@ -24,23 +24,15 @@ export interface PrereadPasscodeUnlockProps {
 	/** The phrase and its EOA after a successful decrypt. The gate writes and reads back before the home. */
 	/** `passcode` is the six digits just typed: it goes only to the one pwaWalletSync of this unlock (never stored or logged). */
 	onUnlocked: (phrase: string, eoa: string, passcode: string) => void
-	/** The record cannot be verified (address mismatch, version, parameters). Nothing is changed; the gate holds. */
+	/** The record cannot be verified (version, parameters). Nothing is changed; the gate holds. */
 	onVerifyFailed: () => void
 	/** D (2026-12-05): "Forgot passcode?" hands over to onboarding. The gate only switches its page state; nothing is deleted or written here. */
 	onForgot?: () => void
 	/** The key-value store of the passcode documents (production: IndexedDB; tests inject one). */
-	db?: KeyValueDb
+	db?: AtomicKeyValueDb
 }
 
 type Message = '' | 'unlock_failed' | 'cooldown' | 'verify_failed' | 'refused'
-
-const EOA_RE = /^0x[0-9a-f]{40}$/
-
-/** The account the envelope belongs to (lower case), or '' when the envelope carries no valid address. Only the key of the counter. */
-function accountEoaOf(cipher: unknown): string {
-	const e = (cipher as { eoa?: unknown } | null)?.eoa
-	return typeof e === 'string' && EOA_RE.test(e.toLowerCase()) ? e.toLowerCase() : ''
-}
 
 /** Writes `prev` back (no count when there was none) and reads it back. Returns false when the read-back does not match. */
 async function revertAttempts(store: AttemptStore, prev: AttemptState | null): Promise<boolean> {
@@ -50,6 +42,21 @@ async function revertAttempts(store: AttemptStore, prev: AttemptState | null): P
 	const same = (back?.failures ?? 0) === target.failures && (back?.lockedUntilMs ?? 0) === target.lockedUntilMs
 	if (!same) publishNativePwaLog('warn', startReasonLine('revert_unconfirmed'))
 	return same
+}
+
+/**
+ * The device counter (D142 B1, J432 Q1): one bucket for every record, in the AttemptStore shape attemptUnlock takes. Written as the same atomic
+ * record the lock screen writes; a cleared count is the deleted record.
+ */
+function deviceCounter(db: AtomicKeyValueDb | undefined): AttemptStore {
+	const record = passcodeAttemptRecordStore(db ?? idbKeyValueDb(), PASSCODE_ATTEMPT_BUCKET)
+	return {
+		read: () => record.read(),
+		write: async (state: AttemptState) => {
+			const cleared = state.failures === 0 && state.lockedUntilMs === 0 && state.lastFailureMs === 0
+			await record.update(() => (cleared ? null : state))
+		},
+	}
 }
 
 export function PrereadPasscodeUnlock({ cipher, onUnlocked, onVerifyFailed, onForgot, db }: PrereadPasscodeUnlockProps) {
@@ -65,11 +72,10 @@ export function PrereadPasscodeUnlock({ cipher, onUnlocked, onVerifyFailed, onFo
 	// the lock is read from the persisted counter: a refresh does not clear it
 	useEffect(() => {
 		let alive = true
-		const eoa = accountEoaOf(cipher)
-		if (!eoa) return
+		if (!cipher) return
 		void (async () => {
 			try {
-				const store = passcodeAttemptStore(db ?? idbKeyValueDb(), eoa)
+				const store = deviceCounter(db)
 				const state = await store.read()
 				const gate = gateAt(state ?? { ...ZERO_ATTEMPTS }, Date.now())
 				if (alive && gate.kind === 'locked') setLockUntil(Date.now() + gate.retryAfterMs)
@@ -96,14 +102,7 @@ export function PrereadPasscodeUnlock({ cipher, onUnlocked, onVerifyFailed, onFo
 		if (busyRef.current || !isSixDigitPasscode(passcode)) return
 		busyRef.current = true
 		try {
-			const eoa = accountEoaOf(cipher)
-			if (!eoa) {
-				// no valid address on the envelope: nothing is counted, nothing is decrypted
-				setMessage('verify_failed')
-				onVerifyFailed()
-				return
-			}
-			const store = passcodeAttemptStore(db ?? idbKeyValueDb(), eoa)
+			const store = deviceCounter(db)
 			const prev = await store.read()
 			const box: { verdict: OpenMnemonicResult | null } = { verdict: null }
 			const outcome = await attemptUnlock(store, Date.now(), async () => {

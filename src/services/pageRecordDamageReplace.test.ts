@@ -315,6 +315,38 @@ describe('F1 adoption path: persistPageIdbMnemonic with replaceDamaged', () => {
 	})
 })
 
+// D142 B1 (J432 Q1): the one device counter is cleared at 4 points. Points 3 (a new account lands) and 4 (a retired record is replaced) are below;
+// points 1 and 2 (set and disable a passcode) are in walletVaultDeviceCounter.test.ts. Each test seeds a live lock and expects the clear.
+describe('device counter clearing (D142 B1, J432 Q1): a new account landing and a retired record clear the one device counter', () => {
+	const deviceDb = (): { raw: Map<string, unknown> } => require('./passcode/passcodeWrapStore').idbKeyValueDb()
+	const seedDeviceLock = (): void => {
+		deviceDb().raw.set('passcodeAttempt:device', { bucket: 'device', failures: 3, lockedUntilMs: Date.now() + 300_000, lastFailureMs: Date.now() })
+	}
+	const deviceCounterRaw = (): unknown => deviceDb().raw.get('passcodeAttempt:device')
+	beforeEach(() => {
+		;(globalThis as { __shellMode?: boolean }).__shellMode = true
+		deviceDb().raw.clear()
+	})
+	afterEach(() => {
+		deviceDb().raw.clear()
+	})
+
+	it('point 4 (retired old record): the import replaces a damaged record, and the device counter is cleared', async () => {
+		seedDeviceLock()
+		seed(damaged.corrupt)
+		await runOnboardingWriteScope(A, () => beamio.persistInitRecord({ profiles: [{ keyID: A }], mnemonicPhrase: PHRASE_A }))
+		expect(titleOf(groupDocId(A))).not.toBe(damaged.corrupt)
+		expect(deviceCounterRaw()).toBeUndefined()
+	})
+
+	it('point 3 (new account landed): the first record of the page is written, and the device counter is cleared', async () => {
+		seedDeviceLock()
+		await runOnboardingWriteScope(A, () => beamio.persistInitRecord({ profiles: [{ keyID: A }], mnemonicPhrase: PHRASE_A }))
+		expect(docsOf().size).toBeGreaterThan(0)
+		expect(deviceCounterRaw()).toBeUndefined()
+	})
+})
+
 describe('F1 onboarding import path: persistInitRecord in the shell, inside the onboarding scope of the owner', () => {
 	beforeEach(() => {
 		;(globalThis as { __shellMode?: boolean }).__shellMode = true

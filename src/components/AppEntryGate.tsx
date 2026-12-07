@@ -115,7 +115,7 @@ import {
 	type FirstHomeAnswer,
 	type PageForFirstHome,
 } from '@/services/coldStartSync'
-import { pageRecordHasPasscode, passcodeSessionUnlocked } from '@/services/passcode/walletVault'
+import { pageRecordHasPasscode, passcodeSessionUnlockedFor, sessionAccountOf } from '@/services/passcode/walletVault'
 import { registerShellImportRestoreEntry } from '@/services/restoreRetryEntry'
 
 /** Unit (b): the first re-request of an unknown pre-read (the Android first call only starts the read). Later unknowns back off (startupRetryPolicy). */
@@ -940,9 +940,7 @@ export default function AppEntryGate() {
 			// record), its EOA is the record's keyID, and it is synced as stored: nothing is decrypted here.
 			const field = pageMnemonicField(read.data)
 			if (field.kind === 'envelope') {
-				const keyID = typeof read.data?.profiles?.[0]?.keyID === 'string' ? String(read.data.profiles[0].keyID).trim().toLowerCase() : ''
-				// V4 (c2, the write format) carries no account: it is known only once the passcode opens it, so the keyID is not compared for V4 (守则: no record field decides entry)
-				if (field.envelope.v !== 4 && (!keyID || keyID !== field.envelope.eoa)) { pageRecordPasscodeRef.current = null; return UNKNOWN_PAGE_MNEMONIC }
+				// B-01 (D142 B1): V3 and V4 are judged alike. The record's keyID is not compared with the envelope: no record field decides entry (守则).
 				sessionSawValidRef.current = true
 				pageRecordPasscodeRef.current = { eoa: String(field.envelope.eoa ?? '').trim().toLowerCase() || null, passcodeOn: true }
 				return { kind: 'valid_cipher', eoa: field.envelope.eoa ?? '', cipher: field.envelope }
@@ -1907,7 +1905,9 @@ export default function AppEntryGate() {
 			if (first.kind === 'valid_cipher') {
 				// C20 (decision 12): a passcode account that this session has not unlocked does not enter /home. The lock is shown, as for a locked store;
 				// the unlock then runs the cipher sync with its passcode and the start runs again into /home.
-				if (decideValidCipherRoute(passcodeSessionUnlocked(first.eoa)) === 'lock') {
+				// E-03 (D142 B1): the account is derived from the mnemonic the unlocked session holds (the record's own address is not read); no session, no account.
+				const account = passcodeSessionUnlockedFor(first.cipher) ? await sessionAccountOf(first.cipher) : null
+				if (decideValidCipherRoute(account !== null) === 'lock' || account === null) {
 					publishNativePwaLog('info', `[AppEntryGate] page record is the v3 ciphertext and not unlocked: the lock, no /home (reqId=${reqId} idb=valid_cipher)`)
 					markDecided()
 					setSplashVisible(false)
@@ -1920,7 +1920,7 @@ export default function AppEntryGate() {
 				}
 				// the home on the record's EOA with no native read (preread and walletStatus are not asked); the cipher goes to the shell as stored
 				publishNativePwaLog('info', `[AppEntryGate] page record is the v3 ciphertext: the home on its EOA; no native read (reqId=${reqId} idb=valid_cipher preread=not_called)`)
-				applyLocalWallet(first.eoa, resume !== null ? () => isOwner(resume.ticket) : undefined, {
+				applyLocalWallet(account,resume !== null ? () => isOwner(resume.ticket) : undefined, {
 					before: () => setWritePermit('page_valid_mnemonic', 'page v3 record valid, EOA is the current account'),
 					home: () => {
 						logStartRoute(reqId, 'home')
@@ -2885,7 +2885,6 @@ export default function AppEntryGate() {
 				<PasscodeLockScreen
 					lock={vaultLockKind}
 					onForgot={() => forgotPasscodeToOnboarding(() => setVaultLocked(false))}
-					onNativeMismatch={() => blockShellEntry('eoa_mismatch')}
 					onUnlocked={() => {
 						setVaultLocked(false)
 						setSplashVisible(true)

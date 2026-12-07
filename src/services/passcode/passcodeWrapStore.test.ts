@@ -1,8 +1,9 @@
 /**
- * The page passcode documents, keyed per account (r2c §二, §9.2, §10). SYNTHETIC values only. The in-memory KeyValueDb stands in for IndexedDB.
+ * The page passcode documents, keyed per account (r2c §二, §9.2, §10). The attempt counter is one device bucket (D142 B1, J432 Q1).
+ * SYNTHETIC values only. The in-memory KeyValueDb stands in for IndexedDB.
  */
-import { passcodeAttemptStore, passcodeWrapStore, mainKey, stagingKey, attemptKey, PASSCODE_DB_NAME, PASSCODE_STORE, type KeyValueDb } from './passcodeWrapStore'
-import { attemptUnlock, LOCK_MS, ZERO_ATTEMPTS } from './passcodeBackoff'
+import { passcodeAttemptRecordStore, passcodeWrapStore, mainKey, stagingKey, attemptKey, PASSCODE_ATTEMPT_BUCKET, memoryAtomicKeyValueDb, type AtomicKeyValueDb, PASSCODE_DB_NAME, PASSCODE_STORE, type KeyValueDb } from './passcodeWrapStore'
+import { attemptUnlock, LOCK_MS, ZERO_ATTEMPTS, type AttemptState, type AttemptStore } from './passcodeBackoff'
 import type { WrapRecord } from './walletWrap'
 
 const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
@@ -32,6 +33,17 @@ const memDb = (): MemDb => {
 	return db
 }
 
+/** The AttemptStore shape attemptUnlock takes, over the one device record (a cleared count is the deleted record). */
+function attemptStoreOf(db: AtomicKeyValueDb): AttemptStore {
+	const rec = passcodeAttemptRecordStore(db, PASSCODE_ATTEMPT_BUCKET)
+	return {
+		read: () => rec.read(),
+		write: async (s: AttemptState) => {
+			await rec.update(() => (s.failures === 0 && s.lockedUntilMs === 0 && s.lastFailureMs === 0 ? null : s))
+		},
+	}
+}
+
 const WRAP: WrapRecord = { v: 3, mode: 'passcode', eoa: EOA, kdf: 'argon2id-aes256gcm/m32768/t3/p1', salt: 'c2FsdA==', iv: 'aXY=', ct: 'Y3Q=' } as WrapRecord
 const WRAP2: WrapRecord = { ...WRAP, ct: 'Y3Qy' } as WrapRecord
 
@@ -43,7 +55,10 @@ describe('frozen names and per-account keys (r2c §二.1)', () => {
 	it('keys are per account and lower-cased', () => {
 		expect(mainKey(EOA.toUpperCase().replace('0X', '0x'))).toBe(`passcodeWrap:${EOA}`)
 		expect(stagingKey(EOA)).toBe(`passcodeWrap:${EOA}.staging`)
-		expect(attemptKey(EOA)).toBe(`passcodeAttempt:${EOA}`)
+	})
+	it('the attempt counter key is the one device bucket, not an account key (D142 B1, J432 Q1)', () => {
+		expect(PASSCODE_ATTEMPT_BUCKET).toBe('device')
+		expect(attemptKey(PASSCODE_ATTEMPT_BUCKET)).toBe('passcodeAttempt:device')
 	})
 })
 
@@ -144,63 +159,61 @@ describe('two accounts are independent (§10, r2c §三)', () => {
 	})
 })
 
-describe('attempt counter (passcodeAttempt:<eoa>, r2c §二.2–§二.3)', () => {
+describe('attempt counter: one device bucket (J432 Q1; atomic record store)', () => {
 	it('a missing document reads as null, so the first attempt starts from zero', async () => {
-		expect(await passcodeAttemptStore(memDb(), EOA).read()).toBeNull()
+		expect(await passcodeAttemptRecordStore(memoryAtomicKeyValueDb(), PASSCODE_ATTEMPT_BUCKET).read()).toBeNull()
 	})
 
-	it('a write then a read round-trips for this account, under its own key', async () => {
-		const db = memDb()
-		await passcodeAttemptStore(db, EOA).write({ failures: 2, lockedUntilMs: 0, lastFailureMs: 1000 })
-		expect(db.raw.has(attemptKey(EOA))).toBe(true)
-		expect(await passcodeAttemptStore(db, EOA).read()).toEqual({ failures: 2, lockedUntilMs: 0, lastFailureMs: 1000 })
+	it('a write then a read round-trips under the device key', async () => {
+		const db = memoryAtomicKeyValueDb()
+		await passcodeAttemptRecordStore(db, PASSCODE_ATTEMPT_BUCKET).update(() => ({ failures: 2, lockedUntilMs: 0, lastFailureMs: 1000 }))
+		expect(db.raw.has(attemptKey(PASSCODE_ATTEMPT_BUCKET))).toBe(true)
+		expect(await passcodeAttemptRecordStore(db, PASSCODE_ATTEMPT_BUCKET).read()).toEqual({ failures: 2, lockedUntilMs: 0, lastFailureMs: 1000 })
 	})
 
-	it('account A locked does not affect account B (A’s lock does not block B’s unlock)', async () => {
-		const db = memDb()
+	it('one lock for the device: a lock set by wrong inputs refuses every later attempt on the same counter', async () => {
+		const db = memoryAtomicKeyValueDb()
 		const verify = jest.fn(async () => false)
 		const now = 1_000_000
-		for (let i = 0; i < 3; i++) await attemptUnlock(passcodeAttemptStore(db, EOA), now + i, verify)
-		expect((await attemptUnlock(passcodeAttemptStore(db, EOA), now + 5, verify)).kind).toBe('locked')
-		const verifyB = jest.fn(async () => true)
-		expect((await attemptUnlock(passcodeAttemptStore(db, OTHER), now + 5, verifyB)).kind).toBe('correct')
-		expect(verifyB).toHaveBeenCalledTimes(1)
+		for (let i = 0; i < 3; i++) await attemptUnlock(attemptStoreOf(db), now + i, verify)
+		expect((await attemptUnlock(attemptStoreOf(db), now + 5, verify)).kind).toBe('locked')
+		const later = jest.fn(async () => true)
+		expect((await attemptUnlock(attemptStoreOf(db), now + 6, later)).kind).toBe('locked')
+		expect(later).not.toHaveBeenCalled()
 	})
 
-	it('switching accounts does not clear the counter; only the same account’s correct unlock clears it', async () => {
-		const db = memDb()
-		const verify = jest.fn(async () => false)
+	it('a correct unlock clears the one device count (the record is deleted)', async () => {
+		const db = memoryAtomicKeyValueDb()
 		const now = 2_000_000
-		for (let i = 0; i < 3; i++) await attemptUnlock(passcodeAttemptStore(db, EOA), now + i, verify)
-		// the other account is used and then the first returns: still locked
-		await attemptUnlock(passcodeAttemptStore(db, OTHER), now + 3, async () => true)
-		expect((await attemptUnlock(passcodeAttemptStore(db, EOA), now + 5, verify)).kind).toBe('locked')
+		for (let i = 0; i < 2; i++) await attemptUnlock(attemptStoreOf(db), now + i, async () => false)
+		expect((await attemptUnlock(attemptStoreOf(db), now + 3, async () => true)).kind).toBe('correct')
+		expect(await passcodeAttemptRecordStore(db, PASSCODE_ATTEMPT_BUCKET).read()).toBeNull()
 	})
 
 	it('a counter that is malformed throws, never reads as zero', async () => {
-		const db = memDb()
-		db.raw.set(attemptKey(EOA), { eoa: EOA.toLowerCase(), failures: -1, lockedUntilMs: 0, lastFailureMs: 0 })
-		await expect(passcodeAttemptStore(db, EOA).read()).rejects.toThrow('passcode_attempt_malformed')
+		const db = memoryAtomicKeyValueDb()
+		db.raw.set(attemptKey(PASSCODE_ATTEMPT_BUCKET), { bucket: PASSCODE_ATTEMPT_BUCKET, failures: -1, lockedUntilMs: 0, lastFailureMs: 0 })
+		await expect(passcodeAttemptRecordStore(db, PASSCODE_ATTEMPT_BUCKET).read()).rejects.toThrow('passcode_attempt_malformed')
 	})
 
-	it('a counter whose eoa does not match its key throws', async () => {
-		const db = memDb()
-		db.raw.set(attemptKey(EOA), { eoa: OTHER, failures: 2, lockedUntilMs: 0, lastFailureMs: 1000 })
-		await expect(passcodeAttemptStore(db, EOA).read()).rejects.toThrow('passcode_attempt_malformed')
+	it('a counter whose bucket does not match its key throws', async () => {
+		const db = memoryAtomicKeyValueDb()
+		db.raw.set(attemptKey(PASSCODE_ATTEMPT_BUCKET), { bucket: OTHER, failures: 2, lockedUntilMs: 0, lastFailureMs: 1000 })
+		await expect(passcodeAttemptRecordStore(db, PASSCODE_ATTEMPT_BUCKET).read()).rejects.toThrow('passcode_attempt_malformed')
 	})
 
 	it('a database failure propagates, so attemptUnlock refuses with read_failed', async () => {
-		const db = memDb()
-		db.failGet.add(attemptKey(EOA))
-		expect(await attemptUnlock(passcodeAttemptStore(db, EOA), 1000, async () => true)).toEqual({ kind: 'refused', reason: 'read_failed' })
+		const db = memoryAtomicKeyValueDb()
+		const broken = { ...db, get: async () => { throw new Error('db_down') } } as typeof db
+		expect(await attemptUnlock(attemptStoreOf(broken), 1000, async () => true)).toEqual({ kind: 'refused', reason: 'read_failed' })
 	})
 
 	it('the three-strike lock survives a reload: the count is in the document before the judgement', async () => {
-		const db = memDb()
+		const db = memoryAtomicKeyValueDb()
 		const verify = jest.fn(async () => false)
 		const now = 1_000_000
-		for (let i = 0; i < 3; i++) await attemptUnlock(passcodeAttemptStore(db, EOA), now + i, verify)
-		const again = await attemptUnlock(passcodeAttemptStore(db, EOA), now + 5, verify)
+		for (let i = 0; i < 3; i++) await attemptUnlock(attemptStoreOf(db), now + i, verify)
+		const again = await attemptUnlock(attemptStoreOf(db), now + 5, verify)
 		expect(again.kind).toBe('locked')
 		expect(verify).toHaveBeenCalledTimes(3)
 		expect(ZERO_ATTEMPTS.failures).toBe(0)

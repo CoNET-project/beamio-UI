@@ -1,19 +1,20 @@
 /**
  * @jest-environment node
  *
- * The keyID consistency at unlock: the derived address of the opened mnemonic, the envelope eoa and the page record keyID must agree.
- * A disagreement is an account mismatch: no session key is kept, no plaintext is returned, the stored record is unchanged. An envelope
- * whose eoa no longer matches its ciphertext is still refused by the decrypt (the existing refusal). The KDF is a TEST DOUBLE
- * (a fast Argon2id stand-in through the injection points). SYNTHETIC values only; nothing touches real storage.
+ * D142 B1 (A-02, A-03, R5, J432 Q1): the account is the address of the opened mnemonic. No keyID, envelope eoa or record field is compared at unlock.
+ * A keyID that no longer matches the mnemonic still unlocks, returns the data and keeps the session key, which is bound to the envelope salt.
+ * The attempt counter is one device bucket, so a keyID rewrite neither moves nor clears it. The KDF is a TEST DOUBLE (a fast Argon2id stand-in
+ * through the injection points). SYNTHETIC values only; nothing touches real storage.
  */
 import { argon2idAsync } from '@noble/hashes/argon2'
 import { setPasscodeKdfForTest, type PasscodeKdf } from './walletWrap'
 import { setMnemonicKdfForTest } from './mnemonicCipherV3'
 import {
 	changeWalletPasscode,
+	passcodeSessionUnlockedFor,
 	lockWalletSession,
-	passcodeSessionUnlocked,
 	resetWalletSession,
+	sessionAccountOf,
 	setWalletPasscode,
 	unlockWalletPasscode,
 	type WalletMeta,
@@ -42,6 +43,7 @@ const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon 
 const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
 const OTHER = '0x' + '77'.repeat(20)
 const PASS = '395784'
+const NEW_PASS = '581329'
 const T0 = 1_800_000_000_000
 
 function harness() {
@@ -55,13 +57,13 @@ function harness() {
 		},
 		readMeta: async () => meta,
 		writeMeta: async () => undefined,
-		attemptsFor: (e: string) => passcodeAttemptRecordStore(db, e),
+		attemptsFor: (bucket: string) => passcodeAttemptRecordStore(db, bucket),
 	}
 	return {
 		stores,
 		stored: () => initJson,
-		// the attempt count is kept under the page record keyID (the account the vault counts for)
-		record: (acct: string) => (db.raw.get(`passcodeAttempt:${acct.toLowerCase()}`) ?? null) as Record<string, number> | null,
+		// the one device counter (J432 Q1): the same record for every account and every keyID
+		record: () => (db.raw.get('passcodeAttempt:device') ?? null) as Record<string, number> | null,
 	}
 }
 
@@ -84,71 +86,69 @@ beforeEach(() => {
 	resetWalletSession()
 })
 
-describe('the derived address, the envelope eoa and the page record keyID agree at unlock', () => {
-	it('control: the three agree, the passcode opens, the data is returned and the session key is kept', async () => {
+describe('the account is the address of the opened mnemonic; no record field is compared at unlock', () => {
+	it('control: the keyID agrees, the passcode opens, the data is returned and the session key is kept', async () => {
 		const h = await setUp()
 		const r = await unlockWalletPasscode(h.stores, PASS, T0)
 		expect(r.ok).toBe(true)
 		if (!r.ok) return
-		expect(r.identity).toBe('match')
 		expect('data' in r && typeof (r as { data?: { mnemonicPhrase?: unknown } }).data?.mnemonicPhrase).toBe('string')
-		expect(passcodeSessionUnlocked(EOA)).toBe(true)
+		expect(passcodeSessionUnlockedFor(await h.stores.readInit())).toBe(true)
+		expect(await sessionAccountOf(await h.stores.readInit())).toBe(EOA)
 	})
 
-	it('keyID differs from the envelope eoa: mismatch, no data, no session key, the stored record unchanged', async () => {
+	it('a keyID that no longer matches the mnemonic still unlocks: data returned, session kept, stored record unchanged', async () => {
 		const h = await setUp()
 		await tamper(h, (d) => {
 			;(d.profiles as Array<{ keyID: string }>)[0].keyID = OTHER
 		})
 		const before = h.stored()
 		const r = await unlockWalletPasscode(h.stores, PASS, T0)
-		expect(r).toEqual({ ok: true, identity: 'mismatch' })
-		expect('data' in r).toBe(false)
-		expect(passcodeSessionUnlocked(EOA)).toBe(false)
-		expect(passcodeSessionUnlocked(OTHER)).toBe(false)
+		expect(r.ok).toBe(true)
+		if (!r.ok) return
+		expect('data' in r && typeof (r as { data?: { mnemonicPhrase?: unknown } }).data?.mnemonicPhrase).toBe('string')
+		expect(passcodeSessionUnlockedFor(await h.stores.readInit())).toBe(true)
 		expect(h.stored()).toBe(before)
 	})
 
-	it('a mismatch drops a session key kept by an earlier successful unlock', async () => {
+	it('the session key from an earlier unlock survives a keyID rewrite (the session is bound to the envelope salt, not the keyID)', async () => {
 		const h = await setUp()
 		expect((await unlockWalletPasscode(h.stores, PASS, T0)).ok).toBe(true)
-		expect(passcodeSessionUnlocked(EOA)).toBe(true)
+		expect(passcodeSessionUnlockedFor(await h.stores.readInit())).toBe(true)
 		await tamper(h, (d) => {
 			;(d.profiles as Array<{ keyID: string }>)[0].keyID = OTHER
 		})
-		expect(await unlockWalletPasscode(h.stores, PASS, T0 + 1)).toEqual({ ok: true, identity: 'mismatch' })
-		expect(passcodeSessionUnlocked(EOA)).toBe(false)
+		expect(passcodeSessionUnlockedFor(await h.stores.readInit())).toBe(true)
 	})
 
-	it('a mismatch does not clear the attempt count (the passcode is not a success for the account)', async () => {
+	it('a keyID rewrite does not move or clear the attempt count: a wrong passcode is counted on the device bucket', async () => {
 		const h = await setUp()
 		await tamper(h, (d) => {
 			;(d.profiles as Array<{ keyID: string }>)[0].keyID = OTHER
 		})
-		await unlockWalletPasscode(h.stores, PASS, T0)
-		expect(h.record(OTHER)?.failures).toBe(1)
+		await unlockWalletPasscode(h.stores, '000000', T0)
+		expect(h.record()?.failures).toBe(1)
 	})
 
-	it('the envelope eoa differs from its ciphertext: the existing refusal (wrong passcode, counted), not a mismatch', async () => {
+	it('an envelope eoa field that no longer matches is not read (a V4 envelope carries none): the unlock succeeds and the account is the mnemonic address', async () => {
 		const h = await setUp()
 		await tamper(h, (d) => {
 			;(d.mnemonicPhrase as { eoa: string }).eoa = OTHER
 		})
 		const r = await unlockWalletPasscode(h.stores, PASS, T0)
-		expect(r.ok).toBe(false)
-		if (r.ok) return
-		expect(r.reason).toBe('wrong_passcode')
-		expect(passcodeSessionUnlocked(EOA)).toBe(false)
+		expect(r.ok).toBe(true)
+		expect(passcodeSessionUnlockedFor(await h.stores.readInit())).toBe(true)
+		expect(await sessionAccountOf(await h.stores.readInit())).toBe(EOA)
 	})
 
-	it('change passcode refuses a mismatch: nothing is read as a passcode to change from, the record is unchanged', async () => {
+	it('change passcode after a keyID rewrite works: the account comes from the mnemonic, and the new passcode opens the record', async () => {
 		const h = await setUp()
 		await tamper(h, (d) => {
 			;(d.profiles as Array<{ keyID: string }>)[0].keyID = OTHER
 		})
-		const before = h.stored()
-		const r = await changeWalletPasscode(h.stores, PASS, '246810', T0)
-		expect(r).toEqual({ ok: false, reason: 'error' })
-		expect(h.stored()).toBe(before)
+		expect(await changeWalletPasscode(h.stores, PASS, NEW_PASS, T0)).toEqual({ ok: true })
+		lockWalletSession()
+		const r = await unlockWalletPasscode(h.stores, NEW_PASS, T0 + 1)
+		expect(r.ok).toBe(true)
 	})
 })

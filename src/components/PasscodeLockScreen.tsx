@@ -19,9 +19,6 @@ import { afterCipherSync, shouldHandOverCipher } from '../services/coldStartSync
 import { handOffSyncPending } from '../services/passcode/syncPendingHandoff'
 import { unlockChatAccess } from '../services/passcode/chatAccessGuard'
 import { isShellContext } from '../services/shellContext'
-import { accountEoaFor } from '../services/gossipAckSign'
-import { resolveSigningPrivateKeyArmor } from '../utils/resolveSigningPrivateKeyArmor'
-import { CoNET_Data } from '../utils/globals'
 import { nativeVoiceV4Bridge } from '../services/nativeVoiceV4Bridge'
 
 /** The native unlock answer wait (2026-11-20). A missing answer holds the lock, it never unlocks. */
@@ -47,21 +44,10 @@ const nativeUnlockDeps = (): UiUnlockNativeDeps => ({
 	},
 })
 
-/** The current account's address (public), from the unlocked profile. Null when none is loaded. */
-const currentAccountEoa = (): string | null => {
-	try {
-		const eoa = accountEoaFor(resolveSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0] as never))
-		return eoa ? eoa.toLowerCase() : null
-	} catch {
-		return null
-	}
-}
-
 /** R-16: `lock` 'native' is a native-side lock; the forgot-passcode path is offered only for the page lock. */
-export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onNativeMismatch, onForgot }: {
+export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onForgot }: {
 	onUnlocked: () => void
 	lock?: 'page' | 'native'
-	onNativeMismatch?: () => void
 	/** D (2026-12-05): "Forgot passcode?" hands over to onboarding. The caller switches the page state; no local data is deleted here. */
 	onForgot?: () => void
 }) {
@@ -115,19 +101,12 @@ export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onNative
 				setDigits('')
 				setSnap(applyFlowEvent(snap, 'submit_match'))
 				// The page unlock succeeded. The native side is checked before the app content mounts (rev2 §3–4, 2026-11-20).
-				const outcome = await afterUiUnlock({ shell: isShellContext(), eoa: currentAccountEoa(), passcode, identity: res.identity }, nativeUnlockDeps())
+				const outcome = await afterUiUnlock({ shell: isShellContext(), eoa: res.eoa ?? null, passcode }, nativeUnlockDeps())
 				if (outcome === 'continue') {
 					// unit e: the UI unlock is the only unlock record for chat access (per account).
-					unlockChatAccess(currentAccountEoa() ?? '')
+					unlockChatAccess()
 					if(isShellContext())window.dispatchEvent(new Event('beamio-voice-v4-ui-unlocked'))
 					onUnlocked()
-					return
-				}
-				// mismatch: the account-conflict flow path is not yet located (rev2 §4); until then this maps to the existing
-				// eoa_mismatch page (fail closed: no continue, no copy of another account is used).
-				if (outcome === 'mismatch') {
-					// the approved account-conflict flow: this account's operations stop; no copy of another account is used
-					onNativeMismatch?.()
 					return
 				}
 				// hold: the page's unlock (unlockWalletVaultWithPasscode) keeps only the passcode session key (walletVault session.pc);

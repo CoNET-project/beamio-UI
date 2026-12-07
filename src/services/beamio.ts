@@ -39,7 +39,7 @@ import {
   readPlainForVerify,
   readPlainForFloor,
   resetWalletSession,
-  setWalletPasscode,
+  clearDeviceCounter, setWalletPasscode,
   unlockWalletPasscode,
   wrapForDisk,
   assertStoredSecretsKept,
@@ -1734,6 +1734,17 @@ const floorOptionsFor = (record: unknown): { keepMessages: boolean } => {
   return { keepMessages: !isExactRecordWrite() && libraryPersistModeFor(eoa) !== 'library' }
 }
 
+/**
+ * D142 B1 (J432 Q1): the one device counter is cleared after a save that landed. Best effort: a failed clear keeps the counter (fail closed); the save is not undone.
+ */
+const clearDeviceCounterAfterSave = async (): Promise<void> => {
+  try {
+    await clearDeviceCounter(walletStores())
+  } catch {
+    publishNativePwaLog('warn', '[persistInitRecord] device counter not cleared after the save (kept, fail closed)')
+  }
+}
+
 export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void> => {
   if (isShellContext()) {
 
@@ -1800,6 +1811,8 @@ export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void
 
     buildShellRecordWriteCommand(0, written as unknown as Loose, 0)
     await persistPageIdbCopy(written, replaceRetained ? { replaceRetained } : {})
+    // D142 B1 (J432 Q1), clearing points 3 and 4: a new account landing (no page record before) and a retired record (replaced above) clear the counter
+    if (pageState.status === 'absent' || replaceRetained !== null) await clearDeviceCounterAfterSave()
     const sync = syncShellNativeCopy(written)
     shellNativeSyncs.add(sync)
     void sync.finally(() => shellNativeSyncs.delete(sync))
@@ -1894,10 +1907,10 @@ const encodePersistBlob = async (temp: encrypt_keys_object): Promise<string> =>
 const runPlainWalletMigration = (): Promise<PlainMigration> => Promise.resolve('none' as const)
 
 /**
- * Result of a passcode operation; `retryAfterMs` is set while a wait applies. `identity` is set only by the unlock:
- * 'mismatch' means the envelope, the derived address and the record keyID disagree.
+ * Result of a passcode operation; `retryAfterMs` is set while a wait applies. `eoa` is set only by the unlock: the address derived from the
+ * opened mnemonic (D142 B1; no record field is compared with it).
  */
-export type VaultOpResult = { ok: true; identity?: 'match' | 'mismatch' } | { ok: false; reason: string; retryAfterMs?: number; attempts?: number }
+export type VaultOpResult = { ok: true; eoa?: string } | { ok: false; reason: string; retryAfterMs?: number; attempts?: number }
 
 /** Account has a passcode on (wrap records). */
 export const walletVaultHasPasscode = async (): Promise<boolean> => {
@@ -1913,7 +1926,7 @@ export const unlockWalletVaultWithPasscode = async (passcode: string): Promise<V
   const res = await unlockWalletPasscode(walletStores(), passcode, Date.now())
   checkStorageInFlight = null
   if (!res.ok) return res
-  return { ok: true, identity: res.identity }
+  return { ok: true, eoa: res.eoa }
 }
 
 /** Turns the passcode on. The caller must have the wallet loaded (the in-memory secrets are what gets wrapped). */

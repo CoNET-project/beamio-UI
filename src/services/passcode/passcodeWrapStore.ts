@@ -9,8 +9,15 @@
  * staging copy and keeps the main record byte-for-byte. A staging copy with no main record is never promoted automatically; it shows
  * "identity pending" and is kept. A malformed record throws (unknown); it is never read as absent or as zero attempts.
  */
-import type { AttemptState, AttemptStore } from './passcodeBackoff'
+import type { AttemptState } from './passcodeBackoff'
 import { isWrapRecord, type WrapRecord } from './walletWrap'
+
+/**
+ * D142 B1 (J432 Q1): the one device-wide counter bucket. The counter does not follow any account field (keyID, eoa, salt): a rewrite of the record
+ * cannot move it. It is cleared by a completed passcode set, a completed passcode disable, a new account landing and a retired record.
+ * Old per-account documents (`passcodeAttempt:<eoa>`) are not read and not deleted (Q2).
+ */
+export const PASSCODE_ATTEMPT_BUCKET = 'device'
 
 /** A minimal key-value document store. Production uses IndexedDB (idbKeyValueDb); tests use an in-memory one. */
 export interface KeyValueDb {
@@ -71,23 +78,6 @@ const isAttemptState = (x: unknown): x is AttemptState => {
 		Number.isSafeInteger(r.lastFailureMs) &&
 		r.lastFailureMs >= 0
 	)
-}
-
-/** The attempt counter for one account. Missing reads as null (no attempts); a malformed document throws (unknown). */
-export function passcodeAttemptStore(db: KeyValueDb, eoa: string): AttemptStore {
-	const lower = eoa.toLowerCase()
-	const key = attemptKey(lower)
-	return {
-		async read() {
-			const v = (await db.get(key)) as (AttemptState & { eoa?: string }) | undefined | null
-			if (v === undefined || v === null) return null
-			if (!isAttemptState(v) || v.eoa !== lower) throw new Error('passcode_attempt_malformed')
-			return { failures: v.failures, lockedUntilMs: v.lockedUntilMs, lastFailureMs: v.lastFailureMs }
-		},
-		async write(state: AttemptState) {
-			await db.put(key, { eoa: lower, failures: state.failures, lockedUntilMs: state.lockedUntilMs, lastFailureMs: state.lastFailureMs })
-		},
-	}
 }
 
 /** Wrap records for one account, under the account's main key, with the staged write of §9.2. */
@@ -237,16 +227,16 @@ export function idbKeyValueDb(dbName: string = PASSCODE_DB_NAME, options?: { ver
  * The cooldown record for one account, in the same passcode store (key `passcodeAttempt:<eoa>`). A cleared record is deleted.
  * Every change is one atomic transaction, so two tabs cannot lose a count. The write is read back before the caller may show a result.
  */
-export function passcodeAttemptRecordStore(db: AtomicKeyValueDb, eoa: string): AttemptRecordStore {
-	const lower = eoa.toLowerCase()
+export function passcodeAttemptRecordStore(db: AtomicKeyValueDb, bucket: string): AttemptRecordStore {
+	const lower = bucket.toLowerCase()
 	const key = attemptKey(lower)
 	const fromDoc = (v: unknown): AttemptState | null => {
 		if (v === undefined || v === null) return null
-		const r = v as AttemptState & { eoa?: string }
-		if (!isAttemptState(r) || r.eoa !== lower) throw new Error('passcode_attempt_malformed')
+		const r = v as AttemptState & { bucket?: string }
+		if (!isAttemptState(r) || r.bucket !== lower) throw new Error('passcode_attempt_malformed')
 		return { failures: r.failures, lockedUntilMs: r.lockedUntilMs, lastFailureMs: r.lastFailureMs }
 	}
-	const toDoc = (s: AttemptState) => ({ eoa: lower, failures: s.failures, lockedUntilMs: s.lockedUntilMs, lastFailureMs: s.lastFailureMs })
+	const toDoc = (s: AttemptState) => ({ bucket: lower, failures: s.failures, lockedUntilMs: s.lockedUntilMs, lastFailureMs: s.lastFailureMs })
 	return {
 		async read() {
 			return fromDoc(await db.get(key))

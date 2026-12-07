@@ -10,7 +10,8 @@
 import { ethers } from 'ethers'
 import { checkPasscodePolicy, type PasscodeReason } from './passcodeRules'
 import { type AttemptState, ZERO_ATTEMPTS, afterFailure, afterRollback, gateAt, LOCK_MS } from './passcodeBackoff'
-import type { AttemptRecordStore } from './passcodeWrapStore'
+import { PASSCODE_ATTEMPT_BUCKET, type AttemptRecordStore } from './passcodeWrapStore'
+import { mnemonicEoaVerdict } from '@/utils/consumerWalletGate'
 import { openMnemonicV3, openMnemonicV3WithKey, sealMnemonicV4WithKey } from './mnemonicCipherV3'
 import { disablePasscodeThenSync } from '../passcodeDisableSync'
 import { setPasscodeThenSync } from '../passcodeSetSync'
@@ -85,18 +86,18 @@ export interface WalletStores {
 	writeInit(data: Loose): Promise<void>
 	readMeta(): Promise<WalletMeta>
 	writeMeta(m: WalletMeta): Promise<void>
-	/** The cooldown record of one account (PWA IndexedDB, per EOA). Unit f3: the only counter of wrong passcodes. */
-	attemptsFor(eoa: string): AttemptRecordStore
+	/** The cooldown record of one counter bucket (PWA IndexedDB). Unit f3: the only counter of wrong passcodes. D142 B1: the bucket is the device. */
+	attemptsFor(bucket: string): AttemptRecordStore
 }
 
 // ---------------------------------------------------------------------------
 // Session (in memory only)
 // ---------------------------------------------------------------------------
 
+/** The unlocked session: the key of the record's wraps and their salt. D142 B1: the session is bound to the salt, never to an account field. */
 interface PasscodeSession {
 	key: CryptoKey
 	salt: Uint8Array
-	acct: string
 }
 
 const session: { pc: PasscodeSession | null } = { pc: null }
@@ -109,8 +110,44 @@ export function resetWalletSession(): void {
 	session.pc = null
 }
 
-export function passcodeSessionUnlocked(acct: string): boolean {
-	return !!session.pc && session.pc.acct === acct.toLowerCase()
+const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i])
+
+/** The wrap salt of a stored record (its mnemonic slot first) or of one envelope; null when there is none. */
+function wrapSaltOf(data: unknown): Uint8Array | null {
+	if (!data || typeof data !== 'object') return null
+	const direct = (data as { salt?: unknown }).salt
+	if (typeof direct === 'string') {
+		try {
+			return b64dec(direct)
+		} catch {
+			return null
+		}
+	}
+	const rec = slotsOf(data as Loose)
+		.map((s) => s.get(data as Loose))
+		.find(isWrapRecord)
+	return rec ? b64dec(rec.salt as string) : null
+}
+
+/** True when the record (or envelope) was sealed under the unlocked session's salt. No account field is read. */
+export function passcodeSessionUnlockedFor(data: unknown): boolean {
+	if (!session.pc) return false
+	const salt = wrapSaltOf(data)
+	return !!salt && bytesEqual(salt, session.pc.salt)
+}
+
+/**
+ * The address derived from the record's mnemonic, opened with the unlocked session's key. Null when no session is unlocked for this record
+ * or the mnemonic does not open. The address is never read from an envelope field (D142 B1).
+ */
+export async function sessionAccountOf(data: unknown): Promise<string | null> {
+	if (!session.pc || !passcodeSessionUnlockedFor(data)) return null
+	const env = data && typeof data === 'object' && typeof (data as { salt?: unknown }).salt === 'string'
+		? data
+		: slotsOf(data as Loose).find((s) => s.field === MNEMONIC_FIELD)?.get(data as Loose)
+	if (!env || typeof env !== 'object') return null
+	const r = await openMnemonicV3WithKey(session.pc.key, env)
+	return r.code === 'ok' ? r.eoa : null
 }
 
 // ---------------------------------------------------------------------------
@@ -189,7 +226,14 @@ function copyData(data: Loose): Loose {
 	return { ...data, profiles }
 }
 
+// The disable path's sync account (A-07) is still the keyID here: it moves to B2 with syncPlain. Kept unchanged in B1.
 const primaryAcct = (data: Loose): string => String(flatProfiles(data.profiles)[0]?.keyID ?? '').toLowerCase()
+
+/** D142 B1 (A-06): the account of a record is the address of its mnemonic, never the keyID. '' when the mnemonic yields none. */
+const mnemonicAcct = (data: Loose): string => {
+	const v = mnemonicEoaVerdict(data as Parameters<typeof mnemonicEoaVerdict>[0])
+	return v.kind === 'eoa' ? v.eoa.toLowerCase() : ''
+}
 
 export function hasPlainSecrets(data: Loose | null | undefined): boolean {
 	if (!data) return false
@@ -222,12 +266,25 @@ async function wrapInPlace(data: Loose, wrap: (slot: Slot, value: string) => Pro
 	return out
 }
 
-/** Decrypts every wrap record in place. A plain value is kept as it is. */
-async function unwrapInPlace(data: Loose, unwrap: (slot: Slot, rec: WrapRecord) => Promise<string>): Promise<Loose> {
+/**
+ * Decrypts the wrap records with the session key (D142 B1, Q7). The mnemonic slot decides: a failure there throws. Every other slot is
+ * best-effort: a slot that does not open (its AAD names another keyID, or the record is damaged) keeps its stored record byte for byte.
+ * A plain value is kept as it is.
+ */
+async function openSlotsWithKey(data: Loose, key: CryptoKey, derived?: { eoa: string }): Promise<Loose> {
 	const out = copyData(data)
 	for (const slot of slotsOf(out)) {
 		const v = slot.get(out)
-		if (isWrapRecord(v)) slot.set(out, await unwrap(slot, v))
+		if (!isWrapRecord(v)) continue
+		if (slot.field === MNEMONIC_FIELD) {
+			slot.set(out, await openRecordWithKey(key, v, slot, derived))
+			continue
+		}
+		try {
+			slot.set(out, await openRecordWithKey(key, v, slot))
+		} catch {
+			// the stored record stays as it is: nothing is written here
+		}
 	}
 	return out
 }
@@ -259,9 +316,8 @@ export async function openWalletForStartup(stores: WalletStores, data: Loose): P
 		if (legacyRecordsIn(data)) return { status: 'error', reason: 'verify_failed' }
 		if (hasPlainSecrets(data)) return { status: 'loaded', data }
 		if (hasWrappedSecrets(data)) {
-			const acct = primaryAcct(data)
-			if (!passcodeSessionUnlocked(acct)) return { status: 'locked' }
-			const plain = await unwrapInPlace(data, async (slot, rec) => openRecordWithKey(session.pc!.key, rec, slot))
+			if (!passcodeSessionUnlockedFor(data)) return { status: 'locked' }
+			const plain = await openSlotsWithKey(data, session.pc!.key)
 			return { status: 'loaded', data: plain }
 		}
 		return { status: 'loaded', data }
@@ -295,12 +351,11 @@ async function verifyWrapped(stores: WalletStores, plain: Loose, passKey: Crypto
 // ---------------------------------------------------------------------------
 
 /**
- * `identity` 'mismatch': the passcode opened the envelope, but the derived address, the envelope eoa and the page record keyID do not
- * agree. The data is not returned and no session key is kept; the attempt is not cleared. Callers must not treat it as a success.
+ * D142 B1: `eoa` is the address derived from the opened mnemonic (守则 第 2 条). No account field of the record is compared with it, so a
+ * keyID that differs from the derived address does not refuse the unlock.
  */
 export type UnlockResult =
-	| { ok: true; data: Loose; identity: 'match' }
-	| { ok: true; identity: 'mismatch' }
+	| { ok: true; data: Loose; eoa: string }
 	| { ok: false; reason: 'format' | 'no_passcode' | 'backoff' | 'wrong_passcode' | 'error'; retryAfterMs?: number; attempts?: number }
 
 /** Six ASCII digits. Applied to the input of unlock only as a format check; the policy (checkPasscodePolicy) is for set and change. */
@@ -322,8 +377,7 @@ async function unlockCore(stores: WalletStores, passcode: string, now: number, c
 	const init = await probeRead(stores)
 	if (init && legacyRecordsIn(init)) return { ok: false, reason: 'error' }
 	if (!init || !passcodeRecordsIn(init)) return { ok: false, reason: 'no_passcode' }
-	const acct = primaryAcct(init)
-	const attempts = stores.attemptsFor(acct)
+	const attempts = stores.attemptsFor(PASSCODE_ATTEMPT_BUCKET)
 	const st: { decision: 'locked' | 'rolled_back' | 'counted' } = { decision: 'counted' }
 	let counted: AttemptState | null
 	try {
@@ -353,7 +407,7 @@ async function unlockCore(stores: WalletStores, passcode: string, now: number, c
 	let plain: Loose | null = null
 	const derived: { eoa: string } = { eoa: '' }
 	try {
-		plain = await unwrapInPlace(init, async (slot, rec) => openRecordWithKey(key, rec, slot, derived))
+		plain = await openSlotsWithKey(init, key, derived)
 	} catch {
 		plain = null
 	}
@@ -362,12 +416,6 @@ async function unlockCore(stores: WalletStores, passcode: string, now: number, c
 		const until = counted?.lockedUntilMs ?? 0
 		return { ok: false, reason: 'wrong_passcode', retryAfterMs: until > now ? until - now : 0, attempts: failures }
 	}
-	// The decrypted mnemonic's derived address, the envelope eoa and the page record keyID must agree. A disagreement is an
-	// account mismatch, not a wrong passcode: nothing is kept (no session key, no plaintext), and the attempt count is not cleared.
-	if (!accountIdentityAgrees(init, derived.eoa)) {
-		lockWalletSession()
-		return { ok: true, identity: 'mismatch' }
-	}
 	if (clearOnSuccess) {
 		try {
 			await attempts.update(() => null)
@@ -375,19 +423,16 @@ async function unlockCore(stores: WalletStores, passcode: string, now: number, c
 			return { ok: false, reason: 'error' }
 		}
 	}
-	session.pc = { key, salt, acct }
-	return { ok: true, data: plain, identity: 'match' }
+	session.pc = { key, salt }
+	return { ok: true, data: plain, eoa: derived.eoa }
 }
 
 /**
- * The address derived from the opened mnemonic, the mnemonic envelope eoa and the page record keyID (profiles[0]) agree, all in the
- * lower case the vault keeps. A record without a mnemonic envelope has no derived address and is not judged here.
+ * The clearing of the device counter (D142 B1, J432 Q1): a completed passcode set, a completed passcode disable, a new account landing and a
+ * retired record each clear it. Only the set and the disable are in the vault; the two persistence points call this from beamio.ts.
  */
-function accountIdentityAgrees(init: Loose, derivedEoa: string): boolean {
-	const envelope = slotsOf(init).find((s) => s.field === MNEMONIC_FIELD)?.get(init) as { eoa?: unknown } | undefined
-	if (!envelope || typeof envelope.eoa !== 'string' || !derivedEoa) return true
-	const envelopeEoa = envelope.eoa.toLowerCase()
-	return derivedEoa === envelopeEoa && envelopeEoa === primaryAcct(init)
+export async function clearDeviceCounter(stores: WalletStores): Promise<void> {
+	await stores.attemptsFor(PASSCODE_ATTEMPT_BUCKET).update(() => null)
 }
 
 export type SetResult =
@@ -412,9 +457,9 @@ export async function setWalletPasscode(stores: WalletStores, passcode: string, 
 	const check = checkPasscodePolicy(passcode)
 	if (!check.ok) return { ok: false, reason: 'weak', problem: check.reason }
 	if (!hasPlainSecrets(plain)) return { ok: false, reason: 'error' }
-	const acct = primaryAcct(plain)
+	const acct = mnemonicAcct(plain)
 	const existing = await probeRead(stores)
-	if (existing && passcodeRecordsIn(existing) && !passcodeSessionUnlocked(acct)) return { ok: false, reason: 'locked' }
+	if (existing && passcodeRecordsIn(existing) && !passcodeSessionUnlockedFor(existing)) return { ok: false, reason: 'locked' }
 	// In the shell, the first sync with the passcode is mandatory: without the injected step nothing is written (never a silent skip)
 	if (!firstSync && isShellContext()) return { ok: false, reason: 'error' }
 	const phrase = typeof plain.mnemonicPhrase === 'string' ? plain.mnemonicPhrase.trim() : ''
@@ -440,7 +485,7 @@ export async function setWalletPasscode(stores: WalletStores, passcode: string, 
 				try {
 					await writeInitWithKeep(stores, wrapped!)
 					await verifyWrapped(stores, plain, key!)
-					session_ = { key: key!, salt: salt!, acct }
+					session_ = { key: key!, salt: salt! }
 					session.pc = session_
 					return true
 				} catch {
@@ -450,7 +495,11 @@ export async function setWalletPasscode(stores: WalletStores, passcode: string, 
 			// the passcode is used in this one request only; it is not kept in the result or in any store
 			firstSyncWithPasscode: async (env, pc) => (firstSync ? firstSync(env as unknown as Loose, pc) : 'ok'),
 		})
-		if (outcome === 'complete') return { ok: true }
+		if (outcome === 'complete') {
+			// clearing point 1 (D142 B1): a completed set clears the device counter. A failed clear keeps the count; the set itself stands.
+			await clearDeviceCounter(stores).catch(() => undefined)
+			return { ok: true }
+		}
 		// the record was written and read back before the sync: the set is pending, not complete (the UI must not show it as on)
 		if (outcome === 'sync_not_completed' && sealed) return { ok: false, reason: 'sync_pending', cipher: sealed, eoa: acct }
 		return { ok: false, reason: 'error' }
@@ -469,8 +518,6 @@ export async function changeWalletPasscode(
 ): Promise<SetResult | UnlockResult> {
 	const unlocked = await unlockWalletPasscode(stores, oldPasscode, now)
 	if (!unlocked.ok) return unlocked
-	// an account mismatch is not a passcode to change from: nothing is read or written here
-	if (unlocked.identity !== 'match') return { ok: false, reason: 'error' }
 	return setWalletPasscode(stores, newPasscode, unlocked.data, firstSync)
 }
 
@@ -498,7 +545,7 @@ export async function disableWalletPasscode(
 		const outcome = await disablePasscodeThenSync(passcode, eoa, {
 			verifyPasscode: async () => {
 				unlocked = await unlockCore(stores, passcode, now, false)
-				if (!unlocked.ok || unlocked.identity !== 'match') return null
+				if (!unlocked.ok) return null
 				plain = copyData(unlocked.data)
 				const phrase = typeof plain.mnemonicPhrase === 'string' ? plain.mnemonicPhrase : ''
 				return phrase || null
@@ -516,8 +563,9 @@ export async function disableWalletPasscode(
 				const back = await probeRead(stores)
 				return !!back && !hasWrappedSecrets(back)
 			},
-			clearCooldown: async (eoa: string) => {
-				await stores.attemptsFor(eoa).update(() => null)
+			// clearing point 2 (D142 B1): a completed disable clears the device counter (after the plaintext read-back)
+			clearCooldown: async () => {
+				await clearDeviceCounter(stores)
 			},
 			syncPlain: (phrase: string, eoa: string) => {
 				syncPlain?.(phrase, eoa)
@@ -555,13 +603,12 @@ export async function passcodeEnabled(stores: WalletStores): Promise<boolean> {
  * key (never created over existing records). A slot that is empty in memory keeps its stored wrap (e.g. after sign-out).
  */
 export async function wrapForPersist(stores: WalletStores, plain: Loose): Promise<Loose> {
-	const acct = primaryAcct(plain)
 	const existing = (stores.probeInit ? await stores.probeInit() : await stores.readInit()) ?? {}
 	const existingRecs = slotsOf(existing).map((s) => s.get(existing)).filter(isWrapRecord)
 	const pcExisting = existingRecs.length > 0
-	if (pcExisting && !passcodeSessionUnlocked(acct)) throw new VaultError('vault_locked')
+	if (pcExisting && !passcodeSessionUnlockedFor(existing)) throw new VaultError('vault_locked')
 	let out: Loose
-	if (passcodeSessionUnlocked(acct)) {
+	if (pcExisting && passcodeSessionUnlockedFor(existing)) {
 		out = await wrapInPlace(plain, passcodeWrapper(session.pc!.key, session.pc!.salt))
 	} else {
 		// no-passcode state: the secrets are written as they are (no device key in this format)

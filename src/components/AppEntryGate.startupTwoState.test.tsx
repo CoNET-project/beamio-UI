@@ -91,7 +91,15 @@ jest.mock('@/services/passcode/passcodeWrapStore', () => {
 			},
 		}
 	}
-	return { ...actual, idbKeyValueDb: () => mapDb() }
+	// D142 B1: the counter is the atomic record store (one read-modify-write, read back in the same step)
+		const atomicUpdate = async (k: string, fn: (prev: unknown) => unknown) => {
+			const mm = (globalThis as { __attemptDb?: Map<string, unknown> }).__attemptDb!
+			const next = fn(mm.get(k))
+			if (next === null) mm.delete(k)
+			else mm.set(k, next)
+			return mm.get(k)
+		}
+		return { ...actual, idbKeyValueDb: () => ({ ...mapDb(), update: atomicUpdate }) }
 }, { virtual: true })
 jest.mock('./PgpRestoreFailedNotice', () => () => null)
 jest.mock('./PgpFirstIdentityNotice', () => () => null)
@@ -795,7 +803,8 @@ describe('no stuck shell screens: each class re-enters on its own and reaches a 
 })
 
 // item 1: the count is persisted before the judgement; only unlock_failed counts; verify_failed leaves no count and writes nothing.
-const attemptKey = (eoa: string) => `passcodeAttempt:${eoa}`
+// D142 B1 (J432 Q1): the one device counter; the account is not part of the key
+const attemptKey = (_eoa: string) => 'passcodeAttempt:device'
 const countOf = (eoa: string): number => ((globalThis as { __attemptDb?: Map<string, { failures?: number }> }).__attemptDb!.get(attemptKey(eoa))?.failures ?? 0)
 
 describe('counting: a wrong passcode and a tampered record count; an address mismatch does not and writes nothing', () => {
@@ -944,13 +953,13 @@ describe('page mnemonicPhrase of another shape, or an envelope for another accou
 		expect(g.__persistCalls.n).toBe(0)
 	}, 20_000)
 
-	it('an envelope whose EOA is not the record keyID: onboarding (守则第 7 条), not the home, nothing synced', async () => {
+	it('an envelope whose keyID is not the mnemonic address: the passcode lock route (B-01; the lock screen is a stub here), not the home, not onboarding, nothing synced', async () => {
 		g.__idbPage = { status: 'loaded', data: { mnemonicPhrase: CIPHER_ENVELOPE, profiles: [{ keyID: EOA_NATIVE }], beamio: {} } }
 		g.__prereadAnswers = [{ kind: 'absent' }]
 		renderAt('/home')
 		await settle(1500)
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeTruthy()
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 		expect(g.__cipherCalls.length).toBe(0)
 	}, 20_000)
 })

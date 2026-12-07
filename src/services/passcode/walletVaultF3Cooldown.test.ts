@@ -69,7 +69,7 @@ function harness(opts: { db?: AtomicKeyValueDb & { raw: Map<string, unknown> } }
 		writeMeta: async () => undefined,
 		attemptsFor: (e: string) => passcodeAttemptRecordStore(wrapped, e),
 	}
-	return { stores, db, fail, record: () => (db.raw.get(`passcodeAttempt:${EOA.toLowerCase()}`) ?? null) as Record<string, number> | null }
+	return { stores, db, fail, record: () => (db.raw.get('passcodeAttempt:device') ?? null) as Record<string, number> | null }
 }
 
 const pass = () => harness()
