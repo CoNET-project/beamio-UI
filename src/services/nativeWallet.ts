@@ -36,12 +36,12 @@ export function publicWalletSeed(eoa: string): encrypt_keys_object {
 	} as unknown as encrypt_keys_object
 }
 
-/** The account address from the last native result (public). Used once to run the native init when the wallet is not ready. */
+/** The account address from the last native result (public). Its presence decides whether the native init of a not-ready wallet is sent. */
 let nativeEoaHint: string | null = null
 
 /**
- * Keeps the public address of the native account in the shell identity source: a restart needs it for the
- * one native init of a not-ready (G1) wallet. The address is public; the store holds nothing else.
+ * Keeps the public address of the native account in the shell identity source: a restart needs it to decide whether the one native init
+ * of a not-ready (G1) wallet is sent; the init address itself comes from the caller when it has one. The store holds nothing else.
  */
 export function rememberNativeEoa(eoa: string | undefined | null): void {
 	if (typeof eoa !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(eoa)) return
@@ -62,7 +62,7 @@ function persistedNativeEoa(): string | null {
 	return readPersistedShellEoa() || null
 }
 
-/** The last refusal of the G1 identity-only init : an address mismatch leaves the local home). Read once. */
+/** The last refusal of the G1 identity-only init: an address mismatch only logs, the local home stays. Read once. */
 let lastInitRefusal: string | null = null
 /**
  * HC-LOCK INIT-3/INIT-4 (v10 §12.3): an init answered locked holds further inits until the unlock (passcodeState{locked:false}, R-21).
@@ -85,10 +85,13 @@ export function takeInitRefusal(): string | null {
 /**
  * The native wallet reaches G2: walletStatus locked or unlocked, with a public account key.
  * A wallet that is not ready (G1) gets one native init on the public address, then is asked again.
+ * `account` is the local home's own account (the page wallet account); when given, it is the init address. The kept address only decides
+ * whether an init is sent at all.
  */
-export async function reachNativeWallet(): Promise<NativeWalletState> {
+export async function reachNativeWallet(account?: string): Promise<NativeWalletState> {
 	let state = await queryNativeWalletStatus()
-	const hint = nativeEoaHint ?? persistedNativeEoa()
+	const kept = nativeEoaHint ?? persistedNativeEoa()
+	const hint = kept && account !== undefined ? account || null : kept
 	// Y.75 / Y.39 #7: init only when the native layer proves the record is uninitialized. A not_ready with unreadable
 	// (or no reason) never sends an init on the browser or Android side: it is undetermined.
 	// Y.163 (iOS only): a not_ready with unreadable sends ONE init on this device's public address; the native init picks the first

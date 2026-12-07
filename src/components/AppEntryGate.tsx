@@ -753,7 +753,7 @@ export default function AppEntryGate() {
 			// read again only once the capability is declared: a missing, refused or unanswered hello keeps the local home.
 			const cap = await shellIdentityState()
 			if (cap !== 'declared') return
-			const native = await reachNativeWallet()
+			const native = await reachNativeWallet(localHomeEoaRef.current)
 			if (native.status === 'unlocked') {
 				const eoaKey = typeof (native as { eoa?: unknown }).eoa === 'string' ? (native as { eoa: string }).eoa.toLowerCase() : ''
 				if (eoaKey) reachedUnlockedRef.current.add(eoaKey)
@@ -765,11 +765,9 @@ export default function AppEntryGate() {
 			if (localHomeEoaRef.current) reachedUnlockedRef.current.delete(localHomeEoaRef.current)
 			const answeredEoa = typeof (native as { eoa?: unknown }).eoa === 'string' ? (native as { eoa: string }).eoa.toLowerCase() : ''
 			if (answeredEoa) reachedUnlockedRef.current.delete(answeredEoa)
-			// an address mismatch ends the local home for the recovery entry.
+			// an address mismatch of the init only logs: the local home stays (the init address is this home's own account).
 			if (takeInitRefusal() === 'address_mismatch') {
-				// 0.53.44: no recovery screen at startup; the start waits in the background
-				localModeRef.current = false
-				startupWait('address mismatch (background, data kept; no recovery screen at startup)', 'read_failed')
+				publishNativePwaLog('warn', '[AppEntryGate] init refused (address_mismatch): local home kept, init retried on the 30 s beat; log only')
 			}
 		} catch {
 			/* the 30 s beat tries again */
