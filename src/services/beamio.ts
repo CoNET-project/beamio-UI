@@ -26,7 +26,6 @@ import { notifyPasscodeStateChanged } from './walletVaultEvents'
 import { shellMnemonicSync } from './shellMnemonicSync'
 import { sendPwaWalletSyncCipher } from './pwaWalletSyncTransport'
 import { nextShellTxSeq } from './shellTxSeq'
-import { classifyPageKeyState } from './pageRecordKeyState'
 import { handOffSyncPending } from './passcode/syncPendingHandoff'
 import { handOffWithPasscodeHold, releaseAllPasscodeHolds } from './coldStartSync'
 import { idbKeyValueDb, passcodeAttemptRecordStore } from './passcode/passcodeWrapStore'
@@ -2427,21 +2426,6 @@ const pageIdbWalletStores = (existing: Loose | null): WalletStores => ({
   probeInit: async () => existing,
 })
 
-/** Read-only: the key-only test of the page record (see pageRecordKeyState). Never changes readPageIdbInit's answer. */
-export const readPageIdbKeyState = async (): Promise<'key_only' | 'unknown'> => {
-  let raw: string | null
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    const timeoutP = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error('idb_timeout')), LEGACY_SHELL_READ_TIMEOUT_MS)
-    })
-    raw = await Promise.race([readActiveDocTitle(), timeoutP]).finally(() => clearTimeout(timer))
-  } catch {
-    return 'unknown'
-  }
-  if (raw === null) return 'unknown'
-  return classifyPageKeyState(parseInitRaw(raw) as Loose | null)
-}
 
 /**
  * The v3 mnemonic envelope of the page's own IndexedDB record, exactly as stored (nothing is decrypted, opened or written). Null when the
@@ -2919,7 +2903,6 @@ export type PageWritePermit =
   | 'new_account_created'
   | 'native_wallet_present'
   | 'recovery_completed'
-  | 'browser_key_only_established'
 let pageWritePermit: PageWritePermit | null = null
 /**
  * Open only between allowRestoreWrite and endRestoreWriteWindow: the restore write that completes a restore (a native restore, a pre-read

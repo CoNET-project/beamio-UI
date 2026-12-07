@@ -46,6 +46,15 @@ describe('0.53.83 key-only retirement: guarded production source', () => {
 		expect(judgement).toContain("if (input.walletStatus === 'not_ready') return { route: 'onboard', reason: 'confirmed_absent' }")
 	})
 
+	it('beamio.ts carries no dead key-only reader, no key-only write permit and no import of the page key-state classifier', () => {
+		// c3 item 4: readPageIdbKeyState had no caller; browser_key_only_established was never set. Comments on the key-only copy guard
+		// (refused overwrite, isolation) are live behaviour and are not matched here.
+		const beamio = read('services/beamio.ts')
+		expect(beamio).not.toContain('readPageIdbKeyState')
+		expect(beamio).not.toContain("'browser_key_only_established'")
+		expect(beamio).not.toContain("from './pageRecordKeyState'")
+	})
+
 	it('the retired keyOnlyEntry module is gone', () => {
 		expect(existsSync(join(SRC, 'utils', 'keyOnlyEntry.ts'))).toBe(false)
 	})
