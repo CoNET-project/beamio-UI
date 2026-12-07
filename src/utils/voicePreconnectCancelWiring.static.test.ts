@@ -15,6 +15,14 @@ describe('caller: hang-up, ring timeout, dial and shell local hang-up send the c
 		expect(chat).toContain('preconnectCancelDue({ browserEnd, proto: offerForHangup?.proto')
 		expect(chat).toContain('offer: { ...offerForHangup, to: toAddress }')
 	})
+	test('a browser caller hung up (or timed out) before the answer sends the cancel before the browser early return', () => {
+		const sendAt = chat.indexOf('if (pendingOffer && preconnectCancelDue({ browserEnd: undefined, proto: pendingOffer.proto')
+		const returnAt = chat.indexOf('if (finishBrowserVoiceCall(browserCall, {')
+		expect(sendAt).toBeGreaterThan(-1)
+		expect(returnAt).toBeGreaterThan(sendAt)
+		expect(chat.slice(sendAt, returnAt)).toContain('wasConnected: voiceCallAnsweredRef.current')
+		expect(chat.slice(sendAt, returnAt)).toContain('sendPreconnectCancelOnce({')
+	})
 	test('the browser ring timer ends the call with timed_out and notifies the peer (the timeout entry)', () => {
 		expect(chat).toContain("void endVoiceCallRef.current('timed_out', true)")
 	})

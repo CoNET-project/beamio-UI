@@ -4347,9 +4347,20 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			return
 		}
 		const browserCall = browserCallRef.current
-		if (!browserEnd && browserCall && finishBrowserVoiceCall(browserCall, {
-			cause: 'local_hangup', notifyPeer: notifyPeer && requestedStatus !== 'timed_out', status: requestedStatus,
-		})) return
+		if (!browserEnd && browserCall) {
+			// Pre-connect cancel (Chat call protocol §5A) before the browser early return below: the hang-up path's cancel is not reached for a browser caller.
+			const pendingOffer = voiceCallOfferRef.current
+			if (pendingOffer && preconnectCancelDue({ browserEnd: undefined, proto: pendingOffer.proto, wasConnected: voiceCallAnsweredRef.current, notifyPeer, requestedStatus })) {
+				void sendPreconnectCancelOnce({
+					offer: { ...pendingOffer, to: toAddress }, privateKey, chats: profiles?.[0]?.chats, nodes: allNodes,
+					callRows: callRowsForCancel(), shell: isShellContext(),
+					send: sendMessage, resolvePeer: resolvePeerVoiceMaterialAsync,
+				}).catch(() => undefined)
+			}
+			if (finishBrowserVoiceCall(browserCall, {
+				cause: 'local_hangup', notifyPeer: notifyPeer && requestedStatus !== 'timed_out', status: requestedStatus,
+			})) return
+		}
 		// Hang-up during a busy hold (or the hold's own end): no second close.
 		if (busyHoldTimerRef.current !== null) {
 			window.clearTimeout(busyHoldTimerRef.current)
