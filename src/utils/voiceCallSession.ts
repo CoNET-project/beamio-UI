@@ -1,7 +1,7 @@
 import { parseVoiceCallSignal, type VoiceCallSignal } from './voiceCallSignal'
 import { verifyMessage } from 'ethers'
 import { offerV4Text, chansDigest } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
-import { offerV4SchemaOk } from '@/services/voiceV4Schema'
+import { controlV4SchemaOk, offerV4SchemaOk } from '@/services/voiceV4Schema'
 import { nativeV4IncomingPayload, nativeV4HostRuntimeReady } from '@/services/nativeVoiceV4Handoff'
 import { cachedWallet } from './dialWalletCache'
 import {
@@ -750,6 +750,8 @@ export function verifiedPreconnectCancelFromLine(
 	// Closed key set: no reason, no extra fields.
 	if (Object.keys(inner).sort().join(',') !== [...PRECONNECT_CANCEL_KEYS].sort().join(',')) return null
 	if (inner.type !== 'voice_end_v1' || inner.proto !== 4) return null
+	// The V4 control schema applies to the cancel too: id format, length limit, expiresAt not before createdAt.
+	if (!controlV4SchemaOk(inner)) return null
 	const callId = inner.callId
 	const sessionId = inner.sessionId
 	if (typeof callId !== 'string' || typeof sessionId !== 'string' || !callId.trim() || !sessionId.trim()) return null

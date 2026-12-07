@@ -29,6 +29,8 @@ export type VoiceCallControllerOptions = {
 	allNodes: nodeInfo[]
 	/** Shell dial: called once the offer is handed to the native side (the page may re-render then). */
 	onOfferHanded?: () => void
+	/** The offer was handed to the relay and the call then ended before any accept (once per call). */
+	onEndedAfterOffer?: (offer: { callId: string; sessionId: string; expiresAt: number }) => void
 	bindBrowserCall?: (identity: VoiceV4CallIdentity) => boolean
 }
 
@@ -234,7 +236,12 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		}
 		const sent = await sendVoiceV4Offer(offer, options.peerPgp, options.peerRoute, ownRoute, allowedNodes,
 			native ? '' : options.privateKey)
-		if (ended) return null
+		if (ended) {
+			// The offer reached the relay and the call ended before any accept: report it once, so the caller's page can send
+			// the pre-connect cancel (Chat call protocol §5A). A send that did not go out reports nothing.
+			if (sent) options.onEndedAfterOffer?.({ callId: offer.callId, sessionId: offer.sessionId, expiresAt: offer.expiresAt })
+			return null
+		}
 		if (!sent) {
 			await end(false)
 			return null

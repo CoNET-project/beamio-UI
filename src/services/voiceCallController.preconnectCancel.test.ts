@@ -1,0 +1,119 @@
+/**
+ * @jest-environment node
+ *
+ * Pre-connect cancel, caller side (Chat call protocol §5A): an offer that reached the relay and then ended before any accept
+ * reports itself once, so the page can send the pre-connect cancel. An offer that never reached the relay reports nothing.
+ */
+jest.mock('@/services/beamioTagWorkerBridge', () => ({}), { virtual: true })
+jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: () => {} }))
+jest.mock('@/utils/cashTreesNativeNfc', () => ({
+	isCashTreesNativeWebView: () => false,
+	dispatchNativeSystemCallAction: () => {},
+}))
+jest.mock('./callCapability', () => ({ callAllowed: () => true }))
+jest.mock('./callCapabilityRuntime', () => ({ getCallCapabilityState: () => ({}) }))
+jest.mock('./voiceV4Media', () => ({ V4_RELAY_INTEROP_READY: true }))
+jest.mock('./voiceEphemeralV4', () => ({
+	browserVoiceEphemeralV4: { forget: async () => {} },
+	shellVoiceEphemeralV4: { forget: async () => {} },
+}))
+jest.mock('./voiceV4Flow', () => ({
+	createOfferV4: jest.fn(),
+	createAcceptV4: jest.fn(),
+	encryptForPeerTemporary: jest.fn(),
+}))
+jest.mock('./voiceV4Inbox', () => ({
+	retainOutgoingV4: jest.fn(async () => true),
+	retainIncomingV4: jest.fn(async () => true),
+	forgetOutgoingV4: jest.fn(),
+}))
+jest.mock('./voiceV4Verification', () => ({ verifyOfferV4: jest.fn(), verifyAcceptV4: jest.fn() }))
+jest.mock('./voiceV4Relay', () => ({ buildVoiceV4Listen: jest.fn() }))
+jest.mock('./nativeVoiceV4Bridge', () => ({ nativeVoiceV4Bridge: { cancelCaller: () => {} } }))
+jest.mock('./nativeVoiceV4Handoff', () => ({
+	createNativeVoiceV4Offer: jest.fn(),
+	nativeV4HostRuntimeReady: () => false,
+}))
+jest.mock('./chatWorkerBridge', () => ({
+	startWorkerVoiceListen: jest.fn(async () => true),
+	stopWorkerVoiceListen: jest.fn(async () => {}),
+	forgetWorkerVoiceCall: jest.fn(),
+}))
+jest.mock('./nativeIdentityPublic', () => ({ shellPublicEoaOrEmpty: () => '' }))
+jest.mock('./chat', () => ({
+	sendMessage: jest.fn(async () => false),
+	sendVoiceV4Offer: jest.fn(),
+	getOwnMailboxRouteArmor: () => 'OWN-ROUTE',
+}))
+jest.mock('../../vendor/conet-chat-sdk/dist/nodes.js', () => ({
+	conetNodeUrl: () => '',
+	pickVoiceV4Nodes: () => [{ domain: 'relay-a.example' }, { domain: 'relay-b.example' }],
+}))
+
+import { Wallet } from 'ethers'
+import { createVoiceCallController } from './voiceCallController'
+import { createOfferV4 } from './voiceV4Flow'
+import { sendVoiceV4Offer } from './chat'
+import { retainOutgoingV4 } from './voiceV4Inbox'
+
+const PRIVATE_KEY = '0x' + '11'.repeat(32)
+const CALLER = new Wallet(PRIVATE_KEY).address
+const PEER = '0x' + '22'.repeat(20)
+const CALL_ID = 'ab'.repeat(16)
+const SESSION_ID = 'cd'.repeat(16)
+
+function fakeOffer(): Record<string, unknown> {
+	const createdAt = Date.now()
+	return {
+		type: 'voice_call_offer_v1', proto: 4, callId: CALL_ID, sessionId: SESSION_ID,
+		from: CALLER.toLowerCase(), to: PEER, createdAt, expiresAt: createdAt + 900_000, timestamp: createdAt,
+		cv: { sid: 'ee'.repeat(16) }, cV: { sid: 'ff'.repeat(16) },
+	}
+}
+
+function controllerWith(onEndedAfterOffer?: (offer: { callId: string; sessionId: string; expiresAt: number }) => void) {
+	return createVoiceCallController({
+		privateKey: PRIVATE_KEY,
+		localCallId: CALL_ID,
+		peerEoa: PEER,
+		peerPgp: 'PEER-PGP',
+		peerRoute: 'PEER-ROUTE',
+		allNodes: [],
+		onEndedAfterOffer,
+	})
+}
+
+describe('caller: an offer ended after it reached the relay, before any accept', () => {
+	beforeEach(() => {
+		// resetMocks is on: the retained-offer stub is set again for every case.
+		;(retainOutgoingV4 as jest.Mock).mockResolvedValue(true)
+	})
+
+	it('reports the handed offer once, with its call handles, when the call ends during the send', async () => {
+		const offer = fakeOffer()
+		;(createOfferV4 as jest.Mock).mockResolvedValue(offer)
+		const onEndedAfterOffer = jest.fn()
+		let ctrl: ReturnType<typeof controllerWith> | undefined
+		;(sendVoiceV4Offer as jest.Mock).mockImplementation(async () => {
+			await ctrl!.end(false)
+			return true
+		})
+		ctrl = controllerWith(onEndedAfterOffer)
+		expect(await ctrl.startOutgoing()).toBeNull()
+		expect(onEndedAfterOffer).toHaveBeenCalledTimes(1)
+		expect(onEndedAfterOffer).toHaveBeenCalledWith({ callId: CALL_ID, sessionId: SESSION_ID, expiresAt: offer.expiresAt })
+	})
+
+	it('reports nothing when the offer never reached the relay', async () => {
+		;(createOfferV4 as jest.Mock).mockResolvedValue(fakeOffer())
+		const onEndedAfterOffer = jest.fn()
+		let ctrl: ReturnType<typeof controllerWith> | undefined
+		;(sendVoiceV4Offer as jest.Mock).mockImplementation(async () => {
+			await ctrl!.end(false)
+			return false
+		})
+		ctrl = controllerWith(onEndedAfterOffer)
+		expect(await ctrl.startOutgoing()).toBeNull()
+		expect(onEndedAfterOffer).not.toHaveBeenCalled()
+	})
+})
