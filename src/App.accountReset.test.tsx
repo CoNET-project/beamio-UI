@@ -780,8 +780,9 @@ describe('Y.163: silent entry, no picker, no popup, data kept (iOS)', () => {
 
 })
 
-// Per spec r2.4 item 42(3): PWA unknown is the startup wait. The native side is not asked at all.
-describe('ST-07: PWA unknown does not ask the native side', () => {
+// 守则第 7 条 (Peter 2026-12-04) governs this case: an unreadable page wallet asks the native side once, and only an explicit native no_key
+// goes to onboarding. The stored data is kept (nothing wiped, written or overwritten). The earlier "native not asked at all" wording is superseded.
+describe('ST-07: PWA unknown asks the native side once; explicit no_key goes to onboarding, data kept', () => {
 	beforeEach(() => {
 		race.reachCalls = 0
 		race.reachOnly = 0
@@ -799,19 +800,28 @@ describe('ST-07: PWA unknown does not ask the native side', () => {
 		race.idb = 'empty'
 	})
 
-	it('ST-07: the page read is unknown (timeout): startup wait, no native ask, no onboarding, no home, no screen', async () => {
+	it('ST-07: the page read is unknown (timeout): the native side is asked once, an explicit no_key goes to onboarding, the stored data is unchanged', async () => {
+		race.writes = []
+		race.wipes = 0
+		mockTrail.onboardingRenders = 0
 		race.idb = 'unknown'
+		// taken after the page state is set, so the before and after snapshots compare the same record state
+		const before = snapshot()
 		renderApp()
-		await waitFor(() => expect(publishNativePwaLog).toHaveBeenCalledWith('warn', expect.stringContaining('startup wait')), { timeout: 3000 })
-		await new Promise((r) => setTimeout(r, 200))
-		expect(race.reachCalls).toBe(0)
-		expect(race.queryCalls).toBe(0)
+		// the production route of this case (守则第 7 条): the page read is unavailable and the native side explicitly confirmed no usable wallet
+		await waitFor(() => expect(publishNativePwaLog).toHaveBeenCalledWith('warn', expect.stringContaining('page read unavailable (timeout); native explicitly confirmed no usable wallet: onboarding')), { timeout: 3000 })
+		await waitFor(() => expect(screen.queryByText('ONBOARDING_MARK')).not.toBeNull(), { timeout: 3000 })
+		expect(mockTrail.onboardingRenders).toBeGreaterThanOrEqual(1)
+		// the native side is asked once (the single trusted pre-read); the walletState read is not used on this route
+		expect(race.prereadCalls).toBe(1)
 		expect(race.walletStateCalls).toBe(0)
-		expect(race.probeCalls).toBe(0)
-		expect(screen.queryByText('ONBOARDING_MARK')).toBeNull()
 		expect(screen.queryByText('HOME_MARK')).toBeNull()
 		expect(screen.queryByText('Wallet storage is unavailable')).toBeNull()
 		expect(screen.queryByText(RETRY_TITLE)).toBeNull()
+		// onboarding keeps the stored data: nothing wiped or written, and the local snapshot is identical before and after
+		expect(race.wipes).toBe(0)
+		expect(race.writes).toEqual([])
+		expect(snapshot()).toBe(before)
 	})
 })
 
@@ -978,7 +988,7 @@ describe('walletStatus route without identity.native-keys.v1 ((c), (f))', () => 
 		race.walletState = 'absent'
 		race.caps = [...BOTH_CAPS]
 		renderApp()
-		await waitFor(() => expect(publishNativePwaLog).toHaveBeenCalledWith('warn', expect.stringContaining('page mnemonic unknown')), { timeout: 3000 })
+		await waitFor(() => expect(publishNativePwaLog).toHaveBeenCalledWith('warn', expect.stringContaining('page mnemonic is passcode locked: protected wait')), { timeout: 3000 })
 		expect(mockTrail.onboardingRenders).toBe(0)
 		expect(screen.queryByText('ONBOARDING_MARK')).toBeNull()
 		expect(screen.queryByText('HOME_MARK')).toBeNull()
@@ -1024,6 +1034,8 @@ describe('walletStatus route without identity.native-keys.v1 ((c), (f))', () => 
 // moment, whichever order the shell's record error and the native pre-read arrive in. An error is never read as confirmed "no account".
 describe('start-up trajectory, record error and pre-read in either order (RM-05, RM-06, RM-07)', () => {
 	const { requestNativeIdentityRetry } = require('@/services/nativeIdentityProbeRetry') as typeof import('@/services/nativeIdentityProbeRetry')
+	// how many times the entry gate has logged this text in the current case (the logs are cleared per case)
+	const countLogged = (text: string): number => (publishNativePwaLog as unknown as jest.Mock).mock.calls.filter((c: unknown[]) => String(c[1]).includes(text)).length
 	const preread = (value: unknown) => {
 		;(race as { preread?: unknown }).preread = value
 	}
@@ -1045,12 +1057,13 @@ describe('start-up trajectory, record error and pre-read in either order (RM-05,
 		preread(undefined)
 	})
 
-	// RM-05: the record error arrives first (the page read is unknown, a start-up wait), then the native pre-read is valid.
+	// RM-05: the record error arrives first (the page read is unknown), then the native pre-read is valid. The one trusted native pre-read is taken
+	// in the same start, so a valid answer is adopted at once (守则第 7 条 route): no start-up wait is logged on this order.
 	it('RM-05: record error before the pre-read valid: never the onboarding, the home on the pre-read account, and the error is not confirmed none', async () => {
 		race.idb = 'unknown'
 		preread(PREREAD_VALID)
 		renderApp()
-		await waitFor(() => expect(publishNativePwaLog).toHaveBeenCalledWith('warn', expect.stringContaining('startup wait')), { timeout: 3000 })
+		await waitFor(() => expect(countLogged('native mnemonic pre-read valid')).toBeGreaterThanOrEqual(1), { timeout: 3000 })
 		expect(mockTrail.onboardingRenders).toBe(0)
 		// the record reads again as empty; the native pre-read is valid: the same account enters the home
 		race.idb = 'empty'
@@ -1073,7 +1086,8 @@ describe('start-up trajectory, record error and pre-read in either order (RM-05,
 		await act(async () => {
 			requestNativeIdentityRetry()
 		})
-		await waitFor(() => expect(publishNativePwaLog).toHaveBeenCalledWith('warn', expect.stringContaining('startup wait')), { timeout: 3000 })
+		// the record error re-runs the start: the same valid native answer is adopted again (the second adoption); nothing onboards
+		await waitFor(() => expect(countLogged('native mnemonic pre-read valid')).toBeGreaterThanOrEqual(2), { timeout: 3000 })
 		expect(mockTrail.onboardingRenders).toBe(0)
 		expect(publishNativePwaLog).not.toHaveBeenCalledWith('info', expect.stringContaining('native pre-read absent'))
 	})
@@ -1100,7 +1114,7 @@ describe('start-up trajectory, record error and pre-read in either order (RM-05,
 		race.idb = 'unknown'
 		preread(PREREAD_VALID)
 		renderApp()
-		await waitFor(() => expect(publishNativePwaLog).toHaveBeenCalledWith('warn', expect.stringContaining('startup wait')), { timeout: 3000 })
+		await waitFor(() => expect(countLogged('native mnemonic pre-read valid')).toBeGreaterThanOrEqual(1), { timeout: 3000 })
 		race.idb = 'empty'
 		await act(async () => {
 			requestNativeIdentityRetry()
@@ -1124,7 +1138,7 @@ describe('start-up trajectory, record error and pre-read in either order (RM-05,
 		await act(async () => {
 			requestNativeIdentityRetry()
 		})
-		await waitFor(() => expect(publishNativePwaLog).toHaveBeenCalledWith('warn', expect.stringContaining('startup wait')), { timeout: 3000 })
+		await waitFor(() => expect(countLogged('native mnemonic pre-read valid')).toBeGreaterThanOrEqual(2), { timeout: 3000 })
 		const trail = [...mockTrail.arrivals]
 		expect(trail.indexOf('pre-read-valid')).toBeLessThan(trail.indexOf('home'))
 		expect(trail.indexOf('home')).toBeLessThan(trail.lastIndexOf('page-error'))
