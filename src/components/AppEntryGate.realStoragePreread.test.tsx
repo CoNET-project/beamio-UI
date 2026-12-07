@@ -1052,7 +1052,7 @@ describe('real storage ownership: the continuation and the active pointer (r6)',
 		g.__pouchGetHook = async (id: string) => {
 			if (id === 'init') throw new Error('synthetic page read failure')
 		}
-		const before = count('page mnemonic unknown')
+		const before = count('startup wait')
 		first.resolve({ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE })
 		await settle(60)
 		window.dispatchEvent(new Event('beamio:vault-locked'))
@@ -1061,7 +1061,7 @@ describe('real storage ownership: the continuation and the active pointer (r6)',
 		// the failed page read is retried once or twice before it is an answer: wait for that answer (the page-read cap is 2 s)
 		await settle(3000)
 		// the continuation is stale: it neither waits nor schedules a re-run on the page read it made
-		expect(count('page mnemonic unknown (timeout, read failure or unreadable store): startup wait')).toBe(before)
+		expect(count('startup wait')).toBe(before)
 		expect(count('startup retry: attempt')).toBe(0)
 		noEntry()
 	}, 15_000)
