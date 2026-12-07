@@ -229,18 +229,18 @@ describe('reloads at the entry gate', () => {
 		jest.restoreAllMocks()
 	})
 
-	it('the Retry button during a chat write: no reload yet, the held tap is reported; one reload when the write is done', async () => {
+	it('a user reload during a chat write: no reload yet, the held tap is reported; one reload when the write is done (the request is made by requestUserReload, the function the Retry button calls)', async () => {
 		const g = globalThis as Record<string, any>
 		g.__bridge = false
 		g.__idbPage = { status: 'empty' }
-		const judgement = require('@/services/accountJudgement')
-		jest.spyOn(judgement, 'judgeBrowser').mockReturnValue({ account: 'undetermined', action: 'retry' } as never)
+		// no judgement spy: an empty browser store is confirmed_empty and goes to onboarding before the judgement (no browser Retry screen)
+		// (the spy is gone; see above)
 		const gateShell = require('@/services/shellContext')
 		jest.spyOn(gateShell, 'isShellContext').mockReturnValue(false)
 		renderAt('/settings')
-		const retry = await waitFor(() => screen.getByRole('button', { name: /retry/i }), { timeout: 4000 })
+		await waitFor(() => expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy(), { timeout: 4000 })
 		const release = lock().beginChatWrite()
-		fireEvent.click(retry)
+		act(() => { lock().requestUserReload() })
 		expect(reloads).toBe(0)
 		expect(heard).toEqual(['writing'])
 		release()
