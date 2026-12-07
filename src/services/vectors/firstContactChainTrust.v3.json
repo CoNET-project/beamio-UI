@@ -1304,13 +1304,38 @@
         "userPgpKeyID": "351FF66E91293BA4"
       },
       "storedVerifiedFingerprint": "834b30eade557c748142d22da3adcb380aff7d16"
+    },
+    {
+      "contactAddress": "0xab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
+      "description": "RSA-2048 primary with one RSA-2048 encryption subkey (non-Ed25519 algorithms); the record names the subkey: first contact. Algorithm support: see rule",
+      "expect": {
+        "encryptionFingerprint": "c7ab15ea8f2f3d2b9d5767d195f4052c35b73480",
+        "fingerprint": "5935db3ef2bb4e082f35c3eea60dcd0b897eb163",
+        "firstPin": true,
+        "replacesPin": null,
+        "sendDecision": "send",
+        "verdict": "pass_first_contact"
+      },
+      "id": "FC-74",
+      "read": {
+        "kind": "ok",
+        "publicArmored": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxsBNBGocy4ABCADC/86r7r5hZqM39MtrliWnUSStI7Upml+XF4SDkW1/tvLA\n/+kfGAj1HW3i694mYFeENPb71NOFicgwo0sTyZLXV4kd/ms072gP/LDzVpkb\nqHv6tAUbGNNMZLYTxwWiOm30HIu/7WP997z+es2hDU3AdggqiKMsUo1Oap1A\neiFww9Ab+6LAYKBqx4Pbk0+jn7SOXXjxOvPMpc0lqLnmNMW1qpnaTanveJno\nM6p4xNv++Pv8tX9V8apbYXdASqljA5+Pf0e/8BxND6kJ3cpGJcggUJGe1k2N\nIYcuRN6AZlbv66/LtVO/BXtrp08K+8++KNy31f5xjsx5/7BW/EAwPrbFABEB\nAAHNEXZlY3RvciByc2Egc3Via2V5wsDRBBMBCgCFBYJqHMuAAwsJBwkQpg3N\nC4l+sWNFFAAAAAAAHAAgc2FsdEBub3RhdGlvbnMub3BlbnBncGpzLm9yZz1C\njwvU96LuX+K6LyqAr5NugwpsDgc4w7Xj45t5pDGeBRUKCA4MBBYAAgECGQEC\nmwMCHgEWIQRZNds+8rtOCC81w+6mDc0LiX6xYwAA/IIH/jjRDjrr2/ZIB7xB\n3J2DAf5YzK9QeyE+zny/vfDu373g/OLkAT+RXHKYtPEr2AVCS8EpcfDFq3fu\nlgJbrUhkKvp0nDJ5TuBtFb960FvdT4+QF9u5ECknlI5muUEnhyPy6rAutrfj\nB381JJUCxZTCZtFn0nEOJu+yzCo91jdxhcJr+nu5xmGMWWJiyw6LJTjWAfRb\njZc900CXI1U029dI1lW1mTL1Qfg7US/5FRnbUH9ArjOVvhICfdCPEFLg9G+9\nA9RdqG8sCQ9bZempUB4NvktyznZSIcaafxD948/DtfiOiXuQCol97jyRqx46\ndnfODUoRKkmfMil921XtL03wScHOwE0EahzLgAEIANUzOXmLxFuHlMgb9LwQ\nSVdevsEySQ5oYxjFsofMpsuiv/tuKkLwj/HbP+wh+zFpFSeOJzejiKRRxk/V\nD3zeLCYfFaARaAeR50S5wOIM5qcYMEEwtKkbguKMg/0gHcxV+aB9xWW7XFT3\nzlr3EFlEeozFaL0i5kWSbieB6QVQvjg6ezUb80hRFbuMvyamuNomAGQStOIa\nblVKLoIK2ceDM2wcPw5OLkuDLZRxUBi1k9JH2+4pG9YK4ikHz4FNVcdz3/rb\nLC9O20Hqa77VJ67/smUP/9ZPVtUlxd4tTuhWhk6ukEq3E9hoNI337r1sxp5i\n5infpu8Tkj7A7cfCxo8/LEkAEQEAAcLAvAQYAQoAcAWCahzLgAkQpg3NC4l+\nsWNFFAAAAAAAHAAgc2FsdEBub3RhdGlvbnMub3BlbnBncGpzLm9yZxulifwT\nSp0NRMdDs5bIulyrRezL+m8jy5Ibtv3gKPpHApsMFiEEWTXbPvK7TggvNcPu\npg3NC4l+sWMAAJlBCACSvhrzvp9DBFxnHhvkf44aGK7D1Xaq/KyFTIyLOPSZ\nZdFLS7daD3UpXvSqDHtTJWjjSz4EqX4QxJFoYSTA2/bFS5Fuffw8bCd7dA9n\ndid6KvCObzJ2Uq91kvizrJ1EJxiBKguV4XGFdZlisSSll3ZFwsdE6/7qEM1i\n4ZoUtzToELhSF6H21E7WIiyXvQmOJyIjEs706o6aud17XkiIV/9+x1OsFfkF\nw3PV4aKX5FVVfEpL1Y0yVYZ7AkT6nZgvlTmNwPppGzNBQoZtc80d8WV53ahA\nJSzgrOe7cnxhZE8VfBG8S8kFQFcfIKKdaYSCf8WLfVyivhs/nHx/zS0slKzD\n=DQKR\n-----END PGP PUBLIC KEY BLOCK-----\n",
+        "routersArmoreds": "ROUTE-SYNTHETIC-1",
+        "source": {
+          "chainId": 224422,
+          "contract": "0x684b0ac760cEE9c9b85de36d69746420648Cf9e2",
+          "queriedAddress": "0xab12ab12ab12ab12ab12ab12ab12ab12ab12ab12"
+        },
+        "userPgpKeyID": "95F4052C35B73480"
+      },
+      "storedVerifiedFingerprint": null
     }
   ],
   "decision": "Call-key verdict for a contact key, one rule for the PWA and both native SDKs. verdict: pass_same | pass_first_contact | pass_changed | deny_mismatch | unconfirmed. sendDecision: send | hold. No sdkStricter field: all clients expect the same verdict.",
   "generator": "scripts/gen-call-key-vectors.js",
   "keysFile": "callKeyVectorKeys.v3.json",
   "referenceDate": "2026-12-07T00:00:00.000Z",
-  "rule": "A read that reaches a result is judged on its key. (a) A stored pin equal to the key primary fingerprint is pass_same; the record is not consulted. (b) Otherwise the key must be exactly one valid encryption subkey (not revoked, not expired, binding signature valid, no other subkey), and the record must come from the whitelisted AddressPGP contract on its chain, for this contact address, with its id naming that subkey: pass_first_contact (no pin) or pass_changed (the pin differs; replacesPin is the old pin). (c) Any other read that reached a result is deny_mismatch (no record, unreadable key, ambiguity, failed exception). A read that did not reach a result (network error, timeout, chain id mismatch, internal fault, empty route) is unconfirmed.",
+  "rule": "A read that reaches a result is judged on its key. (a) A stored pin equal to the key primary fingerprint is pass_same; the record is not consulted. (b) Otherwise the key must be exactly one valid encryption subkey (not revoked, not expired, binding signature valid, no other subkey), and the record must come from the whitelisted AddressPGP contract on its chain, for this contact address, with its id naming that subkey: pass_first_contact (no pin) or pass_changed (the pin differs; replacesPin is the old pin). (c) Any other read that reached a result is deny_mismatch (no record, unreadable key, ambiguity, failed exception). A read that did not reach a result (network error, timeout, chain id mismatch, internal fault, empty route) is unconfirmed. Algorithms: the vectors cover Curve25519 account keys and one RSA-2048 primary with an RSA-2048 encryption subkey (FC-74); 三端支持算法待对照.",
   "schema": "beamio.firstContactChainTrust.v3",
   "whitelist": [
     {

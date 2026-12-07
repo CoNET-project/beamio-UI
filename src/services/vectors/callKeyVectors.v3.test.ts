@@ -44,7 +44,7 @@ type Vectors = { schema: string; whitelist: Array<{ chainId: number; contract: s
 
 const DIR = __dirname
 const V2_SHA256 = 'eddb139cec377d00a9753b691659b3e56475eece791fd71fcce9c19405ead79e'
-const CASE_COUNT = 53
+const CASE_COUNT = 54
 const VERDICTS = ['pass_same', 'pass_first_contact', 'pass_changed', 'deny_mismatch', 'unconfirmed']
 
 const bytesOf = (name: string): Buffer => readFileSync(join(DIR, name))
@@ -155,6 +155,11 @@ describe('the PWA decision against the v3 verdict', () => {
 		expect(c?.read.kind).toBe('ok')
 		const armor = c && c.read.kind === 'ok' ? c.read.publicArmored : ''
 		expect((await readKey({ armoredKey: armor })).subkeys).toHaveLength(1)
+		expect(c && (await pwaVerdict(c))).toBe('pass_first_contact')
+	})
+
+	it('FC-74, the RSA-2048 primary with an RSA-2048 encryption subkey, is first contact on the PWA rule (algorithm support: see rule)', async () => {
+		const c = v3.cases.find((x) => x.id === 'FC-74')
 		expect(c && (await pwaVerdict(c))).toBe('pass_first_contact')
 	})
 })

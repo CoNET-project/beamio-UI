@@ -9,6 +9,11 @@
  *     subkey, an expired subkey, a spliced or tampered binding signature) are made here, and only their
  *     public armor is kept.
  *
+ *   node scripts/gen-call-key-vectors.js --append-key <name> [--keys <file>]
+ *     Adds one public key (a builder in APPEND_KEYS) to an existing key file. Before the file is written, every
+ *     existing entry is compared with its value before the append; any change refuses the write. The file is
+ *     replaced by rename, so a failed run leaves the old file in place. Refuses a name already in the file.
+ *
  *   node scripts/gen-call-key-vectors.js [--keys <file>] [--out-dir <dir>]
  *     Reads the key file, derives every expected value with the openpgp release the PWA locks (6.3.0),
  *     and writes firstContactChainTrust.v3.json and SHA256SUMS. No timestamps and a fixed key order:
@@ -150,6 +155,47 @@ async function initKeys(keysPath) {
   process.stdout.write(`wrote ${Object.keys(keys).length} public keys\n`)
 }
 
+// Keys added to an existing file with --append-key. Each builder returns the public armor of one new key; the private key is discarded.
+const APPEND_KEYS = {
+  rsaSubkey: {
+    note: 'RSA-2048 primary with one RSA-2048 encryption subkey (non-Ed25519 algorithms). The chain record names the subkey.',
+    build: async () =>
+      armorOf(
+        await make({
+          type: 'rsa',
+          rsaBits: 2048,
+          userIDs: user('rsa subkey'),
+          date: KEY_DATE,
+          subkeys: [{ type: 'rsa', rsaBits: 2048, date: KEY_DATE }],
+        }),
+      ),
+  },
+}
+
+// Adds one key to an existing key file. The file is serialised with stableStringify, which must reproduce the existing bytes first; every
+// existing entry must then equal its value before the append. Only after both checks is the file replaced, by rename.
+async function appendKey(keysPath, name) {
+  const spec = APPEND_KEYS[name] || fail(`unknown key name for --append-key: ${name}`)
+  if (!fs.existsSync(keysPath)) fail(`no key file to append to: ${keysPath}`)
+  const before = fs.readFileSync(keysPath, 'utf8')
+  const doc = JSON.parse(before)
+  if (stableStringify(doc) !== before) fail('the key file is not in canonical form; refusing to append')
+  if (doc.keys[name]) fail(`key already present: ${name}`)
+  const oldCount = Object.keys(doc.keys).length
+  doc.keys[name] = { note: spec.note, armor: await spec.build() }
+  const text = stableStringify(doc)
+  const previous = JSON.parse(before).keys
+  const next = JSON.parse(text).keys
+  for (const k of Object.keys(previous)) {
+    if (JSON.stringify(previous[k]) !== JSON.stringify(next[k])) fail(`existing key changed: ${k}`)
+  }
+  if (Object.keys(next).length !== oldCount + 1) fail('unexpected key count after append')
+  const tmp = `${keysPath}.tmp-${process.pid}`
+  fs.writeFileSync(tmp, text, { flag: 'wx' })
+  fs.renameSync(tmp, keysPath)
+  process.stdout.write(`appended ${name}; ${oldCount} existing entries unchanged; ${oldCount + 1} keys now\n`)
+}
+
 // ---- analysis of each key (read only, with the openpgp release the PWA locks) -----------------------------------------------
 
 async function subkeyFacts(primary, sub) {
@@ -196,7 +242,7 @@ async function analyse(armor) {
   }
   // Exactly one subkey, valid and able to encrypt: the only key a first-contact trust can name. Anything else is ambiguous.
   const clean = subs.length === 1 && subs[0].valid && subs[0].encryption ? subs[0].fp : null
-  return { armor, primaryFp, subs, encFp, clean }
+  return { armor, primaryFp, primaryAlgorithm: key.keyPacket.algorithm, subs, encFp, clean }
 }
 
 function checkFixtures(info) {
@@ -222,6 +268,12 @@ function checkFixtures(info) {
   )
   need(info.bindSpliced.subs.length === 1 && !info.bindSpliced.subs[0].bindingValid && info.bindSpliced.encFp === '', 'bindSpliced: binding does not verify')
   need(info.bindTampered.subs.length === 1 && !info.bindTampered.subs[0].bindingValid && info.bindTampered.encFp === '', 'bindTampered: binding does not verify')
+  const r = info.rsaSubkey
+  need(r !== undefined, 'rsaSubkey: present (add it with --append-key rsaSubkey)')
+  need(r.primaryAlgorithm === openpgp.enums.publicKey.rsaEncryptSign, 'rsaSubkey: the primary key is RSA')
+  need(r.subs.length === 1 && r.subs[0].valid && r.subs[0].encryption, 'rsaSubkey: exactly one valid encryption subkey')
+  need(r.subs[0].algorithm === openpgp.enums.publicKey.rsaEncryptSign, 'rsaSubkey: the subkey is RSA')
+  need(r.clean === r.subs[0].fp && r.encFp === r.clean, 'rsaSubkey: the subkey is the key that encrypts')
 }
 
 // ---- cases ----------------------------------------------------------------------------------------------------------------
@@ -283,6 +335,7 @@ const CASES = [
   { id: 'FC-69', d: 'Only subkey can only sign (no encryption subkey): deny', key: 'signOnly', rec: { sub: 0 } },
   { id: 'FC-70', d: 'Primary only, Ed25519 primary cannot encrypt: deny', key: 'edOnly', rec: { primary: true } },
   { id: 'FC-73', d: 'Pinned, same key with two encryption subkeys: pass_same (equal pin, exception not consulted)', stored: 'multiNewer', key: 'multiNewer', rec: { sub: 1 } },
+  { id: 'FC-74', d: 'RSA-2048 primary with one RSA-2048 encryption subkey (non-Ed25519 algorithms); the record names the subkey: first contact. Algorithm support: see rule', key: 'rsaSubkey', rec: { sub: 0 } },
 ]
 
 function sourceOf(src, addr) {
@@ -392,7 +445,7 @@ async function derive(keysPath, outDir) {
     decision:
       'Call-key verdict for a contact key, one rule for the PWA and both native SDKs. verdict: pass_same | pass_first_contact | pass_changed | deny_mismatch | unconfirmed. sendDecision: send | hold. No sdkStricter field: all clients expect the same verdict.',
     rule:
-      'A read that reaches a result is judged on its key. (a) A stored pin equal to the key primary fingerprint is pass_same; the record is not consulted. (b) Otherwise the key must be exactly one valid encryption subkey (not revoked, not expired, binding signature valid, no other subkey), and the record must come from the whitelisted AddressPGP contract on its chain, for this contact address, with its id naming that subkey: pass_first_contact (no pin) or pass_changed (the pin differs; replacesPin is the old pin). (c) Any other read that reached a result is deny_mismatch (no record, unreadable key, ambiguity, failed exception). A read that did not reach a result (network error, timeout, chain id mismatch, internal fault, empty route) is unconfirmed.',
+      'A read that reaches a result is judged on its key. (a) A stored pin equal to the key primary fingerprint is pass_same; the record is not consulted. (b) Otherwise the key must be exactly one valid encryption subkey (not revoked, not expired, binding signature valid, no other subkey), and the record must come from the whitelisted AddressPGP contract on its chain, for this contact address, with its id naming that subkey: pass_first_contact (no pin) or pass_changed (the pin differs; replacesPin is the old pin). (c) Any other read that reached a result is deny_mismatch (no record, unreadable key, ambiguity, failed exception). A read that did not reach a result (network error, timeout, chain id mismatch, internal fault, empty route) is unconfirmed. Algorithms: the vectors cover Curve25519 account keys and one RSA-2048 primary with an RSA-2048 encryption subkey (FC-74); 三端支持算法待对照.',
     generator: 'scripts/gen-call-key-vectors.js',
     keysFile: KEYS_NAME,
     referenceDate: REF_DATE.toISOString(),
@@ -417,15 +470,18 @@ async function derive(keysPath, outDir) {
 async function main() {
   const args = process.argv.slice(2)
   let initMode = false
+  let appendName = null
   let keysPath = path.join(DEFAULT_DIR, KEYS_NAME)
   let outDir = DEFAULT_DIR
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
     if (a === '--init-keys') initMode = true
+    else if (a === '--append-key') appendName = args[++i] || fail('--append-key needs a name')
     else if (a === '--keys') keysPath = path.resolve(args[++i] || fail('--keys needs a path'))
     else if (a === '--out-dir') outDir = path.resolve(args[++i] || fail('--out-dir needs a path'))
     else fail(`unknown argument: ${a}`)
   }
+  if (appendName) return appendKey(keysPath, appendName)
   if (initMode) return initKeys(keysPath)
   return derive(keysPath, outDir)
 }
