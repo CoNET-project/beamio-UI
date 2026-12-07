@@ -2,7 +2,7 @@
  * Shell wallet entry on public identity only. The native layer holds the keys. The page knows the account
  * address (public) and the BeamioTag the user restored with (public), and nothing else. Neither is stored as wallet state.
  */
-import { persistShellEoa, readPersistedShellEoa } from './shellIdentitySource'
+import { forgetPersistedShellEoa, persistShellEoa, readPersistedShellEoa } from './shellIdentitySource'
 import { queryNativeWalletStatus, type NativeWalletState } from './nativeRecovery'
 import { forgetInitRefusal, initShellIdentityOnly } from './chatWorkerBridge'
 import { probeNativeCapabilities } from './nativeChatRouteRegister'
@@ -47,6 +47,15 @@ export function rememberNativeEoa(eoa: string | undefined | null): void {
 	if (typeof eoa !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(eoa)) return
 	nativeEoaHint = eoa.toLowerCase()
 	persistShellEoa(nativeEoaHint)
+}
+
+/**
+ * D142 c8 (J496 M5 gap ①, reset point 登出): forgets the kept address, in memory and in storage, so no later start sends the G1 init for
+ * the account that was signed out. Called by the sign-out only.
+ */
+export function forgetNativeEoa(): void {
+	nativeEoaHint = null
+	forgetPersistedShellEoa()
 }
 
 function persistedNativeEoa(): string | null {

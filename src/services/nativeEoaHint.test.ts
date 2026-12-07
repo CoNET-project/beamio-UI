@@ -99,10 +99,9 @@ describe('r95: rememberNativeEoa keeps its existing semantics (format check, las
 })
 
 describe('r95: production wiring (static)', () => {
-	it('the production sync records the hint through the lazy nativeWallet import, only in the onSynced hook', () => {
+	it('the production sync no longer records the hint: the rememberNativeEoa call went with B2 (fa138273), and the sync file names it nowhere', () => {
 		const src = require('fs').readFileSync(require('path').join(__dirname, 'shellMnemonicSync.ts'), 'utf8') as string
-		expect(src).toContain("void import('./nativeWallet').then((m) => m.rememberNativeEoa(eoa)).catch(() => undefined)")
-		expect(src.split('deps.onSynced?.(eoa)').length - 1).toBe(1)
+		expect(src).not.toContain('rememberNativeEoa')
 	})
 })
 

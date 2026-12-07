@@ -11,6 +11,7 @@ import { VAULT_LOCKED_EVENT } from './walletVaultEvents'
 import { SHELL_ENTRY_RESET_EVENT } from './shellEntryReset'
 import { releaseShellSessionSignerHold } from './shellSessionSigner'
 import { releaseAllPasscodeHolds } from './coldStartSync'
+import { forgetNativeEoa } from './nativeWallet'
 
 export async function signOutLocalWallet(): Promise<void> {
 	// the page-session key leaves memory first: a sign-out holds no account key.
@@ -18,6 +19,8 @@ export async function signOutLocalWallet(): Promise<void> {
 	releaseShellSessionSignerHold()
 	// C21 (decision 18): a sign-out leaves no held passcode in memory
 	releaseAllPasscodeHolds()
+	// D142 c8 (J496 M5 gap ①, reset point 登出): the kept public address is forgotten (memory and storage), so no later start inits the signed-out account
+	forgetNativeEoa()
 	// the App forgets the entered account, so a later wake-up for it runs the init again.
 	if (typeof window !== 'undefined') window.dispatchEvent(new Event(SHELL_ENTRY_RESET_EVENT))
 	await lockChatLocalOnLogout()

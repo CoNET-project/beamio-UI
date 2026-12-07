@@ -196,3 +196,18 @@ describe('D142 C6 owed clear: the cold-start retry clears only the errors counte
 		expect(await countOf(h.db)).toBe(5)
 	})
 })
+
+/** D142 c8 (J493 第五清零点, Peter 2026-12-07): a correct unlock clears the whole device counter bucket (walletVault.ts, unlockCore, the clear
+ * that lands on success). Deleting that clear turns this case red (the mutation control). */
+describe('D142 c8 fifth clearing point: a correct unlock clears the whole device counter', () => {
+	it('a correct unlock with errors counted on the device counter clears the whole bucket and the owed mark', async () => {
+		const h = harness()
+		const plain = JSON.parse(JSON.stringify(await h.stores.readInit()))
+		expect(await setWalletPasscode(h.stores, PASS, plain)).toEqual({ ok: true })
+		await passcodeAttemptRecordStore(h.db, DEVICE).update(() => ({ failures: 2, lockedUntilMs: 0, lastFailureMs: T0 }))
+		expect(await passcodeAttemptRecordStore(h.db, DEVICE).read()).not.toBeNull()
+		expect(await unlockWalletPasscode(h.stores, PASS, T0 + 1_000_000)).toMatchObject({ ok: true })
+		expect(await passcodeAttemptRecordStore(h.db, DEVICE).read()).toBeNull()
+		expect(await clearOwedStore(h.db).read()).toBe(false)
+	})
+})

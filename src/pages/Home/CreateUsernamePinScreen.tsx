@@ -15,7 +15,7 @@ import { announceNativeFlowPending } from "@/services/nativeFlowPending"
 import { requestNativeIdentityRetry } from "@/services/nativeIdentityProbeRetry"
 import { isShellContext } from "@/services/shellContext"
 import { publishNativePwaLog } from "@/utils/cashTreesNativePwaLog"
-import { notifyNativeWalletReady, reachNativeWallet, rememberNativeEoa } from "@/services/nativeWallet"
+import { notifyNativeWalletReady, reachNativeWallet } from "@/services/nativeWallet"
 import { warmArgon2Worker } from "@/services/argon2WorkerBridge"
 import { setSecureScreen } from '@/services/shellPageCreate'
 import { clearPendingCreateTag, readPendingCreateTag } from '@/services/pendingCreateTag'
@@ -423,7 +423,6 @@ const CreateUsernamePinScreen = forwardRef<
 		setCreateError('')
 		announceNativeFlowPending(false)
 		announceNativeWalletEstablished()
-		rememberNativeEoa(wallet)
 		void reachNativeWallet().then((st) => {
 			if (st.status === 'unlocked') notifyNativeWalletReady(createTagRef.current, wallet)
 			else setCreateError(tu('create_account_try_later'))
