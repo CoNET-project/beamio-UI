@@ -263,7 +263,7 @@ describe('unit (b): page IndexedDB states, write-back and native-first ordering 
 		expect(back.status === 'valid' && back.phrase).toBe(PHRASE_A)
 	}, 30000)
 
-	it('write-back with a passcode on: a v3 wrap is written through the normal set flow, the stored bytes are unchanged by the read-back, it unlocks with the passcode, and the address is the account', async () => {
+	it('write-back with a passcode on: a v4 wrap is written through the normal set flow, the stored bytes are unchanged by the read-back, it unlocks with the passcode, and the address is the account', async () => {
 		const { setMnemonicKdfForTest } = require('./passcode/mnemonicCipherV3')
 		const { setPasscodeKdfForTest, isWrapRecord } = require('./passcode/walletWrap')
 		const { resetWalletSession } = require('./passcode/walletVault')
@@ -289,9 +289,9 @@ describe('unit (b): page IndexedDB states, write-back and native-first ordering 
 			expect(verdict).toBe('verified')
 			const stored = idbDoc()?.title ?? ''
 			const rec = JSON.parse(Buffer.from(stored, 'base64').toString())
-			// the mnemonic slot is a v3 wrap (passcode mode); the phrase is not in the stored bytes
+			// the mnemonic slot is a v4 wrap (passcode mode; the V4 envelope carries no account); the phrase is not in the stored bytes
 			expect(isWrapRecord(rec.mnemonicPhrase)).toBe(true)
-			expect(rec.mnemonicPhrase.v).toBe(3)
+			expect(rec.mnemonicPhrase.v).toBe(4)
 			expect(Buffer.from(stored, 'base64').toString().includes(PHRASE_A)).toBe(false)
 			// byte-identical after the read-back: the read does not change the stored document
 			const back = await mod.readPageIdbInit()

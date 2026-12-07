@@ -18,6 +18,14 @@ const EOA_X = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
 const PHRASE_Y = 'legal winner thank year wave sausage worth useful legal winner thank yellow'
 const EOA_Y = '0x58a57ed9d8d624cbd12e2c467d34787555bb1b25'
 const EOA_OTHER = '0x' + 'ab'.repeat(20)
+/**
+ * SPEC v4 §1.1: a plaintext pwaWalletSync is exactly {type, reqId, phrase}: no account field and no seq. The account is the one the
+ * phrase derives to (冷启动唯一变量：the phrase identifies the account, never a request field).
+ */
+const expectPlainSyncFor = (r: Record<string, unknown>, phrase: string): void => {
+	expect(Object.keys(r).sort()).toEqual(['phrase', 'reqId', 'type'])
+	expect(r.phrase).toBe(phrase)
+}
 const PK_X = '0x' + '11'.repeat(32)
 const PK_Y = '0x' + '22'.repeat(32)
 const TABLE: Record<string, { address: string; privateKey: string }> = {
@@ -347,7 +355,7 @@ describe('entry B: page wallet X valid, native wallet Y valid, X ≠ Y (through 
 		expect(shellSent.filter((r) => r.type === 'walletEoaAddress')).toHaveLength(0)
 		const writes = shellSent.filter((r) => r.type === 'pwaWalletSync')
 		expect(writes).toHaveLength(1)
-		expect(writes[0].eoa).toBe(EOA_X)
+		expectPlainSyncFor(writes[0], PHRASE_X)
 	})
 
 	it('B2 SDK write_failed: the home and all data stay; the failure is shown and can be retried; each user retry sends exactly one request (no stacking)', async () => {
@@ -366,7 +374,7 @@ describe('entry B: page wallet X valid, native wallet Y valid, X ≠ Y (through 
 			})
 		}
 		expect(shellSent.filter((r) => r.type === 'pwaWalletSync')).toHaveLength(4)
-		expect(shellSent.filter((r) => r.type === 'pwaWalletSync').every((r) => r.eoa === EOA_X)).toBe(true)
+		shellSent.filter((r) => r.type === 'pwaWalletSync').forEach((r) => expectPlainSyncFor(r, PHRASE_X))
 		expect(homeShown()).toBe(true)
 		expect(storeCalls.storeSystemDataAndWait).toBe(0)
 	})
@@ -378,7 +386,7 @@ describe('entry case 1: validated copy and native address for the same account',
 		expect(homeShown()).toBe(true)
 		const writes = shellSent.filter((r) => r.type === 'pwaWalletSync')
 		expect(writes).toHaveLength(1)
-		expect(writes[0].eoa).toBe(EOA_X)
+		expectPlainSyncFor(writes[0], PHRASE_X)
 	})
 })
 
@@ -448,7 +456,7 @@ describe('entry case 4 and the pre-read boundaries (native pre-read through the 
 		await start({ page: EMPTY, preread: payload({ code: 'ok', mnemonic: PHRASE_X, eoa: EOA_Y }), nativeEoa: addr(EOA_X) })
 		expect(homeShown()).toBe(true)
 		expect(persistedEoas).toEqual([EOA_X.toLowerCase()])
-		expect(shellSent.filter((r) => typeof r.eoa === 'string' && String(r.eoa).toLowerCase() === EOA_Y.toLowerCase())).toHaveLength(0)
+		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.phrase !== PHRASE_X)).toHaveLength(0)
 		expect(PWA_LOG.some((l) => l.includes('eoa field ignored (mismatch)'))).toBe(true)
 		expect(PWA_LOG.join('\n').toLowerCase()).not.toContain(EOA_Y.toLowerCase())
 		expect(PWA_LOG.join('\n').toLowerCase()).not.toContain(EOA_X.toLowerCase())
@@ -571,7 +579,7 @@ describe('decision 2026-11-17: wallet-only records, explicit absent, and the unk
 		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(true)
 		expect(homeShown()).toBe(false)
 		expect(onboardingLogged()).toBe(false)
-		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.eoa === EOA_X)).toHaveLength(0)
+		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.phrase === PHRASE_X)).toHaveLength(0)
 	})
 
 	it('D1b an address-only record is also "no valid mnemonic": the pre-read is started', async () => {
@@ -616,7 +624,7 @@ describe('decision 2026-11-17: wallet-only records, explicit absent, and the unk
 	it('D5 two wallets with a valid mnemonic on the PWA side only count for B; a wallet-only PWA record is not B: the native valid answer is adopted and the PWA key is not synced', async () => {
 		await start({ page: WALLET_ONLY_X, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
 		expect(race.prereadCalls + race.windowPrereads).toBe(1)
-		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.eoa === EOA_X)).toHaveLength(0)
+		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.phrase === PHRASE_X)).toHaveLength(0)
 		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(true)
 		expect(homeShown()).toBe(false)
 		expect(onboardingLogged()).toBe(false)
@@ -748,7 +756,7 @@ describe('E7 page side (P-01, P-02, P-03, P-06, P-07), through AppEntryGate', ()
 	it('E7-1 a valid mnemonic whose EOA is not the keyID is not the account credential: the pre-read is started, the mnemonic is not used', async () => {
 		await start({ page: MISMATCH_X, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
 		expect(race.prereadCalls + race.windowPrereads).toBe(1)
-		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.eoa === EOA_OTHER)).toHaveLength(0)
+		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.phrase === PHRASE_X)).toHaveLength(0)
 		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(true)
 		expect(homeShown()).toBe(false)
 		expect(onboardingLogged()).toBe(false)
@@ -839,7 +847,7 @@ describe('half-write and old marker: no valid mnemonic on both sides is onboardi
 			expect(homeShown()).toBe(true)
 			const syncs = shellSent.filter((r) => r.type === 'pwaWalletSync')
 			expect(syncs).toHaveLength(1)
-			expect(syncs[0].eoa).toBe(EOA_Y)
+			expectPlainSyncFor(syncs[0], PHRASE_Y)
 		} finally {
 			readBackOverride.value = undefined
 			;(globalThis as any).__readBackOverrideSet = false
@@ -945,7 +953,7 @@ describe('walletCredential restore and the shell read-back, through AppEntryGate
 			await new Promise((r) => setTimeout(r, 50))
 		})
 		expect(syncs()).toHaveLength(1)
-		expect(syncs()[0].eoa).toBe(EOA_Y)
+		expectPlainSyncFor(syncs()[0], PHRASE_Y)
 	})
 
 	it('W2 the unsupported pre-read keeps the native credential path untouched; no write or deletion', async () => {
@@ -985,8 +993,9 @@ describe('walletCredential restore and the shell read-back, through AppEntryGate
 		await start({ page: PWA_VALID_X, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
 		expect(race.prereadCalls + race.windowPrereads).toBe(0)
 		// the native account A is not pulled into the PWA, but the PWA account B is still synced to the native side (B, sent once)
-		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.eoa === EOA_Y)).toHaveLength(0)
-		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.eoa === EOA_X)).toHaveLength(1)
+		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.phrase === PHRASE_Y)).toHaveLength(0)
+		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.phrase === PHRASE_X)).toHaveLength(1)
+		shellSent.filter((r) => r.type === 'pwaWalletSync').forEach((r) => expectPlainSyncFor(r, PHRASE_X))
 		expect(onboardingLogged()).toBe(false)
 	})
 
