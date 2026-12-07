@@ -181,7 +181,7 @@ import { registerUnlockChatRestart, runUnlockChatStart, takeUnlockChatOwnership 
 import { startChatPreheat } from "@/services/chatPreheat"
 import { startupRetryDelayMs, STARTUP_RETRY_OFFER_EVENT } from "@/services/startupRetryPolicy"
 import { isShellTerminal, runEmptyReadBranch, subscribeShellTerminal } from "@/services/shellTerminalState"
-import { declineIncomingVoiceOffer, notifyIncomingVoiceRinging, resolvePeerVoiceMaterialAsync, timeoutIncomingVoiceOffer } from '@/services/voiceCallController'
+import { declineIncomingVoiceOffer, notifyIncomingVoiceRinging, resolvePeerVoiceMaterialAsync } from '@/services/voiceCallController'
 import { BEAMIO_WALLET_READY_EVENT } from "@/utils/beamioWalletReadyEvent"
 import { ensureConetAaForProfileAndPersist } from "@/utils/ensureConetAa"
 import { useAccountBindEffects } from "@/hooks/useAccountBindEffects"
@@ -1560,15 +1560,11 @@ function AppShell() {
 		}
 	}, [navigate, resolvePeerSearchResult, setChatHomeItem])
 	/**
-	 * CallKit Decline / Telecom Decline can fire before gossip decrypt has
-	 * remembered the offer, or before chats[] has the caller's route/PGP.
-	 * Retry like Answer until we can send voice_call_reject_v1 to offer.from —
-	 * never the currently open Chat peer — so the dialer stops "Ringing".
+	 * Shell decline / timeout bookkeeping. The page only records the call row;
+	 * the shell's native sender answers the peer, so this effect sends nothing
+	 * and keeps no retry timer.
 	 */
 	useEffect(() => {
-		let retryTimer: number | undefined
-		let cancelled = false
-		let attempts = 0
 		let inFlightKey: string | null = null
 
 		const onNativeDecline = (event: Event) => {
@@ -1597,7 +1593,6 @@ function AppShell() {
 			const flightKey = `${callId}:${sessionId}:${detail.action}`
 			if (inFlightKey === flightKey) return
 			inFlightKey = flightKey
-			attempts = 0
 
 			// Snapshot before chat.tsx / other handlers can clear the registry.
 			const offerAtEvent = lookupIncomingVoiceOffer(callId, sessionId)
@@ -1658,62 +1653,12 @@ function AppShell() {
 				return
 			}
 
-			const tryNotifyPeer = async () => {
-				if (cancelled) return
-				const offer = offerAtEvent || lookupIncomingVoiceOffer(callId, sessionId)
-				const privateKey = resolveSigningPrivateKeyArmor(profilesForVoiceDeclineRef.current?.[0])
-				if (!offer || !privateKey) {
-					attempts += 1
-					if (attempts < 24) {
-						retryTimer = window.setTimeout(() => { void tryNotifyPeer() }, 500)
-					} else {
-						inFlightKey = null
-					}
-					return
-				}
-				const caller = String(offer.from || '').trim()
-				if (!ethers.isAddress(caller)) {
-					inFlightKey = null
-					return
-				}
-				const chats = profilesForVoiceDeclineRef.current?.[0]?.chats as
-					| Array<{ address?: string; chatData?: { publicArmored?: string; routersArmoreds?: string } }>
-					| undefined
-				const { peerPgp, peerRoute } = await resolvePeerVoiceMaterialAsync(chats, caller, privateKey)
-				if (!peerPgp && !peerRoute) {
-					attempts += 1
-					if (attempts < 24) {
-						retryTimer = window.setTimeout(() => { void tryNotifyPeer() }, 500)
-					} else {
-						inFlightKey = null
-					}
-					return
-				}
-				const localWallet = new ethers.Wallet(privateKey).address
-				const notify = detail.action === 'callTimedOut'
-					? timeoutIncomingVoiceOffer
-					: declineIncomingVoiceOffer
-				try {
-					await notify({
-						privateKey,
-						localCallId: localWallet,
-						peerEoa: caller,
-						peerPgp,
-						peerRoute,
-						allNodes: allNodesForVoiceDeclineRef.current || [],
-					}, offer)
-				} finally {
-					inFlightKey = null
-				}
-			}
-
-			void tryNotifyPeer()
+			// The page sends nothing for a callee's decline or timeout; the shell's native sender answers the peer.
+			inFlightKey = null
 		}
 		window.addEventListener('cashtreesandroid', onNativeDecline)
 		window.addEventListener('cashtreesios', onNativeDecline)
 		return () => {
-			cancelled = true
-			if (retryTimer !== undefined) window.clearTimeout(retryTimer)
 			window.removeEventListener('cashtreesandroid', onNativeDecline)
 			window.removeEventListener('cashtreesios', onNativeDecline)
 		}
