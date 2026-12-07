@@ -417,6 +417,9 @@ describe('real storage read chain: a locally invalid page mnemonic', () => {
 		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
 		expect(JSON.stringify(initRecord())).toBe(before)
 		expect(g.__pouchPuts).toEqual([])
+		// a write-back that is not verified leaves the page write permit closed: a general save made after it is discarded
+		expect(writeGateOpened()).toBe(false)
+		expect(require('@/services/beamio').consultPageWriteGate('after_refused_write_back')).toBe(false)
 	})
 
 	it('R4 native absent + walletStatus unlocked: the address alone never opens the home or the write permit; the pre-read is asked again and a second absence holds (no onboarding)', async () => {
