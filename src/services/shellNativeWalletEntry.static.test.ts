@@ -83,8 +83,15 @@ describe('shell wallet entry on the native wallet', () => {
 	it('a native phrase write-back must verify before the account enters home', () => {
 		const g = read('components/AppEntryGate.tsx')
 		const adoption = g.slice(g.indexOf('const adoptPrereadMnemonic = async'), g.indexOf('const lateReadRef'))
-		expect(adoption).toContain("if (verdict !== 'verified')")
-		expect(adoption.indexOf("if (verdict !== 'verified')")).toBeLessThan(adoption.indexOf('applyLocalWallet('))
+		const verdictAt = adoption.indexOf("if (verdict !== 'verified')")
+		expect(verdictAt).toBeGreaterThan(0)
+		// The one enter that comes before the verdict check is the key-only refusal (unknown_before): the guard wrote nothing, so there is no write-back to verify there.
+		const earlier = adoption.slice(0, verdictAt)
+		const refusalAt = earlier.indexOf("verdict === 'unknown_before'")
+		expect(refusalAt).toBeGreaterThan(0)
+		expect(earlier.indexOf('applyLocalWallet(')).toBeGreaterThan(refusalAt)
+		// the verified enter, after the write-back is read back, comes after the verdict check
+		expect(adoption.indexOf('applyLocalWallet(', verdictAt)).toBeGreaterThan(verdictAt)
 	})
 
 	it('AppShell reads the in-memory native seed in a shell and does not treat a missing local mnemonic as a recover there', () => {
