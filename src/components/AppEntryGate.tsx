@@ -7,7 +7,7 @@ import { watchActiveWalletChanges } from '@/services/walletSwitchSignal'
 import { useEffect, useRef, useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { useDaemonContext } from '@/providers/DaemonProvider'
-import { checkStorageWithStatus, checkStorageWithStatusWithTimeout, checkStorageWithTransientRetry, persistPageIdbMnemonic, registrationStateVia, persistPageIdbPasscodeRecord, readPageCipherEnvelope, readStoredRecordForVerify, shellCiphertextRecordAccount, sendPendingProfileSync, storeSystemDataAndWait } from '@/services/beamio'
+import { checkStorageWithStatus, checkStorageWithStatusWithTimeout, checkStorageWithTransientRetry, persistPageIdbMnemonic, registrationStateVia, persistPageIdbPasscodeRecord, readPageCipherEnvelope, readStoredRecordForVerify, shellCiphertextRecordAccount, sendPendingProfileSync } from '@/services/beamio'
 import { sendPwaEmptySignalIfExplicitEmpty } from '@/services/pwaEmptySignal'
 import { allowRestoreWrite, dropStorageCheckInFlight, endRestoreWriteWindow, setPageWritePermit, type PageWritePermit } from '@/services/beamio'
 import { checkRecoveredRecord, checkShellReadBack, recoveredPageRecord } from '@/services/recoveredMnemonicRecord'
@@ -854,17 +854,17 @@ export default function AppEntryGate() {
 				const writtenRecord = recoveredPageRecord(seed, answer.mnemonic, answer.blob)
 					setCoNET_Data(writtenRecord as never)
 				refreshShellSessionInMemory()
-				// 0.53.44: the restore write is the one write allowed while the gate is closed (it completes the restore); the gate opens on its read-back.
-				allowRestoreWrite()
-				const stored = await storeSystemDataAndWait()
-				endRestoreWriteWindow()
-				const check = stored ? checkStoredRecord(await readStoredRecordForVerify(), eoa) : 'missing'
-				if (check === 'valid') {
+				// The write goes through the page writer's guard path (retain, write, read back, replace): no direct store.
+				const verdict = await persistPageIdbMnemonic(writtenRecord, answer.mnemonic, eoa, { replaceDamaged: true })
+				if (verdict === 'verified') {
 					setWritePermit('native_restore', 'page copy from the native wallet read back consistent')
 					syncHeldPhraseToShell(answer.mnemonic, pageRecordHasPasscode(writtenRecord))
 				} else {
-					// the blob path already holds the account; the next start reads the record again. Nothing is shown or deleted.
-					publishNativePwaLog('warn', `[AppEntryGate] page copy read-back not confirmed (${check}): sync not sent, the next start reads it again`)
+					// nothing is shown or deleted; the next start reads the record again. A guard refusal writes nothing and enters on the copy's account in memory.
+					publishNativePwaLog('warn', `[AppEntryGate] page copy write not confirmed (${verdict}): sync not sent, the next start reads it again`)
+					if (verdict === 'refused_other_account' || verdict === 'unknown_before' || verdict === 'refused_invalid_existing') {
+						applyLocalWallet(eoa, undefined, { home: () => resolveShellChatCapability() })
+					}
 				}
 			}
 			publishNativePwaLog('info', `[AppEntryGate] page copy from the native wallet: ${action}`)

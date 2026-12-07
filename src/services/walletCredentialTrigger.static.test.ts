@@ -12,14 +12,15 @@ describe('the page copy is restored only when the native wallet is ready and the
 	// call `void restorePageCopy(native.eoa)` with the walletStatus ready route. A valid pre-read now restores through decidePrereadEntry
 	// (copyValidatedEntry.ts), which awaits a bounded page read; that is not the background restore this pin guarded.
 	// Rewritten for the current rule (1c): the restore writes the blob and the restored mnemonic together, through the record's own write
-	// path (wrapForDisk inside storeSystemDataAndWait), then reads it back. The mnemonic is a plain field only in memory.
+	// path (wrapForDisk inside persistPageIdbMnemonic), then reads it back. The mnemonic is a plain field only in memory.
 	it('the restore asks for the credential only after an empty page record, writes the blob with the mnemonic, and reads it back', () => {
 		const start = gate.indexOf('const restorePageCopy = async')
 		const body = gate.slice(start, gate.indexOf('const init = async', start))
 		expect(body.indexOf("if (stored.status !== 'empty') return 'none'")).toBeLessThan(body.indexOf('readWalletCredential()'))
 		expect(body).toContain('recoveredPageRecord(seed, answer.mnemonic, answer.blob)')
-		expect(body).toContain('await storeSystemDataAndWait()')
-		expect(body).toContain('checkStoredRecord(await readStoredRecordForVerify(), eoa)')
+		expect(body).toContain('persistPageIdbMnemonic(writtenRecord, answer.mnemonic, eoa, { replaceDamaged: true })')
+		expect(body).not.toContain('storeSystemDataAndWait')
+		expect(body).not.toContain('readStoredRecordForVerify')
 		// code only: comment lines may name the mnemonic (the native-lock comment inside the body does); a plain mnemonic field in code is refused
 		const code = body.split('\n').filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join('\n')
 		expect(code).not.toMatch(/mnemonic\s*:/)
