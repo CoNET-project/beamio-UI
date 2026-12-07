@@ -60,6 +60,39 @@ export function preconnectCancelDue(input: {
 }
 
 /**
+ * The browser caller's cancel for a hang-up or ring timeout before the answer. chat.tsx calls this before the browser
+ * early return, which would otherwise skip the pre-connect cancel on the hang-up path. Same judgment (preconnectCancelDue
+ * with no browser end) and the same once-per-call send. A thrown send resolves to false; the claim is freed in that case.
+ */
+export async function sendBrowserPreAnswerCancel<N>(args: {
+	offer: (PreconnectCancelOffer & { proto?: number }) | null | undefined
+	toAddress: string
+	proto?: number
+	wasConnected: boolean
+	notifyPeer: boolean
+	requestedStatus?: string
+	privateKey: string
+	chats: PreconnectCancelChats
+	nodes: N
+	callRows: ReadonlyArray<PreconnectCancelCallRow> | null
+	shell: boolean
+	send: PreconnectCancelSend<N>
+	resolvePeer: PreconnectCancelResolvePeer
+}): Promise<boolean> {
+	const offer = args.offer
+	if (!offer) return false
+	if (!preconnectCancelDue({ browserEnd: undefined, proto: args.proto, wasConnected: args.wasConnected, notifyPeer: args.notifyPeer, requestedStatus: args.requestedStatus })) return false
+	try {
+		return await sendPreconnectCancelOnce({
+			offer: { ...offer, to: args.toAddress }, privateKey: args.privateKey, chats: args.chats, nodes: args.nodes,
+			callRows: args.callRows, shell: args.shell, send: args.send, resolvePeer: args.resolvePeer,
+		})
+	} catch {
+		return false
+	}
+}
+
+/**
  * Sends one plaintext voice_end_v1 for an unanswered call the caller placed, once per call and session.
  * Fixed:
  * - the peer's route from the same material as the dial is passed as recipientRouteArmored (no cached-table dependency);

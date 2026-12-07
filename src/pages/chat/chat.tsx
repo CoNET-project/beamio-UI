@@ -11,7 +11,7 @@ import { formatFingerprintForCompare, readStoredKeyFingerprint, storedKeyFingerp
 import { oneTimeVerifyPromptDue } from "@/services/verifyPrompt"
 import React, { useEffect, useMemo, useRef, useState, useLayoutEffect, useCallback, startTransition, useSyncExternalStore } from "react"
 import { isShellContext } from '@/services/shellContext'
-import { incomingCancelApplies, preconnectCancelDue, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
+import { incomingCancelApplies, preconnectCancelDue, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
 import { probeHasSigner } from '@/services/mailboxProbeSigning'
 import { CHAT_WINDOW_INITIAL, anchoredScrollTop, hiddenCount, nextWindowCount, shouldExpandWindow, viewportForScroller, windowTail } from "@/utils/chatWindow"
 import { shortAddressLabel } from "@/utils/accountNameGuard"
@@ -4350,13 +4350,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		if (!browserEnd && browserCall) {
 			// Pre-connect cancel (Chat call protocol §5A) before the browser early return below: the hang-up path's cancel is not reached for a browser caller.
 			const pendingOffer = voiceCallOfferRef.current
-			if (pendingOffer && preconnectCancelDue({ browserEnd: undefined, proto: pendingOffer.proto, wasConnected: voiceCallAnsweredRef.current, notifyPeer, requestedStatus })) {
-				void sendPreconnectCancelOnce({
-					offer: { ...pendingOffer, to: toAddress }, privateKey, chats: profiles?.[0]?.chats, nodes: allNodes,
-					callRows: callRowsForCancel(), shell: isShellContext(),
-					send: sendMessage, resolvePeer: resolvePeerVoiceMaterialAsync,
-				}).catch(() => undefined)
-			}
+			void sendBrowserPreAnswerCancel({
+				offer: pendingOffer, toAddress, proto: pendingOffer?.proto, wasConnected: voiceCallAnsweredRef.current,
+				notifyPeer, requestedStatus, privateKey, chats: profiles?.[0]?.chats, nodes: allNodes,
+				callRows: callRowsForCancel(), shell: isShellContext(), send: sendMessage, resolvePeer: resolvePeerVoiceMaterialAsync,
+			})
 			if (finishBrowserVoiceCall(browserCall, {
 				cause: 'local_hangup', notifyPeer: notifyPeer && requestedStatus !== 'timed_out', status: requestedStatus,
 			})) return

@@ -12,7 +12,7 @@ jest.mock('./nativeIdentityPublic', () => ({ shellPublicEoaOrEmpty: jest.fn(() =
 
 import { Wallet } from 'ethers'
 import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
-import { incomingCancelApplies, preconnectCancelDue, sendPreconnectCancelOnce } from './preconnectCancelSend'
+import { incomingCancelApplies, preconnectCancelDue, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from './preconnectCancelSend'
 import { claimPreconnectCancelSend, releasePreconnectCancelSend } from '@/utils/voiceCallSession'
 
 const CALL = 'c'.repeat(32)
@@ -202,5 +202,68 @@ describe('incomingCancelApplies: the callee filters a cancel while accepting', (
 
 	test('neither ringing nor accepting: nothing applies', () => {
 		expect(incomingCancelApplies({ ringing: false, accepting: false, acceptingIds: Y }, Y)).toBe(false)
+	})
+})
+
+describe('sendBrowserPreAnswerCancel: the browser caller cancels before its early return', () => {
+	beforeEach(() => {
+		mockSend.mockResolvedValue(true)
+		mockPeer.mockResolvedValue({ peerPgp: PEER_PGP, peerRoute: PEER_ROUTE })
+	})
+	const base = () => ({
+		offer: offer(), toAddress: PEER, proto: 4, wasConnected: false, notifyPeer: true, requestedStatus: 'ended',
+		privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer,
+	})
+
+	test('a hang-up before the answer that notifies the peer sends one cancel', async () => {
+		const ok = await sendBrowserPreAnswerCancel(base())
+		expect(ok).toBe(true)
+		expect(mockSend).toHaveBeenCalledTimes(1)
+	})
+
+	test('a ring timeout before the answer sends one cancel, even without notify', async () => {
+		const ok = await sendBrowserPreAnswerCancel({ ...base(), notifyPeer: false, requestedStatus: 'timed_out' })
+		expect(ok).toBe(true)
+		expect(mockSend).toHaveBeenCalledTimes(1)
+	})
+
+	test('a hang-up before the answer with no notify and no timeout sends nothing', async () => {
+		const ok = await sendBrowserPreAnswerCancel({ ...base(), notifyPeer: false, requestedStatus: 'ended' })
+		expect(ok).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+	})
+
+	test('negative control: an answered call hung up from the browser sends no pre-connect cancel', async () => {
+		const ok = await sendBrowserPreAnswerCancel({ ...base(), wasConnected: true })
+		expect(ok).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+	})
+
+	test('a call that is not V4 (proto 3) sends nothing', async () => {
+		const ok = await sendBrowserPreAnswerCancel({ ...base(), proto: 3 })
+		expect(ok).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+	})
+
+	test('no offer in hand sends nothing', async () => {
+		const ok = await sendBrowserPreAnswerCancel({ ...base(), offer: null })
+		expect(ok).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+	})
+
+	test('the same call hung up twice sends once (once per call)', async () => {
+		const args = base()
+		await sendBrowserPreAnswerCancel(args)
+		const again = await sendBrowserPreAnswerCancel(args)
+		expect(again).toBe(false)
+		expect(mockSend).toHaveBeenCalledTimes(1)
+	})
+
+	test('a thrown send resolves to false (not thrown) and frees the claim for a later attempt', async () => {
+		mockSend.mockRejectedValueOnce(new Error('relay down'))
+		const args = base()
+		await expect(sendBrowserPreAnswerCancel(args)).resolves.toBe(false)
+		await expect(sendBrowserPreAnswerCancel(args)).resolves.toBe(true)
+		expect(mockSend).toHaveBeenCalledTimes(2)
 	})
 })
