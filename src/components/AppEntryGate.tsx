@@ -262,6 +262,8 @@ export default function AppEntryGate() {
 	/** PM 2026-12-05 forward fix: the 12 s read deadline timer of the current start (scheduleReadDeadline). Cleared by any decision (markDecided). */
 	const readDeadlineTimerRef = useRef<number | undefined>(undefined)
 	const readDeadlineFireRef = useRef<(() => void) | null>(null)
+	/** Set only by a passcode account entered in memory (no page record): the gate's own ready re-run does not show the passcode page again. */
+	const prereadInMemoryPasscodeRef = useRef(false)
 	/** The first time the running read deadline wait was entered (readFailureDue); null when no deadline wait runs. */
 	const readFailedAtRef = useRef<number | null>(null)
 	/** The kind of the running deadline wait (ReadWait). */
@@ -503,6 +505,7 @@ export default function AppEntryGate() {
 	}
 
 	const goOnboarding = (needRecover: boolean, beamioTagCreate = false) => {
+		prereadInMemoryPasscodeRef.current = false
 		startupRoundsRef.current = 0
 		setStartupRetryOffered(false)
 
@@ -1621,6 +1624,28 @@ export default function AppEntryGate() {
 		}
 	}
 
+	/**
+	 * The in-memory entry on a qualifying mnemonic. The one variable of a cold start is the mnemonic (守则第 1 条):
+	 * a valid pre-read phrase enters the home whatever the page copy or the write-back answered. Nothing is written here: no page record, no write permit (no `before`).
+	 * It ends with the same pwaWalletSync the normal /home entry sends: the plaintext phrase (the held-phrase sync of the write path), or for a passcode account
+	 * the cipher and passcode (the same sender the passcode unlock uses). 守则第 9 条 (2)：内存进入后照正常入口发 pwaWalletSync。
+	 */
+	const enterPrereadInMemory = (eoa: string, phrase: string, reqId: string, owns: (() => boolean) | undefined, entryState: { entered: boolean }, cipherSync?: { cipher: Record<string, unknown>; passcode: string }): void => {
+		entryState.entered = true
+		prereadInMemoryPasscodeRef.current = cipherSync !== undefined
+		const memoryRecord = recoveredPageRecord(publicWalletSeed(eoa), phrase)
+		setCoNET_Data(memoryRecord as never)
+		refreshShellSessionInMemory()
+		applyLocalWallet(eoa, owns, {
+			home: () => {
+				logStartRoute(reqId, 'home')
+				if (cipherSync) void sendCipherOnce({ cipher: cipherSync.cipher, passcode: cipherSync.passcode })
+				else syncHeldPhraseToShell(phrase, pageRecordHasPasscode(memoryRecord))
+				resolveShellChatCapability()
+			},
+		})
+	}
+
 	/** A valid native pre-read answer (the start's, or the one real read before an onboarding): written to the page record, then the home; background sync follows. */
 	/**
 	 * r5: `owns` says whether this adoption still belongs to the read it came from. It is asked after every asynchronous step and right before each
@@ -1656,31 +1681,13 @@ export default function AppEntryGate() {
 				return
 			}
 			if (typeof localEoa === 'string' && localEoa.trim() !== '' && localEoa.trim().toLowerCase() !== pre.eoa.trim().toLowerCase()) {
-				// D142 C6-B3 (Q8②, J489, guard A): a page copy that holds a mnemonic (valid or invalid) is never written over: the guard refuses it. The start
-				// enters on the pre-read account in memory; nothing is written. A key-only copy (keyID, no mnemonic) takes the same
-				// guard refusal: the keyID does not decide the entry, and no verify_failed stop is made.
-				const holdsMnemonic = await pageCopyHoldsMnemonic()
-				const keyOnly = !holdsMnemonic && (await pageCopyIsKeyOnly())
-				if (holdsMnemonic || keyOnly) {
-					if (!stillOwner()) return
-					const held = holdShellSessionFromPhrase(pre.phrase, pre.eoa)
-					if (held.kind !== 'ok') {
-						startupWait('pre-read mnemonic not held (guard path)', 'pre_read_no_hold')
-						return
-					}
-					publishNativePwaLog('warn', holdsMnemonic ? '[AppEntryGate] pre-read account differs from the page copy, which holds a mnemonic: nothing written (guard A); entering on the pre-read account in memory' : '[AppEntryGate] pre-read account differs from the key-only page copy (keyID only, no mnemonic): nothing written; entering on the pre-read account in memory')
-					entryState.entered = true
-					setCoNET_Data(recoveredPageRecord(publicWalletSeed(pre.eoa), pre.phrase) as never)
-					refreshShellSessionInMemory()
-					applyLocalWallet(pre.eoa, owns, {
-						home: () => {
-							logStartRoute(reqId, 'home')
-							resolveShellChatCapability()
-						},
-					})
-					return
-				}
-				startupWait('pre-read address differs from the local account record: verify_failed (nothing written)', 'verify_failed')
+				// Account-field rule (守则第 1、2 条): the page record's account never decides the entry. The account is the one derived from the phrase:
+				// it is entered in memory, nothing is written and no verify_failed stop is made.
+				if (!stillOwner()) return
+				const held = holdShellSessionFromPhrase(pre.phrase, pre.eoa)
+				if (held.kind !== 'ok') publishNativePwaLog('warn', `[AppEntryGate] pre-read: the signer hold was not made (${held.code}); entering in memory`)
+				publishNativePwaLog('warn', '[AppEntryGate] pre-read account differs from the page record: nothing written; entering on the pre-read account in memory')
+				enterPrereadInMemory(pre.eoa, pre.phrase, reqId, owns, entryState)
 				return
 			}
 			// a held signer for another account is cleared before any entry
@@ -1712,6 +1719,12 @@ export default function AppEntryGate() {
 				if (entryState) entryState.entered = true
 				return
 			}
+			// Only bad_phrase (no qualifying mnemonic) keeps the start wait; any other hold refusal enters in memory and writes nothing
+			if (held.code !== 'bad_phrase') {
+				publishNativePwaLog('warn', `[AppEntryGate] pre-read: the held key is not this account (${held.code}): entering in memory; nothing written`)
+				enterPrereadInMemory(eoa, phrase, reqId, owns, entryState ?? { entered: false }, cipherSync)
+				return
+			}
 			publishNativePwaLog('warn', `[AppEntryGate] pre-read: the held key is not this account (${held.code}): startup wait`)
 			startupWait('pre-read mnemonic not held', 'pre_read_no_hold')
 			return
@@ -1739,15 +1752,7 @@ export default function AppEntryGate() {
 		// (the writer refuses before any write), so the pre-read account is entered in memory; no write-back stop is made.
 		if (verdict === 'unknown_before' && !hasResumeFired(eoa) && (await pageCopyIsKeyOnly())) {
 			publishNativePwaLog('warn', '[AppEntryGate] pre-read write-back refused by the guard (unknown_before, key-only page copy): nothing written; entering on the pre-read account in memory')
-			if (entryState) entryState.entered = true
-			setCoNET_Data(recoveredPageRecord(publicWalletSeed(eoa), phrase) as never)
-			refreshShellSessionInMemory()
-			applyLocalWallet(eoa, owns, {
-				home: () => {
-					logStartRoute(reqId, 'home')
-					resolveShellChatCapability()
-				},
-			})
+			enterPrereadInMemory(eoa, phrase, reqId, owns, entryState ?? { entered: false }, cipherSync)
 			return
 		}
 		if (verdict !== 'verified') {
@@ -1758,14 +1763,14 @@ export default function AppEntryGate() {
 				if (entryState) entryState.entered = true
 				return
 			}
-			// the spec (write_failed): a real write or read-back failure keeps the data and waits; it is never reported as a missing record.
-			publishNativePwaLog('warn', `[AppEntryGate] pre-read write-back not confirmed (${verdict}): startup wait, the next read asks again`)
-			// F4: the write-back wait ends at the 12 s read deadline (onboarding, stored data kept)
-			if (endWaitAtReadDeadline(reqId, 'pre-read write-back not confirmed (12 s)', 'write')) return
-			startupWait('pre-read write-back not confirmed', 'write_failed')
+			// Write-back rule (守则第 1、2 条): a qualifying mnemonic enters the home whatever the write-back answered (including a refused
+			// other account). Nothing more is written here; the start wait and the 12 s onboarding of the write-back are no longer made.
+			publishNativePwaLog('warn', `[AppEntryGate] pre-read write-back not confirmed (${verdict}): entering on the pre-read account in memory; nothing written`)
+			enterPrereadInMemory(eoa, phrase, reqId, owns, entryState ?? { entered: false }, cipherSync)
 			return
 		}
 		const writtenRecord = recoveredPageRecord(publicWalletSeed(eoa), phrase)
+		prereadInMemoryPasscodeRef.current = false
 		setCoNET_Data(writtenRecord as never)
 		refreshShellSessionInMemory()
 		// r6/r7: the write permit, the home route record and the shell sync wait for the pending-create verdict (when there is one) and are done only by an
@@ -2368,6 +2373,11 @@ export default function AppEntryGate() {
 					}
 					if (sealedRoute === 'check_record') {
 						const sealedOutcome = await prepareShellEntry(sealed.eoa)
+						// Sealed-copy rule (守则第 1、2 条): the sealed copy's account is the one derived from its phrase; a page record for another account does not stop the entry
+						if (sealedOutcome === 'eoa_mismatch') {
+							enterPrereadInMemory(sealed.eoa, sealed.phrase, reqId, undefined, { entered: false })
+							return
+						}
 						if (sealedOutcome !== 'enter') {
 							blockShellEntry(sealedOutcome)
 							return
@@ -2824,7 +2834,11 @@ export default function AppEntryGate() {
 		window.addEventListener(NATIVE_FLOW_PENDING_EVENT, onNativeFlowPending)
 
 		// A native ready event re-runs the same PWA-first gate. An address or status alone never enters the app.
-		const onNativeWalletReady = () => { void initRef.current?.() }
+		const onNativeWalletReady = () => {
+			// A passcode account entered in memory has no page record; the gate does not re-run over it (no passcode page again)
+			if (prereadInMemoryPasscodeRef.current) return
+			void initRef.current?.()
+		}
 		window.addEventListener(NATIVE_WALLET_READY_EVENT, onNativeWalletReady)
 
 		// Sign-out with a passcode set: drop the app content and ask for the passcode again.
