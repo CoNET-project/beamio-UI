@@ -6,7 +6,6 @@ import React, { useEffect, useRef, useState, forwardRef, useImperativeHandle } f
 import { AppButton } from "@/components/button/AppButton"
 import { checkBeamioAccountAPI, createRecover, CreateRemoteError, LocalCreateError } from "@/services/beamio"
 import { createRecoverCopyKey, createRemoteErrorCopyKey } from '@/services/createRecoverCopy'
-import { announceNativeWalletEstablished } from "@/services/nativeWalletEstablished"
 import { cancelCreateWait, scheduleCreateFallback, startCreateWait, tickCreateWait, type CreateWaitState } from "@/services/nativeCreateWait"
 import { readWalletEoaAddress } from "@/services/walletEoaAddress"
 import { createRollbackRetryVisible } from "@/services/createRollbackRetry"
@@ -15,12 +14,9 @@ import { announceNativeFlowPending } from "@/services/nativeFlowPending"
 import { requestNativeIdentityRetry } from "@/services/nativeIdentityProbeRetry"
 import { isShellContext } from "@/services/shellContext"
 import { publishNativePwaLog } from "@/utils/cashTreesNativePwaLog"
-import { notifyNativeWalletReady, reachNativeWallet } from "@/services/nativeWallet"
 import { warmArgon2Worker } from "@/services/argon2WorkerBridge"
-import { setSecureScreen } from '@/services/shellPageCreate'
-import { clearPendingCreateTag, readPendingCreateTag } from '@/services/pendingCreateTag'
+import { readPendingCreateTag } from '@/services/pendingCreateTag'
 import { CONET_RPC_URL } from '@/config/chainAddresses'
-import RecoverCodeNotice from '@/components/RecoverCodeNotice'
 import {
 	Eye,
 	EyeOff,
@@ -374,60 +370,6 @@ const CreateUsernamePinScreen = forwardRef<
 		[onRequestClose]
 	)
 
-	/** The wallet of a finished registration, kept until the user has confirmed the recover code. */
-	const registeredWalletRef = useRef('')
-	const [shellRecoverCode, setShellRecoverCode] = useState<string | null>(null)
-	/** The wall-clock moment the recover code was rendered (r3sk: the 5-minute limit is judged on absolute time, not on a timer that background throttling can stall). */
-	const codeShownAtRef = useRef(0)
-	// The screen protection was turned on before the code was rendered (the native register step, removed); it goes off when the code is gone or the page leaves.
-	useEffect(() => {
-		if (!shellRecoverCode) return
-		return () => {
-			void setSecureScreen(false)
-		}
-	}, [shellRecoverCode])
-	// The code is hidden after RECOVER_CODE_TTL_MS of wall-clock time. Checked by a timer and, because a background page's timers are throttled,
-	// at once when the page comes back (visibilitychange, pageshow, focus, resume).
-	useEffect(() => {
-		if (!shellRecoverCode) return
-		const expire = () => {
-			registeredWalletRef.current = ''
-			codeShownAtRef.current = 0
-			setShellRecoverCode(null)
-			announceNativeFlowPending(false)
-			setCreateError(tu('create_account_recover_code_expired'))
-		}
-		const check = () => {
-			if (codeShownAtRef.current > 0 && Date.now() - codeShownAtRef.current >= RECOVER_CODE_TTL_MS) expire()
-		}
-		const onVisible = () => {
-			if (document.visibilityState === 'visible') check()
-		}
-		const timer = setInterval(check, 1000)
-		document.addEventListener('visibilitychange', onVisible)
-		document.addEventListener('resume', check)
-		window.addEventListener('pageshow', check)
-		window.addEventListener('focus', check)
-		return () => {
-			clearInterval(timer)
-			document.removeEventListener('visibilitychange', onVisible)
-			document.removeEventListener('resume', check)
-			window.removeEventListener('pageshow', check)
-			window.removeEventListener('focus', check)
-		}
-	}, [shellRecoverCode])
-	const finishShellRegister = (wallet: string) => {
-		// step 4 is done (the code was confirmed, or the registration was complete already): the record of the locked tag goes
-		clearPendingCreateTag(wallet)
-		clearPendingCreateTag(createEoaRef.current)
-		setCreateError('')
-		announceNativeFlowPending(false)
-		announceNativeWalletEstablished()
-		void reachNativeWallet().then((st) => {
-			if (st.status === 'unlocked') notifyNativeWalletReady(createTagRef.current, wallet)
-			else setCreateError(tu('create_account_try_later'))
-		})
-	}
 	/** D2: the device wallet is not the one this resume was found for: the lock is dropped, nothing is sent, the other wallet's record is left alone; the entry judges again. */
 	const abandonResumeForOtherWallet = (where: string) => {
 		publishNativePwaLog('warn', `[createAccount] resume: the device wallet is not the one the resume was found for (${where}); the locked tag is dropped`)
@@ -677,18 +619,6 @@ const CreateUsernamePinScreen = forwardRef<
 	return (
 		<div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[#f9f9ff] font-[Inter,system-ui,sans-serif] text-[#151c27]">
 			<CreateIdentityDecorativeBg />
-			{shellRecoverCode ? (
-				<RecoverCodeNotice
-					code={shellRecoverCode}
-					resumed={!!resumeEoaLower}
-					onDone={() => {
-						const wallet = registeredWalletRef.current
-						registeredWalletRef.current = ''
-						setShellRecoverCode(null)
-						finishShellRegister(wallet)
-					}}
-				/>
-			) : null}
 			<VerraFloatingNavChrome onBack={() => onRequestClose?.()} tone="create" hideBack={reuseExistingKey} />
 			<main
 				lang={getCurrentBeamioUiLocale() === 'zh-CN' ? 'zh-CN' : 'en'}

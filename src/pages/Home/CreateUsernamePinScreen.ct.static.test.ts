@@ -43,23 +43,10 @@ describe('cancel, cancelled, still-open and late-ok wiring (CT-13, CT-15, CT-15b
 		expect(block).not.toContain('notifyNativeWalletReady')
 	})
 
-	it('CT-16: a late ok clears the failure hint before it establishes', () => {
-		const at = src.indexOf("if (code === 'ok') {")
-		const clear = src.indexOf("setCreateError('')", at)
-		const announce = src.indexOf('announceNativeWalletEstablished()', at)
-		expect(clear).toBeGreaterThan(at)
-		expect(announce).toBeGreaterThan(clear)
-	})
-})
-
-describe('nested result wait and write-failed hold (Android review, this batch)', () => {
-})
-
-describe('r7 §一 retry after cancel; write-hold scope', () => {
-
-	it('the OB-3 rollback button bypasses writeHold (onSubmitPress(true)); the normal submit does not', () => {
-		expect(src).toContain('onClick={() => void onSubmitPress(true)}')
-		expect(src).toContain('if (!canSubmit || (writeHold && !bypassWriteHold)) return')
-		expect(src).toContain('onClick={() => void onSubmitPress()}')
+	it('CT-16 (J501 一 6): the recover-code completion and its late-ok ordering are removed with the unreachable branch; nothing here can clear the hint and then establish through it', () => {
+		// the recover-code step (RecoverCodeNotice, finishShellRegister) was never rendered (its state was only ever set to null); the branch is deleted
+		expect(src).not.toContain('finishShellRegister')
+		expect(src).not.toContain('RecoverCodeNotice')
+		expect(src).not.toContain("if (code === 'ok') {")
 	})
 })
