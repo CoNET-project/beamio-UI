@@ -55,10 +55,10 @@ const sumOf = (name: string): string | undefined => sums.split('\n').find((l) =>
 const v3Bytes = bytesOf('firstContactChainTrust.v3.json')
 const v3 = JSON.parse(v3Bytes.toString('utf8')) as Vectors
 
-// Cases whose PWA verdict (decideTrustedRoute) differs from v3 today, as "id pwa v3". Pinned at the P1 baseline; P2 shrinks this list to [].
-// FC-51: the PWA holds a key that replaces the pin (fingerprint_changed); v3 passes it as pass_changed (P2: replacement rule).
+// Cases whose PWA verdict (decideTrustedRoute) differs from v3 today, as "id pwa v3". Pinned at the current baseline; a later change shrinks this list to [].
+// FC-51: the PWA holds a key that replaces the pin (fingerprint_changed); v3 passes it as pass_changed (to be fixed by a later change: replacement rule).
 // FC-60, FC-62, FC-63, FC-66, FC-67, FC-68: two or more usable encryption subkeys, or a revoked, expired or sign-only newer subkey. The PWA takes the
-// key openpgp selects and the record names it (pass_first_contact); v3 denies every such ambiguity (P2: exactly one clean encryption subkey).
+// key openpgp selects and the record names it (pass_first_contact); v3 denies every such ambiguity (to be fixed by a later change: exactly one clean encryption subkey).
 const BASELINE_ROWS: string[] = [
 	'FC-51 deny_mismatch pass_changed',
 	'FC-60 pass_first_contact deny_mismatch',
@@ -87,7 +87,7 @@ async function pwaVerdict(c: Case): Promise<string> {
 	const d = decideTrustedRoute(chat, fresh)
 	if (d.ok) {
 		if (d.firstPin) return 'pass_first_contact'
-		// a trusted key that replaces the pinned one is pass_changed (the v3 rule); the PWA reaches this branch only once P2 lands
+		// a trusted key that replaces the pinned one is pass_changed (the v3 rule); the PWA reaches this branch only after a later change lands
 		const replaces = fresh.ok && !!c.storedVerifiedFingerprint && fresh.fingerprint !== c.storedVerifiedFingerprint.toLowerCase()
 		return replaces ? 'pass_changed' : 'pass_same'
 	}
