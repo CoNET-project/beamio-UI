@@ -193,17 +193,18 @@ describe('prepareShellFreshWrite (22.4): a fresh account over a key-only copy is
 		expect(types.some((t) => /remove|delete|erase|wipe/i.test(t))).toBe(false)
 	})
 
-	it('a refused isolation throws and nothing else is sent (the old copy stays, no full write)', async () => {
+	// D142 C5 (Q6, T3-8): the isolation is best-effort. A refusal or an unknown answer is logged only and never blocks the new account's write.
+	it('a refused isolation is logged only: nothing is isolated and the new account write is not blocked (Q6)', async () => {
 		mockSend.mockResolvedValueOnce(ackOk({ code: 'ok', record: keyOnlyRecord() }))
 		mockSend.mockResolvedValueOnce(ackOk({ code: 'refused', reason: 'key_id_mismatch' }))
-		await expect(prepareShellFreshWrite(isKeyOnly, OTHER)).rejects.toThrow('key_only_not_isolated_refused')
+		expect(await prepareShellFreshWrite(isKeyOnly, OTHER)).toEqual({ isolated: false })
 		expect(mockSend).toHaveBeenCalledTimes(2)
 	})
 
-	it('an unknown isolation (not_supported on an older native) throws: never a silent write', async () => {
+	it('an unknown isolation (not_supported on an older native) is logged only and does not block the write (Q6)', async () => {
 		mockSend.mockResolvedValueOnce(ackOk({ code: 'ok', record: keyOnlyRecord() }))
 		mockSend.mockResolvedValueOnce({ kind: 'not_supported' })
-		await expect(prepareShellFreshWrite(isKeyOnly, OTHER)).rejects.toThrow('key_only_not_isolated_unknown')
+		expect(await prepareShellFreshWrite(isKeyOnly, OTHER)).toEqual({ isolated: false })
 	})
 
 	it('a read that does not answer ok or absent throws before anything is isolated', async () => {

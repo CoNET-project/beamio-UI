@@ -420,7 +420,8 @@ describe('S25 D1: both sides corrupt → onboarding (existing page only); every 
 		noWrites()
 	})
 
-	it('A8 page holds a phrase for another EOA (keyIdMismatch) + native invalid: hold, no onboarding, nothing written', async () => {
+	// D142 B3 (T3-1, J489 W2): the keyID-mismatch hold is retired. A valid page mnemonic is the account: the home on its derived EOA, nothing written
+	it('A8 (T3-1) page holds a valid phrase whose EOA differs from the stored keyID + native invalid: the home on the phrase account, nothing written', async () => {
 		g.__idbPage = { status: 'loaded', data: { mnemonicPhrase: PHRASE_LOCAL, profiles: [{ keyID: EOA_NATIVE }], beamio: {} } }
 		g.__prereadAnswers = [{ kind: 'invalid' }]
 		g.__walletStatus = 'no_key'
@@ -428,7 +429,7 @@ describe('S25 D1: both sides corrupt → onboarding (existing page only); every 
 		await waitFor(() => expect(g.__logs.some((l: string) => /page_mnemonic_keyid_mismatch/.test(l))).toBe(true), { timeout: 8000 })
 		await settle(400)
 		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
-		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		expect(screen.queryByText('HOME-PAGE')).not.toBeNull()
 		noWrites()
 	})
 

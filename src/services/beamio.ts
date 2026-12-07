@@ -1820,7 +1820,8 @@ const syncShellNativeCopy = async (written: encrypt_keys_object): Promise<void> 
   try {
     const record = (await wrapForDisk(walletStores(), written as unknown as Loose)) as Loose
     // draft 22.4: a key-only copy (both sides confirmed no mnemonic) is isolated with an audit before any full write. Any other
-    // record takes the editable-field path, unchanged. Refusal or unknown throws before anything is written.
+    // record takes the editable-field path, unchanged. D142 C5 (Q6): the isolation is best-effort; a refusal or unknown answer is logged
+    // and the new account is still written.
     const newFirst = Array.isArray(record.profiles) ? (record.profiles[0] as Loose | undefined) : undefined
     const newKeyID = typeof newFirst?.keyID === 'string' ? newFirst.keyID : undefined
     const { isolated } = await prepareShellFreshWrite(isKeyOnlyCopyWithoutMnemonic as unknown as (rec: Loose) => boolean, newKeyID)

@@ -463,14 +463,15 @@ describe('real storage read chain: a locally invalid page mnemonic', () => {
 		expect(g.__pouchPuts).toEqual([])
 	})
 
-	it('R10b valid page mnemonic of another EOA than the keyID (derivation conflict): held with no onboarding, record kept, nothing written', async () => {
+	// D142 B3 (T3-1, J489 W2): the retired keyID-mismatch hold. The valid page mnemonic is the account: entered on its EOA, the record kept as it is
+	it('R10b (T3-1) valid page mnemonic of another EOA than the keyID: entered on the mnemonic account, no onboarding, record kept, nothing written', async () => {
 		seedInit({ mnemonicPhrase: PHRASE_OTHER, profiles: [{ keyID: EOA_LOCAL, isPrimary: true }], beamio: {} })
 		const before = JSON.stringify(initRecord())
 		g.__prereadAnswers = [{ kind: 'absent' }]
 		renderAt('/settings')
 		await settle(400)
 		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
-		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
+		expect(screen.queryByText('SETTINGS-PAGE')).not.toBeNull()
 		expect(JSON.stringify(initRecord())).toBe(before)
 		expect(g.__pouchPuts).toEqual([])
 		expect(gateLogs().some((l) => l.includes('page_mnemonic_keyid_mismatch'))).toBe(true)

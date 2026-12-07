@@ -1160,7 +1160,8 @@ export function validatedCopyAccount(read: { copyValidated?: boolean; eoa?: stri
 /**
  * Draft 22.4: a fresh account write over a key-only copy (native no_key, no mnemonic, both sides confirmed) isolates the old copy first.
  * `isKeyOnly` is the page's confirmation of the copy. A stored record that is not key-only is left to the editable-field path (no
- * full write). Any read failure or refusal throws before anything is written. Returns whether the old copy was isolated.
+ * full write). A read failure throws before anything is written. D142 C5 (Q6): an isolation refusal or unknown answer is logged and the write
+ * goes on (best-effort). Returns whether the old copy was isolated.
  */
 export async function prepareShellFreshWrite(
 	isKeyOnly: (rec: Loose) => boolean,
@@ -1179,8 +1180,9 @@ export async function prepareShellFreshWrite(
 	if (newKeyID && keyID.trim().toLowerCase() === newKeyID.trim().toLowerCase()) return { isolated: false }
 	const out = await quarantineKeyOnlyShellRecord(keyID, send)
 	if (out.status !== 'quarantined') {
-		publishNativePwaLog('warn', `[shellRecord] key-only copy not isolated (${out.status}: ${out.status === 'refused' ? out.reason : 'retry'}); nothing written`)
-		throw new Error(`key_only_not_isolated_${out.status}`)
+		// D142 C5 (Q6): the isolation is best-effort. A refusal or an unknown answer is logged only; the new account's write is not blocked.
+		publishNativePwaLog('warn', `[shellRecord] key-only copy not isolated (${out.status}: ${out.status === 'refused' ? out.reason : 'retry'}); the new account is written, the copy is kept`)
+		return { isolated: false }
 	}
 	publishNativePwaLog('info', '[shellRecord] key-only copy isolated (audit written); the account is written as a new record')
 	// the old copy is gone from the store: the next write is the page's full copy at revision 0 (the store is absent).

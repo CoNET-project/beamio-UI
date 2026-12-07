@@ -161,13 +161,14 @@ describe('item 7 r2: the wiring in AppEntryGate and accountJudgement (static, ga
 		expect(helper).toContain('const explicit = ws.status === \'not_ready\' && ws.unreadableExplicit === true')
 		expect(helper).toContain("passcodePending: ws.status === 'not_ready' && ws.notReadyReason === 'passcode_not_provided',")
 	})
-	it('the page hold covers the session that read a valid mnemonic, a valid cipher, recovery, terminal, a locked page and a mismatch', () => {
+	// D142 B3 (T3-1, J489 W2): the keyID-mismatch hold is retired; a valid page mnemonic holds through its valid kind, so no mismatch hold remains
+	it('the page hold covers the session that read a valid mnemonic, a valid cipher, recovery, terminal and a locked page; no keyID-mismatch hold (T3-1)', () => {
 		const at = gate.indexOf('const pageHoldsColdStart = ')
 		const fn = gate.slice(at, gate.indexOf('const coldStartReasonCategory', at))
 		expect(fn).toContain('if (sessionSawValidRef.current) return true')
 		expect(fn).toContain("ev.kind === 'valid' || ev.kind === 'valid_cipher' || ev.kind === 'recovery' || ev.kind === 'terminal'")
 		expect(fn).toContain("if (ev.kind === 'unknown') return ev.locked === true")
-		expect(fn).toContain("return ev.kind === 'confirmed_empty' && ev.keyIdMismatch === true")
+		expect(fn).not.toContain('keyIdMismatch')
 	})
 	it('the log records only the reason category (never the value), sanitised to a short snake_case word', () => {
 		const at = gate.indexOf('const coldStartReasonCategory = ')
@@ -268,5 +269,15 @@ describe('item 7 r2: the wiring in AppEntryGate and accountJudgement (static, ga
 		const guard = gate.slice(gate.indexOf('const enterOnboardingIfNoKeyConfirmed'), gate.indexOf('const enterOnboardingIfNoKeyConfirmed') + 700)
 		expect(guard).not.toContain('readPersistedShellEoa() || identityState')
 		expect(guard).toContain("if (identityState !== 'declared') return false")
+	})
+})
+
+describe('D142 C5 (O1): the page-read round limit names its reason (a log change only; the route is the same unknown)', () => {
+	it('the timeout branch of takePageMnemonicRead returns unknown with reason read_timeout, not the reasonless unknown', () => {
+		const at = gate.indexOf('if (got === PREREAD_TIMED_OUT) {')
+		expect(at).toBeGreaterThan(-1)
+		const branch = gate.slice(at, gate.indexOf('// the in-flight mark is released', at))
+		expect(branch).toContain("return { kind: 'unknown', reason: 'read_timeout' }")
+		expect(branch).not.toContain('return UNKNOWN_PAGE_MNEMONIC')
 	})
 })

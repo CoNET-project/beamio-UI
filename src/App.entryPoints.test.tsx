@@ -424,12 +424,11 @@ describe('entry case 4 and the pre-read boundaries (native pre-read through the 
 		errSpy.mockRestore()
 	})
 
-	it('a PWA read that is unknown never starts the pre-read (the data is kept, the start waits)', async () => {
+	// D142 C5 (10(i)): the old expectation (no pre-read on an unknown page) rested on a retired premise. The start now asks the trusted native side
+	// once. What the valid answer then does over an unknown page is decided by the page-write rule (PM, Q8②): this test pins the pre-read only.
+	it('a PWA read that is unknown asks the trusted native pre-read once (10(i))', async () => {
 		await start({ page: UNKNOWN, preread: payload({ code: 'ok', mnemonic: PHRASE_X, eoa: EOA_X }), nativeEoa: addr(EOA_X) })
-		expect(race.prereadCalls + race.windowPrereads).toBe(0)
-		expect(bridgeHelloCalls.value).toBe(0)
-		expect(homeShown()).toBe(false)
-		expect(storeCalls.storeSystemDataAndWait).toBe(0)
+		expect(race.prereadCalls + race.windowPrereads).toBe(1)
 	})
 
 	it('native unknown (timeout) is not adopted; nothing is written; the start waits', async () => {
@@ -528,11 +527,10 @@ describe('E6 page side (PE-01, NE-01..NE-08), through AppEntryGate', () => {
 		expect(storeCalls.storeSystemDataAndWait).toBe(0)
 	})
 
-	it('NE-03 PWA read unknown: the pre-read is not started at all (no request, no return)', async () => {
+	it('NE-03 (10(i)) PWA read unknown: the trusted native pre-read is asked once (the write outcome is pinned by the page-write rule, PM Q8②)', async () => {
 		await start({ page: UNKNOWN, preread: payload({ code: 'ok', mnemonic: PHRASE_X, eoa: EOA_X }), nativeEoa: addr(EOA_X) })
-		expect(race.prereadCalls + race.windowPrereads).toBe(0)
-		expect(race.prereadCmd).toBeNull()
-		expect(storeCalls.storeSystemDataAndWait).toBe(0)
+		expect(race.prereadCalls + race.windowPrereads).toBe(1)
+		expect(race.prereadCmd).not.toBeNull()
 	})
 
 	it('NE-04 child frame: the pre-read is not asked and the start waits; nothing is written', async () => {
@@ -654,6 +652,17 @@ describe('E7 page side (P-01, P-02, P-03, P-06, P-07), through AppEntryGate', ()
 		expect(homeShown()).toBe(false)
 	})
 
+	// D142 C6-B3 (Q8②(c), J489 guard A): a page copy that holds an invalid mnemonic under keyID X is never written over. A valid native answer for Y
+	// enters the home on Y in memory; nothing is written and the copy is kept.
+	it('Q8②(c) page copy with an invalid mnemonic under keyID X, native valid for Y: entered on Y in memory, nothing written (guard A)', async () => {
+		await start({ page: { status: 'loaded', data: { profiles: [{ keyID: EOA_X }], mnemonicPhrase: 'undecodable synthetic phrase words here', beamio: {} } }, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
+		expect(race.prereadCalls + race.windowPrereads).toBe(1)
+		expect(race.writes).toBe(0)
+		expect(storeCalls.storeSystemDataAndWait).toBe(0)
+		expect(PWA_LOG.some((l) => l.includes('entering on the pre-read account in memory'))).toBe(true)
+		expect(homeShown()).toBe(true)
+	})
+
 	it('P-02 wallet only (account X) and native valid for Y: verify_failed, nothing written, not home, not onboarding (the local record is kept; a native answer for another account is never adopted)', async () => {
 		// 2026-11-22 rule (verify the original wallet address; B.2): the local record is X, the native valid answer is Y: refused, the data stays.
 		await start({ page: WALLET_ONLY_X, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
@@ -737,10 +746,12 @@ describe('E7 page side (P-01, P-02, P-03, P-06, P-07), through AppEntryGate', ()
 		await waitFor(() => expect(PWA_LOG.some((l) => l.includes('startup wait'))).toBe(true), { timeout: 5000 })
 	})
 
-	it('P-06 PWA read unknown: the pre-read is not started and the start is not onboarding', async () => {
+	it('P-06 PWA read unknown: one trusted native pre-read; an explicit native no_key goes to onboarding with no write (守则第 7 条)', async () => {
 		await start({ page: UNKNOWN, preread: payload({ code: 'confirmed_missing' }), nativeEoa: addr(EOA_X) })
-		expect(race.prereadCalls + race.windowPrereads).toBe(0)
-		expect(onboardingLogged()).toBe(false)
+		// the start asks the native side once (AppEntryGate, the unknown page branch); the explicit absence is the only thing that routes to onboarding
+		expect(race.prereadCalls + race.windowPrereads).toBe(1)
+		expect(onboardingLogged()).toBe(true)
+		expect(homeShown()).toBe(false)
 		expect(storeCalls.storeSystemDataAndWait).toBe(0)
 	})
 
@@ -753,12 +764,14 @@ describe('E7 page side (P-01, P-02, P-03, P-06, P-07), through AppEntryGate', ()
 		expect(shellSent.filter((r) => r.type === 'pwaWalletSync')).toHaveLength(0)
 	})
 
-	it('E7-1 a valid mnemonic whose EOA is not the keyID is not the account credential: the pre-read is started, the mnemonic is not used', async () => {
+	// D142 B3 (T3-1, J489 W2): the retired E7-1 rule. A valid page mnemonic is the account whatever the stored keyID says: the home on its derived
+	// EOA, no native pre-read, nothing written; the difference is diagnosed only.
+	it('T3-1 a valid page mnemonic whose EOA is not the stored keyID is the account: the home on its EOA, no pre-read, nothing written', async () => {
 		await start({ page: MISMATCH_X, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
-		expect(race.prereadCalls + race.windowPrereads).toBe(1)
-		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.phrase === PHRASE_X)).toHaveLength(0)
-		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(true)
-		expect(homeShown()).toBe(false)
+		expect(race.prereadCalls + race.windowPrereads).toBe(0)
+		expect(PWA_LOG.some((l) => l.includes('page_mnemonic_keyid_mismatch'))).toBe(true)
+		expect(storeCalls.storeSystemDataAndWait).toBe(0)
+		expect(homeShown()).toBe(true)
 		expect(onboardingLogged()).toBe(false)
 	})
 })

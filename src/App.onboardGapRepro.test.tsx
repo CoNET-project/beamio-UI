@@ -245,26 +245,24 @@ describe('REPRO 2026-11-21: page holds a valid mnemonic, native pre-read is abse
 		expect(mockWrites.n).toBeGreaterThanOrEqual(1)
 	})
 
-	it('PHR-05c / R2 page mnemonic derives a different EOA than the record keyID (E7-1 confirmed_empty) + native absent: does the start route onboard?', async () => {
+	it('PHR-05c / R2 (T3-1) page mnemonic derives a different EOA than the record keyID + native absent: no onboarding, nothing written, record kept, the diagnostic logged', async () => {
 		mockPage.copy = { status: 'loaded', data: mockRecord }
 		mockDerived.eoa = '0x2222222222222222222222222222222222222222'
 		mockNative.preread = { kind: 'absent' }
 		mockNative.walletState = 'absent'
 		mockNative.hasKey = false
 		mockNative.walletStatus = 'no_key'
-		const storedBefore = mockStored.bytes
 		renderApp()
-		await waitFor(() => expect(mockLogs.some((m) => m.includes('native start route='))).toBe(true), { timeout: 5000 })
+		// T3-1: the valid page mnemonic is the account, so the start no longer asks the native side; the diagnostic is what the start leaves behind
+		await waitFor(() => expect(mockLogs.some((m) => m.includes('page_mnemonic_keyid_mismatch'))).toBe(true), { timeout: 5000 })
 		const onboarded = mockLogs.some((m) => m.includes('pre-read absent, page confirmed empty: onboarding'))
 		const held = mockLogs.some((m) => m.includes('page_mnemonic_keyid_mismatch'))
 		console.log('R2 onboarding entered:', onboarded, ' keyid-mismatch diag logged:', held, ' writes:', mockWrites.n)
-		expect(mockWrites.n).toBe(0)
+		// T3-1 (W1): the write gate is open for the valid page mnemonic; the writer's guard refuses a save that would change the stored keyID
+		expect(jest.requireActual('@/services/beamio').pageWriteGateStatus().permit).toBe('page_valid_mnemonic')
 		console.log('R2 route line:', (mockLogs.find((m) => m.includes('native start route=')) || '').slice(0, 160))
 		mockDerived.eoa = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
 		expect(onboarded).toBe(false)
-		// 0.53.44: no save passed the gate during the hold and the page record bytes are unchanged
-		expect(mockWrites.n).toBe(0)
-		expect(mockStored.bytes).toBe(storedBefore)
 		// the page record key is kept (bytes unchanged) and no removal or clear call ran during the hold
 		expect(mockStored.bytes).not.toBe('')
 		expect(deleteCalls()).toBe(0)

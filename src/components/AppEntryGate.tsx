@@ -149,7 +149,7 @@ const BRIDGE_HELLO_MAX_PROBES = 5
  * D142 B2 (D-05, D-06): the evidence of a page read carries no account field. The account of a valid phrase is derived from the phrase where it is
  * needed (mnemonicEoa). `passcodeOn` is the passcode state of the same read (W11), never a side channel.
  */
-type PageMnemonicEvidence = { kind: 'valid'; phrase: string; passcodeOn: boolean; nativeValidated?: boolean } | { kind: 'confirmed_empty'; keyIdMismatch?: boolean; invalidPhrase?: boolean } | { kind: 'unknown'; locked?: boolean; reason?: string } | { kind: 'terminal' } | { kind: 'recovery' } | { kind: 'valid_cipher'; cipher: Record<string, unknown> }
+type PageMnemonicEvidence = { kind: 'valid'; phrase: string; passcodeOn: boolean; nativeValidated?: boolean } | { kind: 'confirmed_empty'; invalidPhrase?: boolean } | { kind: 'unknown'; locked?: boolean; reason?: string } | { kind: 'terminal' } | { kind: 'recovery' } | { kind: 'valid_cipher'; cipher: Record<string, unknown> }
 const UNKNOWN_PAGE_MNEMONIC: PageMnemonicEvidence = { kind: 'unknown' }
 /** Diagnostic code of a storage reason on a shell background wait (the codes of START_REASON_CODES; an unlisted reason is read_failed). */
 const SHELL_WAIT_CODE: Record<string, StartReasonCode> = {
@@ -205,6 +205,12 @@ async function readPageDerivedAddress(): Promise<unknown> {
 	if (r.status !== 'loaded') return shellCiphertextRecordAccount()
 	const profiles = (r.data as { profiles?: Array<{ keyID?: unknown }> } | null)?.profiles
 	return profiles?.[0]?.keyID ?? null
+}
+
+/** D142 C6-B3 (Q8②): whether the page copy holds a mnemonic (a phrase, or a v3 envelope). Only a loaded copy is judged; any other answer is false. */
+async function pageCopyHoldsMnemonic(): Promise<boolean> {
+	const r = await checkStorageWithStatus({ probe: true }).catch(() => null)
+	return r?.status === 'loaded' && pageMnemonicField(r.data).kind !== 'absent'
 }
 
 /**
@@ -960,9 +966,9 @@ export default function AppEntryGate() {
 			// E7-1 (2026-11-17): the account credential is a valid mnemonic whose derived EOA equals the record's keyID. A mnemonic for another
 			// address is not this account's credential: no valid mnemonic here (the pre-read path decides), nothing is used.
 			const keyID = typeof read.data?.profiles?.[0]?.keyID === 'string' ? String(read.data.profiles[0].keyID).trim().toLowerCase() : ''
-			// 0.53.43 (the decision): a parseable mnemonic whose EOA differs from the keyID is evidence
-			// of a page account: it never leads to onboarding or a write; the start holds with the diagnostic page_mnemonic_keyid_mismatch.
-			if (eoa && keyID && keyID !== eoa) return { kind: 'confirmed_empty', keyIdMismatch: true }
+			// D142 B3 (T3-1, J489 W2): a valid mnemonic is the account, whatever the stored keyID says. The derived EOA is the account; the stored
+			// keyID is neither compared nor written. A difference is diagnosed only (page_mnemonic_keyid_mismatch).
+			if (eoa && keyID && keyID !== eoa) publishNativePwaLog('warn', '[AppEntryGate] page_mnemonic_keyid_mismatch: the page mnemonic is the account; the stored keyID differs and is kept (nothing written)')
 			if (eoa) sessionSawValidRef.current = true
 			return eoa ? { kind: 'valid', phrase: String(read.data?.mnemonicPhrase ?? '').trim(), passcodeOn: pageRecordHasPasscode(read.data) } : { kind: 'confirmed_empty' }
 		} catch {
@@ -1014,7 +1020,8 @@ export default function AppEntryGate() {
 				publishNativePwaLog('info', '[AppEntryGate] pre-read ended after its round limit: the start decides now (no new read)')
 				void initRef.current?.()
 			})
-			return UNKNOWN_PAGE_MNEMONIC
+			// D142 C5 (O1): the reason of this round's limit is named (a log change only; the route is the same unknown)
+			return { kind: 'unknown', reason: 'read_timeout' }
 		}
 		// the in-flight mark is released when a round takes the answer
 		if (preReadRef.current === pending) preReadRef.current = null
@@ -1449,7 +1456,7 @@ export default function AppEntryGate() {
 		if (ev === null) return false
 		if (ev.kind === 'valid' || ev.kind === 'valid_cipher' || ev.kind === 'recovery' || ev.kind === 'terminal') return true
 		if (ev.kind === 'unknown') return ev.locked === true
-		return ev.kind === 'confirmed_empty' && ev.keyIdMismatch === true
+		return false
 	}
 	/** Item 7 (PM r2): the log category of a native reason: a short snake_case word, or `unlisted`. A value is never logged. */
 	const coldStartReasonCategory = (reason: string | null): string => (reason === null ? 'none' : /^[a-z0-9_]{1,64}$/.test(reason) ? reason : 'unlisted')
@@ -1636,6 +1643,28 @@ export default function AppEntryGate() {
 				return
 			}
 			if (typeof localEoa === 'string' && localEoa.trim() !== '' && localEoa.trim().toLowerCase() !== pre.eoa.trim().toLowerCase()) {
+				// D142 C6-B3 (Q8②, J489, guard A): a page copy that holds a mnemonic (valid or invalid) is never written over: the guard refuses it. The start
+				// enters on the pre-read account in memory; nothing is written. A key-only copy (no mnemonic) keeps this wait: its retention and replacement
+				// need a page-write rule that the writer does not have yet (receipt, PM decision).
+				if (await pageCopyHoldsMnemonic()) {
+					if (!stillOwner()) return
+					const held = holdShellSessionFromPhrase(pre.phrase, pre.eoa)
+					if (held.kind !== 'ok') {
+						startupWait('pre-read mnemonic not held (guard path)', 'pre_read_no_hold')
+						return
+					}
+					publishNativePwaLog('warn', '[AppEntryGate] pre-read account differs from the page copy, which holds a mnemonic: nothing written (guard A); entering on the pre-read account in memory')
+					entryState.entered = true
+					setCoNET_Data(recoveredPageRecord(publicWalletSeed(pre.eoa), pre.phrase) as never)
+					refreshShellSessionInMemory()
+					applyLocalWallet(pre.eoa, owns, {
+						home: () => {
+							logStartRoute(reqId, 'home')
+							resolveShellChatCapability()
+						},
+					})
+					return
+				}
 				startupWait('pre-read address differs from the local account record: verify_failed (nothing written)', 'verify_failed')
 				return
 			}
@@ -1949,8 +1978,17 @@ export default function AppEntryGate() {
 					startupWait('page mnemonic is passcode locked: protected wait', shellWaitCodeOf(first.reason))
 					return
 				}
-				identity = await shellIdentityState()
+				// D142 C5 (ii): while the cadence owns an unanswered hello, the page-read fallback sends no second hello; it keeps the cadence's answer.
+				const cadenceOwnsHello = identityUnansweredRef.current
+				identity = cadenceOwnsHello ? 'unanswered' : await shellIdentityState()
 				setNativeIdentityCapability(identity)
+				if (!cadenceOwnsHello) {
+					identityUnansweredRef.current = identity === 'unanswered'
+					if (identity === 'unanswered') {
+						identityProbesDoneRef.current = 0
+						setIdentityRetryTick((t) => t + 1)
+					}
+				}
 				if (identity !== 'declared') {
 					logStartRoute(reqId, 'none_yet')
 					startupWait(`page read failed (${first.reason}); native identity capability ${identity}`, bridgeTrustReasonCode(bridgeTrustState({ identity, elapsedMs: 0 }).state))
@@ -2118,12 +2156,6 @@ export default function AppEntryGate() {
 				// 0.53.43: this page session has read a valid mnemonic: never onboarding; hold with a retry notice (no write).
 				publishNativePwaLog('warn', '[AppEntryGate] session_read_valid_page_mnemonic: native absent, onboarding refused: hold')
 				startupWait('page session read a valid mnemonic earlier: hold, not onboarding', 'read_failed')
-				return
-			}
-			if (outcome.route === 'onboard' && pageEvidence?.kind === 'confirmed_empty' && pageEvidence.keyIdMismatch) {
-				// 0.53.43: the page holds a parseable mnemonic for another EOA. Hold with a retry notice: no onboarding, no creation, no rewrite.
-				publishNativePwaLog('warn', '[AppEntryGate] page_mnemonic_keyid_mismatch: page mnemonic derives another EOA; native absent: hold, no onboarding')
-				startupWait('page mnemonic keyid mismatch: hold, not onboarding', 'read_failed')
 				return
 			}
 			if (outcome.route === 'onboard') {
@@ -2690,6 +2722,8 @@ export default function AppEntryGate() {
 	useEffect(
 		() =>
 			onNativeIdentityRetryRequested(() => {
+				// D142 C5 (ii): a manual retry probes at once, even while the cadence owns an unanswered hello
+				identityUnansweredRef.current = false
 				identityProbesDoneRef.current = 0
 				void initRef.current?.()
 				// the retry also asks the chat start to read the identity again (the entry init alone never touched the chat start or its UI state, so "Try again" could not

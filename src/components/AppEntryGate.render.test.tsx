@@ -302,6 +302,27 @@ describe('the identity hello backoff, run by the gate timer (fake timers)', () =
 		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 	})
 
+	// D142 C5 (ii): a manual retry is not held back by the cadence: its page read gives up after 2 s and then the hello is sent.
+	it('a manual retry with the page read still pending sends its hello once the read gives up (2 s), while the cadence is waiting', async () => {
+		holdPageReads()
+		recordProbes(UNANSWERED)
+		await act(async () => {
+			renderAt('/settings')
+		})
+		await flush()
+		expect(trace.at).toEqual([0])
+		await advance(1_000)
+		await act(async () => {
+			requestNativeIdentityRetry()
+		})
+		await flush()
+		expect(trace.at).toEqual([0])
+		await advance(1_999)
+		expect(trace.at).toEqual([0])
+		await advance(1)
+		expect(trace.at).toEqual([0, 3_000])
+	})
+
 	it('probes at 10 s, 30 s, 60 s, then every 60 s while unanswered; a manual retry restarts the cadence; the answer stops it', async () => {
 		holdPageReads()
 		recordProbes(UNANSWERED)
