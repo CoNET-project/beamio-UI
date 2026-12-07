@@ -2552,7 +2552,7 @@ const pageIdbTargetRefusal = (target: PageIdbState, want: string): PageIdbWriteR
 /**
  * M6, entry (b) (the shell answered a ciphertext pre-read and the page decrypted it with the passcode just typed): the page's own IndexedDB gets the
  * account as a PASSCODE record (the v3 envelope in `mnemonicPhrase`, the other secrets wrapped under the same passcode key), never the plaintext
- * phrase. The plaintext lives only in memory (the record argument and the unlocked session). The first pwaWalletSync{eoa, cipher, passcode, seq}
+ * phrase. The plaintext lives only in memory (the record argument and the unlocked session). The first pwaWalletSync{cipher, passcode}
  * is sent inside this call, once; a sync that is not confirmed is handed to the background mechanism (the record is already written and read back).
  * A refusal, a weak passcode, a failed write or a failed read-back writes nothing readable as plaintext and clears nothing. `verified` means the
  * read-back is the envelope of this account.
