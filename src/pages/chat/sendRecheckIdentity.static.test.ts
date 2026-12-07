@@ -32,7 +32,7 @@ describe('send in a shell without entry nodes (S-02, S-03, S-07)', () => {
 		expect(chat).toContain("sendError: 'identity_not_ready'")
 	})
 	it('the start asked for by a send is single flight and has no count cap', () => {
-		const f = svc.slice(svc.indexOf('export function askShellChatStartForSend'), svc.indexOf('export function restartShellChatAfterMigrationRetry'))
+		const f = svc.slice(svc.indexOf('export function askShellChatStartForSend'), svc.indexOf('export function resetShellReentryForTest'))
 		expect(f).toContain('initChatInProgress')
 		expect(f).toContain("lastShellStartResult === 'started'")
 		expect(f).not.toMatch(/Cap|count/)

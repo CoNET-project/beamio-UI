@@ -11,8 +11,16 @@ import { join } from 'path'
 const gate = readFileSync(join(__dirname, 'AppEntryGate.tsx'), 'utf8')
 
 describe('the gate with the identity capability missing', () => {
-	it('probes the capability once per start, and no other probe is made in the init', () => {
-		expect(gate.match(/identity = await shellIdentityState\(\)/g)).toHaveLength(1)
+	it('probes the capability once per branch; the unknown page branch returns before the confirmed-read probe', () => {
+		// two probe sites, one per branch: the unknown page read (it returns after its own answer) and the confirmed page read
+			const probes: number[] = []
+			for (let at = gate.indexOf('identity = await shellIdentityState()'); at !== -1; at = gate.indexOf('identity = await shellIdentityState()', at + 1)) probes.push(at)
+			expect(probes).toHaveLength(2)
+			const unknownAt = gate.indexOf("if (first.kind === 'unknown') {")
+			expect(unknownAt).toBeGreaterThan(0)
+			expect(probes[0]).toBeGreaterThan(unknownAt)
+			expect(probes[1]).toBeGreaterThan(probes[0])
+			expect(gate.slice(probes[0], probes[1])).toMatch(/goOnboarding\(false\)\n\s*return\n\s*\}/)
 	})
 
 	it('shows no passcode page while the capability is missing: the undeclared identity returns before the judgement that unlocks', () => {

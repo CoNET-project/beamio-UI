@@ -28,7 +28,7 @@ describe('shell chat start on the native public identity', () => {
 	})
 
 	it('a failed start is retried; a missing PGP record or G1 is not retried from here', () => {
-		expect(start).toContain("return 'not_ready'")
+		expect(start).toContain("deps.retry(`identityPublic ${id.kind}`, id.kind === 'unavailable' ? 'not_ready' : undefined)")
 		expect(start).toContain("return 'pgp_not_ready'")
 		expect(start).toContain('deps.retry(')
 	})

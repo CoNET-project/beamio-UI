@@ -24,9 +24,10 @@ describe('the public address is kept only on an ok native recovery exit or a cre
 		expect(create).toMatch(/rememberNativeEoa\(wallet\)/)
 	})
 
-	it('the start file takes the persisted address only as an input, never as the entry or identity basis', () => {
+	it('the start file does not read the persisted address; the account comes from the native identity only', () => {
 		const src = read('services/shellChatStart.ts')
-		expect(src).toMatch(/readPersistedEoa\(\)/)
+		// the start does not read the persisted address (the declared dependency is supplied by chat.ts and never called here)
+			expect(src).not.toMatch(/readPersistedEoa\(\)/)
 		expect(src).not.toMatch(/readPersistedEoa\(\)[^\n]*\?\s*(enter|entry|started)/)
 	})
 })

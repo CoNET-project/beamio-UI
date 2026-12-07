@@ -46,8 +46,12 @@ describe('row ids', () => {
 
 	it('the chat page consumes only admitted offers with the same peer and both handles', () => {
 		const receive = chat.slice(chat.indexOf('// App admits offers globally'), chat.indexOf('const acceptVoiceCall ='))
-		expect(receive).toContain('rememberedRingingV4Offers(eoa)')
-		expect(receive).toContain('sameCallId(offer.from, toAddress) && voiceOfferDedup.isAdmitted(offer.callId, offer.sessionId)')
+		expect(receive).toContain('rememberedRingingV4Offers(eoa, toAddress)')
+		// the peer, both handles and the admission are filtered in the helper (voiceCallSession.ts), not in the chat receive block
+		const helper = session.slice(session.indexOf('export function rememberedRingingV4Offers'), session.indexOf('/** Keep the decrypted offer'))
+		expect(helper).toContain('normalizeAddressKey(offer.from) === peer')
+		expect(helper).toContain('exactIncomingVoiceOffer(offer.callId, offer.sessionId) === offer')
+		expect(helper).toContain('voiceOfferDedup.isAdmitted(offer.callId, offer.sessionId)')
 		expect(receive).not.toContain('storedVoiceSignal(')
 	})
 })

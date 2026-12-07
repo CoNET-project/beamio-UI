@@ -78,7 +78,9 @@ describe('wiring', () => {
 	})
 
 	it('the continuation steps are marked as continuations', () => {
-		expect(start).toContain("deps.retry('g1 init done', 'continue')")
+		// the G1 init continuation is gone (SHELL_G1_INIT_ENABLED is off); the two PGP continuations are the only ones
+		expect(start).not.toContain("'g1 init done'")
+		expect(start.match(/, 'continue'\)/g)).toHaveLength(2)
 		expect(start).toContain("deps.retry('pgp restored', 'continue')")
 		expect(start).toContain("deps.retry('pgp already matches the backup', 'continue')")
 	})
