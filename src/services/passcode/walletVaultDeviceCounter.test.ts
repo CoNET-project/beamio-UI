@@ -18,6 +18,7 @@ import {
 	openWalletForStartup,
 	passcodeSessionUnlockedFor,
 	resetWalletSession,
+	sessionAccountOf,
 	setWalletPasscode,
 	unlockWalletPasscode,
 	type Loose,
@@ -93,6 +94,19 @@ beforeEach(() => {
 })
 
 describe('B1 device counter: the mnemonic decides, no account field does', () => {
+	it('T1-1: a V4 record without any keyID: the unlock opens the session, the session check holds and the account is the derived address (no re-lock)', async () => {
+		const h = harness()
+		await setUp(h)
+		const d = h.stored()
+		delete d.profiles[0].keyID
+		h.setStored(d)
+
+		const r = await unlockWalletPasscode(h.stores, PASS, T0)
+		expect(r).toMatchObject({ ok: true, eoa: EOA })
+		expect(passcodeSessionUnlockedFor(h.stored())).toBe(true)
+		expect(await sessionAccountOf(h.stored())).toBe(EOA)
+	})
+
 	it('T1-4: a keyID that differs from the derived address still unlocks; the result carries the derived address and no identity field', async () => {
 		const h = harness()
 		await setUp(h)
