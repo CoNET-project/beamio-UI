@@ -15,6 +15,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import AppEntryGate from './AppEntryGate'
 import { setNativeReadCapMsForTest } from '@/services/nativeReadDeadline'
+import { runFirstHomeSyncOnce } from '@/services/coldStartSync'
 import { argon2id } from '@noble/hashes/argon2.js'
 import { setMnemonicKdfForTest } from '@/services/passcode/mnemonicCipherV3'
 import { setPasscodeKdfForTest } from '@/services/passcode/walletWrap'
@@ -956,6 +957,32 @@ describe('page mnemonicPhrase of another shape, or an envelope for another accou
 
 // rule and the vectors NP-18 to NP-20 (gate level). Parser-level mapping: prereadVectorsNP14to20.test.ts.
 import * as beamioModule from '@/services/beamio'
+
+// W11 (c3, SPEC-v5 J389): a passcode account never sends its plaintext. Each guard has a case that goes red when the guard is removed.
+const V4_PAGE_ENVELOPE = { v: 4, mode: 'passcode', kdf: CIPHER_ENVELOPE.kdf, salt: CIPHER_ENVELOPE.salt, iv: CIPHER_ENVELOPE.iv, alg: 'AES-256-GCM', ct: CIPHER_ENVELOPE.ct }
+// A page with a plaintext mnemonic beside a passcode wrap (profiles[0].privateKeyArmor) is a passcode account (passcodeRecordsIn).
+const MIXED_PASSCODE_PAGE = { status: 'loaded', data: { mnemonicPhrase: PHRASE_LOCAL, profiles: [{ keyID: EOA_LOCAL, privateKeyArmor: V4_PAGE_ENVELOPE }], beamio: {} } }
+describe('W11 (c3): a passcode account never sends its plaintext; both guards are covered', () => {
+	it('sendPhraseOnce guard (walletWrap passcode state): no plaintext is sent on first /home for a passcode account', async () => {
+		g.__idbPage = MIXED_PASSCODE_PAGE
+		g.__prereadAnswers = []
+		renderAt('/home')
+		await settle(2500)
+		expect(g.__syncCalls).toEqual([])
+	})
+	it('firstHomeSync guard (passcodeAccount): the first /home decision is a hold, never the plaintext send branch', async () => {
+		g.__idbPage = MIXED_PASSCODE_PAGE
+		g.__prereadAnswers = []
+		renderAt('/home')
+		await settle(500)
+		await act(async () => {
+			await runFirstHomeSyncOnce()
+		})
+		await settle(500)
+		expect(g.__logs.some((l: string) => l.includes('[syncSender] src=firstHome'))).toBe(false)
+		expect(g.__syncCalls).toEqual([])
+	})
+})
 
 describe('NP-18 to NP-20 at the gate: verify_failed and capability-missing never write, never onboard the account', () => {
 	it('NP-19 the pre-read answers verify_failed (D differs from the reply eoa): held with the verify_failed code, nothing written', async () => {
