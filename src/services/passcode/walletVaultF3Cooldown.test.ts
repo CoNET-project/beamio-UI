@@ -186,7 +186,7 @@ describe('disable: verify, plaintext write and read-back, cipher replaced, coold
 		expect(h.record()).toMatchObject({ failures: 1 })
 	}, 60_000)
 
-	it('the right passcode: plaintext on disk, cooldown record deleted, sync called once with the phrase and the account', async () => {
+	it('the right passcode: plaintext on disk, cooldown record deleted, sync called once with the phrase only', async () => {
 		const h = pass()
 		await setUp(h)
 		const sync = jest.fn()
@@ -196,7 +196,7 @@ describe('disable: verify, plaintext write and read-back, cipher replaced, coold
 		expect(back.mnemonicPhrase).toBe('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about')
 		expect(h.record()).toBeNull()
 		expect(sync).toHaveBeenCalledTimes(1)
-		expect(sync).toHaveBeenCalledWith('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about', EOA.toLowerCase())
+		expect(sync).toHaveBeenCalledWith('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about')
 	}, 60_000)
 })
 
