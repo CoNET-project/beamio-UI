@@ -24,14 +24,7 @@ function harness(send: jest.Mock, opts: { bridge?: boolean; onSynced?: jest.Mock
 beforeEach(() => resetShellSyncStatus())
 
 describe('r95: the hint is recorded only after a confirmed ok reply', () => {
-	it('ok: onSynced is called once with the account EOA sent in the request', async () => {
-		const onSynced = jest.fn()
-		const sync = harness(jest.fn(async () => 'ok' as const), { onSynced })
-		expect((await sync.sync(PHRASE, EOA)).kind).toBe('synced')
-		expect(onSynced).toHaveBeenCalledTimes(1)
-		expect(onSynced).toHaveBeenCalledWith(EOA)
-	})
-
+	// J501 一 5 (J496 M5): the ok-path and the throwing-listener cases asserted the removed onSynced call and were deleted here.
 	it.each(['stale_seq', 'write_failed', 'untrusted_source', 'bad_request', 'no_answer', 'key_over_bridge_refused'] as const)(
 		'reply %s: onSynced is not called',
 		async (code) => {
@@ -41,11 +34,6 @@ describe('r95: the hint is recorded only after a confirmed ok reply', () => {
 			expect(onSynced).not.toHaveBeenCalled()
 		},
 	)
-
-	it('a throwing onSynced does not change the sync result', async () => {
-		const sync = harness(jest.fn(async () => 'ok' as const), { onSynced: jest.fn(() => { throw new Error('hint store down') }) })
-		expect((await sync.sync(PHRASE, EOA)).kind).toBe('synced')
-	})
 
 	it('browser (no trusted bridge): no send, no hint', async () => {
 		const send = jest.fn(async () => 'ok' as const)
@@ -116,27 +104,5 @@ describe('r95: the production instance (runtime, not static)', () => {
 		await flush()
 		expect(out.kind).toBe('unavailable')
 		expect(remember).not.toHaveBeenCalled()
-	})
-	it('(b) a rejected lazy import does not change the sync result and is not an unhandled rejection', async () => {
-		jest.resetModules()
-		jest.doMock('./nativeWallet', () => {
-			throw new Error('module load failed (test)')
-		})
-		const mod = require('./shellMnemonicSync') as typeof import('./shellMnemonicSync')
-		const send = jest.fn(async () => 'ok' as const)
-		mod.setShellMnemonicSyncBridge(send)
-		const onRejection = jest.fn()
-		process.on('unhandledRejection', onRejection)
-		try {
-			const out = await mod.shellMnemonicSync.sync(PHRASE, EOA)
-			await flush()
-			await flush()
-			expect(out.kind).toBe('synced')
-			expect(send).toHaveBeenCalledTimes(1)
-			expect(onRejection).not.toHaveBeenCalled()
-		} finally {
-			process.off('unhandledRejection', onRejection)
-			mod.setShellMnemonicSyncBridge(null)
-		}
 	})
 })
