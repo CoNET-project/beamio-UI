@@ -209,7 +209,7 @@ describe('B: two valid wallets at different addresses (A native, B PWA): enter t
 })
 
 describe('A: a native-validated copy whose EOA contradicts the native walletEoaAddress: unknown, kept, nothing written or sent', () => {
-	it('the start is unavailable (eoa_mismatch); nothing is loaded for the home, nothing is written, no sync is sent', async () => {
+	it('the start is unavailable as a plain retry (native_retry, D142c7 (d)): the account is not decided, nothing is loaded for the home, nothing is written, no sync is sent', async () => {
 		// the shell validated the copy for account B (eoa = keyID = B), but the native address answers A
 		srs.shellRecordRead.mockResolvedValue({
 			status: 'ok',
@@ -226,7 +226,7 @@ describe('A: a native-validated copy whose EOA contradicts the native walletEoaA
 		expect(srs.shellRecordRead).not.toHaveBeenCalled()
 		// 原生已验证副本与原生地址不符的判定在原生先读路径（probe）上验证
 		const start = await bx.checkStorageWithStatus({ probe: true })
-		expect(start).toEqual({ status: 'unavailable', reason: 'eoa_mismatch' })
+		expect(start).toEqual({ status: 'unavailable', reason: 'native_retry' })
 		expect(sent.length).toBe(0)
 		expect(srs.shellRecordWrite).not.toHaveBeenCalled()
 		expect(srs.prepareShellFreshWrite).not.toHaveBeenCalled()

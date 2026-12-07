@@ -233,10 +233,10 @@ describe('beamio.ts wiring (static): copyValidated first, fresh write behind the
 		expect(noKeyAt).toBeGreaterThan(enterAt)
 	})
 
-	it('the validated entry is refused when the native account is another account (eoa_mismatch), and held on a native read failure', () => {
+	it('the validated entry is not decided when the native account is another account (native_retry, D142c7 (d)), and held on a native read failure', () => {
 		const enterAt = readFn.indexOf('if (validatedEoa !== null && rec)')
 		const branch = readFn.slice(enterAt, readFn.indexOf("if (!rec) return { kind: 'empty' }", enterAt))
-		expect(branch).toMatch(/native\.kind === 'address' && native\.eoa !== validatedEoa\) return \{ kind: 'result', result: \{ status: 'unavailable', reason: 'eoa_mismatch' \} \}/)
+		expect(branch).toMatch(/native\.kind === 'address' && native\.eoa !== validatedEoa\) return \{ kind: 'result', result: \{ status: 'unavailable', reason: 'native_retry' \} \}/)
 		expect(branch).toMatch(/native_retry/)
 	})
 

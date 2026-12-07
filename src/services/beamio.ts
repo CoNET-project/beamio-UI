@@ -2204,7 +2204,7 @@ const shellNativeFirstRead = async (options: { probe?: boolean }): Promise<Shell
     // draft 21.8 step 1: the copy is validated natively. The native account must be this account (no_key is the expected answer
     // here; the page never answers onboarding for it). This branch does not derive a key; a key held by another path is not decided here.
     const native = await readWalletEoaAddress().catch(() => ({ kind: 'refused' as const, code: 'error' }))
-    if (native.kind === 'address' && native.eoa !== validatedEoa) return { kind: 'result', result: { status: 'unavailable', reason: 'eoa_mismatch' } }
+    if (native.kind === 'address' && native.eoa !== validatedEoa) return { kind: 'result', result: { status: 'unavailable', reason: 'native_retry' } } // D142c7 (d): not decided here; a plain sync retry, nothing used
     if (native.kind === 'refused' && native.code !== NO_KEY_ERROR) return { kind: 'result', result: { status: 'unavailable', reason: 'native_retry' } }
     publishNativePwaLog('info', `[startup] shell copy validated natively (native ${native.kind === 'address' ? 'address' : native.code}): entered, synced after entry`)
     const validated = injectShellSessionKey(rec)
@@ -2216,7 +2216,7 @@ const shellNativeFirstRead = async (options: { probe?: boolean }): Promise<Shell
   if (rec && ciphertextAccount) {
     const native = await readWalletEoaAddress().catch(() => ({ kind: 'refused' as const, code: 'error' }))
     const recordEoa = String((rec.profiles as Loose[] | undefined)?.[0]?.keyID ?? '').trim().toLowerCase()
-    if (native.kind === 'address' && native.eoa !== recordEoa) return { kind: 'result', result: { status: 'unavailable', reason: 'eoa_mismatch' } }
+    if (native.kind === 'address' && native.eoa !== recordEoa) return { kind: 'result', result: { status: 'unavailable', reason: 'native_retry' } } // D142c7 (d): not decided here; a plain sync retry, nothing used
     if (native.kind === 'refused' && native.code !== NO_KEY_ERROR && !isPasscodeNotProvidedAnswer(native.code)) return { kind: 'result', result: { status: 'unavailable', reason: 'native_retry' } }
     // the key of an unlocked page session, when one is held for this account, is on the in-memory copy only
     return { kind: 'rec', rec: injectShellSessionKey(rec), ciphertextAccount: true }
@@ -2232,7 +2232,7 @@ const shellNativeFirstRead = async (options: { probe?: boolean }): Promise<Shell
       return { kind: 'result', result: { status: 'unavailable', reason: 'native_recovery_needed' } }
     }
     const state = shellRecordReadState(rec, native)
-    if (state.kind === 'unavailable') return { kind: 'result', result: { status: 'unavailable', reason: state.reason } }
+    if (state.kind === 'unavailable') return { kind: 'result', result: { status: 'unavailable', reason: state.reason === 'eoa_mismatch' ? 'native_retry' : state.reason } } // D142c7 (d): a different account is not decided here; a plain sync retry
     if (state.kind === 'not_account') return { kind: 'empty' }
     // the page-session key of this account, when one is held, is on the in-memory copy only (the write strips it)
     rec = injectShellSessionKey(rec)

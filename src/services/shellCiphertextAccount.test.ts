@@ -85,11 +85,11 @@ describe('the storage read of a shell for a ciphertext account', () => {
 		expect(r.status).toBe('loaded')
 		if (r.status === 'loaded') expect(accountOf(r.data)).toBe(EOA)
 	})
-	it('the shell names the same account: loaded; another account: eoa_mismatch, nothing used', async () => {
+	it('the shell names the same account: loaded; another account: native_retry (not decided, nothing used; D142c7 (d))', async () => {
 		mockState.native = { kind: 'address', eoa: EOA }
 		expect((await beamio.checkStorageWithStatus({ probe: true })).status).toBe('loaded')
 		mockState.native = { kind: 'address', eoa: '0x' + '9'.repeat(40) }
-		expect(await beamio.checkStorageWithStatus({ probe: true })).toMatchObject({ status: 'unavailable', reason: 'eoa_mismatch' })
+		expect(await beamio.checkStorageWithStatus({ probe: true })).toMatchObject({ status: 'unavailable', reason: 'native_retry' })
 	})
 	it('a shell that cannot answer yet: a wait, never empty; the account of the record is still there for the address check', async () => {
 		mockState.native = { kind: 'refused', code: 'not_ready' }
