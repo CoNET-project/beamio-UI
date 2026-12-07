@@ -258,20 +258,41 @@ export function passcodeAttemptRecordStore(db: AtomicKeyValueDb, bucket: string)
 /** The key of the owed device-counter clear (D142 B2, J432 Q1): one mark for the one device bucket, in the same passcode store. */
 export const CLEAR_OWED_KEY = 'passcodeClearOwed:device'
 
-/** The owed-clear mark: true while a device-counter clear failed and has not landed yet. A malformed mark reads as not owed (fail closed). */
+/**
+ * The owed-clear mark (D142 C6, J484 第 1 条): the device counter's failure count when the clear failed. The cold-start retry clears only the
+ * errors counted up to this count; the errors counted after it, and their cooldown, stay. A malformed mark (the old shape, no count) reads as not owed.
+ */
+export interface OwedClearMark {
+	failures: number
+}
+
 export interface ClearOwedRecordStore {
+	/** true while a valid mark is stored. */
 	read(): Promise<boolean>
-	write(owed: boolean): Promise<void>
+	/** the valid mark, or null (absent or malformed: not owed, fail closed). */
+	readMark(): Promise<OwedClearMark | null>
+	/** writes the mark, or deletes it with null. */
+	write(mark: OwedClearMark | null): Promise<void>
+}
+
+function markOf(v: unknown): OwedClearMark | null {
+	if (!v || typeof v !== 'object') return null
+	const r = v as { owed?: unknown; failures?: unknown }
+	const f = r.failures
+	if (r.owed !== true || typeof f !== 'number' || !Number.isSafeInteger(f) || f < 0) return null
+	return { failures: f }
 }
 
 export function clearOwedStore(db: KeyValueDb): ClearOwedRecordStore {
 	return {
 		async read() {
-			const v = await db.get(CLEAR_OWED_KEY)
-			return !!v && typeof v === 'object' && (v as { owed?: unknown }).owed === true
+			return markOf(await db.get(CLEAR_OWED_KEY)) !== null
 		},
-		async write(owed) {
-			if (owed) await db.put(CLEAR_OWED_KEY, { owed: true })
+		async readMark() {
+			return markOf(await db.get(CLEAR_OWED_KEY))
+		},
+		async write(mark) {
+			if (mark) await db.put(CLEAR_OWED_KEY, { owed: true, failures: mark.failures })
 			else await db.delete(CLEAR_OWED_KEY)
 		},
 	}

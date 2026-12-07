@@ -10,7 +10,7 @@
 import { ethers } from 'ethers'
 import { checkPasscodePolicy, type PasscodeReason } from './passcodeRules'
 import { type AttemptState, ZERO_ATTEMPTS, afterFailure, afterRollback, gateAt, LOCK_MS } from './passcodeBackoff'
-import { PASSCODE_ATTEMPT_BUCKET, type AttemptRecordStore, type ClearOwedRecordStore } from './passcodeWrapStore'
+import { PASSCODE_ATTEMPT_BUCKET, type AttemptRecordStore, type ClearOwedRecordStore, type OwedClearMark } from './passcodeWrapStore'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { mnemonicEoaVerdict } from '@/utils/consumerWalletGate'
 import { openMnemonicV3, openMnemonicV3WithKey, sealMnemonicV4WithKey } from './mnemonicCipherV3'
@@ -424,6 +424,8 @@ async function unlockCore(stores: WalletStores, passcode: string, now: number, c
 		} catch {
 			return { ok: false, reason: 'error' }
 		}
+		// D142 C6 (J484 第 1 条): a clear that lands removes the owed mark: the count it owed is gone
+		await markClearOwed(stores, null)
 	}
 	session.pc = { key, salt }
 	return { ok: true, data: plain, eoa: derived.eoa }
@@ -446,30 +448,69 @@ export async function clearDeviceCounterOrOwe(stores: WalletStores, point: strin
 		await clearDeviceCounter(stores)
 	} catch {
 		publishNativePwaLog('warn', `[passcode] device counter not cleared at ${point} (kept, fail closed; retried at the next clearing point or cold start)`)
-		await markClearOwed(stores, true)
+		// D142 C6 (J484 第 1 条): the mark records the count now; an unreadable count writes no mark (the count stays, fail closed)
+		const failures = await countNow(stores)
+		if (failures === null) {
+			publishNativePwaLog('warn', '[passcode] owed device-counter clear not marked: the count cannot be read (kept, fail closed)')
+			return
+		}
+		await markClearOwed(stores, { failures })
 		return
 	}
-	await markClearOwed(stores, false)
+	await markClearOwed(stores, null)
 }
 
-/** Writes the owed mark. A failed write is logged; it never touches the count. */
-async function markClearOwed(stores: WalletStores, owed: boolean): Promise<void> {
+/** The device counter's failure count now, or null when it cannot be read (never throws). */
+async function countNow(stores: WalletStores): Promise<number | null> {
 	try {
-		await stores.clearOwed?.().write(owed)
+		return (await stores.attemptsFor(PASSCODE_ATTEMPT_BUCKET).read())?.failures ?? 0
+	} catch {
+		return null
+	}
+}
+
+/** Writes the owed mark, or deletes it (null). A failed write is logged; it never touches the count. */
+async function markClearOwed(stores: WalletStores, mark: OwedClearMark | null): Promise<void> {
+	try {
+		await stores.clearOwed?.().write(mark)
 	} catch {
 		publishNativePwaLog('warn', '[passcode] owed device-counter clear mark not written')
 	}
 }
 
-/** The cold start (D142 B2): a clear owed by an earlier failure is retried once. Never throws; the open that follows is unchanged. */
+/**
+ * D142 C6 (J484 第 1 条): the part of the device counter an owed clear removes is the errors counted up to its mark. With no error counted after
+ * the mark the record is cleared whole (its cooldown was the owed one). Errors counted after the mark stay, with their own cooldown. A count below
+ * the mark is kept whole (fail closed; not possible while the mark stands).
+ */
+function withoutOwedErrors(prev: AttemptState | null, owedFailures: number): AttemptState | null {
+	if (prev === null) return null
+	const rest = prev.failures - owedFailures
+	if (rest < 0) return prev
+	if (rest === 0) return null
+	return { ...prev, failures: rest }
+}
+
+/**
+ * The cold start (D142 B2, C6): an owed clear is retried once. It removes only the errors counted up to its mark (withoutOwedErrors). A failed
+ * retry keeps the mark and the count. A landed retry removes the mark. A malformed mark is not owed. Never throws; the open that follows is unchanged.
+ */
 async function retryOwedDeviceClear(stores: WalletStores): Promise<void> {
-	let owed = false
+	let mark: OwedClearMark | null = null
 	try {
-		owed = (await stores.clearOwed?.().read()) === true
+		mark = (await stores.clearOwed?.().readMark()) ?? null
 	} catch {
-		owed = false
+		mark = null
 	}
-	if (owed) await clearDeviceCounterOrOwe(stores, 'cold start')
+	if (mark === null) return
+	const owedFailures = mark.failures
+	try {
+		await stores.attemptsFor(PASSCODE_ATTEMPT_BUCKET).update((prev) => withoutOwedErrors(prev, owedFailures))
+	} catch {
+		publishNativePwaLog('warn', '[passcode] owed device-counter clear not landed at the cold start (kept, retried at the next start)')
+		return
+	}
+	await markClearOwed(stores, null)
 }
 
 export type SetResult =

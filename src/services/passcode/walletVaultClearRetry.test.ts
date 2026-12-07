@@ -17,12 +17,13 @@ import {
 	openWalletForStartup,
 	resetWalletSession,
 	setWalletPasscode,
+	unlockWalletPasscode,
 	type Loose,
 	type WalletMeta,
 	type WalletStores,
 } from './walletVault'
 import { LOCK_MS } from './passcodeBackoff'
-import { type AtomicKeyValueDb, clearOwedStore, memoryAtomicKeyValueDb, passcodeAttemptRecordStore } from './passcodeWrapStore'
+import { CLEAR_OWED_KEY, type AtomicKeyValueDb, clearOwedStore, memoryAtomicKeyValueDb, passcodeAttemptRecordStore } from './passcodeWrapStore'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { webcrypto } from 'crypto'
 
@@ -51,11 +52,11 @@ const T0 = 1_800_000_000_000
 const DEVICE = 'device'
 const PLAIN_INIT = { profiles: [{ keyID: EOA, privateKeyArmor: KEY }], mnemonicPhrase: MNEMONIC }
 
-/** Fails the clear of the device counter (an update that would delete the record) while `failClears` is set. Every other write is real. */
+/** Fails the clear of the device counter (an update that would delete the record) while `failClears` is set; `failAllDevice` fails every device-counter write (the owed partial write too). Every other write is real. */
 function harness() {
 	let initJson: string = JSON.stringify(PLAIN_INIT)
 	const db: AtomicKeyValueDb & { raw: Map<string, unknown> } = memoryAtomicKeyValueDb()
-	const flaky = { failClears: false }
+	const flaky = { failClears: false, failAllDevice: false }
 	const meta = { failures: 0, nextAt: 0 } as WalletMeta
 	const stores: WalletStores = {
 		readInit: async () => JSON.parse(initJson),
@@ -69,7 +70,7 @@ function harness() {
 			return {
 				read: () => real.read(),
 				update: async (fn) => {
-					if (flaky.failClears && bucket === DEVICE && fn(await real.read()) === null) throw new Error('injected_clear_failure')
+					if (bucket === DEVICE && (flaky.failAllDevice || (flaky.failClears && fn(await real.read()) === null))) throw new Error('injected_clear_failure')
 					return real.update(fn)
 				},
 			}
@@ -130,5 +131,68 @@ describe('D142 B2 clear retry: a failed device-counter clear only logs; the owed
 		expect(await disableWalletPasscode(h.stores, PASS, T0)).toEqual({ ok: true })
 		expect(publishNativePwaLog).toHaveBeenCalledWith('warn', expect.stringContaining('device counter not cleared'))
 		expect(await clearOwedStore(h.db).read()).toBe(true)
+	})
+})
+
+/** D142 C6 (J484 第 1 条): the owed mark records the device counter at the failed clear. The cold-start retry clears only the errors it counted;
+ * the errors counted after it stay, and so does their cooldown. */
+describe('D142 C6 owed clear: the cold-start retry clears only the errors counted up to its mark', () => {
+	/** Sets the device counter to `failures` (errors counted after a mark are the count above the mark). */
+	const seedCount = (db: AtomicKeyValueDb, failures: number) =>
+		passcodeAttemptRecordStore(db, DEVICE).update(() => ({ failures, lockedUntilMs: T0 + LOCK_MS + 1_000, lastFailureMs: T0 + 1_000 }))
+	const countOf = async (db: AtomicKeyValueDb) => (await passcodeAttemptRecordStore(db, DEVICE).read())?.failures ?? null
+
+	it('R1: a cold start clears the errors counted up to the mark and keeps the two counted after it (count 2)', async () => {
+		const h = harness()
+		await seedLock(h.db, DEVICE)
+		h.flaky.failClears = true
+		const plain = JSON.parse(JSON.stringify(await h.stores.readInit()))
+		expect(await setWalletPasscode(h.stores, PASS, plain)).toEqual({ ok: true })
+		await seedCount(h.db, 5)
+		h.flaky.failClears = false
+		await openWalletForStartup(h.stores, h.stored())
+		expect(await countOf(h.db)).toBe(2)
+		expect(await clearOwedStore(h.db).read()).toBe(false)
+	})
+
+	it('R2: a cold start whose clear keeps failing keeps the mark and the count, however many cold starts run', async () => {
+		const h = harness()
+		await seedLock(h.db, DEVICE)
+		h.flaky.failClears = true
+		const plain = JSON.parse(JSON.stringify(await h.stores.readInit()))
+		expect(await setWalletPasscode(h.stores, PASS, plain)).toEqual({ ok: true })
+		h.flaky.failAllDevice = true
+		await openWalletForStartup(h.stores, h.stored())
+		await openWalletForStartup(h.stores, h.stored())
+		await openWalletForStartup(h.stores, h.stored())
+		expect(await clearOwedStore(h.db).read()).toBe(true)
+		expect(await countOf(h.db)).toBe(3)
+		h.flaky.failClears = false
+		h.flaky.failAllDevice = false
+		await openWalletForStartup(h.stores, h.stored())
+		expect(await countOf(h.db)).toBeNull()
+		expect(await clearOwedStore(h.db).read()).toBe(false)
+	})
+
+	it('R3: a malformed mark (the old shape, with no count) reads as not owed: the cold start does not clear the count', async () => {
+		const h = harness()
+		await seedLock(h.db, DEVICE)
+		h.db.raw.set(CLEAR_OWED_KEY, { owed: true })
+		await openWalletForStartup(h.stores, h.stored())
+		expect(await countOf(h.db)).toBe(3)
+	})
+
+	it('R4: a landed clear (a correct unlock clears the count) removes the mark, so a later cold start does not clear the errors counted after it', async () => {
+		const h = harness()
+		await seedLock(h.db, DEVICE)
+		h.flaky.failClears = true
+		const plain = JSON.parse(JSON.stringify(await h.stores.readInit()))
+		expect(await setWalletPasscode(h.stores, PASS, plain)).toEqual({ ok: true })
+		h.flaky.failClears = false
+		expect(await unlockWalletPasscode(h.stores, PASS, T0 + LOCK_MS + 1)).toMatchObject({ ok: true })
+		expect(await clearOwedStore(h.db).read()).toBe(false)
+		await seedCount(h.db, 5)
+		await openWalletForStartup(h.stores, h.stored())
+		expect(await countOf(h.db)).toBe(5)
 	})
 })
