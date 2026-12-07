@@ -1,6 +1,8 @@
 /**
- * Static pins for the pre-connect cancel wiring (Chat call protocol §5A). Each pin is a call site that must stay: removing
- * one must turn this file red. Behaviour is covered by voicePreconnectCancel*.test.ts.
+ * Static pins for the pre-connect cancel wiring (Chat call protocol §5A). Each pin is a source-text match on a call site, so
+ * removing one turns this file red; a pin proves the text is present, not that it runs. The runtime behaviour of the verifier
+ * and of the caller's controller is covered by voicePreconnectCancel*.test.ts and voiceCallController.preconnectCancel.test.ts.
+ * The send and page wiring (chat page and App) has no runtime test yet: see the receipt.
  */
 import * as fs from 'fs'
 import * as path from 'path'
