@@ -49,6 +49,28 @@ beforeEach(() => {
 	setAnswer(undefined)
 })
 
+// J429 (c3, shared vector REQ-CIPHER-AND-PHRASE-16): both ends refuse one request that carries cipher and phrase together.
+// The sender never builds it: each send carries exactly one secret form, and a refused input sends nothing.
+describe('J429 request shape: the sender never builds a request that carries both cipher and phrase', () => {
+	it('a plaintext send and a cipher send each carry exactly one secret form', async () => {
+		setAnswer(okAnswer)
+		expect(await sendPwaWalletSync('pwaWalletSync', 21, PHRASE)).toEqual({ code: 'ok' })
+		const env = await sealMnemonicV3(PHRASE, EOA, PASS)
+		expect(await sendPwaWalletSyncCipher('pwaWalletSync', 22, env, PASS)).toEqual({ code: 'ok' })
+		expect(sent).toHaveLength(2)
+		expect(Object.keys(sent[0]).sort()).toEqual(['phrase', 'reqId', 'type'])
+		expect(Object.keys(sent[1]).sort()).toEqual(['cipher', 'passcode', 'reqId', 'type'])
+		for (const cmd of sent) expect('cipher' in cmd && 'phrase' in cmd).toBe(false)
+	})
+	it('a refused phrase or a wrong passcode sends nothing, on either path', async () => {
+		setAnswer(okAnswer)
+		expect(await sendPwaWalletSync('pwaWalletSync', 23, BAD_PHRASE)).toEqual({ code: 'bad_request' })
+		const env = await sealMnemonicV3(PHRASE, EOA, PASS)
+		expect(await sendPwaWalletSyncCipher('pwaWalletSync', 24, env, WRONG)).toEqual({ code: 'unlock_failed' })
+		expect(sent).toHaveLength(0)
+	})
+})
+
 describe('W7 plaintext request: type, reqId and phrase only', () => {
 	it('the wire carries no eoa and no seq', async () => {
 		setAnswer(okAnswer)

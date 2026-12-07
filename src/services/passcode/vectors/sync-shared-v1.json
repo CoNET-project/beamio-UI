@@ -292,6 +292,30 @@
       }
     },
     {
+      "id": "REQ-CIPHER-AND-PHRASE-16",
+      "kind": "request_shape",
+      "note": "one request carrying both cipher and phrase is refused (bad_request), nothing is written (J429, both ends refuse)",
+      "request": {
+        "reqId": 1,
+        "command": "pwaWalletSync",
+        "cipher": {
+          "v": 4,
+          "mode": "passcode",
+          "kdf": "argon2id/m=32768/t=3/p=1/dkLen=32",
+          "salt": "EBESExQVFhcYGRobHB0eHw==",
+          "iv": "EBESExQVFhcYGRob",
+          "alg": "AES-256-GCM",
+          "ct": "mFyNvfaJrJilKl0uHX55U0XCqBUQlTrAHS5LAOAHcSlIBZYlGzVH3BGdwco54gSWJFhFZa0BbfrJSfPxdPPaAR2XHepqQ/gw6fS4bdu/XGVaFyu3BBHJiVNZ4Ys5ZlXpM/C4eSxxza5KyPiQmg=="
+        },
+        "passcode": "482913",
+        "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+      },
+      "expect": {
+        "code": "bad_request",
+        "written": false
+      }
+    },
+    {
       "id": "OPEN-NO-PASSCODE-16",
       "kind": "open",
       "note": "no passcode: no decryption attempt",

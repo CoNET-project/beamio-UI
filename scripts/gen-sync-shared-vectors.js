@@ -208,7 +208,14 @@ async function main() {
 			expect: { code: 'bad_request' },
 		},
 		{
-			id: 'OPEN-NO-PASSCODE-16',
+			id: 'REQ-CIPHER-AND-PHRASE-16',
+				kind: 'request_shape',
+				note: 'one request carrying both cipher and phrase is refused (bad_request), nothing is written (J429, both ends refuse)',
+				request: { reqId: 1, command: 'pwaWalletSync', cipher: v4Sealed, passcode: '482913', phrase: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about' },
+				expect: { code: 'bad_request', written: false },
+			},
+			{
+				id: 'OPEN-NO-PASSCODE-16',
 			kind: 'open',
 			note: 'no passcode: no decryption attempt',
 			envelope: v4Sealed,

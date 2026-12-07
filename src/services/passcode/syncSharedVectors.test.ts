@@ -49,6 +49,14 @@ describe('W9 同步共用向量：摘要校验（信封）', () => {
 	})
 })
 
+describe('J429 同步共用向量：同一请求同时带 cipher 与 phrase，两端都拒绝', () => {
+	it.each(casesOf('request_shape'))('%s：请求同时带两种形式，期望 bad_request 且不写', (_id, raw) => {
+		const c = raw as { request: Record<string, unknown>; expect: unknown }
+		expect('cipher' in c.request && 'phrase' in c.request).toBe(true)
+		expect(c.expect).toEqual({ code: 'bad_request', written: false })
+	})
+})
+
 describe('W9 同步共用向量：V4 写出与 AAD', () => {
 	it.each(casesOf('seal_v4'))('%s：V4 写出与向量逐字节一致，不含 eoa', async (_id, raw) => {
 		const c = raw as { phrase: string; passcode: string; salt: string; iv: string; expect: { envelope: object; keys: string[] } }
