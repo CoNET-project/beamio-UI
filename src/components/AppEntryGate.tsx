@@ -214,6 +214,17 @@ async function pageCopyHoldsMnemonic(): Promise<boolean> {
 }
 
 /**
+ * A loaded page copy that holds a keyID and no mnemonic (a key-only copy). The keyID does not decide the entry:
+ * the copy is never written over here, and the pre-read account is entered in memory (the guard refusal).
+ */
+async function pageCopyIsKeyOnly(): Promise<boolean> {
+	const r = await checkStorageWithStatus({ probe: true }).catch(() => null)
+	if (r?.status !== 'loaded') return false
+	const keyID = (r.data as { profiles?: Array<{ keyID?: unknown }> } | null)?.profiles?.[0]?.keyID
+	return pageMnemonicField(r.data).kind === 'absent' && typeof keyID === 'string' && keyID.trim() !== ''
+}
+
+/**
  * Shell reasons that keep their own screen. Everything else in the shell is a background wait (0.53.44 two-landing rule).
  * PENDING (product decision): storage_locked, ambiguous_accounts and not_ready_persistent have no final landing yet. They are not listed
  * here, so they stay background waits with their diagnostic code.
@@ -1644,16 +1655,18 @@ export default function AppEntryGate() {
 			}
 			if (typeof localEoa === 'string' && localEoa.trim() !== '' && localEoa.trim().toLowerCase() !== pre.eoa.trim().toLowerCase()) {
 				// D142 C6-B3 (Q8②, J489, guard A): a page copy that holds a mnemonic (valid or invalid) is never written over: the guard refuses it. The start
-				// enters on the pre-read account in memory; nothing is written. A key-only copy (no mnemonic) keeps this wait: its retention and replacement
-				// need a page-write rule that the writer does not have yet (receipt, PM decision).
-				if (await pageCopyHoldsMnemonic()) {
+				// enters on the pre-read account in memory; nothing is written. A key-only copy (keyID, no mnemonic) takes the same
+				// guard refusal: the keyID does not decide the entry, and no verify_failed stop is made.
+				const holdsMnemonic = await pageCopyHoldsMnemonic()
+				const keyOnly = !holdsMnemonic && (await pageCopyIsKeyOnly())
+				if (holdsMnemonic || keyOnly) {
 					if (!stillOwner()) return
 					const held = holdShellSessionFromPhrase(pre.phrase, pre.eoa)
 					if (held.kind !== 'ok') {
 						startupWait('pre-read mnemonic not held (guard path)', 'pre_read_no_hold')
 						return
 					}
-					publishNativePwaLog('warn', '[AppEntryGate] pre-read account differs from the page copy, which holds a mnemonic: nothing written (guard A); entering on the pre-read account in memory')
+					publishNativePwaLog('warn', holdsMnemonic ? '[AppEntryGate] pre-read account differs from the page copy, which holds a mnemonic: nothing written (guard A); entering on the pre-read account in memory' : '[AppEntryGate] pre-read account differs from the key-only page copy (keyID only, no mnemonic): nothing written; entering on the pre-read account in memory')
 					entryState.entered = true
 					setCoNET_Data(recoveredPageRecord(publicWalletSeed(pre.eoa), pre.phrase) as never)
 					refreshShellSessionInMemory()
@@ -1718,6 +1731,21 @@ export default function AppEntryGate() {
 		}
 		if (owns && !owns()) {
 			publishNativePwaLog('warn', `${startReasonLine('late_result_discarded', reqId)} cause=superseded step=after_commit verdict=${verdict}: the committed record is kept; no permit, route or sync`)
+			return
+		}
+		// The write layer answered unknown_before for a key-only page copy: a guard refusal, nothing was written
+		// (the writer refuses before any write), so the pre-read account is entered in memory; no write-back stop is made.
+		if (verdict === 'unknown_before' && !hasResumeFired(eoa) && (await pageCopyIsKeyOnly())) {
+			publishNativePwaLog('warn', '[AppEntryGate] pre-read write-back refused by the guard (unknown_before, key-only page copy): nothing written; entering on the pre-read account in memory')
+			if (entryState) entryState.entered = true
+			setCoNET_Data(recoveredPageRecord(publicWalletSeed(eoa), phrase) as never)
+			refreshShellSessionInMemory()
+			applyLocalWallet(eoa, owns, {
+				home: () => {
+					logStartRoute(reqId, 'home')
+					resolveShellChatCapability()
+				},
+			})
 			return
 		}
 		if (verdict !== 'verified') {

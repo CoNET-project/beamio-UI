@@ -1024,15 +1024,34 @@ describe('NP-18 to NP-20 at the gate: verify_failed and capability-missing never
 		expect(g.__logs.some((l: string) => /native mnemonic pre-read valid/.test(l))).toBe(false)
 	}, 20_000)
 
-	it('NP-20 D equals the reply eoa but a local account record has another address: verify_failed, nothing written, not onboarded', async () => {
+	it('NP-21: a key-only page copy whose write is refused as unknown_before enters the pre-read account in memory; no write-back stop', async () => {
+		g.__idbPage = { status: 'empty' }
+		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
+		const probe = jest.spyOn(beamioModule, 'checkStorageWithStatus').mockImplementation(async () => ({ status: 'loaded', data: { profiles: [{ keyID: EOA_NATIVE }] } }) as never)
+		const verdictHolder = globalThis as { __writeVerdict?: string }
+		verdictHolder.__writeVerdict = 'unknown_before'
+		try {
+			renderAt('/home')
+			await waitFor(() => expect(g.__logs.some((l: string) => /unknown_before, key-only page copy/.test(l))).toBe(true), { timeout: 4000 })
+			await waitFor(() => expect(screen.queryByText('HOME-PAGE')).not.toBeNull(), { timeout: 4000 })
+			expect(g.__logs.some((l: string) => /write-back not confirmed/.test(l))).toBe(false)
+			expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		} finally {
+			probe.mockRestore()
+			delete verdictHolder.__writeVerdict
+		}
+	}, 20_000)
+
+	it('NP-20: a key-only page copy with another keyID does not decide the entry: the pre-read account is entered in memory, nothing written, no verify_failed stop', async () => {
 		g.__idbPage = { status: 'empty' }
 		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
 		const probe = jest.spyOn(beamioModule, 'checkStorageWithStatus').mockImplementation(async () => ({ status: 'loaded', data: { profiles: [{ keyID: EOA_LOCAL }] } }) as never)
 		try {
 			renderAt('/home')
-			await waitFor(() => expect(g.__logs.some((l: string) => /differs from the local account record/.test(l))).toBe(true), { timeout: 4000 })
+			await waitFor(() => expect(g.__logs.some((l: string) => /key-only page copy .*nothing written/.test(l))).toBe(true), { timeout: 4000 })
 			expect(g.__persistCalls.n).toBe(0)
-			expect(screen.queryByText('HOME-PAGE')).toBeNull()
+			expect(g.__logs.some((l: string) => /reason=verify_failed|differs from the local account record/.test(l))).toBe(false)
+			await waitFor(() => expect(screen.queryByText('HOME-PAGE')).not.toBeNull(), { timeout: 4000 })
 			expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 		} finally {
 			probe.mockRestore()
