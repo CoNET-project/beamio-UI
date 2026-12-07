@@ -1,0 +1,206 @@
+/**
+ * @jest-environment node
+ *
+ * Pre-connect cancel send rules (Chat call protocol §5A), exercised at runtime: the caller's send decision, the send itself
+ * (who, to which route, once, released on failure) and the callee's cancel filter during an accept. The page and the relay
+ * are mocked; the signal is real and signed by the same code path as the page.
+ */
+jest.mock('@/services/beamioTagWorkerBridge', () => ({}), { virtual: true })
+jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: () => {} }))
+jest.mock('@/utils/cashTreesNativeNfc', () => ({ dispatchNativeSystemCallAction: jest.fn() }))
+jest.mock('./nativeIdentityPublic', () => ({ shellPublicEoaOrEmpty: jest.fn(() => '') }))
+
+import { Wallet } from 'ethers'
+import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
+import { incomingCancelApplies, preconnectCancelDue, sendPreconnectCancelOnce } from './preconnectCancelSend'
+import { claimPreconnectCancelSend, releasePreconnectCancelSend } from '@/utils/voiceCallSession'
+
+const CALL = 'c'.repeat(32)
+const SESSION = 'd'.repeat(32)
+const PEER = '0x' + '2'.repeat(40)
+const PEER_PGP = 'PEER-PGP-ARMOR'
+const PEER_ROUTE = 'PEER-ROUTE-ARMOR'
+const NODES = [{ domain: 'node.example' }]
+
+// The page passes these in (chat.tsx); the module imports neither the chat service nor the controller.
+const mockSend = jest.fn<Promise<boolean>, unknown[]>()
+const mockPeer = jest.fn<Promise<{ peerPgp: string; peerRoute: string }>, unknown[]>()
+const mockShellEoa = shellPublicEoaOrEmpty as jest.MockedFunction<typeof shellPublicEoaOrEmpty>
+
+let key: string
+let callerAddress: string
+let nonce = 0
+
+beforeEach(() => {
+	jest.clearAllMocks()
+	mockSend.mockResolvedValue(true)
+	mockPeer.mockResolvedValue({ peerPgp: PEER_PGP, peerRoute: PEER_ROUTE })
+	mockShellEoa.mockReturnValue('')
+	const wallet = Wallet.createRandom()
+	key = wallet.privateKey
+	callerAddress = wallet.address
+	// A fresh call per test: the once-per-call claim is process-wide.
+	nonce += 1
+})
+
+function callIds(): { callId: string; sessionId: string } {
+	return { callId: String(nonce).padStart(2, '0').repeat(16), sessionId: 'e'.repeat(31) + String(nonce % 10) }
+}
+
+function offer(over: Partial<{ callId: string; sessionId: string; to: string; expiresAt: number }> = {}) {
+	const ids = callIds()
+	return { callId: ids.callId, sessionId: ids.sessionId, to: PEER, expiresAt: Date.now() + 900_000, ...over }
+}
+
+describe('preconnectCancelDue: the caller decides when to send (M1 a)', () => {
+	test('a page hang-up that notifies the peer sends, through the browser end too', () => {
+		expect(preconnectCancelDue({
+			browserEnd: { cause: 'local_hangup', notifyPeer: true, status: undefined },
+			proto: 4, wasConnected: false, notifyPeer: false,
+		})).toBe(true)
+	})
+
+	test('a browser ring timeout (timed_out) sends', () => {
+		expect(preconnectCancelDue({
+			browserEnd: { cause: 'local_hangup', notifyPeer: false, status: 'timed_out' },
+			proto: 4, wasConnected: false, notifyPeer: false,
+		})).toBe(true)
+	})
+
+	test('an account change or a local detach with no notify does not send', () => {
+		expect(preconnectCancelDue({
+			browserEnd: { cause: 'account_changed', notifyPeer: false },
+			proto: 4, wasConnected: false, notifyPeer: false,
+		})).toBe(false)
+		expect(preconnectCancelDue({
+			browserEnd: { cause: 'local_hangup', notifyPeer: false },
+			proto: 4, wasConnected: false, notifyPeer: false,
+		})).toBe(false)
+	})
+
+	test('a connected call, or a call that is not V4, never sends the pre-connect cancel', () => {
+		expect(preconnectCancelDue({ proto: 4, wasConnected: true, notifyPeer: true })).toBe(false)
+		expect(preconnectCancelDue({ proto: 3, wasConnected: false, notifyPeer: true })).toBe(false)
+	})
+
+	test('the page path without a browser end: notify or timed_out sends', () => {
+		expect(preconnectCancelDue({ proto: 4, wasConnected: false, notifyPeer: true })).toBe(true)
+		expect(preconnectCancelDue({ proto: 4, wasConnected: false, notifyPeer: false, requestedStatus: 'timed_out' })).toBe(true)
+		expect(preconnectCancelDue({ proto: 4, wasConnected: false, notifyPeer: false })).toBe(false)
+	})
+})
+
+describe('sendPreconnectCancelOnce: the send (M1 c, S1, S4)', () => {
+	test('a page-key caller sends one voice_end_v1 to the peer, with the dial route passed as recipientRouteArmored (M1 c)', async () => {
+		const o = offer()
+		const ok = await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })
+		expect(ok).toBe(true)
+		expect(mockSend).toHaveBeenCalledTimes(1)
+		const [pgp, text, privateKey, nodes, opts] = mockSend.mock.calls[0]
+		expect(pgp).toBe(PEER_PGP)
+		expect(privateKey).toBe(key)
+		expect(nodes).toBe(NODES)
+		expect(opts).toEqual({ beamioNoPush: true, pageDirect: true, recipientRouteArmored: PEER_ROUTE })
+		const signal = JSON.parse(text)
+		expect(signal).toMatchObject({ type: 'voice_end_v1', callId: o.callId, sessionId: o.sessionId, from: callerAddress.toLowerCase(), to: PEER.toLowerCase() })
+	})
+
+	test('a second hang-up of the same call sends nothing (once per call)', async () => {
+		const o = offer()
+		await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })
+		const again = await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })
+		expect(again).toBe(false)
+		expect(mockSend).toHaveBeenCalledTimes(1)
+	})
+
+	test('a call this account did not place (no outgoing row) is never cancelled', async () => {
+		const o = offer()
+		const ok = await sendPreconnectCancelOnce({
+			offer: o, privateKey: key, chats: [], nodes: NODES, shell: false, send: mockSend, resolvePeer: mockPeer,
+			callRows: [{ callId: o.callId, sessionId: o.sessionId, direction: 'incoming' }],
+		})
+		expect(ok).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+	})
+
+	test('a failed send releases the claim, so a later hang-up of the same call may send (S4)', async () => {
+		mockSend.mockResolvedValueOnce(false)
+		const o = offer()
+		const first = await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })
+		expect(first).toBe(false)
+		mockSend.mockResolvedValueOnce(true)
+		const second = await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })
+		expect(second).toBe(true)
+		expect(mockSend).toHaveBeenCalledTimes(2)
+	})
+
+	test('a thrown send error releases the claim and is rethrown (S4)', async () => {
+		mockSend.mockRejectedValueOnce(new Error('relay down'))
+		const o = offer()
+		await expect(sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })).rejects.toThrow('relay down')
+		mockSend.mockResolvedValueOnce(true)
+		await expect(sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })).resolves.toBe(true)
+	})
+
+	test('no peer material (empty route or key) sends nothing and frees the claim', async () => {
+		mockPeer.mockResolvedValueOnce({ peerPgp: '', peerRoute: '' })
+		const o = offer()
+		expect(await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+		expect(claimPreconnectCancelSend(o.callId, o.sessionId)).toBe(true)
+		releasePreconnectCancelSend(o.callId, o.sessionId)
+	})
+
+	test('a shell with no page key sends, signed by the host, to the peer (S1)', async () => {
+		mockShellEoa.mockReturnValue('0x' + 'f'.repeat(40))
+		const o = offer()
+		const ok = await sendPreconnectCancelOnce({ offer: o, privateKey: '', chats: [], nodes: NODES, callRows: null, shell: true, send: mockSend, resolvePeer: mockPeer })
+		expect(ok).toBe(true)
+		expect(mockPeer).toHaveBeenCalledWith([], PEER, '', { hostSigned: true })
+		const signal = JSON.parse(mockSend.mock.calls[0][1])
+		expect(signal.from).toBe('0x' + 'f'.repeat(40))
+	})
+
+	test('a browser with no page key sends nothing', async () => {
+		const o = offer()
+		expect(await sendPreconnectCancelOnce({ offer: o, privateKey: '', chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+	})
+
+	test('a shell whose host address is not yet known sends nothing', async () => {
+		const o = offer()
+		expect(await sendPreconnectCancelOnce({ offer: o, privateKey: '', chats: [], nodes: NODES, callRows: null, shell: true, send: mockSend, resolvePeer: mockPeer })).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+	})
+
+	test('a call with no ring deadline (expiry) or missing ids sends nothing', async () => {
+		expect(await sendPreconnectCancelOnce({ offer: offer({ expiresAt: 0 }), privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })).toBe(false)
+		expect(await sendPreconnectCancelOnce({ offer: { to: PEER, expiresAt: Date.now() + 1 }, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+	})
+})
+
+describe('incomingCancelApplies: the callee filters a cancel while accepting (M3)', () => {
+	const X = { callId: 'x'.repeat(32), sessionId: 'x'.repeat(32) }
+	const Y = { callId: 'y'.repeat(32), sessionId: 'y'.repeat(32) }
+
+	test('while accepting Y, a cancel of another call X does not apply', () => {
+		expect(incomingCancelApplies({ ringing: false, accepting: true, acceptingIds: Y }, X)).toBe(false)
+	})
+
+	test('while accepting Y, a cancel of Y applies', () => {
+		expect(incomingCancelApplies({ ringing: false, accepting: true, acceptingIds: Y }, Y)).toBe(true)
+	})
+
+	test('accepting with no recorded ids applies nothing', () => {
+		expect(incomingCancelApplies({ ringing: false, accepting: true, acceptingIds: null }, X)).toBe(false)
+	})
+
+	test('a call that is ringing keeps the existing behaviour: the cancel applies', () => {
+		expect(incomingCancelApplies({ ringing: true, accepting: false, acceptingIds: null }, X)).toBe(true)
+	})
+
+	test('neither ringing nor accepting: nothing applies', () => {
+		expect(incomingCancelApplies({ ringing: false, accepting: false, acceptingIds: Y }, Y)).toBe(false)
+	})
+})

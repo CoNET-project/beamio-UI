@@ -1,0 +1,124 @@
+/**
+ * Pre-connect cancel (Chat call protocol §5A; J517, J614 B): the caller's decision to send, the send itself, and the callee's
+ * cancel filter while an accept is in flight. Extracted from chat.tsx so each rule is testable without rendering the page.
+ *
+ * The send and the peer-material lookup are passed in by the page (no import of the chat service here), so this module is
+ * not an entry point to the chat page (identityEntryGuard). Fixes carried here (D195 M1 a/c, M3, S1, S4): see each function.
+ * Nothing else changes: no bridge command, field, reply code, event, storage key, screen or copy is added.
+ */
+import { ethers } from 'ethers'
+import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
+import {
+	claimPreconnectCancelSend,
+	makePreconnectCancelSignal,
+	releasePreconnectCancelSend,
+	sameCallId,
+} from '@/utils/voiceCallSession'
+
+export type PreconnectCancelOffer = { callId?: string; sessionId?: string; to?: string; expiresAt?: number }
+export type PreconnectCancelChats = Array<{ address?: string; chatData?: { publicArmored?: string; routersArmoreds?: string; verifiedFingerprint?: string } }> | undefined
+export type PreconnectCancelCallRow = { callId?: string; sessionId?: string; direction?: string }
+
+/** The browser end that reaches the caller's end path (chat.tsx closeBrowserViewRef). */
+export type PreconnectCancelBrowserEnd = { cause?: string; notifyPeer?: boolean; status?: string }
+
+/** The page's peer-material lookup (chat.tsx passes resolvePeerVoiceMaterialAsync). */
+export type PreconnectCancelResolvePeer = (
+	chats: PreconnectCancelChats,
+	peerAddress: string,
+	privateKey: string,
+	opts?: { hostSigned?: boolean },
+) => Promise<{ peerPgp: string; peerRoute: string }>
+
+/** The page's send (chat.tsx passes sendMessage). */
+export type PreconnectCancelSend<N> = (
+	pgpPublic: string,
+	text: string,
+	privateKeyArmor: string,
+	entryNodes: N,
+	opts: { beamioNoPush?: boolean; pageDirect?: boolean; recipientRouteArmored?: string },
+) => Promise<boolean>
+
+/**
+ * Whether the caller's end path sends the cancel (chat.tsx endVoiceCall).
+ * Fixed (D195 M1 a): a browser end is no longer excluded outright. A page hang-up that notifies the peer, or a ring timeout
+ * (status timed_out), sends. Account change and other local detaches (no notify, no status) still send nothing.
+ */
+export function preconnectCancelDue(input: {
+	browserEnd?: PreconnectCancelBrowserEnd | null
+	proto?: number
+	wasConnected: boolean
+	notifyPeer: boolean
+	requestedStatus?: string
+}): boolean {
+	if (input.proto !== 4 || input.wasConnected) return false
+	if (input.browserEnd) {
+		return input.browserEnd.cause === 'local_hangup'
+			&& (input.browserEnd.notifyPeer === true || input.browserEnd.status === 'timed_out')
+	}
+	return input.notifyPeer || input.requestedStatus === 'timed_out'
+}
+
+/**
+ * Sends one plaintext voice_end_v1 for an unanswered call the caller placed, once per call and session.
+ * Fixed (D195 M1 c, S1, S4):
+ * - the peer's route from the same material as the dial is passed as recipientRouteArmored (no cached-table dependency);
+ * - a shell with no page key sends with the host's public address and host signing (no page key needed);
+ * - a failed send (false, or a thrown error) releases the claim so a later hang-up may send again.
+ * Returns whether the send was accepted.
+ */
+export async function sendPreconnectCancelOnce<N>(args: {
+	offer: PreconnectCancelOffer
+	privateKey: string
+	chats: PreconnectCancelChats
+	nodes: N
+	callRows: ReadonlyArray<PreconnectCancelCallRow> | null
+	shell: boolean
+	send: PreconnectCancelSend<N>
+	resolvePeer: PreconnectCancelResolvePeer
+}): Promise<boolean> {
+	const { offer, privateKey, chats, nodes, callRows, shell, send, resolvePeer } = args
+	if (!privateKey && !shell) return false
+	const callId = String(offer.callId || '').trim()
+	const sessionId = String(offer.sessionId || '').trim()
+	const peer = String(offer.to || '').trim()
+	const expiresAt = Number(offer.expiresAt)
+	if (!callId || !sessionId || !peer || !Number.isFinite(expiresAt) || expiresAt <= 0) return false
+	// A call this account did not place (no outgoing row) is never cancelled, unless the caller is already known.
+	if (callRows && !callRows.some(row => sameCallId(row.callId, callId) && sameCallId(row.sessionId, sessionId) && row.direction === 'outgoing')) return false
+	const from = shell ? shellPublicEoaOrEmpty() : new ethers.Wallet(privateKey).address
+	if (!from) return false
+	if (!claimPreconnectCancelSend(callId, sessionId)) return false
+	let sent = false
+	try {
+		const { peerPgp, peerRoute } = await resolvePeer(chats, peer, privateKey, { hostSigned: shell && !privateKey })
+		if (peerPgp) {
+			const signal = makePreconnectCancelSignal({ callId, sessionId, from, to: peer, expiresAt })
+			sent = await send(peerPgp, JSON.stringify(signal), privateKey, nodes, {
+				beamioNoPush: true,
+				pageDirect: true,
+				recipientRouteArmored: peerRoute,
+			})
+		}
+	} catch (error) {
+		releasePreconnectCancelSend(callId, sessionId)
+		throw error
+	}
+	if (!sent) releasePreconnectCancelSend(callId, sessionId)
+	return sent
+}
+
+/**
+ * Whether a pre-connect cancel for `detail` ends the current call state (chat.tsx onIncomingCancelled).
+ * Ringing: as before, the cancel applies (endVoiceCall itself closes only the call it names).
+ * Accepting: fixed (D195 M3): only the call being accepted, by both ids, is affected. A cancel of another call leaves it alone.
+ */
+export function incomingCancelApplies(
+	state: { ringing: boolean; accepting: boolean; acceptingIds: { callId: string; sessionId: string } | null },
+	detail: { callId: string; sessionId: string },
+): boolean {
+	if (state.ringing) return true
+	if (!state.accepting) return false
+	const ids = state.acceptingIds
+	return !!ids && sameCallId(ids.callId, detail.callId) && sameCallId(ids.sessionId, detail.sessionId)
+}

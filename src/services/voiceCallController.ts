@@ -78,10 +78,12 @@ export async function resolvePeerVoiceMaterialAsync(
 	chats: Array<{ address?: string; chatData?: { publicArmored?: string; routersArmoreds?: string; verifiedFingerprint?: string } }> | undefined,
 	peerAddress: string,
 	privateKey: string,
+	// S1: a shell with no page key sends a pre-connect cancel; the host signs it. Default behaviour is unchanged.
+	opts?: { hostSigned?: boolean },
 ): Promise<PeerVoiceMaterial> {
 	const addr = String(peerAddress ?? '').trim()
 	const empty: PeerVoiceMaterial = { peerPgp: '', peerRoute: '' }
-	if (!addr || !privateKey) return empty
+	if (!addr || (!privateKey && !opts?.hostSigned)) return empty
 	const want = addr.toLowerCase()
 	const row = (chats || []).find((chat) => (chat.address || '').trim().toLowerCase() === want)
 	try {

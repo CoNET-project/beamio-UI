@@ -1734,7 +1734,9 @@ export async function alignLiveGossipRouteToChain(
 ): Promise<boolean> {
 	const normalizeRouteArmor = (value?: string) => (value || '').replace(/\r/g, '').trim()
 	lastMailboxAlignFailure = null
-	const wallet = cachedWallet(privateKeyArmor).address.toLowerCase()
+	// S1: a shell page may hold no key; its own address is the host's public EOA (same source as chat.tsx dial).
+	const wallet = isShellContext() ? shellPublicEoaOrEmpty().toLowerCase() : cachedWallet(privateKeyArmor).address.toLowerCase()
+	if (!wallet) return false
 	const live = mailboxKeyId(listenContextOf(wallet)?.mailboxDomains?.[0] || '')
 	const workerArmor = normalizeRouteArmor(getWorkerGossipRouteArmor())
 	// Mailbox we already know: the last good chain read, else the one the live listen is on.

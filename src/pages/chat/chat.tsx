@@ -11,6 +11,7 @@ import { formatFingerprintForCompare, readStoredKeyFingerprint, storedKeyFingerp
 import { oneTimeVerifyPromptDue } from "@/services/verifyPrompt"
 import React, { useEffect, useMemo, useRef, useState, useLayoutEffect, useCallback, startTransition, useSyncExternalStore } from "react"
 import { isShellContext } from '@/services/shellContext'
+import { incomingCancelApplies, preconnectCancelDue, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
 import { probeHasSigner } from '@/services/mailboxProbeSigning'
 import { CHAT_WINDOW_INITIAL, anchoredScrollTop, hiddenCount, nextWindowCount, shouldExpandWindow, viewportForScroller, windowTail } from "@/utils/chatWindow"
 import { shortAddressLabel } from "@/utils/accountNameGuard"
@@ -175,7 +176,6 @@ import {
 } from '@/utils/chatGenericLinkPreview'
 import { ingestAaMultisigFromChat } from '@/utils/aaMultisigIngest'
 import { noteNativeCallAnswered as noteCallAnsweredHere } from '@/utils/voiceCallSession'
-import { claimPreconnectCancelSend, makePreconnectCancelSignal } from '@/utils/voiceCallSession'
 import { clearConnectedCallIfMatches, sendNativeV4HangupIntent, setConnectedCall } from '@/utils/nativeCallHangup'
 import { getAaMultisigTaskAny } from '@/utils/aaMultisigLocalStore'
 import {
@@ -321,33 +321,6 @@ const REACTIONS = [
 type ReactionKey = typeof REACTIONS[number]["key"]
 
 /** A shell send that found no entry nodes waits this long for the chat start (180 s), and asks again every 5 s. */
-/**
- * Pre-connect cancel sender (Chat call protocol §5A). A caller that hangs up or times out before the callee answers posts one
- * plaintext voice_end_v1 through the page's own browser send path, once per call. Unless the caller is already known, the
- * call must be recorded as outgoing here: a call this account did not place is never cancelled.
- */
-async function sendPreconnectCancelOnce(
-	offer: { callId?: string; sessionId?: string; to?: string; expiresAt?: number },
-	privateKey: string,
-	chats: Array<{ address?: string; chatData?: { publicArmored?: string; routersArmoreds?: string } }> | undefined,
-	nodes: Parameters<typeof sendMessage>[3],
-	callRows: ReadonlyArray<{ callId?: string; sessionId?: string; direction?: string }> | null,
-): Promise<void> {
-	if (!privateKey) return
-	const callId = String(offer.callId || '').trim()
-	const sessionId = String(offer.sessionId || '').trim()
-	const peer = String(offer.to || '').trim()
-	const expiresAt = Number(offer.expiresAt)
-	if (!callId || !sessionId || !peer || !Number.isFinite(expiresAt) || expiresAt <= 0) return
-	if (callRows && !callRows.some(row => sameCallId(row.callId, callId) && sameCallId(row.sessionId, sessionId) && row.direction === 'outgoing')) return
-	const selfAddress = new ethers.Wallet(privateKey).address
-	if (!claimPreconnectCancelSend(callId, sessionId)) return
-	const { peerPgp } = await resolvePeerVoiceMaterialAsync(chats, peer, privateKey)
-	if (!peerPgp) return
-	const signal = makePreconnectCancelSignal({ callId, sessionId, from: selfAddress, to: peer, expiresAt })
-	await sendMessage(peerPgp, JSON.stringify(signal), privateKey, nodes, { beamioNoPush: true, pageDirect: true })
-}
-
 const SEND_NODE_WAIT_WINDOW_MS = 180_000
 const SEND_NODE_WAIT_REASK_MS = 5_000
 /** reactions, cancel and file sends wait this long (the read-page limit) for the chat start, then show a try-again state */
@@ -2193,6 +2166,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const [voiceCallState, setVoiceCallState] = useState<'idle' | 'outgoing' | 'ended'>('idle')
 	const [voiceCallMuted, setVoiceCallMuted] = useState(false)
 	const [incomingVoiceAction, setIncomingVoiceAction] = useState<'idle' | 'accepting' | 'declining'>('idle')
+	// M3: the two ids of the call being accepted; a pre-connect cancel of another call must not end this one.
+	const incomingAcceptIdsRef = useRef<{ callId: string; sessionId: string } | null>(null)
 
 	// Safety net: permanent "No microphone" must never stick inside CashTrees shell
 	// (Telecom NotFound / empty enumerate). Rewrite to the temporary banner.
@@ -3295,6 +3270,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				peerRoute: route,
 				allNodes,
 				onOfferHanded: dialState.offerHanded,
+				// M1 b: the call ended after its offer was handed to the relay: that offer's pre-connect cancel is sent here.
+				onEndedAfterOffer: offer => void sendPreconnectCancelRef.current(offer, true),
 				bindBrowserCall: browserCall ? identity => bindBrowserVoiceCall(browserCall, identity) : undefined,
 			})
 			if (browserCall && !attachBrowserVoiceController(browserCall, controller)) return
@@ -3932,6 +3909,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}
 		const browserCall = browserCallRef.current
 		armVoicePlayback()
+		incomingAcceptIdsRef.current = offer.callId && offer.sessionId ? { callId: offer.callId, sessionId: offer.sessionId } : null
 		setIncomingVoiceAction('accepting')
 		setVoiceError(null)
 		setVoiceCallMinimized(false)
@@ -4515,8 +4493,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			}
 		}, async () => {
 			// Pre-connect cancel (Chat call protocol §5A): an unanswered caller's hang-up (page key or browser) or ring timeout sends the pre-connect cancel.
-			if (!browserEnd && offerForHangup?.proto === 4 && !wasConnectedHangup && (notifyPeer || requestedStatus === 'timed_out')) {
-				await sendPreconnectCancelOnce({ ...offerForHangup, to: toAddress }, privateKey, profiles?.[0]?.chats, allNodes, callRowsForCancel())
+			if (preconnectCancelDue({ browserEnd, proto: offerForHangup?.proto, wasConnected: wasConnectedHangup, notifyPeer, requestedStatus })) {
+				await sendPreconnectCancelOnce({
+					offer: { ...offerForHangup, to: toAddress }, privateKey, chats: profiles?.[0]?.chats, nodes: allNodes,
+					callRows: callRowsForCancel(), shell: isShellContext(),
+					send: sendMessage, resolvePeer: resolvePeerVoiceMaterialAsync,
+				})
 			}
 			// Browser end and Forget are owned by the lifecycle; the native host owns V4 signing.
 			if (browserEnd) return
@@ -4729,7 +4711,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const detail = (event as CustomEvent<{ callId?: string; sessionId?: string }>).detail
 			if (!detail?.callId || !detail.sessionId) return
 			const ringing = Boolean(incomingVoiceOffer) && sameCallId(incomingVoiceOffer?.callId, detail.callId) && sameCallId(incomingVoiceOffer?.sessionId, detail.sessionId)
-			if (!ringing && incomingVoiceAction !== 'accepting') return
+			if (!incomingCancelApplies({ ringing, accepting: incomingVoiceAction === 'accepting', acceptingIds: incomingAcceptIdsRef.current }, { callId: detail.callId, sessionId: detail.sessionId })) return
 			setIncomingVoiceOffer(null)
 			void endVoiceCall('cancelled', false, { callId: detail.callId, sessionId: detail.sessionId, peerAddress: incomingVoiceOffer?.from })
 		}
@@ -4850,9 +4832,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const callRowsForCancel = (): ReadonlyArray<{ callId?: string; sessionId?: string; direction?: string }> =>
 		(CoNET_Data?.profiles?.[0]?.phoneCalls ?? profiles?.[0]?.phoneCalls ?? []) as ReadonlyArray<{ callId?: string; sessionId?: string; direction?: string }>
 	const sendPreconnectCancelRef = useRef<(offer: { callId?: string; sessionId?: string; to?: string; expiresAt?: number }, callerKnown: boolean) => Promise<void>>(async () => {})
-	sendPreconnectCancelRef.current = (offer, callerKnown) => sendPreconnectCancelOnce(
-		{ ...offer, to: offer.to || toAddress }, privateKey, profiles?.[0]?.chats, allNodes, callerKnown ? null : callRowsForCancel(),
-	)
+	sendPreconnectCancelRef.current = async (offer, callerKnown) => {
+		await sendPreconnectCancelOnce({
+			offer: { ...offer, to: offer.to || toAddress }, privateKey, chats: profiles?.[0]?.chats, nodes: allNodes,
+			callRows: callerKnown ? null : callRowsForCancel(), shell: isShellContext(),
+			send: sendMessage, resolvePeer: resolvePeerVoiceMaterialAsync,
+		})
+	}
 	const endVoiceCallRef = useRef(endVoiceCall)
 	// The connected call is registered for the App's native hang-up watcher (v66 §73), so it works without this page mounted.
 	// The registration ends when the call is no longer connected (any end path sets voiceCallAnswered back to false), so a

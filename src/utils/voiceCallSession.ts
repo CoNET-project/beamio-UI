@@ -199,6 +199,31 @@ const VOICE_CALL_END_TYPES: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * The verified V4 offers carried by one batch of chat lines (a pre-connect cancel of an offer in the same batch is
+ * judged against these, whichever line comes first). Unverified lines are skipped silently.
+ */
+export function verifiedOffersInBatch(lines: readonly string[]): VoiceCallSignal[] {
+	const offers: VoiceCallSignal[] = []
+	for (const raw of lines) {
+		try {
+			const offer = verifiedVoiceOfferFromLine(raw)
+			if (offer) offers.push(offer)
+		} catch {
+			/* not a chat line */
+		}
+	}
+	return offers
+}
+
+/**
+ * The offer lookup for a pre-connect cancel in a batch: the batch's own verified offer first, else the retained one.
+ */
+export function batchOfferLookup(batchOffers: readonly VoiceCallSignal[]): (callId: string, sessionId: string) => VoiceCallSignal | null {
+	return (callId, sessionId) => batchOffers.find(offer => sameCallId(offer.callId, callId) && sameCallId(offer.sessionId, sessionId))
+		?? exactIncomingVoiceOffer(callId, sessionId)
+}
+
+/**
  * callIds and sessionIds of calls that end (hangup, decline, timeout) somewhere
  * in one inbound batch. A cold start hands the whole native inbox to the page
  * at once, so an offer and its end can arrive together: that offer must not be
@@ -213,24 +238,13 @@ export function voiceCallHandlesEndedInBatch(
 	localAddress?: string,
 ): Set<string> {
 	const ended = new Set<string>()
-	const batchOffers: VoiceCallSignal[] = []
-	if (localAddress) {
-		for (const raw of lines) {
-			try {
-				const offer = verifiedVoiceOfferFromLine(raw)
-				if (offer) batchOffers.push(offer)
-			} catch {
-				/* not a chat line */
-			}
-		}
-	}
+	const batchOffers: VoiceCallSignal[] = localAddress ? verifiedOffersInBatch(lines) : []
 	for (const raw of lines) {
 		try {
 			const signal = verifiedVoiceSignalFromLine(raw) ?? (localAddress
 				? verifiedPreconnectCancelFromLine(raw, {
 					localAddress,
-					offerFor: (callId, sessionId) => batchOffers.find(offer => sameCallId(offer.callId, callId) && sameCallId(offer.sessionId, sessionId))
-						?? exactIncomingVoiceOffer(callId, sessionId),
+					offerFor: batchOfferLookup(batchOffers),
 				})
 				: null)
 			if (!signal || !VOICE_CALL_END_TYPES.has(signal.type)) continue
@@ -721,6 +735,12 @@ export function claimPreconnectCancelSend(callId: string, sessionId: string): bo
 	if (preconnectCancelSent.has(key)) return false
 	preconnectCancelSent.add(key)
 	return true
+}
+
+/** Gives the claim back when the send did not go out, so a later hang-up of the same call may send. */
+export function releasePreconnectCancelSend(callId: string, sessionId: string): void {
+	if (!callId || !sessionId) return
+	preconnectCancelSent.delete(`${callId}|${sessionId}`)
 }
 
 /**
