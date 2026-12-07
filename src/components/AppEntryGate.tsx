@@ -104,6 +104,7 @@ import { setShellSyncRetry } from '@/services/shellSyncStatus'
 import { consumeAppEntryGateHandoffClaim, getHomeHandoffGeneration, getHomeHandoffView, isHomeHandoffOwnedByPathA } from '@/services/homeBridgeHandoff'
 import {
 	afterCipherSync,
+	cipherKey,
 	decideFirstHomeSync,
 	decideHeldCipherSend,
 	decideValidCipherRoute,
@@ -117,6 +118,8 @@ import {
 } from '@/services/coldStartSync'
 import { pageRecordHasPasscode, passcodeSessionUnlockedFor, sessionAccountOf } from '@/services/passcode/walletVault'
 import { registerShellImportRestoreEntry } from '@/services/restoreRetryEntry'
+import { canonicalPhrase } from '@/services/mnemonicCanonical'
+import { mnemonicEoa } from '@/services/shellLegacyIdbInit'
 
 /** Unit (b): the first re-request of an unknown pre-read (the Android first call only starts the read). Later unknowns back off (startupRetryPolicy). */
 const PREREAD_QUICK_RETRY_MS = 750
@@ -142,7 +145,11 @@ const BRIDGE_HELLO_MAX_PROBES = 5
  * account. `confirmed_empty`: the page store was read and holds no valid mnemonic. `unknown`: a timeout, a failure or an unreadable store
  * (a passcode-locked store is unknown with `locked`). Unknown is never empty: nothing is deleted, overwritten or shown as an error.
  */
-type PageMnemonicEvidence = { kind: 'valid'; eoa: string; phrase: string; nativeValidated?: boolean } | { kind: 'confirmed_empty'; keyIdMismatch?: boolean; invalidPhrase?: boolean } | { kind: 'unknown'; locked?: boolean; reason?: string } | { kind: 'terminal' } | { kind: 'recovery' } | { kind: 'valid_cipher'; eoa: string; cipher: Record<string, unknown> }
+/**
+ * D142 B2 (D-05, D-06): the evidence of a page read carries no account field. The account of a valid phrase is derived from the phrase where it is
+ * needed (mnemonicEoa). `passcodeOn` is the passcode state of the same read (W11), never a side channel.
+ */
+type PageMnemonicEvidence = { kind: 'valid'; phrase: string; passcodeOn: boolean; nativeValidated?: boolean } | { kind: 'confirmed_empty'; keyIdMismatch?: boolean; invalidPhrase?: boolean } | { kind: 'unknown'; locked?: boolean; reason?: string } | { kind: 'terminal' } | { kind: 'recovery' } | { kind: 'valid_cipher'; cipher: Record<string, unknown> }
 const UNKNOWN_PAGE_MNEMONIC: PageMnemonicEvidence = { kind: 'unknown' }
 /** Diagnostic code of a storage reason on a shell background wait (the codes of START_REASON_CODES; an unlisted reason is read_failed). */
 const SHELL_WAIT_CODE: Record<string, StartReasonCode> = {
@@ -829,8 +836,6 @@ export default function AppEntryGate() {
 				const seed = publicWalletSeed(eoa)
 				const writtenRecord = recoveredPageRecord(seed, answer.mnemonic, answer.blob)
 					setCoNET_Data(writtenRecord as never)
-					// SPEC v5 W11 (c2): the page state is the state of the record this write just stored
-					notePageRecordPasscode(eoa, writtenRecord)
 				refreshShellSessionInMemory()
 				// 0.53.44: the restore write is the one write allowed while the gate is closed (it completes the restore); the gate opens on its read-back.
 				allowRestoreWrite()
@@ -839,7 +844,7 @@ export default function AppEntryGate() {
 				const check = stored ? checkStoredRecord(await readStoredRecordForVerify(), eoa) : 'missing'
 				if (check === 'valid') {
 					setWritePermit('native_restore', 'page copy from the native wallet read back consistent')
-					syncHeldPhraseToShell(answer.mnemonic, eoa)
+					syncHeldPhraseToShell(answer.mnemonic, pageRecordHasPasscode(writtenRecord))
 				} else {
 					// the blob path already holds the account; the next start reads the record again. Nothing is shown or deleted.
 					publishNativePwaLog('warn', `[AppEntryGate] page copy read-back not confirmed (${check}): sync not sent, the next start reads it again`)
@@ -900,16 +905,12 @@ export default function AppEntryGate() {
 	// 0.53.43: a session that has read a valid page mnemonic never enters onboarding later in the same page session. Set only
 	// by a valid page read; never cleared by a later read (the gate component lives for one page session).
 	const sessionSawValidRef = useRef(false)
-	// SPEC v5 W11 (c2): the passcode state of the last page read of an account. It is taken from the record that read already holds (no extra
-	// storage read); the plaintext gates read it and hold when no read has recorded the account.
-	const pageRecordPasscodeRef = useRef<{ eoa: string | null; passcodeOn: boolean } | null>(null)
-	const notePageRecordPasscode = (eoa: string, data: unknown): void => {
-		pageRecordPasscodeRef.current = { eoa: String(eoa).trim().toLowerCase() || null, passcodeOn: pageRecordHasPasscode(data) }
-	}
+	// D142 B2 (D-04): the passcode state travels with the page evidence (passcodeOn), taken from the record that read already holds (no extra
+	// storage read). The plaintext gate reads it from the evidence, and an unknown state holds.
 	const readPageMnemonic = async (): Promise<PageMnemonicEvidence> => {
 		try {
 			const read = await checkStorageWithTransientRetry()
-			// SPEC v5 W11 (c2): a read that loads no record keeps the state of the last loaded record; a loaded record of unknown shape clears it (null, hold).
+			// D142 B2 (D-04): a read that loads no record carries no passcode state; the evidence of a loaded record carries its own passcodeOn.
 			// the fallback shell's terminal (confirmed empty, both capabilities absent): the update prompt, never an unknown wait
 			const terminal = terminalEvidenceOf(read as { status: string; reason?: string })
 			if (terminal) return terminal
@@ -932,9 +933,9 @@ export default function AppEntryGate() {
 				// no_key is the expected native answer for a validated copy (beamio.ts ~1697): the copy's EOA is taken; any other refusal is unknown.
 				const native = await readWalletEoaAddress().catch(() => ({ kind: 'refused' as const, code: 'error' }))
 				const evidence = copyPageEvidence(read, native)
-				if (evidence?.kind !== 'valid') { pageRecordPasscodeRef.current = null; return UNKNOWN_PAGE_MNEMONIC }
-				notePageRecordPasscode(evidence.eoa, read.data)
-				return evidence
+				if (evidence?.kind !== 'valid') return UNKNOWN_PAGE_MNEMONIC
+				const copyEvidence = { kind: 'valid' as const, phrase: evidence.phrase, passcodeOn: pageRecordHasPasscode(read.data), nativeValidated: true }
+				return copyEvidence
 			}
 			// f3 (walletVault): a passcode-protected page record keeps the v3 envelope in `mnemonicPhrase`. It is account evidence (never an empty
 			// record), its EOA is the record's keyID, and it is synced as stored: nothing is decrypted here.
@@ -942,32 +943,28 @@ export default function AppEntryGate() {
 			if (field.kind === 'envelope') {
 				// B-01 (D142 B1): V3 and V4 are judged alike. The record's keyID is not compared with the envelope: no record field decides entry (守则).
 				sessionSawValidRef.current = true
-				pageRecordPasscodeRef.current = { eoa: String(field.envelope.eoa ?? '').trim().toLowerCase() || null, passcodeOn: true }
-				return { kind: 'valid_cipher', eoa: field.envelope.eoa ?? '', cipher: field.envelope }
+				return { kind: 'valid_cipher', cipher: field.envelope }
 			}
 			// any other shape of the field is never "no mnemonic": unknown (hold, retry), never confirmed_empty and never onboarding
-			if (field.kind === 'other') { pageRecordPasscodeRef.current = null; return UNKNOWN_PAGE_MNEMONIC }
+			if (field.kind === 'other') return UNKNOWN_PAGE_MNEMONIC
 			const verdict = mnemonicEoaVerdict(read.data)
 			// 2026-11-30: a stored phrase that fails BIP-39 (length, word, checksum) is a confirmed invalid local mnemonic, not a read that is still
 			// undetermined. It holds no valid mnemonic, so the trusted native pre-read is asked (the start below); only a native absence reaches the
 			// onboarding, and nothing is written, deleted or overwritten here. A derivation that did not finish is undecidable: held (unknown), never
 			// treated as invalid and never as no mnemonic.
 			if (verdict.kind === 'invalid') {
-				// a loaded record with no account (an invalid phrase) still has a passcode state: no wrap here (eoa null)
-				notePageRecordPasscode('', read.data)
 				return { kind: 'confirmed_empty', invalidPhrase: true }
 			}
-			if (verdict.kind === 'undecidable') { pageRecordPasscodeRef.current = null; return UNKNOWN_PAGE_MNEMONIC }
+			if (verdict.kind === 'undecidable') return UNKNOWN_PAGE_MNEMONIC
 			const eoa = verdict.kind === 'eoa' ? verdict.eoa : ''
 			// E7-1 (2026-11-17): the account credential is a valid mnemonic whose derived EOA equals the record's keyID. A mnemonic for another
 			// address is not this account's credential: no valid mnemonic here (the pre-read path decides), nothing is used.
 			const keyID = typeof read.data?.profiles?.[0]?.keyID === 'string' ? String(read.data.profiles[0].keyID).trim().toLowerCase() : ''
 			// 0.53.43 (the decision): a parseable mnemonic whose EOA differs from the keyID is evidence
 			// of a page account: it never leads to onboarding or a write; the start holds with the diagnostic page_mnemonic_keyid_mismatch.
-			if (eoa && keyID && keyID !== eoa) { pageRecordPasscodeRef.current = null; return { kind: 'confirmed_empty', keyIdMismatch: true } }
+			if (eoa && keyID && keyID !== eoa) return { kind: 'confirmed_empty', keyIdMismatch: true }
 			if (eoa) sessionSawValidRef.current = true
-				if (eoa) notePageRecordPasscode(eoa, read.data)
-			return eoa ? { kind: 'valid', eoa, phrase: String(read.data?.mnemonicPhrase ?? '').trim() } : { kind: 'confirmed_empty' }
+			return eoa ? { kind: 'valid', phrase: String(read.data?.mnemonicPhrase ?? '').trim(), passcodeOn: pageRecordHasPasscode(read.data) } : { kind: 'confirmed_empty' }
 		} catch {
 			return UNKNOWN_PAGE_MNEMONIC
 		}
@@ -1038,12 +1035,12 @@ export default function AppEntryGate() {
 	 */
 	const cipherSyncs = useRef<{ confirmed: Set<string>; inFlight: Set<string> }>({ confirmed: new Set(), inFlight: new Set() })
 	const cipherRetryAttemptRef = useRef(0)
-	const sendCipherOnce = async (payload: { cipher: Record<string, unknown>; eoa: string; passcode?: string }): Promise<void> => {
+	const sendCipherOnce = async (payload: { cipher: Record<string, unknown>; passcode?: string }): Promise<void> => {
 		// C20 (decision 12): a passcode sync carries its passcode on every attempt, the first and the resend alike; the outcome is recorded (confirmed or held)
-		const ct = String(payload.cipher.ct)
-		const key = `${payload.eoa}|${ct}`
+		// D142 B2 (D-01): the envelope tuple is the key; the account is not part of the cipher sync any more.
+		const key = cipherKey(payload.cipher)
 		const sets = cipherSyncs.current
-		if (sets.confirmed.has(key) || sets.inFlight.has(key) || isCipherConfirmed(payload.eoa, ct)) return
+		if (sets.confirmed.has(key) || sets.inFlight.has(key) || isCipherConfirmed(payload.cipher)) return
 		sets.inFlight.add(key)
 		try {
 			// C21 (decision 18): a held passcode is sent only with the page's current ciphertext. A different current record discards the hold;
@@ -1052,25 +1049,26 @@ export default function AppEntryGate() {
 				payload.passcode === undefined
 					? 'send'
 					: decideHeldCipherSend({
-							sendCt: ct,
-							currentCt: await readPageCipherEnvelope().then(
-								(env) => (env && typeof env.ct === 'string' ? env.ct : null),
+							sendCipher: payload.cipher,
+							currentCipher: await readPageCipherEnvelope().then(
+								(env) => (env && typeof env.ct === 'string' ? env : null),
 								() => null,
 							),
 						})
 			if (verdict === 'discard') {
-				releasePasscodeForSync(payload.eoa)
+				releasePasscodeForSync(payload.cipher)
 				publishNativePwaLog('warn', '[sync] pending cipher is not the page record any more: the held passcode is dropped, nothing sent')
 				return
 			}
 			const out: Awaited<ReturnType<typeof shellMnemonicSync.syncCipher>> =
-				verdict === 'wait' ? { kind: 'unavailable', tx: 0 } : await shellMnemonicSync.syncCipher(payload.cipher, payload.eoa, payload.passcode)
+				verdict === 'wait' ? { kind: 'unavailable', tx: 0 } : await shellMnemonicSync.syncCipher(payload.cipher, payload.passcode)
 			// the outcome decides the hold: confirmed releases, a terminal refusal releases, any other unconfirmed attempt keeps it for the resend
-			afterCipherSync(payload.eoa, ct, payload.passcode, out)
+			afterCipherSync(payload.cipher, payload.passcode, out)
 			if (out.kind === 'synced') {
 				sets.confirmed.add(key)
 				cipherRetryAttemptRef.current = 0
-				allowFirstNativeWrite(payload.eoa)
+				const account = await sessionAccountOf(payload.cipher)
+				if (account) allowFirstNativeWrite(account)
 				void retryDeferredWriteNow()
 				publishNativePwaLog('info', '[sync] cipher confirmed by the shell read-back (stored, readback match)')
 			} else if (out.kind === 'failed' && !out.retryable) {
@@ -1097,22 +1095,23 @@ export default function AppEntryGate() {
 	// through sendCipherOnce ( schedule; completion only on the shell's read-back). Registered only in the native shell.
 	useEffect(() => {
 		if (!isCashTreesNativeWebView()) return
-		setSyncPendingHandler((cipher, eoa, passcode) => {
-			void sendCipherOnce({ cipher, eoa, passcode })
+		setSyncPendingHandler((cipher, passcode) => {
+			void sendCipherOnce({ cipher, passcode })
 		})
 		return () => setSyncPendingHandler(null)
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [])
 
-	const sendPhraseOnce = async (payload: { phrase: string; eoa: string }): Promise<void> => {
-		// SPEC v5 W11 (c2): an account with a passcode never sends its plaintext. The state is the one the last page read of this account recorded
-		// (no extra storage read). Unknown (no loaded record yet, or a record of unknown shape) holds; a record of another account holds.
-		const pageState = pageRecordPasscodeRef.current
-		if (!pageState || pageState.passcodeOn || (pageState.eoa !== null && pageState.eoa !== String(payload.eoa).trim().toLowerCase())) {
-			publishNativePwaLog('info', '[sync] plaintext is not sent: the account has a passcode, or its state is not read yet')
+	const sendPhraseOnce = async (payload: { phrase: string; passcodeOn: boolean }): Promise<void> => {
+		// SPEC v5 W11 (c2) / D142 B2 (D-04): an account with a passcode never sends its plaintext. The passcode state travels with the phrase, as the page read reported it.
+		if (payload.passcodeOn) {
+			publishNativePwaLog('info', '[sync] plaintext is not sent: the account has a passcode')
 			return
 		}
-		if (consumeAppEntryGateHandoffClaim(payload.eoa)) {
+		// D142 B2 (D-06): the account is derived from the phrase where one is needed; a phrase that does not derive gives nothing.
+		const account = mnemonicEoa(payload.phrase)
+		if (!account) return
+		if (consumeAppEntryGateHandoffClaim(account)) {
 			publishNativePwaLog('info', '[sync] AppEntryGate send joined staged /home Path A handoff; no second seq')
 			return
 		}
@@ -1120,12 +1119,12 @@ export default function AppEntryGate() {
 			publishNativePwaLog('info', '[sync] Path A owns the active /home handoff; AppEntryGate does not send a competing account')
 			return
 		}
-		const key = `${payload.eoa}|${payload.phrase}`
+		const key = canonicalPhrase(payload.phrase)
 		const sets = phraseSyncs.current
 		if (sets.confirmed.has(key) || sets.inFlight.has(key)) return
 		sets.inFlight.add(key)
 		try {
-			const out = await shellMnemonicSync.sync(payload.phrase, payload.eoa)
+			const out = await shellMnemonicSync.sync(payload.phrase)
 			const outcome = out as { kind?: string; code?: string; reason?: string } | undefined
 			lastReplyLocked.current = outcome?.kind === 'failed' && outcome.code === 'locked'
 			if (outcome?.kind !== 'synced') {
@@ -1141,14 +1140,14 @@ export default function AppEntryGate() {
 			if (outcome?.kind === 'synced') {
 				sets.confirmed.add(key)
 				// the native sync of this account is confirmed; the first native record of the account may now be written
-				allowFirstNativeWrite(payload.eoa)
+				allowFirstNativeWrite(account)
 				void retryDeferredWriteNow()
 				// v10 §六.1: a confirmed sync for this account clears its held record.
-				if (recordMatchesAccount(readFailureRecord(failureStore()), payload.eoa)) clearFailureRecord(failureStore())
+				if (recordMatchesAccount(readFailureRecord(failureStore()), account)) clearFailureRecord(failureStore())
 			}
 			// v10 §六.1: only write_failed with rollback_pending is recorded (no key material; one entry).
 			if (outcome?.kind === 'failed') {
-				const rec = recordForFailure({ code: outcome.code ?? '', reason: outcome.reason }, payload.eoa, new Date())
+				const rec = recordForFailure({ code: outcome.code ?? '', reason: outcome.reason }, account, new Date())
 				if (rec) writeFailureRecord(failureStore(), rec)
 				// Unit (b) (review item 7): a sync that did not finish is pending only. Home is unchanged and the account in use is not changed.
 				markPendingSync(`native_sync_${outcome.code ?? 'failed'}`)
@@ -1168,39 +1167,36 @@ export default function AppEntryGate() {
 		const ev = await readPageMnemonic()
 		const page: PageForFirstHome =
 			ev.kind === 'valid'
-				? { kind: 'valid', eoa: ev.eoa, phrase: ev.phrase }
+				? { kind: 'valid', phrase: ev.phrase }
 				: ev.kind === 'valid_cipher'
-					? { kind: 'valid_cipher', eoa: ev.eoa, cipher: ev.cipher as Record<string, unknown> }
+					? { kind: 'valid_cipher', cipher: ev.cipher as Record<string, unknown> }
 					: ev.kind === 'unknown'
 						? { kind: 'unknown' }
 						: { kind: 'none' }
-		const eoa = page.kind === 'valid' || page.kind === 'valid_cipher' ? page.eoa : ''
-		const ct = page.kind === 'valid_cipher' ? String(page.cipher.ct) : ''
-		const alreadyConfirmed =
+				const alreadyConfirmed =
 			page.kind === 'valid'
-				? phraseSyncs.current.confirmed.has(`${eoa}|${page.phrase}`)
+				? phraseSyncs.current.confirmed.has(canonicalPhrase(page.phrase))
 				: page.kind === 'valid_cipher'
-					? cipherSyncs.current.confirmed.has(`${eoa}|${ct}`) || isCipherConfirmed(eoa, ct)
+					? cipherSyncs.current.confirmed.has(cipherKey(page.cipher)) || isCipherConfirmed(page.cipher)
 					: false
-		// SPEC v5 W11 (c2): the passcode state of this account's last page read decides whether a plaintext may be sent; unknown counts as a passcode account
-		const pageState = pageRecordPasscodeRef.current
-		const passcodeAccount = page.kind !== 'valid' || !pageState || pageState.passcodeOn || (pageState.eoa !== null && pageState.eoa !== eoa.trim().toLowerCase())
+		// D142 B2 (D-04): the passcode state of this page read decides whether a plaintext may be sent; unknown counts as a passcode account
+		const passcodeAccount = ev.kind !== 'valid' || ev.passcodeOn
 		const action = decideFirstHomeSync({
 			shell: isCashTreesNativeWebView(),
 			pathA,
 			page,
 			alreadyConfirmed,
-			heldPasscode: eoa ? heldPasscodeFor(eoa, ct) : undefined,
+			heldPasscode: page.kind === 'valid_cipher' ? heldPasscodeFor(page.cipher) : undefined,
 			passcodeAccount,
 		})
 		switch (action.kind) {
 			case 'send_plain':
 				publishNativePwaLog('info', '[syncSender] src=firstHome')
-				void sendPhraseOnce({ phrase: action.phrase, eoa: action.eoa })
+				void sendPhraseOnce({ phrase: action.phrase, passcodeOn: false })
 				return 'done'
 			case 'send_cipher':
 				publishNativePwaLog('info', '[syncSender] src=firstHomeCipher')
-				void sendCipherOnce({ cipher: action.cipher, eoa: action.eoa, passcode: action.passcode })
+				void sendCipherOnce({ cipher: action.cipher, passcode: action.passcode })
 				return 'done'
 			case 'retry':
 				publishNativePwaLog('warn', '[sync] first /home entry: the page read is unknown; asked again on the schedule')
@@ -1227,9 +1223,9 @@ export default function AppEntryGate() {
 	const checkStoredRecord = (readBack: Parameters<typeof checkRecoveredRecord>[0], eoa: string) =>
 		isShellContext() ? checkShellReadBack(readBack, eoa) : checkRecoveredRecord(readBack, eoa)
 	/** The phrase held by this restore goes to the native side once, through pwaWalletSync (the only shell channel for a phrase). */
-	const syncHeldPhraseToShell = (phrase: string, eoa: string) => {
+	const syncHeldPhraseToShell = (phrase: string, passcodeOn: boolean) => {
 		if (!isCashTreesNativeWebView()) return
-		const payload = pageSyncPayload({ kind: 'valid', phrase, eoa })
+		const payload = pageSyncPayload({ kind: 'valid', phrase, passcodeOn })
 		if (payload) {
 			publishNativePwaLog('info', '[syncSender] src=held')
 			void sendPhraseOnce(payload)
@@ -1251,7 +1247,7 @@ export default function AppEntryGate() {
 			if (!payload) return
 			// v10 §六.1: a held record of another account is cleared (the account changed).
 			const held = readFailureRecord(failureStore())
-			if (held && !recordMatchesAccount(held, payload.eoa)) clearFailureRecord(failureStore())
+			if (held && !recordMatchesAccount(held, mnemonicEoa(payload.phrase))) clearFailureRecord(failureStore())
 			// C1 (v10 §五): the pre-sync read of walletState and walletStatus. Locked, corrupt, unknown or timed out: held (pendingSync), not sent.
 			if ((await runSyncPreCheck(queryNativeWalletStateForPreCheck, queryNativeWalletStatusForPreCheck)) === 'pending') {
 				markPendingSync('pre_sync_locked_or_unknown')
@@ -1271,13 +1267,13 @@ export default function AppEntryGate() {
 		void readPageMnemonic().then(async (ev) => {
 			const payload = pageSyncPayload(ev)
 			if (!payload) return
-			if (!recordMatchesAccount(readFailureRecord(failureStore()), payload.eoa)) return syncPageMnemonicToShell()
+			if (!recordMatchesAccount(readFailureRecord(failureStore()), mnemonicEoa(payload.phrase))) return syncPageMnemonicToShell()
 			const st = await queryNativeWalletStatusForPreCheck().catch(() => 'timeout' as const)
 			if (st === 'locked') {
 				publishNativePwaLog('info', '[AppEntryGate] manual retry refused: native locked (unlock first)')
 				return
 			}
-			const key = `${payload.eoa}|${payload.phrase}`
+			const key = canonicalPhrase(payload.phrase)
 			if (phraseSyncs.current.inFlight.has(key)) {
 				publishNativePwaLog('info', '[AppEntryGate] manual retry refused: a sync for this account is in flight')
 				return
@@ -1297,7 +1293,7 @@ export default function AppEntryGate() {
 			const st = await queryNativeWalletStatusForPreCheck().catch(() => 'timeout' as const)
 			return manualRetryVisible({
 				hasRecord: rec !== null,
-				accountMatches: payload ? recordMatchesAccount(rec, payload.eoa) : false,
+				accountMatches: payload ? recordMatchesAccount(rec, mnemonicEoa(payload.phrase)) : false,
 				lastReplyEnvelopeLocked: lastReplyLocked.current,
 				hasValidPageMnemonic: payload !== null,
 				nativeStatus: st,
@@ -1320,7 +1316,7 @@ export default function AppEntryGate() {
 			const ev = await readPageMnemonic()
 			const payload = pageSyncPayload(ev)
 			if (!payload) return
-			if (phraseSyncs.current.inFlight.has(`${payload.eoa}|${payload.phrase}`)) {
+			if (phraseSyncs.current.inFlight.has(canonicalPhrase(payload.phrase))) {
 				publishNativePwaLog('info', '[AppEntryGate] manual retry refused: a sync for this account is in flight')
 				return
 			}
@@ -1346,7 +1342,7 @@ export default function AppEntryGate() {
 	/** The EOA of the page's valid mnemonic, or '' for any other answer. For the routes that need only the EOA. Never a hint. */
 	const readPageMnemonicEoa = async (): Promise<string> => {
 		const evidence = await readPageMnemonic()
-		return evidence.kind === 'valid' ? evidence.eoa : ''
+		return evidence.kind === 'valid' ? mnemonicEoa(evidence.phrase) : ''
 	}
 
 	/**
@@ -1712,8 +1708,6 @@ export default function AppEntryGate() {
 		}
 		const writtenRecord = recoveredPageRecord(publicWalletSeed(eoa), phrase)
 		setCoNET_Data(writtenRecord as never)
-		// SPEC v5 W11 (c2): the page state is the state of the record this write just stored
-		notePageRecordPasscode(eoa, writtenRecord)
 		refreshShellSessionInMemory()
 		// r6/r7: the write permit, the home route record and the shell sync wait for the pending-create verdict (when there is one) and are done only by an
 		// adoption that still owns its read when it arrives; with no pending create they run at once, in the same order as before
@@ -1723,7 +1717,7 @@ export default function AppEntryGate() {
 			home: () => {
 				logStartRoute(reqId, 'home')
 				// the plaintext phrase is never sent for a passcode account: its one sync (cipher + passcode) was sent by the page write above
-				if (!cipherSync) syncHeldPhraseToShell(phrase, eoa)
+				if (!cipherSync) syncHeldPhraseToShell(phrase, pageRecordHasPasscode(writtenRecord))
 				// r8: the chat capability is an effect of the home, so it follows the same verdict (set by the adoption of a native pre-read answer)
 				if (entryState) resolveShellChatCapability()
 			},
@@ -1887,7 +1881,7 @@ export default function AppEntryGate() {
 			if (first.kind === 'valid') {
 				publishNativePwaLog('info', `[AppEntryGate] page mnemonic is valid: the home on the page EOA; the native side is not asked (reqId=${reqId} idb=valid preread=not_called)`)
 				// r7: a continuation carries its ticket into the (possibly deferred) entry; the permit, the route record, the chat capability and the sync follow the verdict
-				applyLocalWallet(first.eoa, resume !== null ? () => isOwner(resume.ticket) : undefined, {
+				applyLocalWallet(mnemonicEoa(first.phrase), resume !== null ? () => isOwner(resume.ticket) : undefined, {
 					before: () => setWritePermit('page_valid_mnemonic', 'page mnemonic valid, EOA is the current account'),
 					home: () => {
 						logStartRoute(reqId, 'home')
@@ -1896,7 +1890,7 @@ export default function AppEntryGate() {
 						// rule 1502: after the home is entered, the trusted shell receives the valid mnemonic for durable sync (never awaited here)
 						if (isCashTreesNativeWebView() && first.phrase) {
 							publishNativePwaLog('info', '[syncSender] src=coldStartPageValid')
-							void sendPhraseOnce({ phrase: first.phrase, eoa: first.eoa })
+							void sendPhraseOnce({ phrase: first.phrase, passcodeOn: first.passcodeOn })
 						}
 					},
 				})
@@ -1927,7 +1921,7 @@ export default function AppEntryGate() {
 						resolveShellChatCapability()
 					},
 				})
-				// M6: the passcode account syncs once per page session, after the page unlock, as pwaWalletSync{eoa, cipher, passcode, seq} (PasscodeLockScreen,
+				// M6: the passcode account syncs once per page session, after the page unlock, as pwaWalletSync{cipher, passcode, seq} (PasscodeLockScreen,
 				// afterUiUnlock). No sync without the passcode is sent from here: the native record is not touched before the unlock.
 				return
 			}

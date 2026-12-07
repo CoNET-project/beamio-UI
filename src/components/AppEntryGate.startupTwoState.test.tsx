@@ -209,22 +209,33 @@ jest.mock('@/services/shellStoreWait', () => {
 	const actual = jest.requireActual('../services/shellStoreWait')
 	return { ...actual, nativeStoreWaitDelayMs: () => 0, splashDeadlineAction: actual.splashDeadlineAction }
 }, { virtual: true })
+// D142 B2: the account is derived from the phrase (mnemonicEoa). jsdom cannot run ethers' Wallet.fromPhrase, and these phrases are synthetic,
+// so the suite maps its own synthetic phrases to their fixed test addresses. Any other phrase derives nothing (fail closed).
+jest.mock('@/services/shellLegacyIdbInit', () => {
+	const actual = jest.requireActual('../services/shellLegacyIdbInit')
+	const SYNTH: Record<string, string> = {
+		'local synthetic phrase one': '0x1111111111111111111111111111111111111111',
+		'native synthetic phrase two': '0x2222222222222222222222222222222222222222',
+		'fog spot notable regret pizza coffee harvest ensure fog spot notable reflect': '0xd49251e1e9f4d4d5bac808861fa4ce23053c986f',
+	}
+	return { ...actual, mnemonicEoa: (phrase: unknown) => (typeof phrase === 'string' ? (SYNTH[phrase.trim()] ?? '') : '') }
+})
 jest.mock('@/services/shellMnemonicSync', () => {
 	const actual = jest.requireActual('../services/shellMnemonicSync')
 	return {
 		...actual,
-		pageSyncPayload: (ev: { kind: string; phrase?: string; eoa?: string }) => (ev.kind === 'valid' && ev.phrase && ev.eoa ? { phrase: ev.phrase, eoa: ev.eoa } : null),
+		// pageSyncPayload is the real one here (D142 B2: the phrase and its passcode state; the account comes from mnemonicEoa above).
 		shellMnemonicSync: {
 			...actual.shellMnemonicSync,
-			syncCipher: async (cipher: Record<string, unknown>, eoa: string) => {
-				const g = globalThis as { __cipherCalls?: Array<{ cipher: Record<string, unknown>; eoa: string }>; __cipherAnswers?: unknown[] }
-				g.__cipherCalls!.push({ cipher, eoa })
+			syncCipher: async (cipher: Record<string, unknown>, passcode?: string) => {
+				const g = globalThis as { __cipherCalls?: Array<{ cipher: Record<string, unknown>; passcode?: string }>; __cipherAnswers?: unknown[] }
+				g.__cipherCalls!.push({ cipher, passcode })
 				const list = g.__cipherAnswers ?? []
 				return list.length > 1 ? list.shift() : (list[0] ?? { kind: 'synced', tx: 1 })
 			},
-			sync: async (phrase: string, eoa: string) => {
-				const g = globalThis as { __syncCalls?: Array<{ phrase: string; eoa: string }>; __syncAnswers?: unknown[] }
-				g.__syncCalls!.push({ phrase, eoa })
+			sync: async (phrase: string) => {
+				const g = globalThis as { __syncCalls?: Array<{ phrase: string }>; __syncAnswers?: unknown[] }
+				g.__syncCalls!.push({ phrase })
 				const list = g.__syncAnswers ?? []
 				return list.length > 1 ? list.shift() : (list[0] ?? { kind: 'synced', tx: 1 })
 			},
@@ -701,7 +712,7 @@ describe('local valid: zero read queries, one background pwaWalletSync, the shel
 		await waitFor(() => expect(screen.getByText('HOME-PAGE')).toBeTruthy(), { timeout: 4000 })
 		await waitFor(() => expect(g.__syncCalls.length).toBe(1), { timeout: 4000 })
 		await settle(2500)
-		expect(g.__syncCalls).toEqual([{ phrase: PHRASE_LOCAL, eoa: EOA_LOCAL }])
+		expect(g.__syncCalls).toEqual([{ phrase: PHRASE_LOCAL }])
 		expect(g.__calls.preread).toBe(0)
 		expect(g.__calls.walletStatus).toBe(0)
 		expect(g.__calls.passcode).toBe(0)

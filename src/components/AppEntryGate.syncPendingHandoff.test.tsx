@@ -17,8 +17,8 @@ import { handOffSyncPending, setSyncPendingHandler } from '@/services/passcode/s
 import { allowFirstNativeWrite, retryDeferredWriteNow } from '@/services/shellRecordStore'
 import { getShellSyncState, resetShellSyncStatus } from '@/services/shellSyncStatus'
 
-const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
-const CIPHER = { v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'pbkdf2', salt: 'synthetic-salt', iv: 'synthetic-iv', ct: 'synthetic-ct-A', eoa: EOA }
+// D142 B2 (D-07): the hand-off is (cipher, passcode?). These cases pass no passcode: the cipher is held without one.
+const CIPHER = { v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'pbkdf2', salt: 'synthetic-salt', iv: 'synthetic-iv', ct: 'synthetic-ct-A' }
 
 type Reply = { ok: boolean; result?: Record<string, unknown>; error?: string; reason?: string } | 'throw'
 type BridgeState = { script: Reply[]; fallback: Reply; sends: Array<{ at: number; seq: number; hasPasscode: boolean; ct: string }>; t0: number }
@@ -228,7 +228,7 @@ afterEach(() => {
 
 describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 sendCipherOnce）', () => {
 	it('未注册时 handOffSyncPending 返回 false，不发送，也不在此重试', async () => {
-		expect(handOffSyncPending(CIPHER, EOA)).toBe(false)
+		expect(handOffSyncPending(CIPHER)).toBe(false)
 		await runFor(5000)
 		expect(bridge().sends).toHaveLength(0)
 	})
@@ -240,7 +240,7 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		await runFor(1000)
 		expect(bridge().sends).toHaveLength(0) // the gate sends nothing by itself while IndexedDB is unknown
 		const entered = screen.queryByText('SETTINGS-PAGE') !== null
-		expect(handOffSyncPending(CIPHER, EOA)).toBe(true)
+		expect(handOffSyncPending(CIPHER)).toBe(true)
 		await runFor(1000)
 		expect(bridge().sends).toHaveLength(0)
 		expect(screen.queryByText('SETTINGS-PAGE') !== null).toBe(entered)
@@ -250,7 +250,7 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		const { unmount } = renderGate()
 		await runFor(1000)
 		unmount()
-		expect(handOffSyncPending(CIPHER, EOA)).toBe(false)
+		expect(handOffSyncPending(CIPHER)).toBe(false)
 		await runFor(5000)
 		expect(bridge().sends).toHaveLength(0)
 	})
@@ -259,7 +259,7 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		;(globalThis as { __native?: boolean }).__native = false
 		renderGate()
 		await runFor(1000)
-		expect(handOffSyncPending(CIPHER, EOA)).toBe(false)
+		expect(handOffSyncPending(CIPHER)).toBe(false)
 		await runFor(5000)
 		expect(bridge().sends).toHaveLength(0)
 	})
@@ -270,7 +270,7 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		bridge().script = [{ ok: true, result: { code: 'ok', stored: false, readback: 'mismatch', decrypted: true } }]
 		renderGate()
 		const entered = screen.queryByText('SETTINGS-PAGE') !== null
-		handOffSyncPending(CIPHER, EOA)
+		handOffSyncPending(CIPHER)
 		await runFor(43000)
 		expect(sentAt()).toEqual([])
 		expect(confirmedLogged()).toBe(false)
@@ -282,7 +282,7 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		bridge().script = [{ ok: false, error: 'write_failed', reason: 'storage_write' }, OK_CONFIRMED]
 		renderGate()
 		const entered = screen.queryByText('SETTINGS-PAGE') !== null
-		handOffSyncPending(CIPHER, EOA)
+		handOffSyncPending(CIPHER)
 		await runFor(3000)
 		expect(sentAt()).toEqual([])
 		expect(getShellSyncState().kind).not.toBe('synced')
@@ -293,7 +293,7 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		bridge().script = ['throw', 'throw', 'throw', 'throw', OK_CONFIRMED]
 		renderGate()
 		const entered = screen.queryByText('SETTINGS-PAGE') !== null
-		handOffSyncPending(CIPHER, EOA)
+		handOffSyncPending(CIPHER)
 		await runFor(43000)
 		expect(sentAt()).toEqual([])
 		expect(confirmedLogged()).toBe(false)
@@ -310,7 +310,7 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 			bridge().script = [{ ok: false, error }]
 			bridge().fallback = { ok: false, error }
 			const { unmount } = renderGate()
-			handOffSyncPending({ ...CIPHER, ct: `ct-${error}` }, EOA)
+			handOffSyncPending({ ...CIPHER, ct: `ct-${error}` })
 			await runFor(120000)
 			expect(bridge().sends).toHaveLength(0)
 			expect(logs().join('\n')).not.toContain(CIPHER.ct)
@@ -320,8 +320,8 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 
 	it('two hand-offs of a cipher with no passcode send nothing (no send, so no in-flight duplicate)', async () => {
 		renderGate()
-		handOffSyncPending(CIPHER, EOA)
-		handOffSyncPending(CIPHER, EOA)
+		handOffSyncPending(CIPHER)
+		handOffSyncPending(CIPHER)
 		await runFor(1000)
 		expect(bridge().sends).toHaveLength(0)
 	})

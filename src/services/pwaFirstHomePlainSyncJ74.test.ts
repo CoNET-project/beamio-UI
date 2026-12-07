@@ -23,17 +23,16 @@ import { decideFirstHomeSync } from './coldStartSync'
 import { sendPwaWalletSync, mapSyncReply } from './pwaWalletSyncTransport'
 
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
-const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
 
 beforeEach(() => {
 	mockSent.length = 0
 })
 
 describe('the first /home decision does not depend on any native passcode state', () => {
-	const base = { shell: true, pathA: 'idle' as const, page: { kind: 'valid' as const, eoa: EOA, phrase: PHRASE }, alreadyConfirmed: false }
+	const base = { shell: true, pathA: 'idle' as const, page: { kind: 'valid' as const, phrase: PHRASE }, alreadyConfirmed: false }
 	it('a valid plaintext page record is sent plain whether or not a passcode is held in memory', () => {
 		for (const heldPasscode of [undefined, '123456']) {
-			expect(decideFirstHomeSync({ ...base, heldPasscode })).toEqual({ kind: 'send_plain', eoa: EOA, phrase: PHRASE })
+			expect(decideFirstHomeSync({ ...base, heldPasscode })).toEqual({ kind: 'send_plain', phrase: PHRASE })
 		}
 	})
 	it('the decision input has no native-state field, and neither the decision nor the first-entry handler reads a native passcode state', () => {

@@ -1,4 +1,7 @@
 /**
+ * @jest-environment node
+ */
+/**
  * Per 1502: page-to-shell mnemonic sync. Stub bridge only; the command name is a placeholder until r2.4.4.
  * r94: the reply is a closed code (ok, stale_seq, write_failed, untrusted_source, bad_request; no_answer for a throw).
  * SYNTHETIC values only (the phrase is the public BIP-39 test vector, not an account).
@@ -28,7 +31,7 @@ describe('page-to-shell mnemonic sync (stub bridge, placeholder command)', () =>
 	it('a confirmed reply (ok) ends the sync as synced, with the placeholder command and a transaction number', async () => {
 		const send = jest.fn(async () => 'ok' as const)
 		const { sync } = harness(send)
-		const out = await sync.sync(PHRASE, EOA)
+		const out = await sync.sync(PHRASE)
 		expect(out).toEqual({ kind: 'synced', tx: 1 })
 		expect(send).toHaveBeenCalledTimes(1)
 		expect((send.mock.calls[0] as unknown[])[0]).toBe(SHELL_MNEMONIC_SYNC_COMMAND)
@@ -39,8 +42,8 @@ describe('page-to-shell mnemonic sync (stub bridge, placeholder command)', () =>
 	it('same account again is idempotent: a second sync is a second transaction with the same payload, and the state stays synced', async () => {
 		const send = jest.fn(async () => 'ok' as const)
 		const { sync } = harness(send)
-		await sync.sync(PHRASE, EOA)
-		const second = await sync.sync(PHRASE, EOA)
+		await sync.sync(PHRASE)
+		const second = await sync.sync(PHRASE)
 		expect(second).toEqual({ kind: 'synced', tx: 2 })
 		expect(send.mock.calls[0].slice(2)).toEqual(send.mock.calls[1].slice(2))
 		expect(getShellSyncState()).toEqual({ kind: 'synced' })
@@ -53,7 +56,7 @@ describe('page-to-shell mnemonic sync (stub bridge, placeholder command)', () =>
 			.mockRejectedValueOnce(new Error('bridge down'))
 			.mockResolvedValueOnce('ok')
 		const { sync, logs } = harness(send as unknown as jest.Mock)
-		const out = await sync.sync(PHRASE, EOA)
+		const out = await sync.sync(PHRASE)
 		expect(out).toEqual({ kind: 'synced', tx: 1 })
 		expect(send).toHaveBeenCalledTimes(3)
 		expect(logs.length).toBe(2)
@@ -62,7 +65,7 @@ describe('page-to-shell mnemonic sync (stub bridge, placeholder command)', () =>
 	it('write_failed: a single attempt (no automatic retry), failed, retryable, with the code; the state shows it', async () => {
 		const send = jest.fn(async () => 'write_failed' as const)
 		const { sync } = harness(send)
-		const out = await sync.sync(PHRASE, EOA)
+		const out = await sync.sync(PHRASE)
 		expect(out).toEqual({ kind: 'failed', tx: 1, code: 'write_failed', retryable: true })
 		expect(send).toHaveBeenCalledTimes(1)
 		expect(getShellSyncState()).toEqual({ kind: 'failed', code: 'write_failed', retryable: true })
@@ -72,7 +75,7 @@ describe('page-to-shell mnemonic sync (stub bridge, placeholder command)', () =>
 		for (const code of ['untrusted_source', 'bad_request'] as const) {
 			const send = jest.fn(async () => code)
 			const { sync } = harness(send)
-			const out = await sync.sync(PHRASE, EOA)
+			const out = await sync.sync(PHRASE)
 			expect(out).toEqual({ kind: 'failed', tx: 1, code, retryable: false })
 			expect(send).toHaveBeenCalledTimes(1)
 			expect(getShellSyncState()).toEqual({ kind: 'failed', code, retryable: false })
@@ -83,7 +86,7 @@ describe('page-to-shell mnemonic sync (stub bridge, placeholder command)', () =>
 	it('stale_seq is a terminal answer (SPEC v4 §3: only no_answer and write_failed are retried), and the status says so (not syncing)', async () => {
 		const send = jest.fn(async () => 'stale_seq' as const)
 		const { sync } = harness(send)
-		expect(await sync.sync(PHRASE, EOA)).toEqual({ kind: 'failed', tx: 1, code: 'stale_seq', retryable: false })
+		expect(await sync.sync(PHRASE)).toEqual({ kind: 'failed', tx: 1, code: 'stale_seq', retryable: false })
 		expect(send).toHaveBeenCalledTimes(1)
 		expect(getShellSyncState()).toEqual({ kind: 'failed', code: 'stale_seq', retryable: false })
 	})
@@ -95,8 +98,8 @@ describe('page-to-shell mnemonic sync (stub bridge, placeholder command)', () =>
 			.mockImplementationOnce(() => new Promise<'ok'>((resolve) => { releaseOld = resolve }))
 			.mockResolvedValueOnce('ok')
 		const { sync } = harness(send)
-		const oldSync = sync.sync(PHRASE, EOA)
-		const newSync = await sync.sync(PHRASE, EOA)
+		const oldSync = sync.sync(PHRASE)
+		const newSync = await sync.sync(PHRASE)
 		expect(newSync).toEqual({ kind: 'synced', tx: 2 })
 		releaseOld('ok')
 		expect(await oldSync).toEqual({ kind: 'superseded', tx: 1 })
@@ -107,10 +110,10 @@ describe('page-to-shell mnemonic sync (stub bridge, placeholder command)', () =>
 		// (same seq and content) with idempotent, which the transport maps to ok, and writes nothing twice (dependency noted in AppEntryGate).
 		const first = jest.fn(async () => 'ok' as const)
 		const { sync: beforeRemount } = harness(first)
-		expect(await beforeRemount.sync(PHRASE, EOA)).toEqual({ kind: 'synced', tx: 1 })
+		expect(await beforeRemount.sync(PHRASE)).toEqual({ kind: 'synced', tx: 1 })
 		const again = jest.fn(async () => 'ok' as const)
 		const { sync: afterRemount } = harness(again)
-		expect(await afterRemount.sync(PHRASE, EOA)).toEqual({ kind: 'synced', tx: 1 })
+		expect(await afterRemount.sync(PHRASE)).toEqual({ kind: 'synced', tx: 1 })
 		expect(again).toHaveBeenCalledTimes(1)
 		expect(getShellSyncState()).toEqual({ kind: 'synced' })
 	})
@@ -118,7 +121,7 @@ describe('page-to-shell mnemonic sync (stub bridge, placeholder command)', () =>
 	it('no bridge (a browser build): no call is made, the outcome is unavailable and the state is not changed', async () => {
 		const send = jest.fn(async () => 'ok' as const)
 		const { sync } = harness(send, false)
-		expect(await sync.sync(PHRASE, EOA)).toEqual({ kind: 'unavailable', tx: 1 })
+		expect(await sync.sync(PHRASE)).toEqual({ kind: 'unavailable', tx: 1 })
 		expect(send).not.toHaveBeenCalled()
 		expect(getShellSyncState()).toEqual({ kind: 'idle' })
 	})
@@ -126,7 +129,7 @@ describe('page-to-shell mnemonic sync (stub bridge, placeholder command)', () =>
 	it('log lines never carry the mnemonic or the EOA', async () => {
 		const send = jest.fn(async () => 'write_failed' as const)
 		const { sync, logs } = harness(send)
-		await sync.sync(PHRASE, EOA)
+		await sync.sync(PHRASE)
 		for (const line of logs) {
 			expect(line).not.toContain('abandon')
 			expect(line.toLowerCase()).not.toContain(EOA)

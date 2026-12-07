@@ -142,11 +142,11 @@ describe('W3 the answer is read from ok and error only (SPEC v5 §1.2)', () => {
 describe('W11 an account with a passcode never sends its plaintext', () => {
 	const base = { shell: true, pathA: 'idle' as const, alreadyConfirmed: false, heldPasscode: undefined }
 	it('a plaintext page record of a passcode account is held, not sent', () => {
-		const d = decideFirstHomeSync({ ...base, page: { kind: 'valid', eoa: EOA, phrase: PHRASE }, passcodeAccount: true })
+		const d = decideFirstHomeSync({ ...base, page: { kind: 'valid', phrase: PHRASE }, passcodeAccount: true })
 		expect(d.kind).toBe('hold')
 	})
 	it('a plaintext page record of an account without a passcode is sent as plaintext', () => {
-		const d = decideFirstHomeSync({ ...base, page: { kind: 'valid', eoa: EOA, phrase: PHRASE }, passcodeAccount: false })
-		expect(d).toEqual({ kind: 'send_plain', eoa: EOA, phrase: PHRASE })
+		const d = decideFirstHomeSync({ ...base, page: { kind: 'valid', phrase: PHRASE }, passcodeAccount: false })
+		expect(d).toEqual({ kind: 'send_plain', phrase: PHRASE })
 	})
 })

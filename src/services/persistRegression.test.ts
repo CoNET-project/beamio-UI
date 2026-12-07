@@ -392,26 +392,26 @@ describe('persistInitRecord through the production path, shell and browser (synt
 			expect(calls[0].passcode).toBe(P1)
 		})
 
-		it(`${mode}: an unconfirmed first sync is handed to the registered background mechanism with the cipher (no passcode kept)`, async () => {
+		it(`${mode}: an unconfirmed first sync is handed to the registered background mechanism with the cipher and its passcode`, async () => {
 			await seed(shell, base.kind, base.rec)
 			globals.setCoNET_Data(clone(base.rec))
 			const handoff = require('./passcode/syncPendingHandoff')
-			const calls: Array<[Record<string, unknown>, string]> = []
-			handoff.setSyncPendingHandler((c: Record<string, unknown>, e: string) => calls.push([c, e]))
+			const calls: Array<[Record<string, unknown>, string | undefined]> = []
+			handoff.setSyncPendingHandler((c: Record<string, unknown>, p?: string) => calls.push([c, p]))
 			;(globalThis as { __cipherReply?: string }).__cipherReply = 'no_answer'
 			try {
 				const res = await mod.setWalletVaultPasscode(P1)
 				expect(res).toMatchObject({ ok: false, reason: 'sync_pending' })
 				expect(calls).toHaveLength(1)
 				expect(calls[0][0]).toMatchObject({ v: 4, mode: 'passcode' })
-				expect(calls[0][1]).toBe(base.rec.profiles[0].keyID.toLowerCase())
+				expect(calls[0][1]).toBe(P1)
 			} finally {
 				;(globalThis as { __cipherReply?: string }).__cipherReply = undefined
 				handoff.setSyncPendingHandler(null)
 			}
 		})
 
-		it(`${mode}: the product disable path calls shellMnemonicSync.sync once with the phrase and the account`, async () => {
+		it(`${mode}: the product disable path calls shellMnemonicSync.sync once with the phrase alone (D142 B2, A-07)`, async () => {
 			await seed(shell, base.kind, base.rec)
 			globals.setCoNET_Data(clone(base.rec))
 			expect((await mod.setWalletVaultPasscode(P1)).ok).toBe(true)
@@ -420,7 +420,7 @@ describe('persistInitRecord through the production path, shell and browser (synt
 			shellMnemonicSync.sync.mockClear()
 			expect((await mod.disableWalletVaultPasscode(P1)).ok).toBe(true)
 			expect(shellMnemonicSync.sync).toHaveBeenCalledTimes(1)
-			expect(shellMnemonicSync.sync).toHaveBeenCalledWith(base.rec.mnemonicPhrase, base.rec.profiles[0].keyID.toLowerCase())
+			expect(shellMnemonicSync.sync).toHaveBeenCalledWith(base.rec.mnemonicPhrase)
 		})
 
 		it(`${mode}: plaintext migration (production start read), then persistInitRecord: decrypted read-back unchanged (criterion a)`, async () => {

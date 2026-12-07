@@ -21,9 +21,9 @@ import {
 	shouldHandOverCipher,
 } from './coldStartSync'
 
-const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
-const CIPHER = { v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'AA==', iv: 'AA==', ct: 'CT-1', eoa: EOA }
+// D142 B2 (D-06): the V4 envelope carries no account; the cipher is the envelope as stored.
+const CIPHER = { v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'AA==', iv: 'AA==', ct: 'CT-1' }
 beforeEach(() => resetColdStartSyncForTests())
 
 describe('C20 valid_cipher route (decision 12: not unlocked, no /home)', () => {
@@ -39,32 +39,31 @@ describe('C20 first /home entry decision', () => {
 	const base = { shell: true, pathA: 'idle' as const, alreadyConfirmed: false, heldPasscode: undefined as string | undefined }
 
 	it('not a shell: nothing is sent', () => {
-		expect(decideFirstHomeSync({ ...base, shell: false, page: { kind: 'valid', eoa: EOA, phrase: PHRASE } })).toMatchObject({ kind: 'skip', reason: 'not_shell' })
+		expect(decideFirstHomeSync({ ...base, shell: false, page: { kind: 'valid', phrase: PHRASE } })).toMatchObject({ kind: 'skip', reason: 'not_shell' })
 	})
 	it('Path A owns the handoff (pending, syncing, failed, awaiting_init, ready): Path A sends, the gate does not', () => {
 		for (const pathA of ['pending', 'syncing', 'failed', 'awaiting_init', 'ready'] as const) {
-			expect(decideFirstHomeSync({ ...base, pathA, page: { kind: 'valid', eoa: EOA, phrase: PHRASE } })).toMatchObject({ kind: 'skip', reason: 'path_a_owns' })
+			expect(decideFirstHomeSync({ ...base, pathA, page: { kind: 'valid', phrase: PHRASE } })).toMatchObject({ kind: 'skip', reason: 'path_a_owns' })
 		}
 	})
 	it('a plaintext page mnemonic is sent as plaintext on the first entry', () => {
-		expect(decideFirstHomeSync({ ...base, page: { kind: 'valid', eoa: EOA, phrase: PHRASE } })).toEqual({ kind: 'send_plain', eoa: EOA, phrase: PHRASE })
+		expect(decideFirstHomeSync({ ...base, page: { kind: 'valid', phrase: PHRASE } })).toEqual({ kind: 'send_plain', phrase: PHRASE })
 	})
 	it('a plaintext mnemonic already confirmed in this process is not sent again (it is already on the shell)', () => {
-		expect(decideFirstHomeSync({ ...base, alreadyConfirmed: true, page: { kind: 'valid', eoa: EOA, phrase: PHRASE } })).toMatchObject({ kind: 'skip', reason: 'confirmed' })
+		expect(decideFirstHomeSync({ ...base, alreadyConfirmed: true, page: { kind: 'valid', phrase: PHRASE } })).toMatchObject({ kind: 'skip', reason: 'confirmed' })
 	})
 	it('a passcode account whose cipher is unlocked in this session is sent as cipher plus passcode', () => {
-		expect(decideFirstHomeSync({ ...base, heldPasscode: '482913', page: { kind: 'valid_cipher', eoa: EOA, cipher: CIPHER } })).toEqual({
+		expect(decideFirstHomeSync({ ...base, heldPasscode: '482913', page: { kind: 'valid_cipher', cipher: CIPHER } })).toEqual({
 			kind: 'send_cipher',
-			eoa: EOA,
 			cipher: CIPHER,
 			passcode: '482913',
 		})
 	})
 	it('a passcode account with no passcode in memory cannot be sent: it is held, never a cipher without passcode', () => {
-		expect(decideFirstHomeSync({ ...base, page: { kind: 'valid_cipher', eoa: EOA, cipher: CIPHER } })).toMatchObject({ kind: 'hold', reason: 'passcode_not_in_memory' })
+		expect(decideFirstHomeSync({ ...base, page: { kind: 'valid_cipher', cipher: CIPHER } })).toMatchObject({ kind: 'hold', reason: 'passcode_not_in_memory' })
 	})
 	it('a passcode cipher already confirmed is not sent again', () => {
-		expect(decideFirstHomeSync({ ...base, alreadyConfirmed: true, heldPasscode: '482913', page: { kind: 'valid_cipher', eoa: EOA, cipher: CIPHER } })).toMatchObject({ kind: 'skip', reason: 'confirmed' })
+		expect(decideFirstHomeSync({ ...base, alreadyConfirmed: true, heldPasscode: '482913', page: { kind: 'valid_cipher', cipher: CIPHER } })).toMatchObject({ kind: 'skip', reason: 'confirmed' })
 	})
 	it('an unknown page read is retried, never silently dropped', () => {
 		expect(decideFirstHomeSync({ ...base, page: { kind: 'unknown' } })).toMatchObject({ kind: 'retry', reason: 'page_unknown' })
@@ -74,51 +73,60 @@ describe('C20 first /home entry decision', () => {
 	})
 })
 
-// C21 (decision 18): the hold is {ciphertext, passcode}; it is used only for the same ciphertext and is released by every end of its use.
-describe('C21 passcode hold for a pending cipher sync (in memory only, bound to its ciphertext)', () => {
-	it('holds the passcode for an account until released; the account key is normalised', () => {
-		holdPasscodeForSync(EOA.toUpperCase().replace('0X', '0x'), '482913', 'CT-1')
-		expect(heldPasscodeFor(EOA, 'CT-1')).toBe('482913')
-		releasePasscodeForSync(EOA)
-		expect(heldPasscodeFor(EOA, 'CT-1')).toBeUndefined()
+// C21 (decision 18) and D142 B2 (D-01): the hold is {envelope, passcode}; the envelope tuple v|salt|iv|ct is the key. It is used only for the same
+// envelope and is released by every end of its use.
+describe('C21 passcode hold for a pending cipher sync (in memory only, bound to its envelope)', () => {
+	const C1 = CIPHER
+	const C2 = { ...CIPHER, ct: 'CT-2' }
+
+	it('holds the passcode for an envelope until released', () => {
+		holdPasscodeForSync(C1, '482913')
+		expect(heldPasscodeFor(C1)).toBe('482913')
+		releasePasscodeForSync(C1)
+		expect(heldPasscodeFor(C1)).toBeUndefined()
 	})
-	it('the passcode is returned only for the ciphertext it was held with; a different ciphertext discards it', () => {
-		holdPasscodeForSync(EOA, '482913', 'CT-1')
-		expect(heldPasscodeFor(EOA, 'CT-2')).toBeUndefined()
-		// the mismatch dropped the hold: the same ciphertext no longer finds it
-		expect(heldPasscodeFor(EOA, 'CT-1')).toBeUndefined()
+	it('the key is the whole envelope tuple: the same ct under another salt is another envelope (D-01)', () => {
+		holdPasscodeForSync(C1, '482913')
+		expect(heldPasscodeFor({ ...C1, salt: 'AQ==' })).toBeUndefined()
+		expect(heldPasscodeFor(C1)).toBe('482913')
+	})
+	it('the passcode is returned only for the envelope it was held with; another envelope has no hold', () => {
+		holdPasscodeForSync(C1, '482913')
+		expect(heldPasscodeFor(C2)).toBeUndefined()
+		// a lookup of another envelope does not touch the hold; the sender drops it when the page holds another envelope (decideHeldCipherSend)
+		expect(heldPasscodeFor(C1)).toBe('482913')
 	})
 	it('a synced cipher releases the hold and is recorded as confirmed', () => {
-		holdPasscodeForSync(EOA, '482913', 'CT-1')
-		afterCipherSync(EOA, 'CT-1', '482913', { kind: 'synced' })
-		expect(heldPasscodeFor(EOA, 'CT-1')).toBeUndefined()
-		expect(isCipherConfirmed(EOA, 'CT-1')).toBe(true)
+		holdPasscodeForSync(C1, '482913')
+		afterCipherSync(C1, '482913', { kind: 'synced' })
+		expect(heldPasscodeFor(C1)).toBeUndefined()
+		expect(isCipherConfirmed(C1)).toBe(true)
 	})
 	it('a cipher sync that may still succeed keeps the passcode held for the resend', () => {
-		afterCipherSync(EOA, 'CT-1', '482913', { kind: 'failed', retryable: true })
-		expect(heldPasscodeFor(EOA, 'CT-1')).toBe('482913')
-		expect(isCipherConfirmed(EOA, 'CT-1')).toBe(false)
+		afterCipherSync(C1, '482913', { kind: 'failed', retryable: true })
+		expect(heldPasscodeFor(C1)).toBe('482913')
+		expect(isCipherConfirmed(C1)).toBe(false)
 	})
 	it('an unavailable bridge keeps the passcode held as well', () => {
-		afterCipherSync(EOA, 'CT-1', '482913', { kind: 'unavailable' })
-		expect(heldPasscodeFor(EOA, 'CT-1')).toBe('482913')
+		afterCipherSync(C1, '482913', { kind: 'unavailable' })
+		expect(heldPasscodeFor(C1)).toBe('482913')
 	})
 	it('a terminal refusal (closed code) releases the passcode: it is not kept for a refused sync (C21)', () => {
-		holdPasscodeForSync(EOA, '482913', 'CT-1')
-		afterCipherSync(EOA, 'CT-1', '482913', { kind: 'failed', retryable: false })
-		expect(heldPasscodeFor(EOA, 'CT-1')).toBeUndefined()
+		holdPasscodeForSync(C1, '482913')
+		afterCipherSync(C1, '482913', { kind: 'failed', retryable: false })
+		expect(heldPasscodeFor(C1)).toBeUndefined()
 		// a refusal is not a confirmation either (C21: the outcome object decides, not its truthiness)
-		expect(isCipherConfirmed(EOA, 'CT-1')).toBe(false)
+		expect(isCipherConfirmed(C1)).toBe(false)
 	})
 	it('a store-only (no passcode) cipher never holds a passcode', () => {
-		afterCipherSync(EOA, 'CT-1', undefined, { kind: 'failed', retryable: true })
-		expect(heldPasscodeFor(EOA, 'CT-1')).toBeUndefined()
+		afterCipherSync(C1, undefined, { kind: 'failed', retryable: true })
+		expect(heldPasscodeFor(C1)).toBeUndefined()
 	})
-	it('the confirmed ledger is keyed by account and ciphertext', () => {
-		markCipherConfirmed(EOA, 'CT-1')
-		expect(isCipherConfirmed(EOA, 'CT-1')).toBe(true)
-		expect(isCipherConfirmed(EOA, 'CT-2')).toBe(false)
-		expect(isCipherConfirmed('0x' + '1'.repeat(40), 'CT-1')).toBe(false)
+	it('the confirmed ledger is keyed by the envelope tuple', () => {
+		markCipherConfirmed(C1)
+		expect(isCipherConfirmed(C1)).toBe(true)
+		expect(isCipherConfirmed(C2)).toBe(false)
+		expect(isCipherConfirmed({ ...C1, salt: 'AQ==' })).toBe(false)
 	})
 })
 

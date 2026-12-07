@@ -26,9 +26,9 @@ describe('C20 wiring of the cold-start sync', () => {
 
 	it('AppEntryGate cipher sync carries the passcode on the resend and records the outcome', () => {
 		const gate = src('components/AppEntryGate.tsx')
-		expect(gate).toMatch(/shellMnemonicSync\.syncCipher\(payload\.cipher, payload\.eoa, payload\.passcode\)/)
+		expect(gate).toMatch(/shellMnemonicSync\.syncCipher\(payload\.cipher, payload\.passcode\)/)
 		expect(gate).toMatch(/afterCipherSync\(/)
-		expect(gate).toMatch(/setSyncPendingHandler\(\(cipher, eoa, passcode\)/)
+		expect(gate).toMatch(/setSyncPendingHandler\(\(cipher, passcode\)/)
 	})
 
 	it('the unlock cipher sync records its outcome and hands a failed sync over with its passcode', () => {

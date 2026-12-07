@@ -24,10 +24,10 @@ export type UiUnlockNativeDeps = {
 	/** M6: the page's v3 envelope of this account, exactly as stored (null when the page record holds none). Optional (tests). */
 	readCipher?: () => Promise<Record<string, unknown> | null>
 	/**
-	 * M6: the one pwaWalletSync{eoa, cipher, passcode, seq} of this unlock. The passcode is used for this one request only (never retried,
+	 * M6: the one pwaWalletSync{cipher, passcode} of this unlock (D142 B2: no account). The passcode is used for this one request only (never retried,
 	 * logged or stored). The outcome (synced or a pending sync with its code) is recorded by the sync's own status; it never throws. Optional (tests).
 	 */
-	syncCipher?: (cipher: Record<string, unknown>, eoa: string, passcode: string) => Promise<unknown>
+	syncCipher?: (cipher: Record<string, unknown>, passcode: string) => Promise<unknown>
 }
 
 /** The reqId for a remaining native helper (nativeIdentityCheck via confirmV4AnswerUnlock). */
@@ -79,15 +79,15 @@ export async function confirmV4AnswerUnlock(eoa: string, voice: NativeVoiceV4Bri
  */
 export async function afterUiUnlock(args: { shell: boolean; eoa: string | null; passcode: string }, deps: UiUnlockNativeDeps): Promise<NativeAfterUnlock> {
 	if (!args.shell) return 'continue'
-	const syncCipher = async (eoa: string): Promise<boolean> => {
+	const syncCipher = async (): Promise<boolean> => {
 		if (!deps.readCipher || !deps.syncCipher) return false
 		const cipher = await deps.readCipher().catch(() => null)
 		if (!cipher) return false
-		await deps.syncCipher(cipher, eoa, args.passcode).catch(() => undefined)
+		await deps.syncCipher(cipher, args.passcode).catch(() => undefined)
 		return true
 	}
 	// Page-local unlock, then only pwaWalletSync when a v3 cipher exists (call context included).
-	if (args.eoa && await syncCipher(args.eoa)) return 'continue'
+	if (args.eoa && await syncCipher()) return 'continue'
 	// No cipher: existing plaintext paths elsewhere; never send passcodeStatus / passcodeUnlock.
 	return 'continue'
 }

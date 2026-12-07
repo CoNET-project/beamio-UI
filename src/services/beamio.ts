@@ -1940,21 +1940,20 @@ const firstSyncWithPasscode = async (envelope: Loose, passcode: string): Promise
  * A pending first sync (sync_pending) goes to the app's existing background sync mechanism (passcode/syncPendingHandoff). C20 (decision 12):
  * the resend carries the passcode. The passcode is held in memory only, until that cipher sync is confirmed; it is never stored or logged.
  */
-const handOffPendingSet = (cipher: Loose, passcode: string, eoa: string): void => {
+const handOffPendingSet = (cipher: Loose, passcode: string): void => {
   // C21 (decision 18): the passcode is held with its ciphertext, and released at once when no mechanism takes it
-  // c2: the account comes from the write (the V4 envelope carries no eoa)
+  // D142 B2 (D-07): the envelope is the key; no account is carried
   handOffWithPasscodeHold({
-    eoa,
-    ct: String(cipher.ct ?? ''),
+    cipher,
     passcode,
-    handOff: () => handOffSyncPending(cipher, eoa, passcode),
+    handOff: () => handOffSyncPending(cipher, passcode),
   })
 }
 
 export const setWalletVaultPasscode = async (passcode: string): Promise<SetResult> => {
   if (!CoNET_Data?.profiles?.length) return { ok: false, reason: 'error' }
   const res = await setWalletPasscode(walletStores(), passcode, CoNET_Data as unknown as Loose, firstSyncWithPasscode)
-  if (!res.ok && res.reason === 'sync_pending') handOffPendingSet(res.cipher, passcode, res.eoa)
+  if (!res.ok && res.reason === 'sync_pending') handOffPendingSet(res.cipher, passcode)
   checkStorageInFlight = null
   if (res.ok) {
     // C21 (decision 18): a completed passcode set leaves no held passcode behind
@@ -1966,7 +1965,7 @@ export const setWalletVaultPasscode = async (passcode: string): Promise<SetResul
 
 export const changeWalletVaultPasscode = async (oldPasscode: string, newPasscode: string): Promise<VaultOpResult | SetResult> => {
   const res = await changeWalletPasscode(walletStores(), oldPasscode, newPasscode, Date.now(), firstSyncWithPasscode)
-  if (!res.ok && 'reason' in res && res.reason === 'sync_pending') handOffPendingSet(res.cipher, newPasscode, res.eoa)
+  if (!res.ok && 'reason' in res && res.reason === 'sync_pending') handOffPendingSet(res.cipher, newPasscode)
   checkStorageInFlight = null
   // C21 (decision 18): the old passcode is no longer valid after a successful change; its held copy is released
   if (res.ok) releaseAllPasscodeHolds()
@@ -1975,9 +1974,9 @@ export const changeWalletVaultPasscode = async (oldPasscode: string, newPasscode
 
 export const disableWalletVaultPasscode = async (passcode: string): Promise<VaultOpResult> => {
   // after the plaintext read-back, the plain phrase goes to the shell once, in the background (decision)
-  const res = await disableWalletPasscode(walletStores(), passcode, Date.now(), (phrase, eoa) => {
+  const res = await disableWalletPasscode(walletStores(), passcode, Date.now(), (phrase) => {
     // background: a throw or a missing answer never reaches the caller (the sync is retried by its own rules)
-    void Promise.resolve().then(() => shellMnemonicSync.sync(phrase, eoa)).catch(() => undefined)
+    void Promise.resolve().then(() => shellMnemonicSync.sync(phrase)).catch(() => undefined)
   })
   checkStorageInFlight = null
   if (!res.ok) return res
@@ -2603,7 +2602,7 @@ export const persistPageIdbPasscodeRecord = async (record: Loose, phrase: string
   } catch {
     return targetChanged ? 'target_changed' : 'write_failed'
   }
-  if (!res.ok && res.reason === 'sync_pending') handOffPendingSet(res.cipher, passcode, res.eoa)
+  if (!res.ok && res.reason === 'sync_pending') handOffPendingSet(res.cipher, passcode)
   else if (!res.ok) return 'write_failed'
   const env = await readPageCipherEnvelope()
   if (!env) return 'readback_absent'

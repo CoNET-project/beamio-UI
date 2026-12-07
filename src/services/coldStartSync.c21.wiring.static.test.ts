@@ -13,14 +13,14 @@ const src = (rel: string): string => readFileSync(join(__dirname, '..', rel), 'u
 describe('C21 wiring of the passcode hold release and the cancellable first-entry loop', () => {
 	it('the lock-screen cipher sync records its outcome (terminal refusals release the hold)', () => {
 		const lock = src('components/PasscodeLockScreen.tsx')
-		expect(lock).toMatch(/afterCipherSync\(eoa, String\(cipher\.ct \?\? ''\), passcode, outcome\)/)
+		expect(lock).toMatch(/afterCipherSync\(cipher, passcode, outcome\)/)
 	})
 
 	it('the gate resend checks the current ciphertext before it sends a held passcode', () => {
 		const gate = src('components/AppEntryGate.tsx')
 		expect(gate).toMatch(/decideHeldCipherSend\(/)
 		expect(gate).toMatch(/readPageCipherEnvelope\(/)
-		expect(gate).toMatch(/heldPasscodeFor\(eoa, ct\)/)
+		expect(gate).toMatch(/heldPasscodeFor\(page\.cipher\)/)
 	})
 
 	it('a pending hand-over goes through the hold with the ciphertext it belongs to', () => {

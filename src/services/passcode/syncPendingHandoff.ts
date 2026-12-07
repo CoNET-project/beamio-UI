@@ -4,8 +4,8 @@
  * read-back). This module adds no retry of its own: it only calls the handler the app registers. Without a handler the call reports false
  * and nothing is retried here. The cipher carries no passcode.
  */
-/** C20 (decision 12): a pending cipher is resent with its passcode when the page holds one (the passcode is never stored). */
-export type SyncPendingHandler = (cipher: Record<string, unknown>, eoa: string, passcode?: string) => void
+/** C20 (decision 12): a pending cipher is resent with its passcode when the page holds one (the passcode is never stored). D142 B2 (D-07): no account. */
+export type SyncPendingHandler = (cipher: Record<string, unknown>, passcode?: string) => void
 
 let handler: SyncPendingHandler | null = null
 
@@ -18,9 +18,9 @@ export function setSyncPendingHandler(h: SyncPendingHandler | null): void {
  * Gives one pending cipher to the registered mechanism. Returns false when none is registered (nothing was sent).
  * With a passcode the mechanism receives it as the third argument; without one it is called with the cipher and the account only.
  */
-export function handOffSyncPending(cipher: Record<string, unknown>, eoa: string, passcode?: string): boolean {
+export function handOffSyncPending(cipher: Record<string, unknown>, passcode?: string): boolean {
 	if (!handler) return false
-	if (passcode === undefined) handler(cipher, eoa)
-	else handler(cipher, eoa, passcode)
+	if (passcode === undefined) handler(cipher)
+	else handler(cipher, passcode)
 	return true
 }

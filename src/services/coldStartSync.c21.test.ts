@@ -16,47 +16,53 @@ import {
 	startFirstHomeLoop,
 } from './coldStartSync'
 
-const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
+// D142 B2 (D-01): an envelope is the key; the account is not part of it.
+const C1 = { v: 3, salt: 'AA==', iv: 'AA==', ct: 'CT-1' }
+const C2 = { ...C1, ct: 'CT-2' }
+const C3 = { ...C1, ct: 'CT-9' }
 
 beforeEach(() => resetColdStartSyncForTests())
 
 describe('C21 a resend is sent only when the page ciphertext is still the held one', () => {
 	it('the same ciphertext as the page record: send', () => {
-		expect(decideHeldCipherSend({ sendCt: 'CT-1', currentCt: 'CT-1' })).toBe('send')
+		expect(decideHeldCipherSend({ sendCipher: C1, currentCipher: { ...C1 } })).toBe('send')
 	})
 	it('a different ciphertext on the page record: discard (the hold is for a replaced record)', () => {
-		expect(decideHeldCipherSend({ sendCt: 'CT-1', currentCt: 'CT-2' })).toBe('discard')
+		expect(decideHeldCipherSend({ sendCipher: C1, currentCipher: C2 })).toBe('discard')
 	})
 	it('the page record cannot be read right now (null): wait, keep the hold for the next attempt', () => {
-		expect(decideHeldCipherSend({ sendCt: 'CT-1', currentCt: null })).toBe('wait')
+		expect(decideHeldCipherSend({ sendCipher: C1, currentCipher: null })).toBe('wait')
+	})
+	it('the same ct under another salt is another envelope: discard (D-01)', () => {
+		expect(decideHeldCipherSend({ sendCipher: C1, currentCipher: { ...C1, salt: 'AQ==' } })).toBe('discard')
 	})
 })
 
 describe('C21 a pending sync hand-over releases its passcode when nothing takes it', () => {
 	it('no mechanism registered: the passcode is released and the hand-over reports false', () => {
 		const handOff = jest.fn(() => false)
-		expect(handOffWithPasscodeHold({ eoa: EOA, ct: 'CT-1', passcode: '482913', handOff })).toBe(false)
+		expect(handOffWithPasscodeHold({ cipher: C1, passcode: '482913', handOff })).toBe(false)
 		expect(handOff).toHaveBeenCalledTimes(1)
-		expect(heldPasscodeFor(EOA, 'CT-1')).toBeUndefined()
+		expect(heldPasscodeFor(C1)).toBeUndefined()
 	})
 	it('a registered mechanism: the passcode stays held for the resend and the hand-over reports true', () => {
 		const handOff = jest.fn(() => true)
-		expect(handOffWithPasscodeHold({ eoa: EOA, ct: 'CT-1', passcode: '482913', handOff })).toBe(true)
-		expect(heldPasscodeFor(EOA, 'CT-1')).toBe('482913')
+		expect(handOffWithPasscodeHold({ cipher: C1, passcode: '482913', handOff })).toBe(true)
+		expect(heldPasscodeFor(C1)).toBe('482913')
 	})
 })
 
 describe('C21 logout and passcode change or disable release every hold', () => {
 	it('releaseAllPasscodeHolds drops the holds of every account', () => {
-		holdPasscodeForSync(EOA, '482913', 'CT-1')
-		holdPasscodeForSync('0x' + '2'.repeat(40), '111222', 'CT-9')
+		holdPasscodeForSync(C1, '482913')
+		holdPasscodeForSync(C3, '111222')
 		releaseAllPasscodeHolds()
-		expect(heldPasscodeFor(EOA, 'CT-1')).toBeUndefined()
-		expect(heldPasscodeFor('0x' + '2'.repeat(40), 'CT-9')).toBeUndefined()
+		expect(heldPasscodeFor(C1)).toBeUndefined()
+		expect(heldPasscodeFor(C3)).toBeUndefined()
 	})
 	it('a synced cipher after a terminal refusal leaves no hold behind', () => {
-		afterCipherSync(EOA, 'CT-1', '482913', { kind: 'failed', retryable: false })
-		expect(heldPasscodeFor(EOA, 'CT-1')).toBeUndefined()
+		afterCipherSync(C1, '482913', { kind: 'failed', retryable: false })
+		expect(heldPasscodeFor(C1)).toBeUndefined()
 	})
 })
 

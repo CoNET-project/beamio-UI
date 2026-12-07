@@ -33,13 +33,13 @@ const nativeUnlockDeps = (): UiUnlockNativeDeps => ({
 		return answer.kind === 'payload' ? answer.payload : null
 	},
 	readCipher: () => readPageCipherEnvelope(),
-	syncCipher: async (cipher, eoa, passcode) => {
-		const outcome = await shellMnemonicSync.syncCipher(cipher, eoa, passcode)
+	syncCipher: async (cipher, passcode) => {
+		const outcome = await shellMnemonicSync.syncCipher(cipher, passcode)
 		const synced = outcome.kind === 'synced'
-		afterCipherSync(eoa, String(cipher.ct ?? ''), passcode, outcome)
+		afterCipherSync(cipher, passcode, outcome)
 		// C20 (decision 12): an unconfirmed passcode sync is resent with its passcode through the pending-sync mechanism. A closed refusal and a superseded
 		// answer are not handed over: nothing would change by a resend.
-		if (!synced && passcode !== undefined && shouldHandOverCipher(outcome)) handOffSyncPending(cipher, eoa, passcode)
+		if (!synced && passcode !== undefined && shouldHandOverCipher(outcome)) handOffSyncPending(cipher, passcode)
 		return outcome
 	},
 })

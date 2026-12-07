@@ -2,7 +2,7 @@
  * M6 (passcode-preserving unlock sync, spec v3): the PWA side, cases MP-01 .. MP-18 at the unit level (the sync mechanism with synthetic
  * credentials; the gate-level start paths are covered by the AppEntryGate suites).
  *
- * After the page unlock of a passcode account the page sends ONE pwaWalletSync{eoa, cipher, passcode, seq} and never the decrypted phrase.
+ * After the page unlock of a passcode account the page sends ONE pwaWalletSync{cipher, passcode, seq} and never the decrypted phrase.
  * A synced answer (ok, including an account switch) is a success; a refusal, a read fault, a timeout or no answer is a pending sync recorded
  * by the sync itself. Nothing is deleted or onboarded, there is no fallback to a plaintext phrase, and the passcode lives only in the one request.
  */
@@ -13,18 +13,19 @@ import { getShellSyncState, resetShellSyncStatus } from './shellSyncStatus'
 
 const EOA = '0x1111111111111111111111111111111111111111'
 const PASSCODE = '482915'
-const CIPHER = { v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'c2FsdA==', iv: 'aXY=', ct: 'Y3Q=', eoa: EOA }
+// D142 B2 (D-06): the V4 envelope carries no account; the cipher is sent as stored.
+const CIPHER = { v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32', salt: 'c2FsdA==', iv: 'aXY=', ct: 'Y3Q=' }
 
 type Sent = Array<Record<string, unknown>>
 
 const make = (reply: unknown | (() => never), opts?: { cipher?: Record<string, unknown> | null; capabilities?: string[]; answered?: boolean }) => {
 	const sent: Sent = []
-	const syncCalls: Array<{ cipher: Record<string, unknown>; eoa: string; passcode: string }> = []
+	const syncCalls: Array<{ cipher: Record<string, unknown>; passcode: string }> = []
 	const logs: string[] = []
 	const sync = createShellMnemonicSync({
 		send: async () => 'ok',
 		sendCipher: async (_tx, cipher, passcode) => {
-			syncCalls.push({ cipher, eoa: String((cipher as { eoa?: unknown }).eoa), passcode: String(passcode) })
+			syncCalls.push({ cipher, passcode: String(passcode) })
 			if (typeof reply === 'function') (reply as () => never)()
 			return reply as never
 		},
@@ -38,7 +39,7 @@ const make = (reply: unknown | (() => never), opts?: { cipher?: Record<string, u
 		probe: async () => ({ answered: opts?.answered ?? true, capabilities: opts?.capabilities ?? [] }),
 		send: async (cmd: Record<string, unknown>) => { sent.push(cmd); return null },
 		readCipher: async () => (opts && 'cipher' in opts ? opts.cipher ?? null : CIPHER),
-		syncCipher: (cipher: Record<string, unknown>, eoa: string, passcode: string) => sync.syncCipher(cipher, eoa, passcode),
+		syncCipher: (cipher: Record<string, unknown>, passcode: string) => sync.syncCipher(cipher, passcode),
 	}
 	return { deps, sent, syncCalls, logs }
 }
@@ -49,7 +50,7 @@ describe('MP-01 / MP-02: the unlock of a passcode account sends one pwaWalletSyn
 	it('entry (shell without the capability): one cipher+passcode sync, no passcodeUnlock, continue', async () => {
 		const m = make({ code: 'ok' })
 		await expect(afterUiUnlock({ shell: true, eoa: EOA, passcode: PASSCODE }, m.deps)).resolves.toBe('continue')
-		expect(m.syncCalls).toEqual([{ cipher: CIPHER, eoa: EOA, passcode: PASSCODE }])
+		expect(m.syncCalls).toEqual([{ cipher: CIPHER, passcode: PASSCODE }])
 		expect(m.sent).toEqual([]) // no passcodeUnlock, no passcodeStatus, no phrase command
 		expect(getShellSyncState().kind).toBe('synced')
 	})
@@ -167,7 +168,7 @@ describe('M6 v3.3: a refused store-only sync is settled by the next unlock, whic
 			nextSeq: (() => { let n = 0; return () => ++n })(),
 		})
 		const NEW_ENVELOPE = { ...CIPHER, ct: 'Q1RfTkVX' }
-		const background = await sync.syncCipher(NEW_ENVELOPE, EOA)
+		const background = await sync.syncCipher(NEW_ENVELOPE)
 		expect(background).toMatchObject({ kind: 'failed', code: 'bad_request', retryable: false })
 		expect(calls).toEqual([{ withPasscode: false, ct: 'Q1RfTkVX' }]) // sent once, no retry
 		expect(getShellSyncState().kind).toBe('failed')
@@ -175,7 +176,7 @@ describe('M6 v3.3: a refused store-only sync is settled by the next unlock, whic
 			probe: async () => ({ answered: true, capabilities: [] as string[] }),
 			send: async () => null,
 			readCipher: async () => NEW_ENVELOPE as Record<string, unknown>,
-			syncCipher: (c: Record<string, unknown>, e: string, p: string) => sync.syncCipher(c, e, p),
+			syncCipher: (c: Record<string, unknown>, p: string) => sync.syncCipher(c, p),
 		}
 		await expect(afterUiUnlock({ shell: true, eoa: EOA, passcode: PASSCODE }, deps)).resolves.toBe('continue')
 		expect(calls[1]).toEqual({ withPasscode: true, ct: 'Q1RfTkVX' })

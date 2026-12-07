@@ -5,6 +5,7 @@
  *
  * The bridge command is `pwaWalletSync` (spec r2.5.x item 46(4)); its number comes from the shared, persistent sequence (shellTxSeq).
  * No bridge is set in a browser, so a browser build never calls one.
+ * D142 B2 (D-03): neither sync takes an account. A phrase is sent when it qualifies; a cipher is sent as stored.
  */
 
 import { nextShellTxSeq } from './shellTxSeq'
@@ -35,8 +36,8 @@ export type SyncOutcome =
 export type ShellSyncCode = Exclude<ShellSyncAnswer, 'ok'>
 
 export type ShellMnemonicSyncDeps = {
-	/** Sends one transaction over the bridge and returns the reply code. A throw counts as `no_answer`. */
-	send: (command: string, txId: number, mnemonic: string, eoa: string) => Promise<ShellSyncAnswer | { code: ShellSyncAnswer; reason?: string }>
+	/** Sends one transaction over the bridge and returns the reply code. A throw counts as `no_answer`. D142 B2 (D-03): no account is sent. */
+	send: (command: string, txId: number, mnemonic: string) => Promise<ShellSyncAnswer | { code: ShellSyncAnswer; reason?: string }>
 	/** Re-reads the native state (nativeMnemonicPreread) after a failed write, before another try (spec §十一, §57(2)). Optional. */
 	reread?: (seq: number) => Promise<'valid' | 'absent' | 'unknown'>
 	/** Retry delays after each failed send. The number of retries is the length of this list. */
@@ -46,9 +47,6 @@ export type ShellMnemonicSyncDeps = {
 	log: (message: string) => void
 	/** False when no trusted bridge exists (a browser build): no call is made. */
 	bridgeAvailable: () => boolean
-	/** Called once a sync is confirmed `ok`, with the EOA the page sent with the confirmed write (r95: the native EOA hint). It never
-	 *  changes the sync result: a throw here is ignored. Optional. */
-	onSynced?: (eoa: string) => void
 	/** The transaction number of a sync: shared and persistent in the app (shellTxSeq); a local counter when not given (tests). */
 	nextSeq?: () => number
 	/** The cipher request (spec 30.1 / §29 section 6): one transaction; the default is sendPwaWalletSyncCipher. Optional (tests). */
@@ -56,23 +54,23 @@ export type ShellMnemonicSyncDeps = {
 }
 
 export type ShellMnemonicSync = {
-	sync: (mnemonic: string, eoa: string) => Promise<SyncOutcome>
-	/** The v3 cipher sync (spec 30.1 and 2.3): synced only on the shell's read-back confirmation (stored, readback match). The cipher is sent exactly as stored. */
-	syncCipher: (cipher: Record<string, unknown>, eoa: string, passcode?: string) => Promise<SyncOutcome>
+	/** D142 B2 (D-03): the phrase alone; it is sent only when it qualifies (a BIP-39 phrase that derives an address). */
+	sync: (mnemonic: string) => Promise<SyncOutcome>
+	/** The cipher sync (spec 30.1 and 2.3): synced only on the shell's read-back confirmation (stored, readback match). The cipher is sent exactly as stored. */
+	syncCipher: (cipher: Record<string, unknown>, passcode?: string) => Promise<SyncOutcome>
 }
 
 /**
- * r92 step 6 (P2, draft 24.2): the page sends its mnemonic to the shell only when the page's own evidence is valid: the phrase derives to
- * the EOA it reports (BIP-39, m/44'/60'/0'/0/0). Unknown, a confirmed empty store, or a phrase that does not derive gives nothing.
+ * r92 step 6 (P2, draft 24.2): the page sends its mnemonic to the shell only when the page's own evidence is valid and the phrase qualifies (BIP-39,
+ * it derives an address). Unknown, a confirmed empty store, or a phrase that does not derive gives nothing.
+ * D142 B2 (D-03, D-04): the result carries the phrase and whether the account has a passcode, as the read reported it. It carries no account
+ * field: an account is derived from the phrase where one is needed. An evidence without a known passcode state counts as a passcode account.
  */
-export function pageSyncPayload(evidence: { kind: string; phrase?: string; eoa?: string; nativeValidated?: boolean }): { phrase: string; eoa: string } | null {
+export function pageSyncPayload(evidence: { kind: string; phrase?: string; passcodeOn?: boolean }): { phrase: string; passcodeOn: boolean } | null {
 	if (evidence.kind !== 'valid') return null
 	const phrase = typeof evidence.phrase === 'string' ? evidence.phrase.trim() : ''
-	const eoa = typeof evidence.eoa === 'string' ? evidence.eoa.toLowerCase() : ''
-	if (!phrase || !eoa) return null
-	// r94: a native-validated copy carries the native EOA; the page does not derive it again
-	if (evidence.nativeValidated === true) return { phrase, eoa }
-	return mnemonicEoa(phrase) === eoa ? { phrase, eoa } : null
+	if (!phrase || !mnemonicEoa(phrase)) return null
+	return { phrase, passcodeOn: evidence.passcodeOn !== false }
 }
 
 export function createShellMnemonicSync(deps: ShellMnemonicSyncDeps): ShellMnemonicSync {
@@ -82,12 +80,12 @@ export function createShellMnemonicSync(deps: ShellMnemonicSyncDeps): ShellMnemo
 	let localCount = 0
 	const nextSeq = deps.nextSeq ?? (() => ++localCount)
 	return {
-		async sync(mnemonic: string, eoa: string): Promise<SyncOutcome> {
+		async sync(mnemonic: string): Promise<SyncOutcome> {
 			// one number for the whole sync: a retry is sent with the same number (the shell accepts it again)
 			const tx = nextSeq()
 			latest = tx
-			// r92 step 6 (P2): an empty phrase or an EOA that is not an address is never sent (no empty write reaches the store)
-			if (!mnemonic.trim() || !/^0x[0-9a-fA-F]{40}$/.test(eoa)) return { kind: 'unavailable', tx }
+			// r92 step 6 (P2): a phrase that does not qualify is never sent (no empty or invalid write reaches the store). D142 B2 (D-03).
+			if (!mnemonic.trim() || !mnemonicEoa(mnemonic.trim())) return { kind: 'unavailable', tx }
 			if (!deps.bridgeAvailable()) return { kind: 'unavailable', tx }
 			// a user retry after a failed write: the native state is read again first; unknown holds, nothing is sent
 			if (writeFailedPending && deps.reread) {
@@ -110,7 +108,7 @@ export function createShellMnemonicSync(deps: ShellMnemonicSyncDeps): ShellMnemo
 				let answer: ShellSyncAnswer
 				reason = undefined
 				try {
-					const reply = await deps.send(SHELL_MNEMONIC_SYNC_COMMAND, tx, mnemonic, eoa)
+					const reply = await deps.send(SHELL_MNEMONIC_SYNC_COMMAND, tx, mnemonic)
 					answer = typeof reply === 'string' ? reply : reply.code
 					reason = typeof reply === 'string' ? undefined : reply.reason
 				} catch {
@@ -121,11 +119,6 @@ export function createShellMnemonicSync(deps: ShellMnemonicSyncDeps): ShellMnemo
 				if (answer === 'ok') {
 					writeFailedPending = false
 					setShellSyncState({ kind: 'synced' })
-					try {
-						deps.onSynced?.(eoa)
-					} catch {
-						/* the hint is a side effect; the sync result stands */
-					}
 					return { kind: 'synced', tx }
 				}
 				code = answer
@@ -145,11 +138,12 @@ export function createShellMnemonicSync(deps: ShellMnemonicSyncDeps): ShellMnemo
 			deps.log(`[shellMnemonicSync] transaction ${tx} not confirmed (${code}); the home is unchanged`)
 			setShellSyncState({ kind: 'failed', code, retryable, reason })
 			return { kind: 'failed', tx, code, retryable, reason }
-			},
-		async syncCipher(cipher: Record<string, unknown>, eoa: string, passcode?: string): Promise<SyncOutcome> {
+		},
+		async syncCipher(cipher: Record<string, unknown>, passcode?: string): Promise<SyncOutcome> {
 			const tx = nextSeq()
 			latest = tx
-			if (!cipher || typeof cipher !== 'object' || !/^0x[0-9a-fA-F]{40}$/.test(eoa)) return { kind: 'unavailable', tx }
+			// D142 B2 (D-03): an envelope is sent as stored; it carries no account to check (a V4 envelope has none)
+			if (!cipher || typeof cipher !== 'object') return { kind: 'unavailable', tx }
 			if (!deps.bridgeAvailable()) return { kind: 'unavailable', tx }
 			const send = deps.sendCipher ?? ((t: number, c: Record<string, unknown>, p?: string) => sendPwaWalletSyncCipher(SHELL_MNEMONIC_SYNC_COMMAND, t, c, p))
 			// a request that carries the passcode is sent once: the passcode is used for this one request only and is never retried or logged
@@ -214,10 +208,10 @@ export async function rereadNativeAccountState(): Promise<'valid' | 'absent' | '
 /** The app-wide sync. It is started after the home is entered and never awaited by the route. */
 export const shellMnemonicSync: ShellMnemonicSync = createShellMnemonicSync({
 	// r94: the production request goes over the shell transport (window or iOS chat); a test or a shell may install another sender.
-	send: (command, txId, mnemonic, eoa) => {
+	send: (command, txId, mnemonic) => {
 		// one counting line per legacy delivery (source tag and seq only; no phrase, no address)
 		publishNativePwaLog('info', `[syncSender] src=shellMnemonicSync.send seq=${txId}`)
-		return bridgeSender ? bridgeSender(command, txId, mnemonic, eoa) : sendPwaWalletSync(command, txId, mnemonic)
+		return bridgeSender ? bridgeSender(command, txId, mnemonic) : sendPwaWalletSync(command, txId, mnemonic)
 	},
 	reread: () => rereadNativeAccountState(),
 	retryDelaysMs: RETRY_DELAYS_MS,
@@ -228,9 +222,4 @@ export const shellMnemonicSync: ShellMnemonicSync = createShellMnemonicSync({
 	},
 	bridgeAvailable: () => bridgeSender !== null || pwaWalletSyncTransportAvailable(),
 	nextSeq: nextShellTxSeq,
-	// r95: a confirmed sync records the account EOA as the native EOA hint (the native wallet's public address). The module is loaded
-	// lazily so this file does not import the native wallet statically.
-	onSynced: (eoa) => {
-		void import('./nativeWallet').then((m) => m.rememberNativeEoa(eoa)).catch(() => undefined)
-	},
 })

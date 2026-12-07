@@ -19,16 +19,17 @@ export function decideValidCipherRoute(sessionUnlocked: boolean): ValidCipherRou
 
 export type PathAView = 'idle' | 'pending' | 'syncing' | 'failed' | 'awaiting_init' | 'ready'
 
+/** The page's first-entry evidence carries no account (D142 B2, D-06): an account is derived from a mnemonic where one is needed, never read here. */
 export type PageForFirstHome =
-	| { kind: 'valid'; eoa: string; phrase: string }
-	| { kind: 'valid_cipher'; eoa: string; cipher: Record<string, unknown> }
+	| { kind: 'valid'; phrase: string }
+	| { kind: 'valid_cipher'; cipher: Record<string, unknown> }
 	| { kind: 'unknown' }
 	| { kind: 'none' }
 
 export type FirstHomeAction =
 	| { kind: 'skip'; reason: 'not_shell' | 'path_a_owns' | 'confirmed' }
-	| { kind: 'send_plain'; eoa: string; phrase: string }
-	| { kind: 'send_cipher'; eoa: string; cipher: Record<string, unknown>; passcode: string }
+	| { kind: 'send_plain'; phrase: string }
+	| { kind: 'send_cipher'; cipher: Record<string, unknown>; passcode: string }
 	| { kind: 'retry'; reason: 'page_unknown' }
 	| { kind: 'hold'; reason: 'passcode_not_in_memory' | 'passcode_account_plain' }
 	| { kind: 'none'; reason: 'no_page_mnemonic' }
@@ -51,41 +52,41 @@ export function decideFirstHomeSync(input: {
 	if (input.alreadyConfirmed) return { kind: 'skip', reason: 'confirmed' }
 	if (input.page.kind === 'valid') {
 		if (input.passcodeAccount) return { kind: 'hold', reason: 'passcode_account_plain' }
-		return { kind: 'send_plain', eoa: input.page.eoa, phrase: input.page.phrase }
+		return { kind: 'send_plain', phrase: input.page.phrase }
 	}
 	if (!input.heldPasscode) return { kind: 'hold', reason: 'passcode_not_in_memory' }
-	return { kind: 'send_cipher', eoa: input.page.eoa, cipher: input.page.cipher, passcode: input.heldPasscode }
+	return { kind: 'send_cipher', cipher: input.page.cipher, passcode: input.heldPasscode }
 }
-
-const accountKey = (eoa: string): string => String(eoa || '').trim().toLowerCase()
 
 /**
- * The passcode of a pending cipher sync, in memory only, per account, bound to the ciphertext it was held with (C21, decision 18).
- * A hold is used only for that same ciphertext; any other ciphertext discards it.
+ * The envelope tuple `v|salt|iv|ct` (D142 B2, D-01): the key of a held passcode and of a confirmed cipher. It is held in memory only, never stored,
+ * written to a record or logged. Two envelopes with the same ct but another salt are two keys.
  */
-const heldPasscodes = new Map<string, { ct: string; passcode: string }>()
-/** The cipher syncs this process has seen confirmed by the shell, keyed by account and ciphertext. */
+export function cipherKey(cipher: Record<string, unknown>): string {
+	const c = cipher ?? {}
+	return [c.v, c.salt, c.iv, c.ct].map((x) => String(x ?? '')).join('|')
+}
+
+/**
+ * The passcode of a pending cipher sync, in memory only, keyed by the envelope it was held with (C21, decision 18). A hold is used only for that
+ * same envelope: any other envelope has no hold.
+ */
+const heldPasscodes = new Map<string, string>()
+/** The cipher syncs this process has seen confirmed by the shell, keyed by the envelope tuple. */
 const confirmedCiphers = new Set<string>()
 
-export function holdPasscodeForSync(eoa: string, passcode: string, ct: string): void {
-	if (!eoa || !passcode) return
-	heldPasscodes.set(accountKey(eoa), { ct: String(ct), passcode })
+export function holdPasscodeForSync(cipher: Record<string, unknown>, passcode: string): void {
+	if (!cipher || !passcode) return
+	heldPasscodes.set(cipherKey(cipher), passcode)
 }
 
-/** The held passcode for this ciphertext, or undefined. A hold for another ciphertext is dropped here. */
-export function heldPasscodeFor(eoa: string, ct: string): string | undefined {
-	const key = accountKey(eoa)
-	const held = heldPasscodes.get(key)
-	if (!held) return undefined
-	if (held.ct !== String(ct)) {
-		heldPasscodes.delete(key)
-		return undefined
-	}
-	return held.passcode
+/** The held passcode for this envelope, or undefined. */
+export function heldPasscodeFor(cipher: Record<string, unknown>): string | undefined {
+	return heldPasscodes.get(cipherKey(cipher))
 }
 
-export function releasePasscodeForSync(eoa: string): void {
-	heldPasscodes.delete(accountKey(eoa))
+export function releasePasscodeForSync(cipher: Record<string, unknown>): void {
+	heldPasscodes.delete(cipherKey(cipher))
 }
 
 /** Every hold of this process is released (sign-out, a passcode change or disable). */
@@ -97,19 +98,19 @@ export function releaseAllPasscodeHolds(): void {
  * A resend is sent only when the page's current ciphertext is the one it was held with (C21). `wait` when the page record cannot be read
  * right now (null): the hold is kept and the next attempt asks again. Any other ciphertext discards the hold.
  */
-export function decideHeldCipherSend(input: { sendCt: string; currentCt: string | null }): 'send' | 'discard' | 'wait' {
-	if (input.currentCt === null) return 'wait'
-	return input.currentCt === String(input.sendCt) ? 'send' : 'discard'
+export function decideHeldCipherSend(input: { sendCipher: Record<string, unknown>; currentCipher: Record<string, unknown> | null }): 'send' | 'discard' | 'wait' {
+	if (input.currentCipher === null) return 'wait'
+	return cipherKey(input.currentCipher) === cipherKey(input.sendCipher) ? 'send' : 'discard'
 }
 
 /**
  * A pending hand-over holds the passcode with its ciphertext and hands it to the registered mechanism. When nothing takes it (no
  * mechanism registered), the passcode is released at once (C21).
  */
-export function handOffWithPasscodeHold(input: { eoa: string; ct: string; passcode: string; handOff: () => boolean }): boolean {
-	holdPasscodeForSync(input.eoa, input.passcode, input.ct)
+export function handOffWithPasscodeHold(input: { cipher: Record<string, unknown>; passcode: string; handOff: () => boolean }): boolean {
+	holdPasscodeForSync(input.cipher, input.passcode)
 	const taken = input.handOff()
-	if (!taken) releasePasscodeForSync(input.eoa)
+	if (!taken) releasePasscodeForSync(input.cipher)
 	return taken
 }
 
@@ -120,12 +121,12 @@ export function forgetConfirmedCiphers(): void {
 	confirmedCiphers.clear()
 }
 
-export function markCipherConfirmed(eoa: string, ct: string): void {
-	confirmedCiphers.add(`${accountKey(eoa)}|${String(ct)}`)
+export function markCipherConfirmed(cipher: Record<string, unknown>): void {
+	confirmedCiphers.add(cipherKey(cipher))
 }
 
-export function isCipherConfirmed(eoa: string, ct: string): boolean {
-	return confirmedCiphers.has(`${accountKey(eoa)}|${String(ct)}`)
+export function isCipherConfirmed(cipher: Record<string, unknown>): boolean {
+	return confirmedCiphers.has(cipherKey(cipher))
 }
 
 /**
@@ -134,21 +135,20 @@ export function isCipherConfirmed(eoa: string, ct: string): boolean {
  * passcode held with its ciphertext for the resend. A store-only attempt (no passcode) holds nothing.
  */
 export function afterCipherSync(
-	eoa: string,
-	ct: string,
+	cipher: Record<string, unknown>,
 	passcode: string | undefined,
 	outcome: { kind: string; retryable?: boolean },
 ): void {
 	if (outcome.kind === 'synced') {
-		markCipherConfirmed(eoa, ct)
-		releasePasscodeForSync(eoa)
+		markCipherConfirmed(cipher)
+		releasePasscodeForSync(cipher)
 		return
 	}
 	if (outcome.kind === 'failed' && outcome.retryable !== true) {
-		releasePasscodeForSync(eoa)
+		releasePasscodeForSync(cipher)
 		return
 	}
-	if (passcode) holdPasscodeForSync(eoa, passcode, ct)
+	if (passcode) holdPasscodeForSync(cipher, passcode)
 }
 
 /**

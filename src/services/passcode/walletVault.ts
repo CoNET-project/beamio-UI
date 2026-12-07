@@ -226,8 +226,6 @@ function copyData(data: Loose): Loose {
 	return { ...data, profiles }
 }
 
-// The disable path's sync account (A-07) is still the keyID here: it moves to B2 with syncPlain. Kept unchanged in B1.
-const primaryAcct = (data: Loose): string => String(flatProfiles(data.profiles)[0]?.keyID ?? '').toLowerCase()
 
 /** D142 B1 (A-06): the account of a record is the address of its mnemonic, never the keyID. '' when the mnemonic yields none. */
 const mnemonicAcct = (data: Loose): string => {
@@ -440,7 +438,7 @@ export type SetResult =
 	| { ok: false; reason: 'weak'; problem: PasscodeReason }
 	| { ok: false; reason: 'locked' | 'error' | 'format' | 'no_passcode' | 'backoff' | 'wrong_passcode'; retryAfterMs?: number }
 	/** The record is written and read back, but the shell has not confirmed the first sync: not a completed set (f3 follow-up, item 3). */
-	| { ok: false; reason: 'sync_pending'; cipher: Loose; eoa: string }
+	| { ok: false; reason: 'sync_pending'; cipher: Loose }
 
 /**
  * The first pwaWalletSync with the passcode (set or change). Injected by the product path (beamio.ts, f2's cipher sender); absent in
@@ -501,7 +499,7 @@ export async function setWalletPasscode(stores: WalletStores, passcode: string, 
 			return { ok: true }
 		}
 		// the record was written and read back before the sync: the set is pending, not complete (the UI must not show it as on)
-		if (outcome === 'sync_not_completed' && sealed) return { ok: false, reason: 'sync_pending', cipher: sealed, eoa: acct }
+		if (outcome === 'sync_not_completed' && sealed) return { ok: false, reason: 'sync_pending', cipher: sealed }
 		return { ok: false, reason: 'error' }
 	} catch {
 		return { ok: false, reason: 'error' }
@@ -532,7 +530,7 @@ export async function disableWalletPasscode(
 	stores: WalletStores,
 	passcode: string,
 	now = Date.now(),
-	syncPlain?: (phrase: string, eoa: string) => void,
+	syncPlain?: (phrase: string) => void,
 ): Promise<{ ok: true } | UnlockResult | { ok: false; reason: 'error' }> {
 	// Order (decision, f2 passcodeDisableSync): verify the passcode → write the plaintext and read it back → replace the
 	// ciphertext (the plain write replaces it; this step confirms no wrapped secret is left) → clear the cooldown → background pwaWalletSync.
@@ -540,9 +538,7 @@ export async function disableWalletPasscode(
 	let unlocked: UnlockResult = { ok: false, reason: 'error' }
 	let plain: Loose | null = null
 	try {
-		const init = await probeRead(stores)
-		const eoa = init ? primaryAcct(init) : ''
-		const outcome = await disablePasscodeThenSync(passcode, eoa, {
+		const outcome = await disablePasscodeThenSync(passcode, {
 			verifyPasscode: async () => {
 				unlocked = await unlockCore(stores, passcode, now, false)
 				if (!unlocked.ok) return null
@@ -567,8 +563,8 @@ export async function disableWalletPasscode(
 			clearCooldown: async () => {
 				await clearDeviceCounter(stores)
 			},
-			syncPlain: (phrase: string, eoa: string) => {
-				syncPlain?.(phrase, eoa)
+			syncPlain: (phrase: string) => {
+				syncPlain?.(phrase)
 			},
 		})
 		if (outcome === 'wrong_passcode') return unlocked.ok ? { ok: false, reason: 'error' } : unlocked
