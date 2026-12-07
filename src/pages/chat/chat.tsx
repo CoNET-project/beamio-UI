@@ -322,24 +322,25 @@ type ReactionKey = typeof REACTIONS[number]["key"]
 
 /** A shell send that found no entry nodes waits this long for the chat start (180 s), and asks again every 5 s. */
 /**
- * Pre-connect cancel sender (Chat call protocol §5A). A caller that hangs up or times out before the callee answers
- * posts one plaintext voice_end_v1 through the page's own browser send path, once per call. A call this account did not place is
- * never cancelled here.
+ * Pre-connect cancel sender (Chat call protocol §5A). A caller that hangs up or times out before the callee answers posts one
+ * plaintext voice_end_v1 through the page's own browser send path, once per call. Unless the caller is already known, the
+ * call must be recorded as outgoing here: a call this account did not place is never cancelled.
  */
 async function sendPreconnectCancelOnce(
-	offer: { callId?: string; sessionId?: string; from?: string; to?: string; expiresAt?: number } | null | undefined,
+	offer: { callId?: string; sessionId?: string; to?: string; expiresAt?: number },
 	privateKey: string,
 	chats: Array<{ address?: string; chatData?: { publicArmored?: string; routersArmoreds?: string } }> | undefined,
 	nodes: Parameters<typeof sendMessage>[3],
+	callRows: ReadonlyArray<{ callId?: string; sessionId?: string; direction?: string }> | null,
 ): Promise<void> {
-	if (!offer || !privateKey) return
+	if (!privateKey) return
 	const callId = String(offer.callId || '').trim()
 	const sessionId = String(offer.sessionId || '').trim()
 	const peer = String(offer.to || '').trim()
 	const expiresAt = Number(offer.expiresAt)
 	if (!callId || !sessionId || !peer || !Number.isFinite(expiresAt) || expiresAt <= 0) return
+	if (callRows && !callRows.some(row => sameCallId(row.callId, callId) && sameCallId(row.sessionId, sessionId) && row.direction === 'outgoing')) return
 	const selfAddress = new ethers.Wallet(privateKey).address
-	if (String(offer.from || '').toLowerCase() !== selfAddress.toLowerCase()) return
 	if (!claimPreconnectCancelSend(callId, sessionId)) return
 	const { peerPgp } = await resolvePeerVoiceMaterialAsync(chats, peer, privateKey)
 	if (!peerPgp) return
@@ -3317,6 +3318,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 						endedAt,
 					})
 				}
+				if (channel) void sendPreconnectCancelRef.current({ callId: channel.signal.callId, sessionId: channel.sessionId, to: toAddress, expiresAt: channel.signal.expiresAt }, true)
 				if (!browserCall) void controller.end(true)
 				return
 			}
@@ -4514,7 +4516,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}, async () => {
 			// Pre-connect cancel (Chat call protocol §5A): an unanswered caller's hang-up (page key or browser) or ring timeout sends the pre-connect cancel.
 			if (!browserEnd && offerForHangup?.proto === 4 && !wasConnectedHangup && (notifyPeer || requestedStatus === 'timed_out')) {
-				await sendPreconnectCancelOnce(offerForHangup, privateKey, profiles?.[0]?.chats, allNodes)
+				await sendPreconnectCancelOnce({ ...offerForHangup, to: toAddress }, privateKey, profiles?.[0]?.chats, allNodes, callRowsForCancel())
 			}
 			// Browser end and Forget are owned by the lifecycle; the native host owns V4 signing.
 			if (browserEnd) return
@@ -4619,6 +4621,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const incoming=lookupIncomingVoiceOffer(detail.callId,detail.sessionId)
 			if ((!current || current.proto!==4 || !sameCallId(current.callId,detail.callId) || !sameCallId(current.sessionId,detail.sessionId)) &&
 				(!incoming || incoming.proto!==4)) return
+			if (detail.cause === 'local_hangup' && !voiceCallAnsweredRef.current && current && current.proto === 4 && sameCallId(current.callId, detail.callId) && sameCallId(current.sessionId, detail.sessionId)) {
+				void sendPreconnectCancelRef.current(current, false)
+			}
 			void endVoiceCall('ended',false,{callId:detail.callId,sessionId:detail.sessionId}).then(()=>{
 				if(detail.cause==='connection_lost')setVoiceError('Call ended: connection lost')
 			})
@@ -4718,6 +4723,19 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			})
 		}
 	}, [endVoiceCall, incomingVoiceOffer, messages])
+
+	useEffect(() => {
+		const onIncomingCancelled = (event: Event) => {
+			const detail = (event as CustomEvent<{ callId?: string; sessionId?: string }>).detail
+			if (!detail?.callId || !detail.sessionId) return
+			const ringing = Boolean(incomingVoiceOffer) && sameCallId(incomingVoiceOffer?.callId, detail.callId) && sameCallId(incomingVoiceOffer?.sessionId, detail.sessionId)
+			if (!ringing && incomingVoiceAction !== 'accepting') return
+			setIncomingVoiceOffer(null)
+			void endVoiceCall('cancelled', false, { callId: detail.callId, sessionId: detail.sessionId, peerAddress: incomingVoiceOffer?.from })
+		}
+		window.addEventListener('beamio-voice-incoming-cancelled', onIncomingCancelled)
+		return () => window.removeEventListener('beamio-voice-incoming-cancelled', onIncomingCancelled)
+	}, [endVoiceCall, incomingVoiceAction, incomingVoiceOffer])
 
 	const toggleVoiceCallMute = useCallback(() => {
 		const nextMuted = !voiceCallMuted
@@ -4828,6 +4846,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}
 	}, [endVoiceCall, messages, voiceCallState])
 
+	// Row reader and sender for the effects and the dial path; they read the same page state the hang-up path reads.
+	const callRowsForCancel = (): ReadonlyArray<{ callId?: string; sessionId?: string; direction?: string }> =>
+		(CoNET_Data?.profiles?.[0]?.phoneCalls ?? profiles?.[0]?.phoneCalls ?? []) as ReadonlyArray<{ callId?: string; sessionId?: string; direction?: string }>
+	const sendPreconnectCancelRef = useRef<(offer: { callId?: string; sessionId?: string; to?: string; expiresAt?: number }, callerKnown: boolean) => Promise<void>>(async () => {})
+	sendPreconnectCancelRef.current = (offer, callerKnown) => sendPreconnectCancelOnce(
+		{ ...offer, to: offer.to || toAddress }, privateKey, profiles?.[0]?.chats, allNodes, callerKnown ? null : callRowsForCancel(),
+	)
 	const endVoiceCallRef = useRef(endVoiceCall)
 	// The connected call is registered for the App's native hang-up watcher (v66 §73), so it works without this page mounted.
 	// The registration ends when the call is no longer connected (any end path sets voiceCallAnswered back to false), so a
