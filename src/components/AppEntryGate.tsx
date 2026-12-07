@@ -802,8 +802,8 @@ export default function AppEntryGate() {
 	/**
 	 * Native G2 and no page wallet record: the page asks walletCredential once and keeps the sealed blob with the restored mnemonic in its
 	 * own record (1c). The mnemonic is written in the record's existing format: wrapForDisk wraps it on the way to the
-	 * store (device key, AES-GCM); in a shell the store is the native record. It is read back and must derive this native account; only
-	 * then does the page sync run (item 44). Nothing is stored for another account.
+	 * store (device key, AES-GCM). The store is the page's own IndexedDB record, written by persistPageIdbMnemonic. It is read back and must derive
+	 * this native account; only a verified write then runs the page sync. Nothing is stored for another account.
 	 */
 	const readPageRecordForCopy = () => checkStorageWithTransientRetry()
 	const restorePageCopy = async (eoa: string): Promise<PageCopyAction> => {

@@ -2913,8 +2913,8 @@ export type PageWritePermit =
   | 'recovery_completed'
 let pageWritePermit: PageWritePermit | null = null
 /**
- * Open only between allowRestoreWrite and endRestoreWriteWindow: the restore write that completes a restore (a native restore, a pre-read
- * adoption, a recovery or an onboarding restore). The gate opens on the read-back of that write, never by the window itself.
+ * Open only between allowRestoreWrite and endRestoreWriteWindow. Only createRecover opens it, for its one save of the account it has just
+ * created or recovered; that save may go through the closed gate. The permit is set by AppEntryGate after a read-back; the window never sets it.
  */
 let restoreWriteWindow = false
 let pageWriteDiscarded = 0
