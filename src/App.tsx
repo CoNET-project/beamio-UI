@@ -192,7 +192,7 @@ import { callAllowed } from '@/services/callCapability'
 import { mapServerError } from '@/locale/mapServerError'
 import { installPwaLifecycleRecovery } from '@/utils/pwaLifecycleRecovery'
 import { clearConnectedCallIfMatches, installNativeCallHangupWatcher, handleShellNativeCallHangup } from '@/utils/nativeCallHangup'
-import { INCOMING_VOICE_OFFER_AVAILABLE, voiceCallOfferRingingUntil, verifiedVoiceSignalFromLine, verifiedPreconnectCancelFromLine, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberedRingingV4Offers, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
+import { INCOMING_VOICE_OFFER_AVAILABLE, voiceCallOfferRingingUntil, verifiedVoiceSignalFromLine, verifiedPreconnectCancelFromLine, exactIncomingVoiceOffer, preconnectCancelRecordStatus, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberedRingingV4Offers, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
 
 /** bounds on the start path's side calls. A stalled call falls back and the start goes on (the UI is already shown). */
 const BOOT_PROVISION_TIMEOUT_MS = 8_000
@@ -2957,6 +2957,8 @@ function AppShell() {
 					signal?.type === 'voice_end_v1' &&
 					signal.sessionId
 				) {
+					// The retained offer is read before any effect below can forget it (Chat call protocol §5A record class).
+					const retainedCancelOffer = preconnectCancel ? exactIncomingVoiceOffer(signal.callId, signal.sessionId) : null
 					// Once connected, only authenticated media hangup may end the peer call.
 					const endRow = findPhoneCallByIds(Array.isArray(profile.phoneCalls) ? profile.phoneCalls : [], {
 						callId: signal.callId, sessionId: signal.sessionId,
@@ -2992,13 +2994,17 @@ function AppShell() {
 						sessionId: existing?.sessionId || signal.sessionId,
 						peerAddress: existing?.peerAddress || signAddr,
 						direction: existing?.direction ?? 'incoming',
-						// Hangup of a connected call is "ended"; only an unanswered ring is "cancelled".
-						status: phoneCallStatusForPeerHangup(existing),
+						// Hangup of a connected call is "ended"; only an unanswered ring is "cancelled" (a pre-connect cancel: record classes of §5A).
+						status: preconnectCancel ? preconnectCancelRecordStatus(retainedCancelOffer, Date.now()) : phoneCallStatusForPeerHangup(existing),
 						createdAt: existing?.createdAt ?? msg.timestamp,
 						endedAt: Number(signal.timestamp) || msg.timestamp,
 					})
 					if (merged) {
 						profile.phoneCalls = replacePhoneCallInRows(callRows, merged)
+					}
+					// A verified pre-connect cancel also reaches the chat page, which releases an accept in flight.
+					if (preconnectCancel) {
+						window.dispatchEvent(new CustomEvent('beamio-voice-incoming-cancelled', { detail: { callId: signal.callId, sessionId: signal.sessionId } }))
 					}
 					voiceControlConsumed = true
 				}

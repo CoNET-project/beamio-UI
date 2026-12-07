@@ -703,6 +703,17 @@ export function makePreconnectCancelSignal(
 	}
 }
 
+/**
+ * The callee's record for a verified pre-connect cancel (Chat call protocol §5A): arrival at or after the ring deadline (createdAt + the ring
+ * timeout) records the timeout/missed class (`timed_out`); earlier arrival records `cancelled`. An offer whose creation time
+ * cannot be read records `cancelled`.
+ */
+export function preconnectCancelRecordStatus(offer: { createdAt?: unknown } | null | undefined, arrivedAtMs: number): 'timed_out' | 'cancelled' {
+	const createdMs = normalizeVoiceTimestampMs(offer?.createdAt)
+	if (!createdMs || !Number.isFinite(arrivedAtMs)) return 'cancelled'
+	return arrivedAtMs >= createdMs + INCOMING_CALL_RING_TIMEOUT_MS ? 'timed_out' : 'cancelled'
+}
+
 /** One send per call and session (a second hang-up of the same call is a no-op). Returns false when already claimed. */
 export function claimPreconnectCancelSend(callId: string, sessionId: string): boolean {
 	if (!callId || !sessionId) return false
