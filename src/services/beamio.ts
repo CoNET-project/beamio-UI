@@ -28,7 +28,7 @@ import { sendPwaWalletSyncCipher } from './pwaWalletSyncTransport'
 import { nextShellTxSeq } from './shellTxSeq'
 import { handOffSyncPending } from './passcode/syncPendingHandoff'
 import { handOffWithPasscodeHold, releaseAllPasscodeHolds } from './coldStartSync'
-import { idbKeyValueDb, passcodeAttemptRecordStore } from './passcode/passcodeWrapStore'
+import { clearOwedStore, idbKeyValueDb, passcodeAttemptRecordStore } from './passcode/passcodeWrapStore'
 import {
   changeWalletPasscode,
   disableWalletPasscode,
@@ -39,7 +39,7 @@ import {
   readPlainForVerify,
   readPlainForFloor,
   resetWalletSession,
-  clearDeviceCounter, setWalletPasscode,
+  clearDeviceCounterOrOwe, setWalletPasscode,
   unlockWalletPasscode,
   wrapForDisk,
   assertStoredSecretsKept,
@@ -1737,13 +1737,7 @@ const floorOptionsFor = (record: unknown): { keepMessages: boolean } => {
 /**
  * D142 B1 (J432 Q1): the one device counter is cleared after a save that landed. Best effort: a failed clear keeps the counter (fail closed); the save is not undone.
  */
-const clearDeviceCounterAfterSave = async (): Promise<void> => {
-  try {
-    await clearDeviceCounter(walletStores())
-  } catch {
-    publishNativePwaLog('warn', '[persistInitRecord] device counter not cleared after the save (kept, fail closed)')
-  }
-}
+const clearDeviceCounterAfterSave = (): Promise<void> => clearDeviceCounterOrOwe(walletStores(), 'save')
 
 export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void> => {
   if (isShellContext()) {
@@ -1897,6 +1891,7 @@ const walletStores = (boundDoc?: string): WalletStores => ({
   },
   // unit f3: the cooldown record per account (PWA IndexedDB, atomic update, read back)
   attemptsFor: (eoa: string) => passcodeAttemptRecordStore(idbKeyValueDb(), eoa),
+  clearOwed: () => clearOwedStore(idbKeyValueDb()),
 })
 
 /** Persist: the in-memory wallet is written wrapped (a locked passcode session refuses; see wrapForPersist). */

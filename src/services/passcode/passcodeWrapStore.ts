@@ -255,6 +255,28 @@ export function passcodeAttemptRecordStore(db: AtomicKeyValueDb, bucket: string)
 	}
 }
 
+/** The key of the owed device-counter clear (D142 B2, J432 Q1): one mark for the one device bucket, in the same passcode store. */
+export const CLEAR_OWED_KEY = 'passcodeClearOwed:device'
+
+/** The owed-clear mark: true while a device-counter clear failed and has not landed yet. A malformed mark reads as not owed (fail closed). */
+export interface ClearOwedRecordStore {
+	read(): Promise<boolean>
+	write(owed: boolean): Promise<void>
+}
+
+export function clearOwedStore(db: KeyValueDb): ClearOwedRecordStore {
+	return {
+		async read() {
+			const v = await db.get(CLEAR_OWED_KEY)
+			return !!v && typeof v === 'object' && (v as { owed?: unknown }).owed === true
+		},
+		async write(owed) {
+			if (owed) await db.put(CLEAR_OWED_KEY, { owed: true })
+			else await db.delete(CLEAR_OWED_KEY)
+		},
+	}
+}
+
 /** Test double (never used in production): an atomic in-memory store. Updates are queued, as IndexedDB serialises readwrite transactions. */
 export function memoryAtomicKeyValueDb(): AtomicKeyValueDb & { raw: Map<string, unknown> } {
 	const raw = new Map<string, unknown>()

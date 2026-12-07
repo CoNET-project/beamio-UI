@@ -10,7 +10,8 @@
 import { ethers } from 'ethers'
 import { checkPasscodePolicy, type PasscodeReason } from './passcodeRules'
 import { type AttemptState, ZERO_ATTEMPTS, afterFailure, afterRollback, gateAt, LOCK_MS } from './passcodeBackoff'
-import { PASSCODE_ATTEMPT_BUCKET, type AttemptRecordStore } from './passcodeWrapStore'
+import { PASSCODE_ATTEMPT_BUCKET, type AttemptRecordStore, type ClearOwedRecordStore } from './passcodeWrapStore'
+import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { mnemonicEoaVerdict } from '@/utils/consumerWalletGate'
 import { openMnemonicV3, openMnemonicV3WithKey, sealMnemonicV4WithKey } from './mnemonicCipherV3'
 import { disablePasscodeThenSync } from '../passcodeDisableSync'
@@ -88,6 +89,8 @@ export interface WalletStores {
 	writeMeta(m: WalletMeta): Promise<void>
 	/** The cooldown record of one counter bucket (PWA IndexedDB). Unit f3: the only counter of wrong passcodes. D142 B1: the bucket is the device. */
 	attemptsFor(bucket: string): AttemptRecordStore
+	/** The owed device-counter clear (D142 B2, J432 Q1): optional; a store without it never owes a clear. */
+	clearOwed?(): ClearOwedRecordStore
 }
 
 // ---------------------------------------------------------------------------
@@ -309,7 +312,8 @@ export type StartupResult =
 
 /** Reads the wallet for start-up. Passcode records report locked until unlockWalletPasscode succeeds. */
 export async function openWalletForStartup(stores: WalletStores, data: Loose): Promise<StartupResult> {
-	void stores
+	// D142 B2: a device-counter clear owed by an earlier failure is retried at this cold start (never throws; the open below is unchanged)
+	await retryOwedDeviceClear(stores)
 	try {
 		if (legacyRecordsIn(data)) return { status: 'error', reason: 'verify_failed' }
 		if (hasPlainSecrets(data)) return { status: 'loaded', data }
@@ -433,6 +437,41 @@ export async function clearDeviceCounter(stores: WalletStores): Promise<void> {
 	await stores.attemptsFor(PASSCODE_ATTEMPT_BUCKET).update(() => null)
 }
 
+/**
+ * D142 B2 (J432 Q1, J468): a clearing point that cannot clear the device counter only logs. The count stays (fail closed) and the clear is owed:
+ * the next clearing point or the next cold start clears it, and a clear that lands removes the owed mark. Never throws.
+ */
+export async function clearDeviceCounterOrOwe(stores: WalletStores, point: string): Promise<void> {
+	try {
+		await clearDeviceCounter(stores)
+	} catch {
+		publishNativePwaLog('warn', `[passcode] device counter not cleared at ${point} (kept, fail closed; retried at the next clearing point or cold start)`)
+		await markClearOwed(stores, true)
+		return
+	}
+	await markClearOwed(stores, false)
+}
+
+/** Writes the owed mark. A failed write is logged; it never touches the count. */
+async function markClearOwed(stores: WalletStores, owed: boolean): Promise<void> {
+	try {
+		await stores.clearOwed?.().write(owed)
+	} catch {
+		publishNativePwaLog('warn', '[passcode] owed device-counter clear mark not written')
+	}
+}
+
+/** The cold start (D142 B2): a clear owed by an earlier failure is retried once. Never throws; the open that follows is unchanged. */
+async function retryOwedDeviceClear(stores: WalletStores): Promise<void> {
+	let owed = false
+	try {
+		owed = (await stores.clearOwed?.().read()) === true
+	} catch {
+		owed = false
+	}
+	if (owed) await clearDeviceCounterOrOwe(stores, 'cold start')
+}
+
 export type SetResult =
 	| { ok: true }
 	| { ok: false; reason: 'weak'; problem: PasscodeReason }
@@ -494,8 +533,8 @@ export async function setWalletPasscode(stores: WalletStores, passcode: string, 
 			firstSyncWithPasscode: async (env, pc) => (firstSync ? firstSync(env as unknown as Loose, pc) : 'ok'),
 		})
 		if (outcome === 'complete') {
-			// clearing point 1 (D142 B1): a completed set clears the device counter. A failed clear keeps the count; the set itself stands.
-			await clearDeviceCounter(stores).catch(() => undefined)
+			// clearing point 1 (D142 B1, B2): a completed set clears the device counter; a failed clear only logs and is owed (the set itself stands).
+			await clearDeviceCounterOrOwe(stores, 'set')
 			return { ok: true }
 		}
 		// the record was written and read back before the sync: the set is pending, not complete (the UI must not show it as on)
@@ -560,9 +599,8 @@ export async function disableWalletPasscode(
 				return !!back && !hasWrappedSecrets(back)
 			},
 			// clearing point 2 (D142 B1): a completed disable clears the device counter (after the plaintext read-back)
-			clearCooldown: async () => {
-				await clearDeviceCounter(stores)
-			},
+			// D142 B2: a failed clear only logs and is owed; the disable stands (the plaintext is written and read back before this step)
+			clearCooldown: () => clearDeviceCounterOrOwe(stores, 'disable'),
 			syncPlain: (phrase: string) => {
 				syncPlain?.(phrase)
 			},
