@@ -175,6 +175,7 @@ import {
 } from '@/utils/chatGenericLinkPreview'
 import { ingestAaMultisigFromChat } from '@/utils/aaMultisigIngest'
 import { noteNativeCallAnswered as noteCallAnsweredHere } from '@/utils/voiceCallSession'
+import { claimPreconnectCancelSend, makePreconnectCancelSignal } from '@/utils/voiceCallSession'
 import { clearConnectedCallIfMatches, sendNativeV4HangupIntent, setConnectedCall } from '@/utils/nativeCallHangup'
 import { getAaMultisigTaskAny } from '@/utils/aaMultisigLocalStore'
 import {
@@ -320,6 +321,32 @@ const REACTIONS = [
 type ReactionKey = typeof REACTIONS[number]["key"]
 
 /** A shell send that found no entry nodes waits this long for the chat start (180 s), and asks again every 5 s. */
+/**
+ * Pre-connect cancel sender (Chat call protocol §5A). A caller that hangs up or times out before the callee answers
+ * posts one plaintext voice_end_v1 through the page's own browser send path, once per call. A call this account did not place is
+ * never cancelled here.
+ */
+async function sendPreconnectCancelOnce(
+	offer: { callId?: string; sessionId?: string; from?: string; to?: string; expiresAt?: number } | null | undefined,
+	privateKey: string,
+	chats: Array<{ address?: string; chatData?: { publicArmored?: string; routersArmoreds?: string } }> | undefined,
+	nodes: Parameters<typeof sendMessage>[3],
+): Promise<void> {
+	if (!offer || !privateKey) return
+	const callId = String(offer.callId || '').trim()
+	const sessionId = String(offer.sessionId || '').trim()
+	const peer = String(offer.to || '').trim()
+	const expiresAt = Number(offer.expiresAt)
+	if (!callId || !sessionId || !peer || !Number.isFinite(expiresAt) || expiresAt <= 0) return
+	const selfAddress = new ethers.Wallet(privateKey).address
+	if (String(offer.from || '').toLowerCase() !== selfAddress.toLowerCase()) return
+	if (!claimPreconnectCancelSend(callId, sessionId)) return
+	const { peerPgp } = await resolvePeerVoiceMaterialAsync(chats, peer, privateKey)
+	if (!peerPgp) return
+	const signal = makePreconnectCancelSignal({ callId, sessionId, from: selfAddress, to: peer, expiresAt })
+	await sendMessage(peerPgp, JSON.stringify(signal), privateKey, nodes, { beamioNoPush: true, pageDirect: true })
+}
+
 const SEND_NODE_WAIT_WINDOW_MS = 180_000
 const SEND_NODE_WAIT_REASK_MS = 5_000
 /** reactions, cancel and file sends wait this long (the read-page limit) for the chat start, then show a try-again state */
@@ -4485,6 +4512,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				sendNativeV4HangupIntent(nativeOffer.callId, nativeOffer.sessionId, shellPublicEoaOrEmpty().toLowerCase())
 			}
 		}, async () => {
+			// Pre-connect cancel (Chat call protocol §5A): an unanswered caller's hang-up (page key or browser) or ring timeout sends the pre-connect cancel.
+			if (!browserEnd && offerForHangup?.proto === 4 && !wasConnectedHangup && (notifyPeer || requestedStatus === 'timed_out')) {
+				await sendPreconnectCancelOnce(offerForHangup, privateKey, profiles?.[0]?.chats, allNodes)
+			}
 			// Browser end and Forget are owned by the lifecycle; the native host owns V4 signing.
 			if (browserEnd) return
 			if (!nativeV4Call && controller) {

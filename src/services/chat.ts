@@ -2403,7 +2403,7 @@ export const sendMessage = async (
 	text: string,
 	privateKeyArmor: string,
 	entryNodes: nodeInfo[],
-	opts?: { beamioNoPush?: boolean; mailboxRoutePublicKey?: string; recipientRouteArmored?: string; armor?: SendArmorContext; onReceipt?: (receipt: SendReceipt) => void; nativeSendId?: string; requireNativeArmorReuse?: boolean },
+	opts?: { beamioNoPush?: boolean; pageDirect?: boolean; mailboxRoutePublicKey?: string; recipientRouteArmored?: string; armor?: SendArmorContext; onReceipt?: (receipt: SendReceipt) => void; nativeSendId?: string; requireNativeArmorReuse?: boolean },
 ): Promise<boolean> => {
 	// unit e: the UI lock refuses the send before signing or any bridge request.
 	if (chatAccessRefused('send')) {
@@ -2436,7 +2436,8 @@ export const sendMessage = async (
 
 	// Native shell: only the native daemon sends (signs, encrypts, wraps to the
 	// mailbox, posts one entry at a time). It waits up to 10 s for the daemon.
-	if (isCashTreesNativeWebView()) {
+	// pageDirect (pre-connect cancel): the page posts this one line itself through the browser branch, not the native daemon.
+	if (isCashTreesNativeWebView() && !opts?.pageDirect) {
 		// IFACE-native-send-v1: the queue's armor context (the stored armor, the way to persist a new one), the recipient-key check for reuse and the receipt callback go down with the send, exactly as in the browser
 		// branch below; this branch no longer returns before the armor logic (the stored armor is the one that is posted again)
 		return sendChatViaNativeDaemon(
