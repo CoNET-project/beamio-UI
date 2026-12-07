@@ -2166,7 +2166,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const [voiceCallState, setVoiceCallState] = useState<'idle' | 'outgoing' | 'ended'>('idle')
 	const [voiceCallMuted, setVoiceCallMuted] = useState(false)
 	const [incomingVoiceAction, setIncomingVoiceAction] = useState<'idle' | 'accepting' | 'declining'>('idle')
-	// M3: the two ids of the call being accepted; a pre-connect cancel of another call must not end this one.
+	// The two ids of the call being accepted; a pre-connect cancel of another call must not end this one.
 	const incomingAcceptIdsRef = useRef<{ callId: string; sessionId: string } | null>(null)
 
 	// Safety net: permanent "No microphone" must never stick inside CashTrees shell
@@ -3270,7 +3270,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				peerRoute: route,
 				allNodes,
 				onOfferHanded: dialState.offerHanded,
-				// M1 b: the call ended after its offer was handed to the relay: that offer's pre-connect cancel is sent here.
+				// The call ended after its offer was handed to the relay: that offer's pre-connect cancel is sent here.
 				onEndedAfterOffer: offer => void sendPreconnectCancelRef.current(offer, true),
 				bindBrowserCall: browserCall ? identity => bindBrowserVoiceCall(browserCall, identity) : undefined,
 			})

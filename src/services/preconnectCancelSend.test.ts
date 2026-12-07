@@ -52,7 +52,7 @@ function offer(over: Partial<{ callId: string; sessionId: string; to: string; ex
 	return { callId: ids.callId, sessionId: ids.sessionId, to: PEER, expiresAt: Date.now() + 900_000, ...over }
 }
 
-describe('preconnectCancelDue: the caller decides when to send (M1 a)', () => {
+describe('preconnectCancelDue: the caller decides when to send', () => {
 	test('a page hang-up that notifies the peer sends, through the browser end too', () => {
 		expect(preconnectCancelDue({
 			browserEnd: { cause: 'local_hangup', notifyPeer: true, status: undefined },
@@ -90,8 +90,8 @@ describe('preconnectCancelDue: the caller decides when to send (M1 a)', () => {
 	})
 })
 
-describe('sendPreconnectCancelOnce: the send (M1 c, S1, S4)', () => {
-	test('a page-key caller sends one voice_end_v1 to the peer, with the dial route passed as recipientRouteArmored (M1 c)', async () => {
+describe('sendPreconnectCancelOnce: the send', () => {
+	test('a page-key caller sends one voice_end_v1 to the peer, with the dial route passed as recipientRouteArmored', async () => {
 		const o = offer()
 		const ok = await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })
 		expect(ok).toBe(true)
@@ -123,7 +123,7 @@ describe('sendPreconnectCancelOnce: the send (M1 c, S1, S4)', () => {
 		expect(mockSend).not.toHaveBeenCalled()
 	})
 
-	test('a failed send releases the claim, so a later hang-up of the same call may send (S4)', async () => {
+	test('a failed send releases the claim, so a later hang-up of the same call may send', async () => {
 		mockSend.mockResolvedValueOnce(false)
 		const o = offer()
 		const first = await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })
@@ -134,7 +134,7 @@ describe('sendPreconnectCancelOnce: the send (M1 c, S1, S4)', () => {
 		expect(mockSend).toHaveBeenCalledTimes(2)
 	})
 
-	test('a thrown send error releases the claim and is rethrown (S4)', async () => {
+	test('a thrown send error releases the claim and is rethrown', async () => {
 		mockSend.mockRejectedValueOnce(new Error('relay down'))
 		const o = offer()
 		await expect(sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })).rejects.toThrow('relay down')
@@ -151,7 +151,7 @@ describe('sendPreconnectCancelOnce: the send (M1 c, S1, S4)', () => {
 		releasePreconnectCancelSend(o.callId, o.sessionId)
 	})
 
-	test('a shell with no page key sends, signed by the host, to the peer (S1)', async () => {
+	test('a shell with no page key sends, signed by the host, to the peer', async () => {
 		mockShellEoa.mockReturnValue('0x' + 'f'.repeat(40))
 		const o = offer()
 		const ok = await sendPreconnectCancelOnce({ offer: o, privateKey: '', chats: [], nodes: NODES, callRows: null, shell: true, send: mockSend, resolvePeer: mockPeer })
@@ -180,7 +180,7 @@ describe('sendPreconnectCancelOnce: the send (M1 c, S1, S4)', () => {
 	})
 })
 
-describe('incomingCancelApplies: the callee filters a cancel while accepting (M3)', () => {
+describe('incomingCancelApplies: the callee filters a cancel while accepting', () => {
 	const X = { callId: 'x'.repeat(32), sessionId: 'x'.repeat(32) }
 	const Y = { callId: 'y'.repeat(32), sessionId: 'y'.repeat(32) }
 

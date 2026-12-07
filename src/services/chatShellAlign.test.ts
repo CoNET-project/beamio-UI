@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  *
- * S1 (D199 / D200 续): the mailbox alignment of a shell account with no page key. A shell's own address is the host's public
+ * The mailbox alignment of a shell account with no page key. A shell's own address is the host's public
  * EOA; with none yet, the alignment returns false without reading a wallet from an empty key (which used to throw).
  */
 let mockShell = true
@@ -30,7 +30,7 @@ beforeEach(() => {
 	mockShell = true
 })
 
-describe('alignLiveGossipRouteToChain with no page key (S1)', () => {
+describe('alignLiveGossipRouteToChain with no page key', () => {
 	test('a shell with no host address yet returns false and does not throw', async () => {
 		await expect(alignLiveGossipRouteToChain('', [])).resolves.toBe(false)
 	})

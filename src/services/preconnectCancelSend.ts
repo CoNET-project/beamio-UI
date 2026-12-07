@@ -1,9 +1,9 @@
 /**
- * Pre-connect cancel (Chat call protocol §5A; J517, J614 B): the caller's decision to send, the send itself, and the callee's
+ * Pre-connect cancel (Chat call protocol §5A): the caller's decision to send, the send itself, and the callee's
  * cancel filter while an accept is in flight. Extracted from chat.tsx so each rule is testable without rendering the page.
  *
  * The send and the peer-material lookup are passed in by the page (no import of the chat service here), so this module is
- * not an entry point to the chat page (identityEntryGuard). Fixes carried here (D195 M1 a/c, M3, S1, S4): see each function.
+ * not an entry point to the chat page (identityEntryGuard). The fixes are described at each function.
  * Nothing else changes: no bridge command, field, reply code, event, storage key, screen or copy is added.
  */
 import { ethers } from 'ethers'
@@ -41,7 +41,7 @@ export type PreconnectCancelSend<N> = (
 
 /**
  * Whether the caller's end path sends the cancel (chat.tsx endVoiceCall).
- * Fixed (D195 M1 a): a browser end is no longer excluded outright. A page hang-up that notifies the peer, or a ring timeout
+ * Fixed: a browser end is no longer excluded outright. A page hang-up that notifies the peer, or a ring timeout
  * (status timed_out), sends. Account change and other local detaches (no notify, no status) still send nothing.
  */
 export function preconnectCancelDue(input: {
@@ -61,7 +61,7 @@ export function preconnectCancelDue(input: {
 
 /**
  * Sends one plaintext voice_end_v1 for an unanswered call the caller placed, once per call and session.
- * Fixed (D195 M1 c, S1, S4):
+ * Fixed:
  * - the peer's route from the same material as the dial is passed as recipientRouteArmored (no cached-table dependency);
  * - a shell with no page key sends with the host's public address and host signing (no page key needed);
  * - a failed send (false, or a thrown error) releases the claim so a later hang-up may send again.
@@ -111,7 +111,7 @@ export async function sendPreconnectCancelOnce<N>(args: {
 /**
  * Whether a pre-connect cancel for `detail` ends the current call state (chat.tsx onIncomingCancelled).
  * Ringing: as before, the cancel applies (endVoiceCall itself closes only the call it names).
- * Accepting: fixed (D195 M3): only the call being accepted, by both ids, is affected. A cancel of another call leaves it alone.
+ * Accepting: fixed: only the call being accepted, by both ids, is affected. A cancel of another call leaves it alone.
  */
 export function incomingCancelApplies(
 	state: { ringing: boolean; accepting: boolean; acceptingIds: { callId: string; sessionId: string } | null },

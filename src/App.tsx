@@ -2531,7 +2531,7 @@ function AppShell() {
 		// native inbox at once): their offer must not ring the shell again.
 		const voiceCallsEndedInBatch = voiceCallHandlesEndedInBatch(uniqLines, recoverChatSigner, corpusAccountOf(profile))
 		noteVoiceCallsEnded(voiceCallsEndedInBatch)
-		// M2: a cancel is judged against this batch's own verified offers first (either order), then the retained ones.
+		// A cancel is judged against this batch's own verified offers first (either order), then the retained ones.
 		const batchOfferFor = batchOfferLookup(verifiedOffersInBatch(uniqLines))
 
 		const unparseableLines: string[] = []
