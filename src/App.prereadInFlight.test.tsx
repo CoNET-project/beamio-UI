@@ -164,7 +164,8 @@ function renderApp() {
 const logged = (text: string) => mockLogs.some((m) => m.includes(text))
 /** 0.53.44 (two-landing rule): the loading page has no startup button; retries are background only */
 const startupButtons = () => screen.queryAllByRole('button').filter((b) => /retry|restore|try again|recovery|reading|migration|reload/i.test(b.textContent ?? '')).length
-const onboarded = () => logged('pre-read absent, page confirmed empty: onboarding') || logged('native mnemonic pre-read absent, page confirmed empty')
+// 守则第 7 条: the onboarding route is taken once the native side explicitly confirms no usable wallet (the production text of that route)
+const onboarded = () => logged('native explicitly confirmed no usable wallet: onboarding')
 
 describe('shell pre-read: the page read in flight is kept and awaited, never started twice (2026-11-22)', () => {
 	beforeEach(() => {
@@ -184,80 +185,83 @@ describe('shell pre-read: the page read in flight is kept and awaited, never sta
 		mockStorageSpies.clear = jest.spyOn(Storage.prototype, 'clear')
 	})
 
-	it('a: a 11 s page read: round 1 shows the retry; the late valid read opens the home; one read only, no overlap', async () => {
+	it('a: a 11 s page read: the 2 s limit takes the onboarding route (native confirms no wallet); the late valid read opens the home; one read only, no overlap', async () => {
 		mockPageRead.impl = slowRead(11_000, { status: 'loaded', data: mockRecord })
 		renderApp()
-		await waitFor(() => expect(logged('page mnemonic unknown (timeout')).toBe(true), { timeout: 5_000 })
+		// 守则第 7 条: the unreadable local wallet goes to onboarding once the native side explicitly confirms no wallet
+		await waitFor(() => expect(logged('native explicitly confirmed no usable wallet: onboarding')).toBe(true), { timeout: 5_000 })
 		await waitFor(() => expect(startupButtons()).toBe(0))
 		expect(logged('page mnemonic is valid')).toBe(false)
+		expect(mockPreread.asked).toBe(1)
+		expect(onboarded()).toBe(true)
 		await waitFor(() => expect(logged('page mnemonic is valid')).toBe(true), { timeout: 20_000 })
-		// the late answer reached the gate: the home on the page EOA, the native side never asked, no onboarding
-		expect(mockPreread.asked).toBe(0)
-		expect(onboarded()).toBe(false)
+		// the late answer reached the gate: the home on the page EOA; the native side was asked once, in the first round
+		expect(mockPreread.asked).toBe(1)
 		expect(jest.requireActual('@/services/beamio').pageWriteGateStatus().permit).toBe('page_valid_mnemonic')
-		// exactly one page read was started for the whole start; later rounds reused it
+		// exactly one page read was started for the whole start; the late answer reused it
 		expect(mockPageRead.calls).toBe(1)
 		expect(mockPageRead.maxInFlight).toBe(1)
 	}, 60_000)
 
-	it('b: a 31 s page read: the retries keep waiting on the same read; it answers valid late and the home opens; max in flight 1', async () => {
+	it('b: a 31 s page read: the 2 s limit takes the onboarding route on the same read; it answers valid late and the home opens; max in flight 1', async () => {
 		mockPageRead.impl = slowRead(31_000, { status: 'loaded', data: mockRecord })
 		renderApp()
-		await waitFor(() => expect(logged('page mnemonic unknown (timeout')).toBe(true), { timeout: 5_000 })
+		await waitFor(() => expect(logged('native explicitly confirmed no usable wallet: onboarding')).toBe(true), { timeout: 5_000 })
 		await waitFor(() => expect(startupButtons()).toBe(0))
 		await waitFor(() => expect(logged('page mnemonic is valid')).toBe(true), { timeout: 60_000 })
-		expect(mockPreread.asked).toBe(0)
-		expect(onboarded()).toBe(false)
+		expect(mockPreread.asked).toBe(1)
+		expect(onboarded()).toBe(true)
 		expect(mockPageRead.calls).toBe(1)
 		expect(mockPageRead.maxInFlight).toBe(1)
 		expect(mockWrites.n).toBeGreaterThanOrEqual(0)
 	}, 75_000)
 
-	it('c: a genuine read failure stays unknown with the retry offered: no onboarding, no write, no clear, no native ask', async () => {
+	it('c: a genuine read failure takes the onboarding route (守则第 7 条): no home, no write, no clear, the native pre-read asked once, one read only', async () => {
 		mockPageRead.impl = async () => { throw new Error('synthetic read failure') }
 		renderApp()
-		await waitFor(() => expect(logged('page mnemonic unknown (timeout')).toBe(true), { timeout: 5_000 })
+		await waitFor(() => expect(logged('native explicitly confirmed no usable wallet: onboarding')).toBe(true), { timeout: 5_000 })
 		await waitFor(() => expect(startupButtons()).toBe(0))
-		// a second round after the first unknown answer (the automatic re-read at 2 s)
-		await waitFor(() => expect(mockPageRead.calls).toBeGreaterThanOrEqual(2), { timeout: 8_000 })
 		expect(logged('page mnemonic is valid')).toBe(false)
-		expect(onboarded()).toBe(false)
-		expect(mockPreread.asked).toBe(0)
+		expect(onboarded()).toBe(true)
+		expect(mockPreread.asked).toBe(1)
 		expect(mockWrites.n).toBe(0)
 		expect(deleteCalls()).toBe(0)
+		// the onboarding route starts no retry round, so no second read is started
+		expect(mockPageRead.calls).toBe(1)
 		expect(mockPageRead.maxInFlight).toBe(1)
 	}, 30_000)
 
 	it('d: no manual trigger while the read is in flight (no startup button, no second read); the one read answers', async () => {
 		mockPageRead.impl = slowRead(11_000, { status: 'loaded', data: mockRecord })
 		renderApp()
-		await waitFor(() => expect(logged('page mnemonic unknown (timeout')).toBe(true), { timeout: 5_000 })
+		await waitFor(() => expect(logged('native explicitly confirmed no usable wallet: onboarding')).toBe(true), { timeout: 5_000 })
 		// 0.53.44: Try Again is not a startup button; the start has nothing to click while the read is in flight
 		expect(startupButtons()).toBe(0)
 		expect(mockPageRead.calls).toBe(1)
 		expect(mockPageRead.inFlight).toBe(1)
+		expect(mockPreread.asked).toBe(1)
 		await waitFor(() => expect(logged('page mnemonic is valid')).toBe(true), { timeout: 20_000 })
 		expect(mockPageRead.calls).toBe(1)
 		expect(mockPageRead.maxInFlight).toBe(1)
-		expect(onboarded()).toBe(false)
+		expect(mockPreread.asked).toBe(1)
 	}, 60_000)
 
-	it('e: a read that ends between two rounds is decided at once: no new read is started (calls stay 1)', async () => {
-		// round 1 times out at 2 s; the next round would start at 4 s. The read ends at 3 s, in that gap.
+	it('e: a read that ends after the 2 s limit is decided at once on the same read: no new read is started (calls stay 1)', async () => {
+		// the 2 s limit takes the onboarding route (native confirms no wallet); the read ends at 3 s, and the start re-decides on that answer at once
 		mockPageRead.impl = slowRead(3_000, { status: 'loaded', data: mockRecord })
 		renderApp()
-		await waitFor(() => expect(logged('page mnemonic unknown (timeout')).toBe(true), { timeout: 5_000 })
+		await waitFor(() => expect(logged('native explicitly confirmed no usable wallet: onboarding')).toBe(true), { timeout: 5_000 })
 		await waitFor(() => expect(logged('page mnemonic is valid')).toBe(true), { timeout: 6_000 })
-		// decided before the next round's timeout (attempt 2 would be logged at 6 s): the wait was left at once
+		// no retry round was logged: the late answer decided the start, the start did not wait for its next round
 		expect(logged('startup retry: attempt 2')).toBe(false)
 		expect(logged('pre-read ended after its round limit: the start decides now')).toBe(true)
 		expect(mockPageRead.calls).toBe(1)
 		expect(mockPageRead.maxInFlight).toBe(1)
-		expect(mockPreread.asked).toBe(0)
-		expect(onboarded()).toBe(false)
+		expect(mockPreread.asked).toBe(1)
+		expect(onboarded()).toBe(true)
 	}, 30_000)
 
-	it('f: a 31 s read that ends inside a long wait leaves the wait within the same event loop turn (no further retry is logged)', async () => {
+	it('f: a 31 s read that ends after the onboarding route is decided within the same event loop turn (no further retry is logged)', async () => {
 		let resolvedAt = -1
 		mockPageRead.impl = () => new Promise((resolve) => {
 			window.setTimeout(() => {
@@ -266,9 +270,9 @@ describe('shell pre-read: the page read in flight is kept and awaited, never sta
 			}, 31_000)
 		})
 		renderApp()
-		// the rounds back off to a 16 s wait (attempt 4, read still running at 22 s); the read ends at 31 s, inside that wait
-		await waitFor(() => expect(logged('startup retry: attempt 4')).toBe(true), { timeout: 30_000 })
-		await waitFor(() => expect(logged('page mnemonic is valid')).toBe(true), { timeout: 20_000 })
+		// 守则第 7 条: the 2 s limit takes the onboarding route at once (no retry rounds); the read is still running and ends at 31 s
+		await waitFor(() => expect(logged('native explicitly confirmed no usable wallet: onboarding')).toBe(true), { timeout: 10_000 })
+		await waitFor(() => expect(logged('page mnemonic is valid')).toBe(true), { timeout: 40_000 })
 		const validAt = mockLogs.findIndex((m) => m.includes('page mnemonic is valid'))
 		expect(resolvedAt).toBeGreaterThanOrEqual(0)
 		expect(validAt).toBeGreaterThanOrEqual(resolvedAt)
@@ -279,11 +283,11 @@ describe('shell pre-read: the page read in flight is kept and awaited, never sta
 		expect(mockLogs.slice(resolvedAt, validAt).some((m) => m.includes('pre-read ended after its round limit'))).toBe(true)
 		expect(mockPageRead.calls).toBe(1)
 		expect(mockPageRead.maxInFlight).toBe(1)
-		expect(mockPreread.asked).toBe(0)
+		expect(mockPreread.asked).toBe(1)
 	}, 90_000)
-	it('g: after a late read wakes the start into a new wait, the old wait timer does not fire (the next read is at the new wait, not at the old one)', async () => {
-		// round 1 times out at 2 s and sets its 2 s wait (it would fire at 4 s). The read ends at 3 s with an unknown answer (a failure):
-		// the wake cancels the old timer and starts a new wait of 4 s (attempt 2), so the next read is at 7 s.
+	it('g: a late failing read re-decides the start on the same read: no new read, the onboarding route is taken again (守则第 7 条)', async () => {
+		// the 2 s limit takes the onboarding route (the first native pre-read). The read ends at 3 s with a failure: the start re-decides on that
+		// answer at once, asks the native side again and takes the onboarding route again. No further read is started.
 		let calls = 0
 		mockPageRead.impl = () => {
 			calls += 1
@@ -291,14 +295,13 @@ describe('shell pre-read: the page read in flight is kept and awaited, never sta
 			return Promise.reject(new Error('synthetic failure'))
 		}
 		renderApp()
-		await waitFor(() => expect(logged('startup retry: attempt 2')).toBe(true), { timeout: 6_000 })
-		// the wake consumed the late answer (no read at 3 s). The old timer would have started a read at 4 s: wait past that moment.
+		await waitFor(() => expect(logged('pre-read ended after its round limit: the start decides now')).toBe(true), { timeout: 6_000 })
+		await waitFor(() => expect(mockPreread.asked).toBe(2), { timeout: 6_000 })
+		// the late answer was consumed by that decision: no second read, at 3 s or later (the onboarding route starts no retry round)
 		await new Promise((resolve) => setTimeout(resolve, 1_500))
 		expect(mockPageRead.calls).toBe(1)
-		expect(logged('startup retry: attempt 3')).toBe(false)
-		// the next read comes at the new wait's end (3 s + 4 s = 7 s), not earlier
-		await waitFor(() => expect(mockPageRead.calls).toBe(2), { timeout: 4_000 })
+		expect(logged('startup retry: attempt 2')).toBe(false)
 		expect(logged('page mnemonic is valid')).toBe(false)
-		expect(mockPreread.asked).toBe(0)
+		expect(mockPreread.asked).toBe(2)
 	}, 30_000)
 })
