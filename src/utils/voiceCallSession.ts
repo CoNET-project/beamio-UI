@@ -209,11 +209,30 @@ export function voiceCallHandlesEndedInBatch(
 	lines: readonly string[],
 	// Kept for the call sites; the signer is no longer taken from it (v54 §61): only a verified envelope counts.
 	_signerOf?: (text: string, signature: string) => string | null | undefined,
+	// Local account; when given, a pre-connect cancel (plaintext voice_end_v1) counts if its offer is in this batch or retained.
+	localAddress?: string,
 ): Set<string> {
 	const ended = new Set<string>()
+	const batchOffers: VoiceCallSignal[] = []
+	if (localAddress) {
+		for (const raw of lines) {
+			try {
+				const offer = verifiedVoiceOfferFromLine(raw)
+				if (offer) batchOffers.push(offer)
+			} catch {
+				/* not a chat line */
+			}
+		}
+	}
 	for (const raw of lines) {
 		try {
-			const signal = verifiedVoiceSignalFromLine(raw)
+			const signal = verifiedVoiceSignalFromLine(raw) ?? (localAddress
+				? verifiedPreconnectCancelFromLine(raw, {
+					localAddress,
+					offerFor: (callId, sessionId) => batchOffers.find(offer => sameCallId(offer.callId, callId) && sameCallId(offer.sessionId, sessionId))
+						?? exactIncomingVoiceOffer(callId, sessionId),
+				})
+				: null)
 			if (!signal || !VOICE_CALL_END_TYPES.has(signal.type)) continue
 			if (signal.callId.trim()) ended.add(signal.callId.trim())
 			if (signal.sessionId.trim()) ended.add(signal.sessionId.trim())
@@ -654,6 +673,90 @@ export function storedVoiceSignal(row: { text?: string | null; voiceVerified?: b
 export function verifiedVoiceOfferFromLine(raw: string): VoiceCallSignal | null {
 	const signal = verifiedVoiceSignalFromLine(raw)
 	return signal && signal.type === 'voice_call_offer_v1' ? signal : null
+}
+
+/**
+ * Pre-connect cancel (Chat call protocol §5A). The caller sends one plaintext voice_end_v1 (no temporary PGP
+ * layer) when it hangs up or times out before the callee answers. This is the only plaintext V4 control the page accepts, and
+ * only for a call it is still ringing: the outer signer is the caller, both handles match a retained offer, `to` is this account,
+ * the call is not answered, and the time window holds. verifiedVoiceSignalFromLine is not relaxed for anything else.
+ */
+export const PRECONNECT_CANCEL_WINDOW_MS = 300_000
+const PRECONNECT_CANCEL_KEYS: readonly string[] = ['callId', 'createdAt', 'expiresAt', 'from', 'proto', 'sessionId', 'timestamp', 'to', 'type']
+const preconnectCancelSent = new Set<string>()
+
+/** The plaintext cancel for an outgoing call the caller has not connected. Field set is closed (see verifier). */
+export function makePreconnectCancelSignal(
+	offer: { callId: string; sessionId: string; from: string; to: string; expiresAt: number },
+	nowMs: number = Date.now(),
+): Record<string, unknown> {
+	return {
+		type: 'voice_end_v1',
+		proto: 4,
+		callId: offer.callId,
+		sessionId: offer.sessionId,
+		from: offer.from.toLowerCase(),
+		to: offer.to.toLowerCase(),
+		createdAt: nowMs,
+		expiresAt: offer.expiresAt,
+		timestamp: nowMs,
+	}
+}
+
+/** One send per call and session (a second hang-up of the same call is a no-op). Returns false when already claimed. */
+export function claimPreconnectCancelSend(callId: string, sessionId: string): boolean {
+	if (!callId || !sessionId) return false
+	const key = `${callId}|${sessionId}`
+	if (preconnectCancelSent.has(key)) return false
+	preconnectCancelSent.add(key)
+	return true
+}
+
+/**
+ * The verified pre-connect cancel carried by a chat line, or null (silent drop). Every check precedes any effect.
+ */
+export function verifiedPreconnectCancelFromLine(
+	raw: string,
+	options: {
+		localAddress: string
+		offerFor?: (callId: string, sessionId: string) => VoiceCallSignal | null
+		isAnswered?: (callId: string, sessionId: string) => boolean
+		nowMs?: number
+	},
+): VoiceCallSignal | null {
+	const env = parseJsonObject(raw) as { text?: unknown; signMessage?: unknown; from?: unknown } | null
+	if (!env || typeof env !== 'object' || typeof env.text !== 'string' || typeof env.signMessage !== 'string') return null
+	let outerSigner: string
+	try {
+		outerSigner = verifyMessage(env.text, env.signMessage).toLowerCase()
+	} catch {
+		return null
+	}
+	if (!/^0x[0-9a-f]{40}$/.test(outerSigner)) return null
+	if (typeof env.from !== 'string' || env.from.toLowerCase() !== outerSigner) return null
+	const inner = parseJsonObject(env.text) as Record<string, unknown> | null
+	if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return null
+	// Closed key set: no reason, no extra fields.
+	if (Object.keys(inner).sort().join(',') !== [...PRECONNECT_CANCEL_KEYS].sort().join(',')) return null
+	if (inner.type !== 'voice_end_v1' || inner.proto !== 4) return null
+	const callId = inner.callId
+	const sessionId = inner.sessionId
+	if (typeof callId !== 'string' || typeof sessionId !== 'string' || !callId.trim() || !sessionId.trim()) return null
+	const local = String(options.localAddress || '').toLowerCase()
+	if (!/^0x[0-9a-f]{40}$/.test(local)) return null
+	if (typeof inner.from !== 'string' || inner.from.toLowerCase() !== outerSigner) return null
+	if (typeof inner.to !== 'string' || inner.to.toLowerCase() !== local) return null
+	const now = options.nowMs ?? Date.now()
+	if (typeof inner.createdAt !== 'number' || !Number.isFinite(inner.createdAt) || inner.createdAt > now + PRECONNECT_CANCEL_WINDOW_MS) return null
+	if (typeof inner.expiresAt !== 'number' || !Number.isFinite(inner.expiresAt) || now > inner.expiresAt) return null
+	if (typeof inner.timestamp !== 'number' || !Number.isFinite(inner.timestamp)) return null
+	if (options.isAnswered?.(callId, sessionId)) return null
+	const offer = (options.offerFor ?? exactIncomingVoiceOffer)(callId, sessionId)
+	if (!offer || offer.type !== 'voice_call_offer_v1') return null
+	if (!sameCallId(offer.callId, callId) || !sameCallId(offer.sessionId, sessionId)) return null
+	if (String(offer.from || '').toLowerCase() !== outerSigner) return null
+	if (String(offer.to || '').toLowerCase() !== local) return null
+	return inner as unknown as VoiceCallSignal
 }
 
 export function applyNativeIncomingVoiceOfferFromLine(_raw: string): boolean {

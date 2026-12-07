@@ -18,7 +18,7 @@ async function envelope(w: { address: string; signMessage: (m: string) => Promis
 	return JSON.stringify({ timestamp: Date.now(), text, from: w.address, signMessage: await w.signMessage(text) })
 }
 
-test('plaintext end cannot mark a V4 call ended even in a signed batch', async () => {
+test('plaintext end with no matching ringing call is refused, even in a signed batch', async () => {
 	const w = Wallet.createRandom()
 	const ended = voiceCallHandlesEndedInBatch([
 		await envelope(w, { type: 'voice_end_v1', callId: 'c1', sessionId: 's1' }),

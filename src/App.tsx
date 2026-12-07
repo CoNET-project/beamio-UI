@@ -192,7 +192,7 @@ import { callAllowed } from '@/services/callCapability'
 import { mapServerError } from '@/locale/mapServerError'
 import { installPwaLifecycleRecovery } from '@/utils/pwaLifecycleRecovery'
 import { clearConnectedCallIfMatches, installNativeCallHangupWatcher, handleShellNativeCallHangup } from '@/utils/nativeCallHangup'
-import { INCOMING_VOICE_OFFER_AVAILABLE, voiceCallOfferRingingUntil, verifiedVoiceSignalFromLine, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberedRingingV4Offers, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
+import { INCOMING_VOICE_OFFER_AVAILABLE, voiceCallOfferRingingUntil, verifiedVoiceSignalFromLine, verifiedPreconnectCancelFromLine, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberedRingingV4Offers, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
 
 /** bounds on the start path's side calls. A stalled call falls back and the start goes on (the UI is already shown). */
 const BOOT_PROVISION_TIMEOUT_MS = 8_000
@@ -2529,7 +2529,7 @@ function AppShell() {
 		let newChatMessageCount = 0
 		// Calls whose end is in this same batch (a cold start replays the whole
 		// native inbox at once): their offer must not ring the shell again.
-		const voiceCallsEndedInBatch = voiceCallHandlesEndedInBatch(uniqLines, recoverChatSigner)
+		const voiceCallsEndedInBatch = voiceCallHandlesEndedInBatch(uniqLines, recoverChatSigner, corpusAccountOf(profile))
 		noteVoiceCallsEnded(voiceCallsEndedInBatch)
 
 		const unparseableLines: string[] = []
@@ -2628,10 +2628,20 @@ function AppShell() {
 					continue
 				}
 			}
+			// Pre-connect cancel (Chat call protocol §5A): the only plaintext V4 control accepted, and only for a call still ringing here.
+			const preconnectCancel = !protectedVoice && looksLikeVoiceSignal
+				? verifiedPreconnectCancelFromLine(JSON.stringify({ text: msg.text, signMessage: msg.signMessage, from: msg.from }), {
+					localAddress: corpusAccountOf(profile),
+					isAnswered: (callId, sessionId) => {
+						const row = findPhoneCallByIds(Array.isArray(profile.phoneCalls) ? profile.phoneCalls : [], { callId, sessionId })
+						return row?.status === 'answered' || Boolean(row?.answeredAt)
+					},
+				})
+				: null
 			const verifiedVoice = protectedVoice
 				? protectedVoice as unknown as VoiceCallSignal
 				: looksLikeVoiceSignal
-					? verifiedVoiceSignalFromLine(JSON.stringify({ text: msg.text, signMessage: msg.signMessage, from: msg.from }))
+					? (preconnectCancel ?? verifiedVoiceSignalFromLine(JSON.stringify({ text: msg.text, signMessage: msg.signMessage, from: msg.from })))
 					: null
 			// An offer must pass its channel auth and temporary PGP fingerprint checks before a ring or UI identity appears.
 			const voiceV4OfferValid = verifiedVoice?.type !== 'voice_call_offer_v1' ||
@@ -2644,7 +2654,7 @@ function AppShell() {
 				}
 			}
 			const isV4Voice = verifiedVoice?.proto === 4
-			const unprotectedV4Callback = isV4Voice && verifiedVoice.type !== 'voice_call_offer_v1' && !protectedVoice
+			const unprotectedV4Callback = isV4Voice && verifiedVoice.type !== 'voice_call_offer_v1' && !protectedVoice && !preconnectCancel
 			if (protectedV4?.kind === 'rejected' || ((looksLikeVoiceSignal || protectedVoice) &&
 				(!verifiedVoice || !voiceV4OfferValid || unprotectedV4Callback || !V4_RELAY_INTEROP_READY))) {
 				console.warn('[addNewMessage] voice signal dropped: no verified chat envelope')

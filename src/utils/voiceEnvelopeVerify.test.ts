@@ -90,7 +90,7 @@ describe('verifiedVoiceOfferFromLine (v55 §62)', () => {
 describe('verifiedVoiceSignalFromLine: non-offer signals need the same outer envelope (v54 §61)', () => {
 	const endText = (w: { address: string }, callId = 'a'.repeat(32), sessionId = 'b'.repeat(32), from?: string) =>
 		JSON.stringify({type:'voice_end_v1',proto:4,callId,sessionId,from:(from ?? w.address).toLowerCase(),to:TO.toLowerCase(),createdAt:Date.now(),expiresAt:Date.now()+60_000,timestamp:Date.now()})
-	test('a plaintext voice_end_v1 inside a verified envelope is refused', async () => {
+	test('a plaintext voice_end_v1 with no matching ringing call is refused', async () => {
 		const w = Wallet.createRandom()
 		const out = verifiedVoiceSignalFromLine(await envelope(w, endText(w)))
 		expect(out).toBeNull()
