@@ -41,14 +41,17 @@ jest.mock('@/services/beamio', () => ({
 	checkStorageWithStatus: jest.fn(async () => ({ status: 'empty' })),
 	checkStorageWithStatusWithTimeout: jest.fn(async () => ({ status: 'empty' })),
 	checkStorageWithTransientRetry: async () => (globalThis as { __idbPage?: unknown }).__idbPage,
-	persistPageIdbMnemonic: async () => {
+	persistPageIdbMnemonic: async (_record: unknown, _phrase: unknown, eoa: string) => {
 		;(globalThis as { __persistCalls?: { n: number } }).__persistCalls!.n += 1
+		;(globalThis as { __persistEoas?: string[] }).__persistEoas!.push(eoa)
 		return (globalThis as { __writeVerdict?: string }).__writeVerdict ?? 'verified'
 	},
 	readStoredRecordForVerify: jest.fn(async () => null),
 	storeSystemDataAndWait: jest.fn(async () => true),
 	sendPendingProfileSync: jest.fn(),
-	setPageWritePermit: () => undefined,
+	setPageWritePermit: (permit: unknown) => {
+		;(globalThis as { __permits?: unknown[] }).__permits!.push(permit)
+	},
 	allowRestoreWrite: () => undefined,
 	endRestoreWriteWindow: () => undefined,
 }), { virtual: true })
@@ -205,6 +208,8 @@ beforeEach(() => {
 	g.__syncAnswer = { kind: 'synced', tx: 1 }
 	g.__calls = { preread: 0, walletStatus: 0, passcode: 0 }
 	g.__persistCalls = { n: 0 }
+	g.__persistEoas = []
+	g.__permits = []
 	g.__syncCalls = []
 	g.__pendingMarks = []
 	g.__logs = []
@@ -294,15 +299,25 @@ describe('IndexedDB definitively absent: the pre-read decides', () => {
 		expect(g.__calls.walletStatus).toBe(0)
 	})
 
-	it('a write-back that does not read back the mnemonic is not a home and not an onboarding', async () => {
+	it('a write-back that does not read back enters the home in memory: derived account, zero writes beyond the pre-read attempt, no permit, no other account group; not an onboarding', async () => {
 		const g = globalThis as Record<string, any>
 		g.__idbPage = { status: 'empty' }
 		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
 		g.__writeVerdict = 'readback_mismatch'
+		const pageBefore = JSON.stringify(g.__idbPage)
 		renderAt('/settings')
 		await settle(300)
+		// the one write-back attempt is the pre-read flow's own; the in-memory entry adds no further write
 		expect(g.__persistCalls.n).toBe(1)
-		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
+		// (a) the account is the mnemonic-derived one
+		expect(g.__persistEoas).toEqual([EOA_NATIVE])
+		// (b) zero writes: the page record is unchanged
+		expect(JSON.stringify(g.__idbPage)).toBe(pageBefore)
+		// (c) no write permit opened (only null resets are allowed)
+		expect((g.__permits as unknown[]).filter((p) => p !== null)).toEqual([])
+		// (d) no write into another account's group
+		expect((g.__persistEoas as string[]).filter((e) => e !== EOA_NATIVE)).toEqual([])
+		expect(screen.getByText('SETTINGS-PAGE')).toBeTruthy()
 		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 	})
 })

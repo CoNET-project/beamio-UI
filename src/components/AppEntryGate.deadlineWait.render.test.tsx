@@ -130,7 +130,9 @@ jest.mock('@/services/beamio', () => ({
 	readStoredRecordForVerify: jest.fn(async () => null),
 	storeSystemDataAndWait: jest.fn(async () => true),
 	sendPendingProfileSync: jest.fn(),
-	setPageWritePermit: () => undefined,
+	setPageWritePermit: (permit: unknown) => {
+		;(globalThis as { __permits?: unknown[] }).__permits!.push(permit)
+	},
 	allowRestoreWrite: () => undefined,
 	endRestoreWriteWindow: () => undefined,
 }), { virtual: true })
@@ -305,6 +307,7 @@ beforeEach(() => {
 	g.__passcode = undefined
 	g.__calls = { preread: 0, walletStatus: 0, passcode: 0 }
 	g.__persistCalls = { n: 0, phrases: [] }
+	g.__permits = []
 	g.__passcodeRecordCalls = { n: 0, eoas: [], passcodeDigits: [] }
 	g.__syncCalls = []
 	g.__pendingMarks = []
@@ -355,18 +358,24 @@ describe('F4: a wait ends at the 12 s read deadline and goes to the onboarding (
 		jest.useRealTimers()
 	})
 
-	it('write_failed: the pre-read valid and the page write not confirmed: held until 12 s, then the onboarding; the write was attempted, nothing shown as home', async () => {
+	it('write_failed: the pre-read valid and the page write not confirmed: entered on the pre-read account in memory at once (no 12 s wait, no onboarding); one write attempt, for that phrase only; no permit', async () => {
 		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
 		g.__writeVerdict = 'write_failed'
 		renderAt('/home')
 		await flush()
-		expect(g.__persistCalls.n).toBe(1)
+		// (a) the entry is on the pre-read account (its mnemonic), in memory: the home is shown without waiting for the 12 s mark
+		expect(logged('entering on the pre-read account in memory')).toBe(true)
+		expect(screen.getByText('HOME-PAGE')).toBeTruthy()
 		await advance(11_000)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
-		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 		await advance(1_500)
-		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
-		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		expect(screen.getByText('HOME-PAGE')).toBeTruthy()
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		// (b) zero writes beyond the one attempt the pre-read flow made
+		expect(g.__persistCalls.n).toBe(1)
+		// (c) no write permit opened (only null resets are allowed)
+		expect((g.__permits as unknown[]).filter((p) => p !== null)).toEqual([])
+		// (d) no write into another account's group: the only phrase written is the pre-read one
+		expect(g.__persistCalls.phrases).toEqual([PHRASE_NATIVE])
 	})
 
 	it('hold (pre-read absent, walletStatus unlocked): held until 12 s, then the onboarding; no account is written', async () => {
@@ -503,18 +512,23 @@ describe('a wait after a recovered read failure starts its own 12 s clock (fake 
 		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 	})
 
-	it('a write wait after a recovered read failure is held until its own 12 s, not ended by the old failure', async () => {
+	it('a write failure after a recovered read failure enters the pre-read account in memory at once (its own clock is not started); one write attempt for that phrase only; no permit; not onboarding', async () => {
 		await failThenLock()
 		g.__writeVerdict = 'write_failed'
 		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
 		await advanceUntil(() => g.__persistCalls.n >= 1)
-		expect(g.__persistCalls.n).toBe(1)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
-		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		// (a) the entry is on the pre-read account (its mnemonic), in memory
+		expect(logged('entering on the pre-read account in memory')).toBe(true)
+		expect(screen.getByText('HOME-PAGE')).toBeTruthy()
 		await advanceSteady(11_000)
-		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 		await advanceSteady(1_500)
-		expect(screen.getByText('ONBOARDING-PAGE')).toBeTruthy()
-		expect(screen.queryByText('HOME-PAGE')).toBeNull()
+		expect(screen.getByText('HOME-PAGE')).toBeTruthy()
+		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
+		// (b) zero writes beyond the one attempt
+		expect(g.__persistCalls.n).toBe(1)
+		// (c) no write permit opened
+		expect((g.__permits as unknown[]).filter((p) => p !== null)).toEqual([])
+		// (d) no write into another account's group: the only phrase written is the pre-read one
+		expect(g.__persistCalls.phrases).toEqual([PHRASE_NATIVE])
 	})
 })

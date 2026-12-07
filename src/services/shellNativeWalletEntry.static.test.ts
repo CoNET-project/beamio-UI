@@ -80,18 +80,26 @@ describe('shell wallet entry on the native wallet', () => {
 		expect(g.slice(passcodeStart, passcodeStart + 700)).toContain('cipher={prereadCipher.cipher}')
 	})
 
-	it('a native phrase write-back must verify before the account enters home', () => {
+	it('the page write and the write permit come only after the write-back is verified; the in-memory entry writes and opens no permit', () => {
 		const g = read('components/AppEntryGate.tsx')
 		const adoption = g.slice(g.indexOf('const adoptPrereadMnemonic = async'), g.indexOf('const lateReadRef'))
 		const verdictAt = adoption.indexOf("if (verdict !== 'verified')")
 		expect(verdictAt).toBeGreaterThan(0)
-		// The one enter that comes before the verdict check is the key-only refusal (unknown_before): the guard wrote nothing, so there is no write-back to verify there.
-		const earlier = adoption.slice(0, verdictAt)
-		const refusalAt = earlier.indexOf("verdict === 'unknown_before'")
-		expect(refusalAt).toBeGreaterThan(0)
-		expect(earlier.indexOf('applyLocalWallet(')).toBeGreaterThan(refusalAt)
-		// the verified enter, after the write-back is read back, comes after the verdict check
+		// the page write itself comes before the verdict it produces
+		const persistAt = adoption.search(/await persistPageIdbPasscodeRecord\(|await persistPageIdbMnemonic\(/)
+		expect(persistAt).toBeGreaterThan(0)
+		expect(persistAt).toBeLessThan(verdictAt)
+		// the write permit is opened only on the verified path, after the verdict check
+		const permitAt = adoption.indexOf("setWritePermit('native_restore'")
+		expect(permitAt).toBeGreaterThan(verdictAt)
+		// the verified enter comes after the verdict check
 		expect(adoption.indexOf('applyLocalWallet(', verdictAt)).toBeGreaterThan(verdictAt)
+		// the in-memory entry neither writes nor opens the permit
+		const mem = g.slice(g.indexOf('const enterPrereadInMemory = '), g.indexOf('/** A valid native pre-read answer'))
+		expect(mem.length).toBeGreaterThan(0)
+		expect(mem).not.toContain('setWritePermit')
+		expect(mem).not.toContain('before:')
+		expect(mem).not.toMatch(/persistPageIdb/)
 	})
 
 	it('AppShell reads the in-memory native seed in a shell and does not treat a missing local mnemonic as a recover there', () => {

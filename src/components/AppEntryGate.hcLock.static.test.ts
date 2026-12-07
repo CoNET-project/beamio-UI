@@ -47,12 +47,12 @@ describe('HC-LOCK pre-read locked in the gate (L-PRE)', () => {
 // nativeStartRoute: onboarding only on walletState absent with walletStatus no_key; a not_ready key_only status is status_not_no_key retry.
 describe('key_only entry (2026-11-20 start route supersedes the 2026-11-18 pre-read rule)', () => {
 	it('the ready event runs the init route (the start-up pre-read decides), with no onboarding or storage screen of its own', () => {
-		const at = gate.indexOf('const onNativeWalletReady = () => { void initRef.current?.() }')
-		expect(at).toBeGreaterThan(0)
-		const line = gate.slice(at, gate.indexOf('\n', at))
-		expect(line).toContain('void initRef.current?.()')
-		expect(line).not.toContain('goOnboarding')
-		expect(line).not.toContain('showStorageUnavailable')
+		// pinned to the guarded text: a passcode account entered in memory is not re-started (no passcode page again); otherwise the start runs
+		expect(gate).toContain('const onNativeWalletReady = () => {\n\t\t\t// A passcode account entered in memory has no page record; the gate does not re-run over it (no passcode page again)\n\t\t\tif (prereadInMemoryPasscodeRef.current) return\n\t\t\tvoid initRef.current?.()\n\t\t}')
+		const at = gate.indexOf('const onNativeWalletReady = () => {')
+		const body = gate.slice(at, gate.indexOf('\n\t\twindow.addEventListener(NATIVE_WALLET_READY_EVENT', at))
+		expect(body).not.toContain('goOnboarding')
+		expect(body).not.toContain('showStorageUnavailable')
 	})
 
 	it('with identity declared, the pre-read runs before any onboarding or wait: onboarding and the unknown wait come after it, and valid enters', () => {

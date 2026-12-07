@@ -257,7 +257,7 @@ describe('item 7 r2: the wiring in AppEntryGate and accountJudgement (static, ga
 		}
 	})
 	it('the native ready event still re-runs the start (R2271 upgrade and two-wallet paths)', () => {
-		expect(gate.indexOf('const onNativeWalletReady = () => { void initRef.current?.() }')).toBeGreaterThan(0)
+		expect(gate).toContain('const onNativeWalletReady = () => {\n\t\t\t// A passcode account entered in memory has no page record; the gate does not re-run over it (no passcode page again)\n\t\t\tif (prereadInMemoryPasscodeRef.current) return\n\t\t\tvoid initRef.current?.()\n\t\t}')
 	})
 	it('a wait keeps its splash and retry offer (no Home guard inside startupWait; the after-Home rule is the gate and retry conversion)', () => {
 		const at = gate.indexOf('const startupWait = (reason: string')

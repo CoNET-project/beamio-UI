@@ -407,19 +407,25 @@ describe('real storage read chain: a locally invalid page mnemonic', () => {
 		expect(written.length).toBeGreaterThan(0)
 	})
 
-	it('R3 confirmed invalid phrase of the SAME account as the native valid phrase: the existing fail-closed rule refuses the overwrite; nothing is written, no home', async () => {
+	it('a confirmed invalid phrase of the same account as the native valid phrase: enters the home in memory on the native account; zero writes, no write permit, no other account group written', async () => {
 		seedInit({ mnemonicPhrase: PHRASE_BAD, profiles: [{ keyID: EOA_NATIVE, isPrimary: true }], beamio: {} })
 		const before = JSON.stringify(initRecord())
+		const idsBefore = docIds()
 		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
 		renderAt('/settings')
 		await waitFor(() => expect(gateLogs().some((l) => l.includes('writeback='))).toBe(true), { timeout: 6000 })
 		await settle(50)
-		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
+		// (a) the entry is on the pre-read account (the one its mnemonic derives), in memory
+		expect(screen.queryByText('SETTINGS-PAGE')).not.toBeNull()
+		expect(gateLogs().some((l) => l.includes('entering on the pre-read account in memory'))).toBe(true)
+		// (b) zero writes: the local record bytes are unchanged and nothing is put
 		expect(JSON.stringify(initRecord())).toBe(before)
 		expect(g.__pouchPuts).toEqual([])
-		// a write-back that is not verified leaves the page write permit closed: a general save made after it is discarded
+		// (c) no write permit opened: a general save made after the entry is still discarded
 		expect(writeGateOpened()).toBe(false)
-		expect(require('@/services/beamio').consultPageWriteGate('after_refused_write_back')).toBe(false)
+		expect(require('@/services/beamio').consultPageWriteGate('after_entered_in_memory')).toBe(false)
+		// (d) no write into any account's group: the set of stored documents is unchanged
+		expect(docIds()).toEqual(idsBefore)
 	})
 
 	it('R4 native absent + walletStatus unlocked: the address alone never opens the home or the write permit; the pre-read is asked again and a second absence holds (no onboarding)', async () => {
@@ -480,15 +486,25 @@ describe('real storage read chain: a locally invalid page mnemonic', () => {
 		expect(gateLogs().some((l) => l.includes('page_mnemonic_keyid_mismatch'))).toBe(true)
 	})
 
-	it('R9 unreadable page document (corrupt JSON) + native valid: unknown_before, nothing is overwritten, no home', async () => {
+	it('unreadable page document (corrupt JSON) + native valid: enters the home in memory on the native account; the damaged bytes unchanged, nothing written, no write permit, no other group', async () => {
 		const m = docs()
 		m.set('init', { _id: 'init', _rev: '1-seed', title: 'not-a-record!!' } as never)
+		const corruptBefore = JSON.stringify(m.get('init'))
+		const idsBefore = docIds()
 		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
 		renderAt('/settings')
 		await settle(400)
-		expect(screen.queryByText('SETTINGS-PAGE')).toBeNull()
+		// (a) the entry is on the pre-read account (the one its mnemonic derives), in memory
+		expect(screen.queryByText('SETTINGS-PAGE')).not.toBeNull()
+		expect(gateLogs().some((l) => l.includes('entering on the pre-read account in memory'))).toBe(true)
+		// (b) zero writes: the damaged document's bytes are unchanged and nothing is put
+		expect(JSON.stringify(m.get('init'))).toBe(corruptBefore)
 		expect(m.get('init')?.title).toBe('not-a-record!!')
-		expect(g.__pouchPuts.filter((id) => id === 'init')).toEqual([])
+		expect(g.__pouchPuts).toEqual([])
+		// (c) no write permit opened
+		expect(writeGateOpened()).toBe(false)
+		// (d) no write into another account's group: the set of stored documents is unchanged
+		expect(docIds()).toEqual(idsBefore)
 	})
 })
 
@@ -2104,16 +2120,29 @@ describe('real storage ownership: the pending-create verdict, the check, and the
 		view.unmount()
 	}, 30_000)
 
-	it('R16 (control: the first adoption, no Create open) the write fails: the adoption ends in the start wait (the splash), as before', async () => {
+	it('control, the first adoption with no Create open: the write fails: entered on the pre-read account in memory (one attempt, no permit, no other group written); not the start wait', async () => {
 		localStorage.removeItem(PENDING_KEY)
 		docs().clear()
 		g.__pouchPuts = []
 		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
 		g.__putFailFor = 'init'
+		const idsBefore = docIds()
+		const before = wall()
 		const view = renderAt('/free')
 		await waitFor(() => expect(count('writeback=write_failed')).toBe(1), { timeout: 6000 })
-		await waitFor(() => expect(screen.queryByText('SPLASH-VISIBLE')).not.toBeNull(), { timeout: 1500 })
-		expect(count('startup wait') + count('startup retry')).toBeGreaterThan(0)
+		await waitFor(() => expect(count('final_route=home')).toBeGreaterThan(before.home), { timeout: 6000 })
+		const after = wall()
+		// (a) the entry is on the pre-read account (the one its mnemonic derives), in memory: the home opens, the splash does not stay
+		expect(gateLogs().some((l) => l.includes('entering on the pre-read account in memory'))).toBe(true)
+		expect(screen.queryByText('SPLASH-VISIBLE')).toBeNull()
+		// (b) zero writes beyond the one failed attempt: no put lands, the memory refresh is the only side effect of the entry
+		expect(after.puts).toBe(before.puts)
+		expect(g.__pouchPuts).toEqual([])
+		// (c) no write permit opened by the entry
+		expect(after.permit).toBe(before.permit)
+		expect(writeGateOpened()).toBe(false)
+		// (d) no write into another account's group: the set of stored documents is unchanged
+		expect(docIds()).toEqual(idsBefore)
 		view.unmount()
 	}, 30_000)
 

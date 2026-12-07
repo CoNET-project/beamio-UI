@@ -98,10 +98,16 @@ jest.mock('@/providers/DaemonProvider', () => {
 const storeCalls = { storeSystemDataAndWait: 0 }
 /** The EOA each page write-back of the pre-read was asked for (the derived address; never the reply's own field). */
 const persistedEoas: string[] = []
+/** The pwaWalletSync requests the shell received, in order (file level, for the entry cases above the W block). */
+const pwaSyncs = () => shellSent.filter((r) => r.type === 'pwaWalletSync')
+/** Every write permit the gate sets (null = a reset). A non-null permit is a page write being opened. */
+const permits: unknown[] = []
 /** Per-case read-back override (the shell read-back of the record after a write; undefined = the default record that keeps the phrase). */
 const readBackOverride: { value?: unknown } = {}
 jest.mock('@/services/beamio', () => ({
-	setPageWritePermit: () => undefined, // 0.53.44: the session write gate (AppEntryGate); stub here
+	setPageWritePermit: (permit: unknown) => {
+		permits.push(permit) // 0.53.44: the session write gate (AppEntryGate); recorded here
+	},
 	allowRestoreWrite: () => undefined,
   endRestoreWriteWindow: () => undefined,
 	...jest.requireActual('@/services/beamio'),
@@ -313,6 +319,7 @@ async function start(opts: { page: any; nativeEoa?: any; preread?: any; reach?: 
 	race.writes = 0
 	storeCalls.storeSystemDataAndWait = 0
 	persistedEoas.length = 0
+	permits.length = 0
 	PWA_LOG.length = 0
 	installShell()
 	renderApp()
@@ -654,11 +661,20 @@ describe('E7 page side (P-01, P-02, P-03, P-06, P-07), through AppEntryGate', ()
 
 	// D142 C6-B3 (Q8②(c), J489 guard A): a page copy that holds an invalid mnemonic under keyID X is never written over. A valid native answer for Y
 	// enters the home on Y in memory; nothing is written and the copy is kept.
-	it('Q8②(c) page copy with an invalid mnemonic under keyID X, native valid for Y: entered on Y in memory, nothing written (guard A)', async () => {
+	it('a page copy with an invalid mnemonic under another keyID, native valid for a second account: entered on that account in memory; zero writes; exactly one pwaWalletSync, carrying its phrase; no permit; no other account group written (guard A)', async () => {
 		await start({ page: { status: 'loaded', data: { profiles: [{ keyID: EOA_X }], mnemonicPhrase: 'undecodable synthetic phrase words here', beamio: {} } }, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
 		expect(race.prereadCalls + race.windowPrereads).toBe(1)
-		expect(race.writes).toBe(0)
+		// (a) the entered account is Y's (the mnemonic-derived one): the one pwaWalletSync carries Y's phrase
+		expect(race.writes).toBe(1)
+		expect(pwaSyncs()).toHaveLength(1)
+		expect(pwaSyncs()[0].phrase).toBe(PHRASE_Y)
+		// (b) zero writes: no page write of any kind (the page copy is not written over)
 		expect(storeCalls.storeSystemDataAndWait).toBe(0)
+		expect(persistedEoas).toEqual([])
+		// (c) no write permit opened (only null resets)
+		expect(permits.filter((p) => p !== null)).toEqual([])
+		// (d) no write into X's account group
+		expect(persistedEoas.filter((e) => e === EOA_X.toLowerCase())).toEqual([])
 		expect(PWA_LOG.some((l) => l.includes('entering on the pre-read account in memory'))).toBe(true)
 		expect(homeShown()).toBe(true)
 	})
@@ -696,20 +712,37 @@ describe('E7 page side (P-01, P-02, P-03, P-06, P-07), through AppEntryGate', ()
 		errSpy.mockRestore()
 	})
 
-	it('reverse: without a reply eoa, a phrase for another account than the local page record is still refused (cross-account write guard unchanged)', async () => {
+	it('reverse: without a reply eoa, a phrase for another account than the local page record enters on its own mnemonic account in memory; zero writes, one pwaWalletSync for that phrase, no permit, no verify_failed stop, not onboarding', async () => {
 		await start({ page: WALLET_ONLY_X, preread: payload({ code: 'ok', mnemonic: PHRASE_Y }), nativeEoa: addr(EOA_Y) })
-		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(true)
-		expect(homeShown()).toBe(false)
+		// (a) the entered account is the mnemonic-derived one: the one pwaWalletSync carries that phrase
+		expect(pwaSyncs()).toHaveLength(1)
+		expect(pwaSyncs()[0].phrase).toBe(PHRASE_Y)
+		expect(homeShown()).toBe(true)
+		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(false)
 		expect(onboardingLogged()).toBe(false)
+		// (b) zero writes
 		expect(persistedEoas).toEqual([])
 		expect(storeCalls.storeSystemDataAndWait).toBe(0)
+		// (c) no write permit opened
+		expect(permits.filter((p) => p !== null)).toEqual([])
+		// (d) no write into X's account group
+		expect(persistedEoas.filter((e) => e === EOA_X.toLowerCase())).toEqual([])
 	})
 
-	it('reverse: with a mismatching reply eoa, the cross-account write guard still decides on the derived address', async () => {
+	it('reverse: with a mismatching reply eoa, the reply account is ignored: entered on the derived account (Y) in memory; zero writes, one pwaWalletSync for Y, no permit, no write into X', async () => {
 		await start({ page: WALLET_ONLY_X, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_X }), nativeEoa: addr(EOA_Y) })
-		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(true)
-		expect(homeShown()).toBe(false)
+		// (a) the entered account is the derived one (Y), not the reply's X: the one pwaWalletSync carries Y's phrase
+		expect(pwaSyncs()).toHaveLength(1)
+		expect(pwaSyncs()[0].phrase).toBe(PHRASE_Y)
+		expect(homeShown()).toBe(true)
+		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(false)
+		// (b) zero writes
 		expect(persistedEoas).toEqual([])
+		expect(storeCalls.storeSystemDataAndWait).toBe(0)
+		// (c) no write permit opened
+		expect(permits.filter((p) => p !== null)).toEqual([])
+		// (d) no write into X's account group
+		expect(persistedEoas.filter((e) => e === EOA_X.toLowerCase())).toEqual([])
 	})
 
 	it('(a) plaintext pre-read without eoa is adopted on the derived address: no passcode page, written then read back, home, never onboarding (0.53.47)', async () => {
@@ -985,20 +1018,38 @@ describe('walletCredential restore and the shell read-back, through AppEntryGate
 		expect(storeCalls.storeSystemDataAndWait).toBe(0)
 	})
 
-	it('W4 negative (pre-read adopt): the shell read-back keyID is another account: not the home, no pwaWalletSync, the start waits and retries', async () => {
+	it('negative (pre-read adopt): the shell read-back keyID is another account: entered on the pre-read account in memory; the one write-back attempt only, no permit, no write into the other account; one pwaWalletSync for the pre-read account', async () => {
 		withReadBack({ profiles: [{ keyID: EOA_X }], beamio: {} })
 		await start({ page: EMPTY, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
-		expect(homeShown()).toBe(false)
-		expect(syncs()).toHaveLength(0)
+		// (a) the entered account is Y's (the mnemonic-derived one)
+		expect(homeShown()).toBe(true)
+		expect(syncs()).toHaveLength(1)
+		expect(syncs()[0].phrase).toBe(PHRASE_Y)
 		expect(PWA_LOG.some((l) => l.includes('write-back not confirmed (readback_mismatch)'))).toBe(true)
+		// (b) zero writes beyond the pre-read's one write-back attempt (its verdict is not verified, so the entry writes nothing further)
+		expect(storeCalls.storeSystemDataAndWait).toBe(1)
+		expect(persistedEoas).toEqual([EOA_Y.toLowerCase()])
+		// (c) no write permit opened
+		expect(permits.filter((p) => p !== null)).toEqual([])
+		// (d) no write into X's account group
+		expect(persistedEoas.filter((e) => e === EOA_X.toLowerCase())).toEqual([])
 	})
 
-	it('W5 negative (pre-read adopt): the shell read-back has no profile: not the home, no pwaWalletSync, retryable', async () => {
+	it('negative (pre-read adopt): the shell read-back has no profile: entered on the pre-read account in memory; the one write-back attempt only, no permit, one pwaWalletSync for the pre-read account', async () => {
 		withReadBack({ beamio: {} })
 		await start({ page: EMPTY, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
-		expect(homeShown()).toBe(false)
-		expect(syncs()).toHaveLength(0)
+		// (a) the entered account is Y's (the mnemonic-derived one)
+		expect(homeShown()).toBe(true)
+		expect(syncs()).toHaveLength(1)
+		expect(syncs()[0].phrase).toBe(PHRASE_Y)
 		expect(PWA_LOG.some((l) => l.includes('write-back not confirmed (readback_absent)'))).toBe(true)
+		// (b) zero writes beyond the pre-read's one write-back attempt
+		expect(storeCalls.storeSystemDataAndWait).toBe(1)
+		expect(persistedEoas).toEqual([EOA_Y.toLowerCase()])
+		// (c) no write permit opened
+		expect(permits.filter((p) => p !== null)).toEqual([])
+		// (d) no write into X's account group
+		expect(persistedEoas.filter((e) => e === EOA_X.toLowerCase())).toEqual([])
 	})
 })
 

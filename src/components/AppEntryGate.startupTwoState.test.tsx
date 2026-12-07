@@ -143,7 +143,11 @@ jest.mock('@/services/beamio', () => ({
 	readStoredRecordForVerify: jest.fn(async () => null),
 	storeSystemDataAndWait: jest.fn(async () => true),
 	sendPendingProfileSync: jest.fn(),
-	setPageWritePermit: () => undefined,
+	setPageWritePermit: (permit: unknown) => {
+		;(globalThis as { __permits?: unknown[] }).__permits!.push(permit)
+	},
+	// harness stub (the page's ciphertext envelope as the device store reads it; null = none): the gate reads it on the held cipher send
+	readPageCipherEnvelope: async () => (globalThis as { __pageCipher?: unknown }).__pageCipher ?? null,
 	allowRestoreWrite: () => undefined,
 	endRestoreWriteWindow: () => undefined,
 }), { virtual: true })
@@ -329,6 +333,7 @@ beforeEach(() => {
 	g.__passcode = undefined
 	g.__calls = { preread: 0, walletStatus: 0, passcode: 0 }
 	g.__persistCalls = { n: 0, phrases: [] }
+	g.__permits = []
 	g.__passcodeRecordCalls = { n: 0, eoas: [], passcodeDigits: [] }
 	g.__syncCalls = []
 	g.__pendingMarks = []
@@ -405,7 +410,7 @@ describe('② ciphertext current without a passcode: the passcode page; decrypte
 		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 	})
 
-	it('M6 the passcode record write is refused or fails: no plaintext page write, no onboarding, no home; the data is kept (startup wait)', async () => {
+	it('the passcode record write is refused or fails: entered on the cipher account in memory (no plaintext write, no permit, no other group written); not onboarding', async () => {
 		g.__writeVerdict = 'write_failed'
 		g.__prereadAnswers = [{ kind: 'cipher', cipher: CIPHER_ENVELOPE }]
 		renderAt('/home')
@@ -413,9 +418,17 @@ describe('② ciphertext current without a passcode: the passcode page; decrypte
 		fireEvent.change(input, { target: { value: PASSCODE_OK } })
 		await waitFor(() => expect(g.__passcodeRecordCalls.n).toBe(1), { timeout: 40_000 })
 		await settle(500)
+		// (a) the entered account is the cipher's (the mnemonic-derived one after decrypt): the one passcode-record attempt names it
+		expect(g.__passcodeRecordCalls.eoas.map((e: string) => e.toLowerCase())).toEqual([EOA_CIPHER.toLowerCase()])
+		expect(screen.queryByText('HOME-PAGE')).not.toBeNull()
+		// (b) zero writes beyond that one attempt: no plaintext page write, no second passcode-record write
 		expect(g.__persistCalls.n).toBe(0)
+		expect(g.__passcodeRecordCalls.n).toBe(1)
+		// (c) no write permit opened (only null resets are allowed)
+		expect((g.__permits as unknown[]).filter((p) => p !== null)).toEqual([])
+		// (d) no write into another account's group
+		expect(g.__passcodeRecordCalls.eoas.filter((e: string) => e.toLowerCase() !== EOA_CIPHER.toLowerCase())).toEqual([])
 		expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
-		expect(screen.queryByText('HOME-PAGE')).toBeNull()
 	}, 90_000)
 })
 
@@ -1042,16 +1055,24 @@ describe('NP-18 to NP-20 at the gate: verify_failed and capability-missing never
 		}
 	}, 20_000)
 
-	it('NP-20: a key-only page copy with another keyID does not decide the entry: the pre-read account is entered in memory, nothing written, no verify_failed stop', async () => {
+	it('NP-20: a key-only page copy with another keyID does not decide the entry: the pre-read account is entered in memory on its own mnemonic; zero writes, no write permit, no other group written, no verify_failed stop', async () => {
 		g.__idbPage = { status: 'empty' }
 		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
 		const probe = jest.spyOn(beamioModule, 'checkStorageWithStatus').mockImplementation(async () => ({ status: 'loaded', data: { profiles: [{ keyID: EOA_LOCAL }] } }) as never)
 		try {
 			renderAt('/home')
-			await waitFor(() => expect(g.__logs.some((l: string) => /key-only page copy .*nothing written/.test(l))).toBe(true), { timeout: 4000 })
-			expect(g.__persistCalls.n).toBe(0)
-			expect(g.__logs.some((l: string) => /reason=verify_failed|differs from the local account record/.test(l))).toBe(false)
+			await waitFor(() => expect(g.__logs.some((l: string) => /pre-read account differs from the page record: nothing written; entering on the pre-read account in memory/.test(l))).toBe(true), { timeout: 4000 })
 			await waitFor(() => expect(screen.queryByText('HOME-PAGE')).not.toBeNull(), { timeout: 4000 })
+			// (a) the entered account is the mnemonic-derived one: the native sync carries the pre-read phrase (its account is the one it derives)
+			expect(g.__syncCalls).toEqual([{ phrase: PHRASE_NATIVE }])
+			// (b) zero writes: no page record write of either kind
+			expect(g.__persistCalls.n).toBe(0)
+			expect(g.__passcodeRecordCalls?.n ?? 0).toBe(0)
+			// (c) no write permit opened (only null resets are allowed)
+			expect((g.__permits as unknown[]).filter((p) => p !== null)).toEqual([])
+			// (d) no write into another account's group
+			expect(g.__persistCalls.phrases).toEqual([])
+			expect(g.__logs.some((l: string) => /reason=verify_failed|differs from the local account record/.test(l))).toBe(false)
 			expect(screen.queryByText('ONBOARDING-PAGE')).toBeNull()
 		} finally {
 			probe.mockRestore()
