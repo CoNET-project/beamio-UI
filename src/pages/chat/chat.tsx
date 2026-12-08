@@ -4609,6 +4609,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 										JSON.stringify(signal),
 										privateKey,
 										allNodes,
+										{ beamioNoPush: true },
 									)
 								}
 							} catch {

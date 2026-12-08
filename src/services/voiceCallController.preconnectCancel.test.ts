@@ -28,6 +28,8 @@ jest.mock('./voiceV4Inbox', () => ({
 	forgetOutgoingV4: jest.fn(),
 }))
 jest.mock('./voiceV4Verification', () => ({ verifyOfferV4: jest.fn(), verifyAcceptV4: jest.fn() }))
+// The reject case asserts the send options only; the fixture offer is not a full signed offer, so its schema check passes here.
+jest.mock('./voiceV4Schema', () => ({ ...jest.requireActual('./voiceV4Schema'), offerV4SchemaOk: () => true }))
 jest.mock('./voiceV4Relay', () => ({ buildVoiceV4Listen: jest.fn() }))
 jest.mock('./nativeVoiceV4Bridge', () => ({ nativeVoiceV4Bridge: { cancelCaller: () => {} } }))
 jest.mock('./nativeVoiceV4Handoff', () => ({
@@ -52,9 +54,10 @@ jest.mock('../../vendor/conet-chat-sdk/dist/nodes.js', () => ({
 
 import { Wallet } from 'ethers'
 import { createVoiceCallController } from './voiceCallController'
-import { createOfferV4 } from './voiceV4Flow'
-import { sendVoiceV4Offer } from './chat'
+import { createOfferV4, encryptForPeerTemporary } from './voiceV4Flow'
+import { sendMessage, sendVoiceV4Offer } from './chat'
 import { retainOutgoingV4 } from './voiceV4Inbox'
+import { verifyOfferV4 } from './voiceV4Verification'
 
 const PRIVATE_KEY = '0x' + '11'.repeat(32)
 const CALLER = new Wallet(PRIVATE_KEY).address
@@ -82,6 +85,19 @@ function controllerWith(onEndedAfterOffer?: (offer: { callId: string; sessionId:
 		onEndedAfterOffer,
 	})
 }
+
+describe('callee: the decline control is sent with NoPush (J1127 F5)', () => {
+	it('voice_call_reject_v1 is sent with beamioNoPush true, to the announced route', async () => {
+		;(verifyOfferV4 as jest.Mock).mockResolvedValue(true)
+		;(encryptForPeerTemporary as jest.Mock).mockResolvedValue('REJECT-ARMOR')
+		;(sendMessage as jest.Mock).mockResolvedValue(true)
+		const ctrl = controllerWith()
+		expect(await ctrl.rejectIncoming(fakeOffer() as never, 'declined')).toBe(true)
+		expect(sendMessage).toHaveBeenCalledTimes(1)
+		const opts = (sendMessage as jest.Mock).mock.calls[0][4]
+		expect(opts).toEqual({ beamioNoPush: true, recipientRouteArmored: 'PEER-ROUTE' })
+	})
+})
 
 describe('caller: an offer ended after it reached the relay, before any accept', () => {
 	beforeEach(() => {

@@ -338,7 +338,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		try {
 			const armor = await encryptForPeerTemporary(offer.cv, JSON.stringify(signal))
 			return await sendMessage(options.peerPgp, armor, options.privateKey, allowedNodes,
-				{ beamioNoPush: type === 'voice_call_ringing_v1', recipientRouteArmored: options.peerRoute })
+				{ beamioNoPush: type === 'voice_call_ringing_v1' || type === 'voice_call_reject_v1', recipientRouteArmored: options.peerRoute })
 		} catch {
 			return false
 		}

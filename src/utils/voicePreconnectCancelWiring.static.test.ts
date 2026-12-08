@@ -56,6 +56,12 @@ describe('ih (b) carrier (J1017): the pre-active end of a shell call arrives on 
 	})
 })
 
+describe('legacy voice_end_v1 notify on a hang-up is sent with NoPush (J1127 F5)', () => {
+	test('the legacy PWA hang-up sends voice_end_v1 with beamioNoPush true (the peer is not pushed)', () => {
+		expect(chat).toMatch(/type: 'voice_end_v1',[\s\S]{0,400}?allNodes,\s*\{ beamioNoPush: true \}/)
+	})
+})
+
 describe('callee: a verified cancel releases an accept in flight and is recorded by class', () => {
 	test('App dispatches the verified pre-connect cancel to the chat page', () => {
 		expect(app).toContain("window.dispatchEvent(new CustomEvent('beamio-voice-incoming-cancelled'")
