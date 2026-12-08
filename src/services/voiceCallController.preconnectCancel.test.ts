@@ -60,6 +60,8 @@ import { retainIncomingV4, retainOutgoingV4 } from './voiceV4Inbox'
 import { startWorkerVoiceListen, stopWorkerVoiceListen } from './chatWorkerBridge'
 import { buildVoiceV4Listen } from './voiceV4Relay'
 import { browserVoiceEphemeralV4 } from './voiceEphemeralV4'
+import { verifiedPreconnectCancelFromLine } from '@/utils/voiceCallSession'
+import { incomingCancelApplies } from './preconnectCancelSend'
 import { webcrypto } from 'crypto'
 
 // The node test environment has no global crypto; createVoiceSessionKey reads it at call time, on the accept path.
@@ -182,7 +184,7 @@ describe('callee: a call that ends while its accept is being sent (J1155 ②, G2
 		;(encryptForPeerTemporary as jest.Mock).mockResolvedValue('ARMOR')
 	})
 
-	it('the accept is sent, then the end is sent once, with NoPush, to the announced route', async () => {
+	it('the accept is sent, then the plaintext end is sent once, with NoPush, to the announced route', async () => {
 		let ctrl: ReturnType<typeof controllerWith> | undefined
 		;(sendMessage as jest.Mock)
 			.mockImplementationOnce(async () => { await ctrl!.end(true); return true })
@@ -191,8 +193,10 @@ describe('callee: a call that ends while its accept is being sent (J1155 ②, G2
 		expect(await ctrl.acceptIncoming(incomingOffer() as never)).toBeNull()
 		expect(sendMessage).toHaveBeenCalledTimes(2)
 		expect((sendMessage as jest.Mock).mock.calls[0][4]).toEqual({ recipientRouteArmored: 'PEER-ROUTE' })
-		expect((sendMessage as jest.Mock).mock.calls[1][4]).toEqual({ beamioNoPush: true, recipientRouteArmored: 'PEER-ROUTE' })
-		const end = JSON.parse((encryptForPeerTemporary as jest.Mock).mock.calls[1][1] as string)
+		expect((sendMessage as jest.Mock).mock.calls[1][4]).toEqual({ beamioNoPush: true, pageDirect: true, recipientRouteArmored: 'PEER-ROUTE' })
+		// The end is the plaintext pre-connect cancel (Chat call protocol §5A): the accept is the only frame wrapped for the peer.
+		expect(encryptForPeerTemporary).toHaveBeenCalledTimes(1)
+		const end = JSON.parse((sendMessage as jest.Mock).mock.calls[1][1] as string)
 		expect(Object.keys(end).sort()).toEqual(['callId', 'createdAt', 'expiresAt', 'from', 'proto', 'sessionId', 'timestamp', 'to', 'type'])
 		expect(end).toMatchObject({ type: 'voice_end_v1', proto: 4, callId: CALL_ID, sessionId: SESSION_ID, from: CALLER.toLowerCase(), to: PEER.toLowerCase() })
 	})
@@ -228,5 +232,36 @@ describe('callee: a call that ends while its accept is being sent (J1155 ②, G2
 		expect(browserVoiceEphemeralV4.forget).toHaveBeenCalledWith({ sid: '11'.repeat(16) })
 		expect(browserVoiceEphemeralV4.forget).toHaveBeenCalledWith({ sid: '33'.repeat(16) })
 		expect(sendMessage).toHaveBeenCalledTimes(1)
+	})
+
+	it('receiver: the caller verifies the callee end sent during the accept, and its call ends at once (J1155 R5-1)', async () => {
+		// The caller is the peer of this callee: its own offer, retained, not yet active. Other ids keep this case off the claim of the cases above.
+		const callerAddr = new Wallet('0x' + '33'.repeat(32)).address.toLowerCase()
+		const callId = 'ef'.repeat(16)
+		const sessionId = '01'.repeat(16)
+		const callerOffer = { ...fakeOffer(), callId, sessionId, from: callerAddr, to: CALLER.toLowerCase() }
+		let ctrl: ReturnType<typeof controllerWith> | undefined
+		;(sendMessage as jest.Mock)
+			.mockImplementationOnce(async () => { await ctrl!.end(true); return true })
+			.mockResolvedValueOnce(true)
+		ctrl = createVoiceCallController({
+			privateKey: PRIVATE_KEY, localCallId: callId, peerEoa: callerAddr,
+			peerPgp: 'PEER-PGP', peerRoute: 'PEER-ROUTE', allNodes: [],
+		})
+		expect(await ctrl.acceptIncoming(callerOffer as never)).toBeNull()
+		// The callee's end as it leaves the device: the chat text, and the chat line that carries it (signed by the callee).
+		const text = (sendMessage as jest.Mock).mock.calls[1][1] as string
+		const wire = JSON.stringify({
+			timestamp: Date.now(), text, from: CALLER.toLowerCase(), signMessage: await new Wallet(PRIVATE_KEY).signMessage(text),
+		})
+		// The caller's page: the verified pre-connect cancel of the call it retained (App.tsx:2594, isActive false).
+		const cancel = verifiedPreconnectCancelFromLine(wire, {
+			localAddress: callerAddr,
+			offerFor: (c, s) => (c === callId && s === sessionId ? (callerOffer as never) : null),
+			isActive: () => false,
+		})
+		expect(cancel).not.toBeNull()
+		// The page ends on that cancel while the call is dialing or answered and not yet active (chat.tsx:4798).
+		expect(incomingCancelApplies({ ringing: false, accepting: false, acceptingIds: null, connected: null, dialing: { callId, sessionId } }, { callId, sessionId })).toBe(true)
 	})
 })

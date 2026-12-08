@@ -16,6 +16,7 @@ import { createNativeVoiceV4Offer, nativeV4HostRuntimeReady } from './nativeVoic
 import { nativeVoiceV4Bridge } from './nativeVoiceV4Bridge'
 import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
 import { startWorkerVoiceListen, stopWorkerVoiceListen, forgetWorkerVoiceCall } from './chatWorkerBridge'
+import { sendPreconnectCancelOnce } from './preconnectCancelSend'
 import type { V4Offer, V4Accept } from './voiceV4Schema'
 import type { VoiceCallV4Config, VoiceV4RuntimeChannel, VoiceV4CallIdentity } from '../../vendor/conet-chat-sdk/dist/voice-v4-runtime.js'
 import type { V4Channel, V4Pay } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
@@ -309,8 +310,13 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			if (ended) return null
 			const sent=await sendMessage(options.peerPgp,armor,options.privateKey,allowedNodes,
 				{recipientRouteArmored:options.peerRoute})
-			// J1155 ②: the accept is already on the wire; a call ended during that send tells the announced peer once (signed voice_end_v1, NoPush).
-				if (sent && ended) await sendProtectedControl(verified as VoiceCallSignal, 'voice_end_v1')
+			// J1155 R5-1: the accept is already on the wire; a call ended during that send sends the plaintext pre-connect cancel (§5A), once, through the page's claim.
+				if (sent && ended) await sendPreconnectCancelOnce({
+					offer: { callId: verified.callId, sessionId: verified.sessionId, to: verified.from, expiresAt: verified.expiresAt },
+					privateKey: options.privateKey, chats: undefined, nodes: allowedNodes, callRows: null, shell: false,
+					send: sendMessage,
+					resolvePeer: async () => ({ peerPgp: options.peerPgp ?? '', peerRoute: options.peerRoute ?? '' }),
+				}).catch(() => false)
 				if (!sent || ended) throw new Error('voice_accept_or_relay_failed')
 			return {callId:verified.callId,sessionId:cfg.own.voice.sid,peerSessionId:cfg.remote.voice.sid,
 				signal:verified as VoiceCallSignal,sessionKey:key}
@@ -340,7 +346,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		try {
 			const armor = await encryptForPeerTemporary(offer.cv, JSON.stringify(signal))
 			return await sendMessage(options.peerPgp, armor, options.privateKey, allowedNodes,
-				{ beamioNoPush: type === 'voice_call_ringing_v1' || type === 'voice_call_reject_v1' || type === 'voice_end_v1', recipientRouteArmored: options.peerRoute })
+				{ beamioNoPush: type === 'voice_call_ringing_v1' || type === 'voice_call_reject_v1', recipientRouteArmored: options.peerRoute })
 		} catch {
 			return false
 		}
