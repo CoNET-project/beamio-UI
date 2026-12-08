@@ -5,7 +5,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import ShellChatUnavailableNotice from './ShellChatUnavailableNotice'
 // the restore notice loads the chat module, which does not load under jest; this test reads only the identity hint.
-jest.mock('./PgpRestoreFailedNotice', () => ({ __esModule: true, default: () => null }))
 import { onNativeIdentityRetryRequested, setNativeIdentityCapability } from '../services/nativeIdentityProbeRetry'
 import { tu } from '../locale/beamioLocale'
 

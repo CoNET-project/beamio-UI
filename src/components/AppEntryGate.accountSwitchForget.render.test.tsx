@@ -13,7 +13,6 @@ import { accountMarker, PWA_SYNC_FAILURE_KEY } from '@/services/pwaSyncFailureRe
 
 jest.mock('../locale/beamioLocale', () => ({ tu: (key: string) => key }))
 jest.mock('@/locale/beamioLocale', () => ({ tu: (key: string) => key }), { virtual: true })
-jest.mock('./PgpRestoreFailedNotice', () => () => null)
 jest.mock('./PgpFirstIdentityNotice', () => () => null)
 jest.mock('../services/pgpRestore', () => ({
 	getPgpRestoreFailure: () => null,

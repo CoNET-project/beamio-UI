@@ -54,9 +54,9 @@ describe('home-bridge-deferred-sdk key ownership', () => {
 	it('createAgentTempAccount refuses before any tag or key', () => {
 		expect(headOf(agent, /export async function createAgentTempAccount\(/)).toContain('isShellContext()')
 	})
-	it('initBeamioPGPKeys and generatePgpKey refuse before generating a PGP key (early SDK = 0)', () => {
+	it('initBeamioPGPKeys refuses in a shell before any PGP key (early SDK = 0); the page generator generatePgpKey is removed', () => {
 		expect(headOf(chat, /const initBeamioPGPKeys = async/)).toContain('isShellContext()')
-		expect(headOf(chat, /const generatePgpKey = async/)).toContain('isShellContext()')
+		expect(chat).not.toMatch(/const generatePgpKey = async/)
 	})
 	it('Create screen uses createRecover (not handleShellCreate call site)', () => {
 		expect(createScreen).toContain('home-bridge-deferred-sdk: PWA owns Create')

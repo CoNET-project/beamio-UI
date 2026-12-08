@@ -101,7 +101,6 @@ jest.mock('@/services/passcode/passcodeWrapStore', () => {
 		}
 		return { ...actual, idbKeyValueDb: () => ({ ...mapDb(), update: atomicUpdate }) }
 }, { virtual: true })
-jest.mock('./PgpRestoreFailedNotice', () => () => null)
 jest.mock('./PgpFirstIdentityNotice', () => () => null)
 jest.mock('../services/pgpRestore', () => ({ getPgpRestoreFailure: () => null, subscribePgpRestoreFailure: () => () => undefined }))
 jest.mock('../services/shellIdentitySource', () => ({

@@ -58,7 +58,6 @@ function fakeDeps(identity: NativeIdentityPublic, overrides: Partial<ShellChatSt
 			setIdentityPending: (p) => rec('setIdentityPending', p),
 			evaluatePgp: async () => ({ kind: 'unavailable' }),
 			restorePgp: async (): Promise<PgpRestoreOutcome> => ({ ok: false, code: 'unavailable', failure: null }),
-			showPgpFailure: (code) => rec('showPgpFailure', code),
 			showChatUnavailable: () => rec('showChatUnavailable'),
 			...overrides,
 	}

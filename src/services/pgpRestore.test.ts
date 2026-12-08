@@ -5,16 +5,7 @@
  * stops on a missing or unopenable backup; a mismatched chain key stops any start; a failed read is only retried.
  */
 import type { OwnChainRead } from './chatOwnRoutePlan'
-import {
-	classifyOwnPgp,
-	getPgpRestoreFailure,
-	getPgpRestoreSnapshot,
-	isPgpRestoreFailure,
-	pageRequestsRotate,
-	setPgpRestoreFailure,
-	snapshotOfRead,
-	subscribePgpRestoreFailure,
-} from './pgpRestore'
+import { classifyOwnPgp, isPgpRestoreFailure, pageRequestsRotate } from './pgpRestore'
 
 const ok = (privateBlob: 'ok' | 'missing' | 'error' | 'undecryptable', userKeyID = 'ABCDEF0123456789'): OwnChainRead => ({
 	status: 'ok',
@@ -69,38 +60,7 @@ describe('working account (local key present)', () => {
 	})
 })
 
-describe('the state shown is the state the user confirms (snapshot)', () => {
-	it('an error or an empty record has its own snapshot', () => {
-		expect(snapshotOfRead(ERR)).toBe('error')
-		expect(snapshotOfRead(EMPTY)).toBe('empty')
-	})
-	it('the same chain state gives the same snapshot (case and space ignored)', () => {
-		expect(snapshotOfRead(ok('missing', ' abcdef0123456789 '))).toBe(snapshotOfRead(ok('missing', 'ABCDEF0123456789')))
-	})
-	it('a changed user key, route or backup gives another snapshot', () => {
-		const base = snapshotOfRead(ok('missing'))
-		const otherRoute: OwnChainRead = { status: 'ok', userKeyID: 'ABCDEF0123456789', routeKeyID: 'S', routeArmor: 'ARMOR', privateBlob: 'missing' }
-		expect(snapshotOfRead(ok('missing', 'FFFFFFFFFFFFFFFF'))).not.toBe(base)
-		expect(snapshotOfRead(otherRoute)).not.toBe(base)
-		expect(snapshotOfRead(ok('ok'))).not.toBe(base)
-		expect(snapshotOfRead(ERR)).not.toBe(base)
-	})
-	it('the store keeps the snapshot with the failure, and drops it when cleared', () => {
-		const snap = snapshotOfRead(ok('missing'))
-		setPgpRestoreFailure('pgp_backup_missing', snap)
-		expect(getPgpRestoreSnapshot()).toBe(snap)
-		setPgpRestoreFailure(null)
-		expect(getPgpRestoreSnapshot()).toBeNull()
-		expect(getPgpRestoreFailure()).toBeNull()
-	})
-	it('a failure without a snapshot has none, so the user click refuses', () => {
-		setPgpRestoreFailure('pgp_backup_missing')
-		expect(getPgpRestoreSnapshot()).toBeNull()
-		setPgpRestoreFailure(null)
-	})
-})
-
-describe('codes and the store', () => {
+describe('codes', () => {
 	it('only the three codes are restore failures', () => {
 		expect(isPgpRestoreFailure('pgp_backup_missing')).toBe(true)
 		expect(isPgpRestoreFailure('pgp_backup_undecryptable')).toBe(true)
@@ -109,18 +69,6 @@ describe('codes and the store', () => {
 		expect(isPgpRestoreFailure(undefined)).toBe(false)
 	})
 
-	it('the store notifies a change, and stops after unsubscribe', () => {
-		const seen: Array<string | null> = []
-		const off = subscribePgpRestoreFailure((v) => seen.push(v))
-		setPgpRestoreFailure('pgp_backup_missing')
-		setPgpRestoreFailure('pgp_backup_missing')
-		setPgpRestoreFailure(null)
-		off()
-		setPgpRestoreFailure('pgp_fingerprint_mismatch')
-		expect(seen).toEqual(['pgp_backup_missing', null])
-		expect(getPgpRestoreFailure()).toBe('pgp_fingerprint_mismatch')
-		setPgpRestoreFailure(null)
-	})
 })
 
 describe('J801 P1: the page sets the worker rotate flag only for a judged unrecoverable backup (pageRequestsRotate), one case per code', () => {

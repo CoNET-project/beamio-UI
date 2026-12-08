@@ -15,25 +15,18 @@ describe('pgp restore not_ready', () => {
 		expect(PGP_RESTORE_FAILURES).toContain('pgp_restore_not_ready')
 		expect(isPgpRestoreFailure('pgp_restore_not_ready')).toBe(true)
 	})
-	it('the notice picks its own copy for not_ready and keeps the old copy for the other failures', () => {
-		const notice = read('components/PgpRestoreFailedNotice.tsx')
-		expect(notice).toContain("'chat.restore_not_ready.body' : 'chat.restore_failed.body'")
-		expect(notice).toContain("'chat.restore_failed.entry' : 'chat.restore_generate.entry'")  // not_ready uses the spec key; classes 1-3 keep their text
+	it('the browser notice is removed, so no copy key is picked from it', () => {
+		expect(fs.existsSync(path.join(__dirname, '..', 'components', 'PgpRestoreFailedNotice.tsx'))).toBe(false)
 	})
-	it('both locales carry the not_ready copy keys', () => {
+	it('the retired copy keys of the browser notice are gone from both locales', () => {
 		for (const locale of [en as any, zh as any]) {
-			expect(typeof locale.ui['chat.restore_not_ready.body']).toBe('string')
-			expect(locale.ui['chat.restore_not_ready.entry']).toBeUndefined()  // the entry uses chat.restore_failed.entry
-			expect(typeof locale.ui['chat.restore_generate.entry']).toBe('string')
-			expect(typeof locale.ui['chat.restore_failed.entry']).toBe('string')
+			for (const k of ['chat.restore_not_ready.body', 'chat.restore_generate.entry', 'chat.restore_failed.entry', 'chat.restore_failed.body']) {
+				expect(locale.ui[k]).toBeUndefined()
+			}
 		}
 	})
-	it('a browser never generates from the not_ready notice (fails closed before regeneratePgpKeyByUser)', () => {
-		const notice = read('components/PgpRestoreFailedNotice.tsx')
-		const guard = notice.indexOf("_code === 'pgp_restore_not_ready' && !isShellContext()")
-		const generate = notice.indexOf('regeneratePgpKeyByUser()')
-		expect(guard).toBeGreaterThan(0)
-		expect(generate).toBeGreaterThan(guard)
+	it('no browser path generates a key from a failure: regeneratePgpKeyByUser is gone from chat.ts', () => {
+		expect(read('services/chat.ts')).not.toMatch(/regeneratePgpKeyByUser/)
 	})
 
 	it('the shell start ends on already_exists and not_ready, and only other codes retry', () => {
@@ -45,11 +38,8 @@ describe('pgp restore not_ready', () => {
 		expect(start.slice(start.indexOf("if (r.code === 'cancelled') {"), start.indexOf('deps.retry(`pgp restore ${r.code}`)'))).not.toContain('showPgpFailure')
 	})
 
-	it('the replacement not_supported notice and its locale key exist in both locales', () => {
-		const notice = read('components/PgpRestoreFailedNotice.tsx')
-		expect(notice).toContain("generateAnswerOutcome(result)")
-		expect(notice).toContain("outcome === 'unsupported'")
-		expect(notice).toContain("tu('chat.replace_not_supported')")
+	it('the replacement notice is removed; its locale key chat.replace_not_supported stays in both locales', () => {
+		expect(fs.existsSync(path.join(__dirname, '..', 'components', 'PgpRestoreFailedNotice.tsx'))).toBe(false)
 		expect(typeof (en as any).ui['chat.replace_not_supported']).toBe('string')
 		expect(typeof (zh as any).ui['chat.replace_not_supported']).toBe('string')
 	})

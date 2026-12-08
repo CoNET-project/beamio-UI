@@ -6,7 +6,6 @@
 
 import type { NativeIdentityPublic } from './nativeIdentityPublic'
 import type { PgpEvaluation, PgpRestoreOutcome } from './nativePgpRestore'
-import type { PgpRestoreFailure } from './pgpRestore'
 
 export type ShellStartResult =
 	| 'started'
@@ -70,8 +69,6 @@ export interface ShellChatStartDeps {
 	 * offline or IPFS fault); not counted as a retry. Optional: absent in builds without the copy.
 	 */
 	setOfflineNotice?: (on: boolean) => void
-	/** Shows the restore failure; the user's entry is the only way to generate, and the page never generates from here. */
-	showPgpFailure: (code: PgpRestoreFailure) => void
 	/** the unified chat-unavailable state (option A), the same screen as a missing identity capability. */
 	showChatUnavailable: () => void
 	markChatUiReady?: () => Promise<void> | void

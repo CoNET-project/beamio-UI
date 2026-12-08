@@ -24,7 +24,6 @@ jest.mock('@/services/afterNativeRecovery', () => jest.requireActual('../service
 jest.mock('../locale/beamioLocale', () => ({ tu: (key: string) => key }))
 jest.mock('@/locale/beamioLocale', () => ({ tu: (key: string) => key }), { virtual: true })
 // The PGP notices pull in the PGP stack, which does not load under jest here (same as ShellChatUnavailableNotice.back.test.tsx).
-jest.mock('./PgpRestoreFailedNotice', () => () => null)
 jest.mock('./PgpFirstIdentityNotice', () => () => null)
 jest.mock('../services/pgpRestore', () => ({
 	getPgpRestoreFailure: () => null,

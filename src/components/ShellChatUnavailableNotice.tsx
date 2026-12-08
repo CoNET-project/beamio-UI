@@ -9,8 +9,6 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react
 import { tu } from '../locale/beamioLocale'
 import { getShellChatUiState, subscribeShellChatUiState } from '../services/shellChatUiState'
 import type { UiState } from '../services/shellChatState'
-import { getPgpRestoreFailure, subscribePgpRestoreFailure, type PgpRestoreFailure } from '../services/pgpRestore'
-import PgpRestoreFailedNotice from './PgpRestoreFailedNotice'
 import { getShellOfflineNotice, subscribeShellOfflineNotice } from '../services/shellOfflineNotice'
 import { getShellFirstIdentity, getShellIdentityPending, subscribeShellFirstIdentity, subscribeShellIdentityPending } from '../services/shellIdentitySource'
 import PgpFirstIdentityNotice from './PgpFirstIdentityNotice'
@@ -65,12 +63,6 @@ export function useShellChatUiState(): UiState {
 	const [state, setState] = useState<UiState>(() => getShellChatUiState())
 	useEffect(() => subscribeShellChatUiState(setState), [])
 	return state
-}
-
-export function usePgpRestoreFailure(): PgpRestoreFailure | null {
-	const [code, setCode] = useState<PgpRestoreFailure | null>(() => getPgpRestoreFailure())
-	useEffect(() => subscribePgpRestoreFailure(setCode), [])
-	return code
 }
 
 export function useShellOfflineNotice(): boolean {
@@ -159,7 +151,6 @@ export function ShellOfflineRetryNotice() {
 export function ShellChatGate({ children }: { children: ReactNode }) {
 	const homeHandoff = useHomeHandoffView()
 	const state = useShellChatUiState()
-	const pgp = usePgpRestoreFailure()
 	const identityPending = useShellIdentityPending()
 	const firstIdentity = useShellFirstIdentity()
 	const setup = useFirstIdentitySetup()
@@ -173,7 +164,6 @@ export function ShellChatGate({ children }: { children: ReactNode }) {
 	if (state === 'chat_unavailable') return <ShellChatUnavailableNotice />
 	if (state === 'identity_pending') return <ShellIdentityPendingNotice />
 	if (identityPending) return <ShellIdentityRetryNotice />
-	if (pgp) return <PgpRestoreFailedNotice code={pgp} />
 	if (setup === 'setting_up') return <FirstIdentitySettingUpNotice />
 	if (setup === 'failed') return <FirstIdentityFailedNotice />
 	if (firstIdentity) return <PgpFirstIdentityNotice />

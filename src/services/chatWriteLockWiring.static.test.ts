@@ -45,7 +45,7 @@ describe('the refreshes wait for the last commit', () => {
 		expect(read('beamio.ts')).toMatch(/return requestControlledReload\(\)/)
 	})
 	it('every reload a button asks for goes through requestUserReload (the held tap is never silent); the automatic ones stay on requestControlledReload', () => {
-		for (const f of ['../components/ShellIdentityClosedNotice.tsx', '../components/PgpRestoreFailedNotice.tsx', '../components/AppEntryGate.tsx', '../components/PgpFirstIdentityNotice.tsx']) {
+		for (const f of ['../components/ShellIdentityClosedNotice.tsx', '../components/AppEntryGate.tsx', '../components/PgpFirstIdentityNotice.tsx']) {
 			const src = read(f)
 			expect(src).toMatch(/requestUserReload\(\)/)
 			expect(src).not.toMatch(/requestControlledReload\(\)/)

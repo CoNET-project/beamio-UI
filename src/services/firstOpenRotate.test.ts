@@ -66,7 +66,7 @@ async function harness(opts: { read: () => Promise<ChainRecordRead>; post?: jest
 }
 
 describe('the rotation of an unrecoverable own backup (page flag rotateOwnPgp; iOS recoverOrRotate, rotate)', () => {
-	it('a page-judged unrecoverable backup is replaced silently: one key is made and registered, the key ID comes back, the status is never restore_failed', async () => {
+	it('a page-judged unrecoverable backup is replaced silently: one key is made and registered, the key ID comes back, the status is never a failure', async () => {
 		const h = await harness({ read: async () => RECORD('OLD', 'missing') })
 		const result = await h.run(true)
 		expect(result).toEqual({ status: 'registering', keyID: 'K-NEW' })
@@ -144,7 +144,7 @@ describe('the rotation of an unrecoverable own backup (page flag rotateOwnPgp; i
 		expect([...h.store.keys()].some((k) => k.startsWith('firstOpen.refused.v1:'))).toBe(true)
 	})
 
-	it('regression: a record whose backup is present but the chain shows no record keeps and waits (unknown, not restore_failed); no key, no send', async () => {
+	it('regression: a record whose backup is present but the chain shows no record keeps and waits (unknown, not a failure); no key, no send', async () => {
 		const h = await harness({ read: async () => ({ lookup: { status: 'no_record' }, blob: 'present' }) })
 		const result = await h.run(undefined)
 		expect(result.status).toBe('unknown')

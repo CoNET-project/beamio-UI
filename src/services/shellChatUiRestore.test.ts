@@ -48,7 +48,6 @@ function deps(overrides: Partial<ShellChatStartDeps> = {}) {
 		setFirstIdentity: () => undefined,
 		evaluatePgp: async () => ({ kind: 'unavailable' }),
 		restorePgp: async () => ({ ok: false, code: 'unavailable', failure: null }),
-		showPgpFailure: () => undefined,
 		showChatUnavailable: () => undefined,
 		showIdentityPending: () => undefined,
 		...overrides,
