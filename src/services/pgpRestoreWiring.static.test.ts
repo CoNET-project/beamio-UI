@@ -63,8 +63,8 @@ describe('wiring', () => {
 		expect(chat).toMatch(/if \(restore\.kind === 'read_error'\) setPgpRestoreFailure\(null\)/)
 	})
 
-	it('the native restore code reaches the store from the bridge catch', () => {
-		expect(read('services/chatWorkerBridge.ts')).toMatch(/if \(isPgpRestoreFailure\(restoreCode\)\) setPgpRestoreFailure\(restoreCode\)/)
+	it('the native restore code no longer reaches the store from the bridge catch (shell: no notice, J751 p2b)', () => {
+		expect(read('services/chatWorkerBridge.ts')).not.toMatch(/setPgpRestoreFailure\(restoreCode\)/)
 	})
 
 	it('the failure page offers the click in a browser (regeneratePgpKeyByUser) and in a shell (native), and nothing else', () => {

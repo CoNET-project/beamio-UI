@@ -272,14 +272,14 @@ describe('deprecated first_identity evaluation is not a PWA screen or retry stat
 		expect(calls.startListen).toBeUndefined()
 	})
 
-	it('evaluation failed: the failure is shown with its code; no restore and no retry', async () => {
+	it('evaluation failed on the shell path: no notice, no restore, no retry; pgp_not_ready (J776 no-data)', async () => {
 		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: true }))
 		const { deps, calls } = fakeDeps(NO_PGP, {
 			evaluatePgp: async () => ({ kind: 'evaluated', state: 'failed', failureCode: 'pgp_backup_missing', offerEntry: true, legacy: 'unknown', chain: 'unknown' }),
 			restorePgp,
 		})
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_failed')
-		expect(calls.showPgpFailure).toEqual([['pgp_backup_missing']])
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
+		expect(calls.showPgpFailure).toBeUndefined()
 		expect(restorePgp).not.toHaveBeenCalled()
 		expect(calls.retry).toBeUndefined()
 	})
@@ -332,13 +332,13 @@ describe('deprecated first_identity evaluation is not a PWA screen or retry stat
 		expect(calls.retry).toBeUndefined()
 	})
 
-	it('a restore that fails with a fingerprint mismatch shows that failure', async () => {
+	it('a restore that fails with a fingerprint mismatch shows no notice: pgp_not_ready (J776 no-data)', async () => {
 		const { deps, calls } = fakeDeps(NO_PGP, {
 			evaluatePgp: async () => ok,
 			restorePgp: async () => ({ ok: false, code: 'pgp_fingerprint_mismatch', failure: 'pgp_fingerprint_mismatch' }),
 		})
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_failed')
-		expect(calls.showPgpFailure).toEqual([['pgp_fingerprint_mismatch']])
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
+		expect(calls.showPgpFailure).toBeUndefined()
 	})
 
 	it('a restore already_exists continues the start once (no notice, no pgp_not_ready); another restore code is retried', async () => {
@@ -470,32 +470,29 @@ describe('a listen refused with address_mismatch is not retried, and shows no im
 
 	// pgp_verify_failed (evaluate ok, restore refused by the native challenge-signature gate, nothing written): the failure with the user's
 	// entry; no retry; no restore loop.
-	it('evaluate ok and restore pgp_verify_failed: the failure is shown, one restore, no automatic retry', async () => {
+	it('evaluate ok and restore pgp_verify_failed: no notice on the shell path, one restore, no automatic retry (pgp_not_ready)', async () => {
 		resetShellChatStartLoopGuard()
 		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: false, code: 'pgp_verify_failed', failure: 'pgp_verify_failed' }))
 		const { deps, calls } = fakeDeps(NO_PGP_CASE, { evaluatePgp: async () => okCase, restorePgp })
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_failed')
-		expect(calls.showPgpFailure).toEqual([['pgp_verify_failed']])
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
+		expect(calls.showPgpFailure).toBeUndefined()
 		expect(restorePgp).toHaveBeenCalledTimes(1)
 		expect(calls.retry).toBeUndefined()
 		expect(calls.startListen).toBeUndefined()
 	})
 
-	it('a later start for the same account in this process sends neither evaluate nor restore again (no loop); a cold start asks again', async () => {
+	it('a later start for the same account in this process shows no notice and retries nothing by itself (each start is an external event)', async () => {
 		resetShellChatStartLoopGuard()
 		const evaluatePgp = jest.fn(async () => okCase)
 		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: false, code: 'pgp_verify_failed', failure: 'pgp_verify_failed' }))
 		const { deps, calls } = fakeDeps(NO_PGP_CASE, { evaluatePgp, restorePgp })
 		await startShellChatFromNativeIdentity(deps)
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_failed')
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_failed')
-		expect(evaluatePgp).toHaveBeenCalledTimes(1)
-		expect(restorePgp).toHaveBeenCalledTimes(1)
-		expect(calls.showPgpFailure).toEqual([['pgp_verify_failed'], ['pgp_verify_failed'], ['pgp_verify_failed']])
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
+		expect(evaluatePgp).toHaveBeenCalledTimes(3)
+		expect(restorePgp).toHaveBeenCalledTimes(3)
+		expect(calls.showPgpFailure).toBeUndefined()
 		expect(calls.retry).toBeUndefined()
-		resetShellChatStartLoopGuard()
-		await startShellChatFromNativeIdentity(deps)
-		expect(restorePgp).toHaveBeenCalledTimes(2)
 	})
 
 	it('not_ready stays neutral while an unlisted restore code remains a real retryable failure', async () => {
@@ -679,13 +676,13 @@ describe('offline case: pgpRestoreEvaluate failed without failureClass (no local
 		expect(setOfflineNotice).not.toHaveBeenCalledWith(true)
 	})
 
-	it('a classified failure keeps its own code: the offline copy is not shown', async () => {
+	it('a classified failure on the shell path is the no-data value: the offline copy is not shown', async () => {
 		const setOfflineNotice = jest.fn()
 		const { deps } = fakeDeps(NO_PGP_IDENTITY, {
 			evaluatePgp: async () => ({ kind: 'evaluated', state: 'failed', failureCode: 'pgp_backup_missing', offerEntry: true, legacy: 'unknown', chain: 'unknown' }),
 			setOfflineNotice,
 		})
-		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_failed')
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
 		expect(setOfflineNotice).not.toHaveBeenCalledWith(true)
 	})
 })

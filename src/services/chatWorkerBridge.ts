@@ -71,7 +71,6 @@ import { initAndroidIdentityOnly } from './androidNativeChatClient'
 import { isCashTreesNativeWebView } from '../utils/cashTreesNativeNfc'
 import { isShellBuildKind } from '../utils/shellBuildFlag'
 import { shellChatBlockedNow } from './shellChatCapability'
-import { isPgpRestoreFailure, setPgpRestoreFailure } from './pgpRestore'
 import {
 	createNativeConetChatClient,
 	initNativeIdentityOnly,
@@ -1289,7 +1288,6 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 		}
 		//the native restore answered a failure code; it is kept for the Chat route and never retried by the page.
 		const restoreCode = (ex as Error)?.message
-		if (isPgpRestoreFailure(restoreCode)) setPgpRestoreFailure(restoreCode)
 		//refused, not failed. No retry and no lock or import page; the latch stops a repeated init.
 		if (restoreCode) initLatch.noteRefusal(eoaAddress, restoreCode)
 		// a closed module is reported to the start, which does not retry it automatically.
