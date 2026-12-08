@@ -234,11 +234,11 @@ jest.mock('@/services/shellMnemonicSync', () => {
 	const actual = jest.requireActual('../services/shellMnemonicSync')
 	return {
 		...actual,
-		pageSyncPayload: (ev: { kind: string; phrase?: string; eoa?: string }) => (ev.kind === 'valid' && ev.phrase && ev.eoa ? { phrase: ev.phrase, eoa: ev.eoa } : null),
+		pageSyncPayload: (ev: { kind: string; phrase?: string; passcodeOn?: boolean }) => (ev.kind === 'valid' && typeof ev.phrase === 'string' ? { phrase: ev.phrase, passcodeOn: ev.passcodeOn !== false } : null),
 		shellMnemonicSync: {
 			...actual.shellMnemonicSync,
-			sync: async (phrase: string, eoa: string) => {
-				;(globalThis as { __syncCalls?: Array<{ phrase: string; eoa: string }> }).__syncCalls!.push({ phrase, eoa })
+			sync: async (phrase: string) => {
+				;(globalThis as { __syncCalls?: Array<{ phrase: string }> }).__syncCalls!.push({ phrase })
 				return { kind: 'synced', tx: 1 }
 			},
 		},
@@ -1002,7 +1002,7 @@ describe('real storage ownership: one owner per read, to the persistence commit 
 		expect(g.__pouchPuts).toContain(ownDocOf(EOA_OTHER))
 		expect(g.__pouchPuts).not.toContain(ownDocOf(EOA_NATIVE))
 		expect(count('writeback=verified')).toBe(1)
-		expect((g.__syncCalls as Array<{ eoa: string }>).map((c) => c.eoa)).toEqual([EOA_OTHER])
+		expect((g.__syncCalls as Array<{ phrase: string }>).map((c) => PINNED_EOA[c.phrase])).toEqual([EOA_OTHER])
 	})
 })
 
@@ -1413,7 +1413,7 @@ describe('real storage ownership: the pending-create verdict, the check, and the
 		await waitFor(() => expect(screen.getByText('SETTINGS-PAGE')).toBeTruthy(), { timeout: 4000 })
 		expect(writeGateOpened()).toBe(true)
 		expect(count('final_route=home')).toBe(1)
-		expect((g.__syncCalls as Array<{ eoa: string }>).map((c) => c.eoa)).toEqual([EOA_NATIVE])
+		expect((g.__syncCalls as Array<{ phrase: string }>).map((c) => PINNED_EOA[c.phrase])).toEqual([EOA_NATIVE])
 	})
 
 	for (const variant of ['decided', 'unmounted'] as const) {
