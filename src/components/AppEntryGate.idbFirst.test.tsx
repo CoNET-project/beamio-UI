@@ -13,6 +13,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import AppEntryGate from './AppEntryGate'
+import { mnemonicEoa } from '@/services/shellLegacyIdbInit'
 
 const EOA_LOCAL = '0x1111111111111111111111111111111111111111'
 const EOA_NATIVE = '0x2222222222222222222222222222222222222222'
@@ -122,15 +123,25 @@ jest.mock('@/services/shellMnemonicSync', () => {
 	const actual = jest.requireActual('../services/shellMnemonicSync')
 	return {
 		...actual,
-		pageSyncPayload: (ev: { kind: string; phrase?: string; eoa?: string }) => (ev.kind === 'valid' && ev.phrase && ev.eoa ? { phrase: ev.phrase, eoa: ev.eoa } : null),
+		pageSyncPayload: (ev: { kind: string; phrase?: string; passcodeOn?: boolean }) => (ev.kind === 'valid' && typeof ev.phrase === 'string' ? { phrase: ev.phrase, passcodeOn: ev.passcodeOn !== false } : null),
 		shellMnemonicSync: {
 			...actual.shellMnemonicSync,
-			sync: async (phrase: string, eoa: string) => {
-				;(globalThis as { __syncCalls?: Array<{ phrase: string; eoa: string }> }).__syncCalls!.push({ phrase, eoa })
+			sync: async (phrase: string) => {
+				;(globalThis as { __syncCalls?: Array<{ phrase: string }> }).__syncCalls!.push({ phrase })
 				return (globalThis as { __syncAnswer?: unknown }).__syncAnswer
 			},
 		},
 	}
+}, { virtual: true })
+jest.mock('@/services/shellLegacyIdbInit', () => {
+	// fixture derivation (same synthetic table as the consumerWalletGate mock below): jsdom cannot run ethers' derivation, other phrases keep the real function
+	const actual = jest.requireActual('../services/shellLegacyIdbInit')
+	const fixtures: Record<string, string> = {
+		'local synthetic phrase one': '0x1111111111111111111111111111111111111111',
+		'native synthetic phrase two': '0x2222222222222222222222222222222222222222',
+		'old synthetic phrase three': '0x3333333333333333333333333333333333333333',
+	}
+	return { ...actual, mnemonicEoa: (phrase: unknown) => (typeof phrase === 'string' && fixtures[phrase] ? fixtures[phrase] : actual.mnemonicEoa(phrase)) }
 }, { virtual: true })
 jest.mock('@/services/nativeRecovery', () => ({
 	queryNativeWalletStatus: async () => {
@@ -237,7 +248,8 @@ describe('IndexedDB first: a valid local mnemonic enters the home without any na
 		await waitFor(() => expect(g.__syncCalls.length).toBeGreaterThanOrEqual(1), { timeout: 2000 })
 		// the native sync (background) carries the same local mnemonic and its account, and nothing else
 		for (const c of g.__syncCalls) {
-			expect(c).toEqual({ phrase: PHRASE_LOCAL, eoa: EOA_LOCAL })
+			expect(c).toEqual({ phrase: PHRASE_LOCAL })
+			expect(mnemonicEoa(c.phrase)).toBe(EOA_LOCAL)
 		}
 	})
 })
@@ -318,7 +330,7 @@ describe('IndexedDB definitively absent: the pre-read decides', () => {
 })
 
 describe('background sync failure codes: pending only, home unchanged', () => {
-	it.each(['OLD_COPY_UNVERIFIED', 'write_failed', 'no_answer'])('sync %s records pending sync and keeps the home', async (code) => {
+	it.each(['unlock_failed', 'write_failed', 'no_answer'])('sync %s records pending sync and keeps the home', async (code) => {
 		const g = globalThis as Record<string, any>
 		g.__idbPage = pageLocal()
 		g.__syncAnswer = { kind: 'failed', tx: 2, code, retryable: true }

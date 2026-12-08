@@ -579,9 +579,12 @@ describe('decision 2026-11-17: wallet-only records, explicit absent, and the unk
 	it('D1 a wallet record without a valid mnemonic (key only) is "no valid mnemonic": the pre-read is started and a valid native answer is adopted', async () => {
 		await start({ page: WALLET_ONLY_X, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
 		expect(race.prereadCalls + race.windowPrereads).toBe(1)
-		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(true)
-		expect(homeShown()).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('entering on the pre-read account in memory'))).toBe(true)
+		expect(homeShown()).toBe(true)
 		expect(onboardingLogged()).toBe(false)
+		expect(pwaSyncs()).toHaveLength(1)
+		expect(pwaSyncs()[0].phrase).toBe(PHRASE_Y)
 		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.phrase === PHRASE_X)).toHaveLength(0)
 	})
 
@@ -628,9 +631,12 @@ describe('decision 2026-11-17: wallet-only records, explicit absent, and the unk
 		await start({ page: WALLET_ONLY_X, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
 		expect(race.prereadCalls + race.windowPrereads).toBe(1)
 		expect(shellSent.filter((r) => r.type === 'pwaWalletSync' && r.phrase === PHRASE_X)).toHaveLength(0)
-		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(true)
-		expect(homeShown()).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('entering on the pre-read account in memory'))).toBe(true)
+		expect(homeShown()).toBe(true)
 		expect(onboardingLogged()).toBe(false)
+		expect(pwaSyncs()).toHaveLength(1)
+		expect(pwaSyncs()[0].phrase).toBe(PHRASE_Y)
 	})
 })
 
@@ -677,13 +683,16 @@ describe('E7 page side (P-01, P-02, P-03, P-06, P-07), through AppEntryGate', ()
 		expect(homeShown()).toBe(true)
 	})
 
-	it('P-02 wallet only (account X) and native valid for Y: verify_failed, nothing written, not home, not onboarding (the local record is kept; a native answer for another account is never adopted)', async () => {
-		// 2026-11-22 rule (verify the original wallet address; B.2): the local record is X, the native valid answer is Y: refused, the data stays.
+	it('P-02 wallet only (account X) and native valid for Y, reply eoa equal to Y: entered on Y in memory; nothing written; not onboarding; the local record is kept', async () => {
+		// Account-field rule (守则第 1、2 条, J489 Q8②): the local record is X; the account is the one derived from the mnemonic (Y). Entered in memory; nothing written.
 		await start({ page: WALLET_ONLY_X, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
-		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(true)
-		expect(homeShown()).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('entering on the pre-read account in memory'))).toBe(true)
+		expect(homeShown()).toBe(true)
 		expect(onboardingLogged()).toBe(false)
 		expect(storeCalls.storeSystemDataAndWait).toBe(0)
+		expect(pwaSyncs()).toHaveLength(1)
+		expect(pwaSyncs()[0].phrase).toBe(PHRASE_Y)
 	})
 
 	it('plaintext without eoa through the gate: adopted on the derived address; no phrase in logs, console or network (0.53.47)', async () => {
@@ -855,8 +864,9 @@ describe('half-write and old marker: no valid mnemonic on both sides is onboardi
 
 	it('H3 an old marker with the native side valid: the existing account is taken back (adopt), not onboarding', async () => {
 		await withMarker(() => start({ page: WALLET_ONLY_X, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) }))
-		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(true)
-		expect(homeShown()).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('entering on the pre-read account in memory'))).toBe(true)
+		expect(homeShown()).toBe(true)
 		expect(onboardingLogged()).toBe(false)
 		expect(onboardingLogged()).toBe(false)
 	})
@@ -1087,10 +1097,14 @@ describe('E7/E7.1 entry statements: address-only and key-only old stores, locked
 	it('PWA address only and native valid: the start asks the shell (E6) and takes the existing wallet back', async () => {
 		await start({ page: ADDRESS_ONLY_X, preread: payload({ code: 'ok', mnemonic: PHRASE_Y, eoa: EOA_Y }), nativeEoa: addr(EOA_Y) })
 		expect(race.prereadCalls + race.windowPrereads).toBe(1)
-		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(true)
-		expect(homeShown()).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('pre-read address differs from the local account record: verify_failed'))).toBe(false)
+		expect(PWA_LOG.some((l) => l.includes('entering on the pre-read account in memory'))).toBe(true)
+		expect(homeShown()).toBe(true)
 		expect(onboardingLogged()).toBe(false)
-		expect(onboardingLogged()).toBe(false)
+		expect(storeCalls.storeSystemDataAndWait).toBe(0)
+		expect(permits.filter((p) => p !== null)).toEqual([])
+		expect(pwaSyncs()).toHaveLength(1)
+		expect(pwaSyncs()[0].phrase).toBe(PHRASE_Y)
 	})
 
 	it('PWA key only and both sides confirm no valid mnemonic: onboarding by itself; no data is cleared', async () => {
