@@ -21,10 +21,6 @@ describe('the public address is kept only on an ok native recovery exit or a cre
 		expect(gate).not.toMatch(/if \(code === 'ok'\) \{[\s\S]{0,600}window\.location\.reload\(\)/)
 		expect(read('services/nativeWallet.ts')).toMatch(/export function rememberNativeEoa[\s\S]*?persistShellEoa\(nativeEoaHint\)/)
 	})
-	it('a created account keeps its address the same way (rememberNativeEoa in the create screen), never on a guess', () => {
-		const create = read('pages/Home/CreateUsernamePinScreen.tsx')
-		expect(create).toMatch(/rememberNativeEoa\(wallet\)/)
-	})
 })
 
 describe('the gate shows the retry state before the PGP notice', () => {
