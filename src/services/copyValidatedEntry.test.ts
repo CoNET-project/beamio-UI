@@ -161,10 +161,10 @@ describe('r94 gate evidence: a validated copy takes the native EOA; the page doe
 		expect(copyPageEvidence(loaded(copyFor({ mnemonicPhrase: 'a b c' })), { kind: 'address', eoa: eoa1 })).toEqual({ kind: 'unknown' })
 	})
 
-	it('pageSyncPayload: a native-validated evidence is sent with the native EOA (the page does not check the phrase against it)', () => {
+	it('pageSyncPayload: a native-validated evidence is sent as the phrase and passcode state; the page does not compare accounts', () => {
 		const native = { kind: 'valid', phrase: PHRASE, eoa: eoa1, nativeValidated: true }
-		expect(pageSyncPayload(native)).toEqual({ phrase: PHRASE, eoa: eoa1 })
-		// without the native marker the page checks the phrase against the EOA (the existing derivation check)
-		expect(pageSyncPayload({ kind: 'valid', phrase: PHRASE, eoa: eoa2 })).toBeNull()
+		expect(pageSyncPayload(native)).toEqual({ phrase: PHRASE, passcodeOn: true })
+		// an account field that differs from the native one does not change the payload (no account check on the page)
+		expect(pageSyncPayload({ kind: 'valid', phrase: PHRASE, eoa: eoa2 })).toEqual({ phrase: PHRASE, passcodeOn: true })
 	})
 })
