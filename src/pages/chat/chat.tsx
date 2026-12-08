@@ -4612,7 +4612,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const incoming=lookupIncomingVoiceOffer(detail.callId,detail.sessionId)
 			if ((!current || current.proto!==4 || !sameCallId(current.callId,detail.callId) || !sameCallId(current.sessionId,detail.sessionId)) &&
 				(!incoming || incoming.proto!==4)) return
-			if (detail.cause === 'local_hangup' && !voiceCallAnsweredRef.current && current && current.proto === 4 && sameCallId(current.callId, detail.callId) && sameCallId(current.sessionId, detail.sessionId)) {
+			if ((detail.cause === 'local_hangup' || detail.cause === 'voice_accept_or_relay_failed') && !voiceCallAnsweredRef.current && current && current.proto === 4 && sameCallId(current.callId, detail.callId) && sameCallId(current.sessionId, detail.sessionId)) {
 				void sendPreconnectCancelRef.current(current, false)
 			}
 			void endVoiceCall('ended',false,{callId:detail.callId,sessionId:detail.sessionId}).then(()=>{

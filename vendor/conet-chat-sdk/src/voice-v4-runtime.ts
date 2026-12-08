@@ -33,4 +33,7 @@ export type VoiceV4NodeRefresh = (signal: AbortSignal, deadline: number) => Prom
 export type VoiceV4NodesRequest = { type: 'voiceV4NodesRequest'; reqId: number; deadline: number }
 export type VoiceV4NodesResponse = { type: 'voiceV4NodesResponse'; reqId: number; snapshot: VoiceV4NodeSnapshot | null }
 
-export type VoiceV4Terminal = VoiceV4CallIdentity & { cause: 'authenticated_peer_end' | 'connection_lost' }
+export type VoiceV4Terminal = VoiceV4CallIdentity & {
+  /** voice_accept_or_relay_failed: a setup failure after the own listens (B6 §7); PWA-internal, never shown as connection_lost. */
+  cause: 'authenticated_peer_end' | 'connection_lost' | 'voice_accept_or_relay_failed'
+}

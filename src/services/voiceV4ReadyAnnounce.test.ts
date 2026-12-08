@@ -44,6 +44,7 @@ function makeSession(active: boolean): Harness {
   s.cfg = { v: 4, callId: CALL_ID, sessionId: SESSION_ID, self: callee.address.toLowerCase(),
     peer: caller.address.toLowerCase(), role: 'callee', setupDeadline: deadline, uiKey: b64(rand(32)) }
   s.deadline = deadline
+  s.lifetime = new AbortController()
   s.stopped = false
   s.active = active
   s.readySeen = new Set<string>()

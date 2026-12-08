@@ -48,6 +48,7 @@ jest.mock('./chatWorkerBridge', () => ({
 }))
 jest.mock('./chat', () => ({
 	sendMessage: jest.fn(async () => false),
+	getOwnMailboxRouteArmor: () => '',
 	lookupRecipientRecord: () => mockLookupRecipientRecord(),
 }))
 jest.mock('@/utils/recipientPublicKey', () => ({

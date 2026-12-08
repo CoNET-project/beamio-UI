@@ -283,12 +283,11 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		try {
 			const verified=offer as V4Offer
 			// B6: accept carries this callee's receiving relay for ev and eV (node table, uppercase label).
-			const ownRouteNow=getOwnMailboxRouteArmor()
-			if (!ownRouteNow || !options.peerRoute) return null
-			const relays=pickVoiceV4Nodes(allowedNodes,ownRouteNow,options.peerRoute)
-			if (relays.length < 2) return null
+			// S1: an empty peerRoute must still reach createAcceptV4; missing relays give empty labels, which
+			// createAcceptV4 rejects (voice_accept_shape_invalid) and the catch below turns into a null answer.
+			const relays=pickVoiceV4Nodes(allowedNodes,getOwnMailboxRouteArmor() ?? "",options.peerRoute ?? "")
 			const accept=await createAcceptV4(cachedWallet(options.privateKey),verified,store,
-				{ev:relays[0].domain.toUpperCase(),eV:relays[1].domain.toUpperCase()})
+			{ev:(relays[0]?.domain ?? "").toUpperCase(),eV:(relays[1]?.domain ?? "").toUpperCase()})
 			created=accept
 			if (ended) throw new Error('voice_answer_cancelled')
 			const key=createVoiceSessionKey()

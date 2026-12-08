@@ -1,0 +1,202 @@
+/** @jest-environment node */
+// The chunk encryption is stubbed so sendRound can be driven without real armored node keys.
+jest.mock('../../vendor/conet-chat-sdk/dist/envelope.js', () => ({
+  ...jest.requireActual('../../vendor/conet-chat-sdk/dist/envelope.js'),
+  encryptVoiceChunkLiteral: async (_literal: Uint8Array, key: string) => `inner:${key}`,
+  encryptOpaqueVoiceCommand: async () => 'opaque-command',
+}))
+
+/**
+ * B6 r6 §5 two-phase setup and announced-relay-only ready probes (VoiceV4Session).
+ * Drives the real establish()/readyProbe() with transport stubbed; no external SI sources.
+ */
+import { webcrypto } from 'crypto'
+import { Wallet } from 'ethers'
+
+if (!(globalThis as { crypto?: unknown }).crypto) (globalThis as { crypto?: unknown }).crypto = webcrypto
+const { VoiceV4Session } = require('../../vendor/conet-chat-sdk/dist/worker/voice-v4-session.js') as typeof import('../../vendor/conet-chat-sdk/src/worker/voice-v4-session')
+const { VoiceV4ReceiveWindow } = require('../../vendor/conet-chat-sdk/dist/voice-v4-media.js') as typeof import('../../vendor/conet-chat-sdk/src/voice-v4-media')
+
+const rand = (n: number): Uint8Array => webcrypto.getRandomValues(new Uint8Array(n))
+const hex16 = (): string => Buffer.from(rand(16)).toString('hex')
+const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64')
+const node = (domain: string) => ({ domain, armoredPublicKey: '', entryPgpKey: '' }) as never
+
+function makeSession(role: 'caller' | 'callee', announced: string | null): Record<string, any> {
+  const me = Wallet.createRandom()
+  const peer = Wallet.createRandom()
+  const s = Object.create(VoiceV4Session.prototype) as Record<string, any>
+  const deadline = Date.now() + 60_000
+  const wire = () => ({ sid: hex16(), key: b64(rand(32)), wk: b64(rand(32)), listens: {} })
+  const own = () => ({ wire: wire(), signedRelays: [], relay: node('MY-RELAY'), abort: new AbortController(),
+    ready: false, window: new VoiceV4ReceiveWindow(), lastControl: 0 })
+  const remote = (relay: unknown) => ({ sid: hex16(), key: rand(32), wk: rand(32), relay, seq: 0, controlSeq: 0 })
+  s.cfg = { v: 4, callId: hex16(), sessionId: hex16(), self: me.address.toLowerCase(), peer: peer.address.toLowerCase(),
+    role, setupDeadline: deadline, uiKey: b64(rand(32)) }
+  s.deadline = deadline
+  s.lifetime = new AbortController()
+  s.stopped = false
+  s.active = false
+  s.readySeen = new Set<string>()
+  s.lastRxAt = Date.now()
+  s.lastTxOkAt = Date.now()
+  s.emit = jest.fn()
+  s.emitTerminal = jest.fn()
+  s.stop = jest.fn(async () => { s.stopped = true })
+  s.own = { voice: own(), video: own() }
+  s.remote = { voice: remote(announced ? node(announced) : null), video: remote(announced ? node(announced) : null) }
+  s.routeSnapshot = { entries: [node('RELAY-A'), node('RELAY-B')], blockNumber: 1, blockHash: '0x', revoked: new AbortController().signal }
+  s.excludedDomains = new Set<string>()
+  s.announcedSeq = 0
+  s.open = jest.fn(async () => true)
+  return s
+}
+
+/** A real scope shape for readyProbe: its delays listen on a signal. */
+const liveScope = () => ({ signal: new AbortController().signal, deadline: Date.now() + 60_000, current: () => true }) as never
+
+const race = <T,>(p: Promise<T>, ms: number): Promise<T | 'timeout'> =>
+  Promise.race([p, new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), ms))])
+
+afterEach(() => {
+  // Clear the 60 s setup timers the sessions under test may have armed.
+  jest.clearAllTimers()
+})
+
+describe('B6 §5 phase A: own listens are enough for start()', () => {
+  it('callee start resolves after its own two listens, before any peer ready (step 2)', async () => {
+    const s = makeSession('callee', null)
+    s.readyProbe = jest.fn(() => new Promise<boolean>(() => {})) // a probe that can only succeed once the peer answers
+    const started = s.establish() as Promise<boolean>
+    const result = await race(started, 300)
+    if (s.setupTimer) clearTimeout(s.setupTimer)
+    expect(result).toBe(true)
+    expect(s.readyProbe).not.toHaveBeenCalled()
+  })
+
+  it('a failed own listen still returns false before any accept is possible', async () => {
+    const s = makeSession('callee', null)
+    s.open = jest.fn(async (which: string) => which !== 'video')
+    expect(await s.establish()).toBe(false)
+  })
+})
+
+describe('B6 §5 phase B: the ready starts only after the peer ready (callee) or at once (caller)', () => {
+  it('callee does not send its ready until beginSetup is triggered by the peer ready', async () => {
+    const s = makeSession('callee', null)
+    s.readyProbe = jest.fn(async () => true)
+    await s.establish()
+    expect(s.readyProbe).not.toHaveBeenCalled()
+    s.remote.voice.relay = node('RELAY-A')
+    s.remote.video.relay = node('RELAY-B')
+    s.beginSetup()
+    expect(s.readyProbe).toHaveBeenCalledTimes(2)
+    if (s.setupTimer) clearTimeout(s.setupTimer)
+  })
+
+  it('caller starts its ready right after phase A when the accept relays are known', async () => {
+    const s = makeSession('caller', 'RELAY-A')
+    s.readyProbe = jest.fn(async () => true)
+    s.readySeen = new Set(['voice', 'video'])
+    s.transportReady = () => true
+    expect(await s.establish()).toBe(true)
+    await new Promise(r => setTimeout(r, 10))
+    expect(s.readyProbe).toHaveBeenCalledTimes(2)
+    if (s.setupTimer) clearTimeout(s.setupTimer)
+  })
+})
+
+describe('before active, send is refused and posts nothing (B6 §5 phase B)', () => {
+  it('returns false and sends no POST while phase B has not made the session active', async () => {
+    const s = makeSession('caller', 'RELAY-A')
+    s.active = false
+    s.post = jest.fn(async () => 'accepted')
+    s.sendTo = jest.fn(async () => 'accepted')
+    const frame = { callId: s.cfg.callId, payload: 'AAAA' }
+    expect(await VoiceV4Session.prototype.send.call(s, frame)).toBe(false)
+    expect(s.sendTo).not.toHaveBeenCalled()
+    expect(s.post).not.toHaveBeenCalled()
+  })
+})
+
+describe('B6 §5 step 2: the accept relay is the relay the listens are opened at', () => {
+  it('callee opens its voice listen only at the relay its accept announced, never a random one', async () => {
+    const s = makeSession('callee', null)
+    const sid = s.own.voice.wire.sid
+    const fresh = Math.floor(Date.now() / 1000)
+    s.own.voice.wire.relay = 'RELAY-B'
+    s.own.voice.signedRelays = [node('RELAY-A'), node('RELAY-B')]
+    s.own.voice.wire.listens = {
+      'RELAY-A': { sessionId: sid, timestamp: fresh },
+      'RELAY-B': { sessionId: sid, timestamp: fresh },
+    }
+    const opened: string[] = []
+    s.openEntry = jest.fn(async (_which: string, relay: { domain: string }) => { opened.push(relay.domain); return true })
+    // With this random value the pre-fix shuffle tries RELAY-A first.
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0.99)
+    try {
+      expect(await VoiceV4Session.prototype.open.call(s, 'voice', liveScope())).toBe(true)
+    } finally { random.mockRestore() }
+    expect(opened.length).toBeGreaterThan(0)
+    expect(opened.every(domain => domain === 'RELAY-B')).toBe(true)
+  })
+})
+
+describe('B6 §5 step 5: ready goes only to the announced relay', () => {
+  it('sends only to the peer-announced relay, passed explicitly', async () => {
+    const s = makeSession('caller', 'RELAY-A')
+    s.signed = async () => new Uint8Array(4)
+    const relayA = s.remote.voice.relay
+    s.sendTo = jest.fn(async () => 'accepted')
+    expect(await s.readyProbe('voice', liveScope())).toBe(true)
+    expect(s.sendTo.mock.calls[0][4]).toBe(relayA)
+  })
+
+  it('sendRound offers the ready to the given relay only, never the blind node list', async () => {
+    const s = makeSession('caller', 'RELAY-A')
+    const relayA = s.remote.voice.relay
+    s.post = jest.fn(async () => 'missing')
+    expect(await s.sendTo('voice', new Uint8Array(4), liveScope(), true, relayA)).toBe('missing')
+    expect(s.post).toHaveBeenCalledTimes(1)
+    expect(s.post.mock.calls[0][1]).toBe(relayA)
+  })
+
+  it('without an announced relay the probe fails and never tries any node', async () => {
+    const s = makeSession('caller', null)
+    s.signed = async () => new Uint8Array(4)
+    s.sendTo = jest.fn(async () => 'accepted')
+    expect(await s.readyProbe('voice', liveScope())).toBe(false)
+    expect(s.sendTo).not.toHaveBeenCalled()
+  })
+
+  it('missing retries the same announced relay and never switches node', async () => {
+    const s = makeSession('caller', 'RELAY-A')
+    s.signed = async () => new Uint8Array(4)
+    s.refresh = jest.fn(async () => undefined)
+    const relayA = s.remote.voice.relay
+    s.sendTo = jest.fn()
+      .mockResolvedValueOnce('missing')
+      .mockResolvedValueOnce('accepted')
+    expect(await s.readyProbe('voice', liveScope())).toBe(true)
+    expect(s.sendTo).toHaveBeenCalledTimes(2)
+    expect(s.sendTo.mock.calls.every((c: unknown[]) => c[4] === relayA)).toBe(true)
+  })
+
+  it('a send with the peer relay known is posted only to that relay, never another node (B6 §6)', async () => {
+    const s = makeSession('caller', 'RELAY-A')
+    const relayA = s.remote.voice.relay
+    s.post = jest.fn(async () => 'missing')
+    const outcome = await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot, false)
+    expect(outcome).toBe('missing')
+    expect(s.post.mock.calls.length).toBeGreaterThan(0)
+    expect(s.post.mock.calls.every((c: unknown[]) => (c[1] as { domain: string }).domain === relayA.domain)).toBe(true)
+  })
+
+  it('a setup failure after phase A ends with the setup-failure cause, not connection_lost', async () => {
+    const s = makeSession('caller', null)
+    await s.establish()
+    await new Promise(r => setTimeout(r, 10))
+    expect(s.emitTerminal).toHaveBeenCalledWith(expect.objectContaining({ cause: 'voice_accept_or_relay_failed' }))
+    expect(s.emitTerminal.mock.calls[0][0].cause).not.toBe('connection_lost')
+  })
+})

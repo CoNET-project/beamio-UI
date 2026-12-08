@@ -20,6 +20,9 @@ const key = '-----BEGIN PGP PUBLIC KEY BLOCK-----\nsynthetic'
 const nodes = ['entrya', 'entryb'].map(domain => ({ domain, armoredPublicKey: key }) as NodeInfo)
 const bytes = (length: number, encoding: 'hex' | 'base64') => randomBytes(length).toString(encoding)
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+/** B6 §5: setup failures after phase A surface through the terminal event at the deadline. */
+const until = async (cond: () => boolean, limit: number) => { while (!cond() && Date.now() < limit) await wait(5) }
+const setupFailure = { cause: 'voice_accept_or_relay_failed' }
 const originalFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = originalFetch })
 
@@ -75,6 +78,9 @@ function readyState(session: VoiceV4Session) {
 
 test('headers with a stalled POST body cannot hold setup beyond its deadline or acknowledge it late', async () => {
 	const { cfg, caller } = material(240)
+	// The peer's accept announces the relays; the ready POSTs go to them and stall there.
+	cfg.remote.voice.relay = 'entrya'
+	cfg.remote.video.relay = 'entryb'
 	const completes: Array<() => void> = []
 	const signals: AbortSignal[] = []
 	const posted = fetchAdapter(async signal => {
@@ -85,8 +91,12 @@ test('headers with a stalled POST body cannot hold setup beyond its deadline or 
 		} as Response
 	})
 	const emitted = jest.fn()
-	const session = new VoiceV4Session(cfg, nodes, caller.address, text => caller.signMessage(text), emitted)
-	expect(await session.start()).toBe(false)
+	const terminal = jest.fn()
+	const session = new VoiceV4Session(cfg, nodes, caller.address, text => caller.signMessage(text), emitted, terminal)
+	// Phase A (own listens) is up; the stalled ready POSTs now hold phase B until the deadline.
+	expect(await session.start()).toBe(true)
+	await until(() => terminal.mock.calls.length > 0, cfg.setupDeadline + 500)
+	expect(terminal).toHaveBeenCalledWith(expect.objectContaining(setupFailure))
 	expect(Date.now() - cfg.setupDeadline).toBeLessThan(300)
 	expect(posted.size).toBe(2)
 	expect(signals).toHaveLength(2)
@@ -100,12 +110,17 @@ test('headers with a stalled POST body cannot hold setup beyond its deadline or 
 
 test('a hung external signer or a late signature cannot send a ready probe', async () => {
 	const { cfg, caller } = material(200)
+	cfg.remote.voice.relay = 'entrya'
+	cfg.remote.video.relay = 'entryb'
 	const releases: Array<(value: string) => void> = []
 	const post = jest.fn(async () => ({ ok: true, redirected: false, text: async () => '{"ok":true}' } as Response))
 	fetchAdapter(post)
+	const terminal = jest.fn()
 	const session = new VoiceV4Session(cfg, nodes, caller.address,
-		() => new Promise(resolve => releases.push(resolve)), jest.fn())
-	expect(await session.start()).toBe(false)
+		() => new Promise(resolve => releases.push(resolve)), jest.fn(), terminal)
+	expect(await session.start()).toBe(true)
+	await until(() => terminal.mock.calls.length > 0, cfg.setupDeadline + 500)
+	expect(terminal).toHaveBeenCalledWith(expect.objectContaining(setupFailure))
 	expect(releases).toHaveLength(2)
 	for (const resolve of releases) resolve('late')
 	await Promise.resolve()
@@ -116,9 +131,12 @@ test('a hung external signer or a late signature cannot send a ready probe', asy
 
 test('only one authenticated media role cannot activate, and wrong role, account or call controls never advance readiness', async () => {
 	const { cfg, caller, callee, stranger } = material(650)
+	cfg.remote.voice.relay = 'entrya'
+	cfg.remote.video.relay = 'entryb'
 	const streams = fetchAdapter(async () => ({ ok: true, redirected: false, text: async () => '{"ok":true}' } as Response))
 	const emitted = jest.fn()
-	const session = new VoiceV4Session(cfg, nodes, caller.address, text => caller.signMessage(text), emitted)
+	const terminal = jest.fn()
+	const session = new VoiceV4Session(cfg, nodes, caller.address, text => caller.signMessage(text), emitted, terminal)
 	expect(() => new VoiceV4Session(cfg, nodes, stranger.address, text => stranger.signMessage(text), emitted))
 		.toThrow('bad_v4_config')
 	const starting = session.start()
@@ -148,8 +166,12 @@ test('only one authenticated media role cannot activate, and wrong role, account
 			await control('video', stranger, 1, 2),
 			await control('video', callee, 1, 3, '0'.repeat(32)),
 		]) streams.get(cfg.own.video.sid)!(frame)
-		expect(await starting).toBe(false)
+		expect(await starting).toBe(true)
 		expect([...readyState(session).readySeen]).toEqual(['voice'])
+		expect(readyState(session).active).toBe(false)
+		await until(() => terminal.mock.calls.length > 0, cfg.setupDeadline + 500)
+		expect(terminal).toHaveBeenCalledWith(expect.objectContaining(setupFailure))
+		// A late, valid video ready after the setup failure must not revive readiness.
 		streams.get(cfg.own.video.sid)!(await control('video', callee, 1, 4))
 		await Promise.resolve()
 		expect([...readyState(session).readySeen]).toEqual(['voice'])
@@ -177,40 +199,68 @@ test('an SSE stream that never supplies ready closes with the original setup dea
 
 test('a stalled video round keeps its original entry roster while audio refreshes it', async () => {
 	const { cfg, caller } = material(4200)
+	// Precondition (J754): announced relays are real registered nodes; the roster excludes the relay itself.
+	cfg.remote.voice.relay = 'entryd'
+	cfg.remote.video.relay = 'entryd'
 	const c = { ...nodes[0], domain: 'entryc' }
 	const d = { ...nodes[0], domain: 'entryd' }
-	const random = jest.spyOn(Math, 'random').mockReturnValue(0.99)
-	const videoEntries: string[] = []
+	// Only the refreshed roster contains entrye. Math.random near 1 keeps the candidate order fixed.
+	const e = { ...nodes[0], domain: 'entrye' }
+	const random = jest.spyOn(Math, 'random').mockReturnValue(0.999999)
+	// Fixture (add12): own listens exist for every roster node, so c, d and e are signed relays and entries.
+	for (const wire of [cfg.own.voice, cfg.own.video]) {
+		for (const dom of ['entryc', 'entryd', 'entrye']) {
+			(wire.listens as Record<string, unknown>)[dom] = (wire.listens as Record<string, unknown>).entrya
+		}
+	}
 	const unauthorizedBody = jest.fn(async () => '{"ok":true}')
-	const unauthorized = { ok: false, status: 401, redirected: false, text: unauthorizedBody } as Response
-	const miss = { ok: true, status: 200, redirected: false, text: async () =>
-		'{"ok":false,"error":"target_voice_session_not_found"}' } as Response
-	let release!: (response: Response) => void
-	const hungVideo = new Promise<Response>(resolve => { release = resolve })
-	fetchAdapter(async (_signal, url, init) => {
-		const packet = JSON.parse(String(init.body)).packet as string
-		const locator = Buffer.from(packet, 'base64').subarray(4, 20).toString('hex')
-		if (locator !== cfg.remote.video.sid) return miss
-		const entry = new URL(String(url)).hostname.split('.')[0]
-		videoEntries.push(entry)
-		if (videoEntries.length === 1) return hungVideo
-		return entry === 'entrya' ? unauthorized : miss
-	})
-	const refreshed = jest.fn(async () => ({ blockNumber: 2, blockHash: '0x' + 'b'.repeat(64), nodes: [...nodes, d] }))
-	const session = new VoiceV4Session(cfg, [...nodes, c], caller.address, text => caller.signMessage(text), jest.fn(), undefined, refreshed)
+	const failed = { ok: false, status: 401, redirected: false, text: unauthorizedBody } as Response
+	// Video listens (SSE) are recorded per entry: the first one is held, later ones fail, so the round moves on.
+	const listenEntries: string[] = []
+	let voiceFailed = false
+	let releaseListen!: (response: Response) => void
+	const heldListen = new Promise<Response>(resolve => { releaseListen = resolve })
+	fetchAdapter(async () => { throw new Error('unexpected non-stream POST') })
+	const sseFetch = globalThis.fetch
+	globalThis.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+		const headers = init!.headers as Record<string, string>
+		if (headers.Accept === 'text/event-stream') {
+			const packet = (JSON.parse(String(init!.body)) as { packet: string }).packet
+			const command = JSON.parse(packet) as { sessionId?: string }
+			if (command.sessionId === cfg.own.voice.sid) {
+				// Audio listens fail, so the audio round exhausts its roster and schedules the refresh the test waits for.
+				voiceFailed = true
+				return failed
+			}
+			if (command.sessionId === cfg.own.video.sid) {
+				listenEntries.push(new URL(String(url)).hostname.split('.')[0])
+				return listenEntries.length === 1 ? heldListen : failed
+			}
+		}
+		return sseFetch(url, init!)
+	}) as typeof fetch
+	const refreshed = jest.fn(async () => ({ blockNumber: 2, blockHash: '0x' + 'b'.repeat(64), nodes: [...nodes, c, d, e] }))
+	const session = new VoiceV4Session(cfg, [...nodes, c, d], caller.address, text => caller.signMessage(text), jest.fn(), undefined, refreshed)
+	const remoteVideo = () => (session as unknown as { remote: { video: { relay: { domain: string } | null } } }).remote.video.relay?.domain
 	const starting = session.start()
 	try {
-		for (let i = 0; i < 300 && !refreshed.mock.calls.length; i++) await wait(5)
+		for (let i = 0; i < 800 && !refreshed.mock.calls.length; i++) await wait(5)
+		// Audio refresh happened while the video round was held.
 		expect(refreshed).toHaveBeenCalled()
-		expect(videoEntries).toEqual(['entryb'])
-		// Let the refresh continuation publish the new roster while video is held.
 		await wait(30)
-		release(unauthorized)
-		for (let i = 0; i < 80 && videoEntries.length < 3; i++) await wait(5)
-		expect(videoEntries.slice(0, 3)).toEqual(['entryb', 'entryc', 'entrya'])
+		releaseListen(failed)
+		for (let i = 0; i < 400 && listenEntries.length < 4; i++) await wait(5)
+		expect(listenEntries.length).toBeGreaterThanOrEqual(4)
+		// The in-flight round draws only from its original roster minus the relay (entrya): entryb, entryc, entryd.
+		for (const entry of listenEntries.slice(0, 3)) expect(['entryb', 'entryc', 'entryd']).toContain(entry)
+		// A live re-read would offer entrye as the next untried entry; the held round must not.
+		expect(listenEntries[3]).not.toBe('entrye')
+		// Only the entry changes: the announced video relay node stays the same.
+		expect(remoteVideo()).toBe('entryd')
 		expect(unauthorizedBody).not.toHaveBeenCalled()
 	} finally {
 		random.mockRestore()
+		globalThis.fetch = sseFetch
 		await session.stop(false)
 		await starting
 	}

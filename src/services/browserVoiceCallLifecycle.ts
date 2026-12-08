@@ -71,7 +71,8 @@ export function finishBrowserVoiceCall(lease: BrowserVoiceCall, end: BrowserCall
 export function acceptBrowserVoiceTerminal(event: VoiceV4Terminal): boolean {
 	const call = current
 	const id = call?.identity
-	if (!call || !id || (event.cause !== 'authenticated_peer_end' && event.cause !== 'connection_lost') ||
+	if (!call || !id || (event.cause !== 'authenticated_peer_end' && event.cause !== 'connection_lost' &&
+		event.cause !== 'voice_accept_or_relay_failed') ||
 		event.eoa !== id.eoa || event.callId !== id.callId || event.sessionId !== id.sessionId ||
 		event.generation !== id.generation) return false
 	return finishBrowserVoiceCall(call.lease, {cause: event.cause, notifyPeer: false, status: 'ended'})

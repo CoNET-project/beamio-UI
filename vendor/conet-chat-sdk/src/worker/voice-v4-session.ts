@@ -132,6 +132,9 @@ export class VoiceV4Session {
   private setupScope: Budget | null = null
   /** Highest ready announcement seq adopted so far (B6 §6). */
   private announcedSeq = 0
+  /** B6 §5: phase B (own ready probes, peer readiness, 60 s deadline) starts once. */
+  private setupStarted = false
+  private setupTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     readonly cfg: VoiceCallV4Config,
@@ -169,6 +172,11 @@ export class VoiceV4Session {
     this.routeSnapshot = Object.freeze({
       entries:relays, blockNumber:-1, blockHash:'', revoked:this.routeEpoch.signal,
     })
+    // B6 §5 step 3: the peer's accept announces the relay our ready must reach.
+    for (const which of channels) {
+      const label = cfg.remote[which].relay
+      if (label) this.remote[which].relay = this.findRelay(label)
+    }
   }
 
   start(): Promise<boolean> {
@@ -181,33 +189,59 @@ export class VoiceV4Session {
   private async establish(): Promise<boolean> {
     const scope = budget(this.lifetime.signal, this.deadline)
     this.setupScope = scope
+    // B6 §5 step 2: phase A is only this side's own two listens; the callee may then send its accept.
+    let opened = false
     try {
-      // Start all four operations concurrently. Neither side waits to hear the first peer control.
-      const open = channels.map(which => this.open(which, scope))
-      const probes = channels.map(which => this.readyProbe(which, scope))
-      const results = await Promise.all([...open, ...probes].map(async result => {
-        const ok = await result
-        if (!ok) scope.abort()
-        return ok
-      }))
-      if (!results.every(Boolean)) return false
-      while (scope.current()) {
-        if (this.transportReady() && this.readySeen.size === channels.length) {
-          this.active = true
-          this.watchdog = setInterval(() => {
-            const now = Date.now()
-            if (now - this.lastRxAt >= 25_000 && now - this.lastTxOkAt >= 25_000) this.terminate('connection_lost')
-          }, 1000)
-          return true
-        }
-        await delay(50, scope)
-      }
-      return false
-    } finally {
+      opened = (await Promise.all(channels.map(which => this.open(which, scope)))).every(Boolean)
+    } catch { opened = false }
+    if (!opened || this.stopped) {
+      scope.abort()
       scope.release()
       this.setupScope = null
       if (!this.active) await this.stop(false)
+      return false
     }
+    // The 60 s setup deadline keeps its start (B6 §6); it covers phase B as well.
+    this.setupTimer = setTimeout(() => this.failSetup(), Math.max(0, this.deadline - Date.now()))
+    // The caller already holds the callee's accept, so its ready can go out now (B6 §5 step 3).
+    if (this.cfg.role === 'caller') this.beginSetup()
+    return true
+  }
+
+  /** B6 §5 phase B: own ready probes, then peer readiness; starts once, on the first verified peer ready for callee. */
+  private beginSetup(): void {
+    const scope = this.setupScope
+    if (this.setupStarted || this.stopped || this.active || !scope) return
+    this.setupStarted = true
+    void (async () => {
+      const results = await Promise.all(channels.map(which => this.readyProbe(which, scope)))
+      if (!results.every(Boolean)) return this.failSetup()
+      while (scope.current()) {
+        if (this.transportReady() && this.readySeen.size === channels.length) return this.completeSetup(scope)
+        await delay(50, scope)
+      }
+      this.failSetup()
+    })().catch(() => this.failSetup())
+  }
+
+  private completeSetup(scope: Budget): void {
+    if (this.stopped || this.active) return
+    if (this.setupTimer) { clearTimeout(this.setupTimer); this.setupTimer = null }
+    this.active = true
+    this.watchdog = setInterval(() => {
+      const now = Date.now()
+      if (now - this.lastRxAt >= 25_000 && now - this.lastTxOkAt >= 25_000) this.terminate('connection_lost')
+    }, 1000)
+    this.setupScope = null
+    scope.release()
+  }
+
+  /** A setup that fails after phase A ends with the setup-failure cause (PWA-internal; never connection_lost). */
+  private failSetup(): void {
+    if (this.stopped || this.active) return
+    if (this.setupTimer) { clearTimeout(this.setupTimer); this.setupTimer = null }
+    this.setupScope?.abort()
+    this.terminate('voice_accept_or_relay_failed')
   }
 
   private transportReady(): boolean {
@@ -356,7 +390,10 @@ export class VoiceV4Session {
 
   private async openRound(which: Kind, scope: Budget, snapshot: RouteSnapshot): Promise<boolean> {
     const channel = this.own[which]
-    const signedRelays = this.active ? [channel.relay] : this.shuffle(channel.signedRelays)
+    // B6 §5 step 2: the accept announced this channel's receiving relay; the listen must open at that relay.
+    const announced = channel.wire.relay?.toLowerCase()
+    const pool = announced ? channel.signedRelays.filter(node => node.domain.toLowerCase() === announced) : channel.signedRelays
+    const signedRelays = this.active ? [channel.relay] : this.shuffle(pool)
     for (const relay of signedRelays) {
       const command = channel.wire.listens[relay.domain]
       if (!scope.current()) return false
@@ -471,18 +508,18 @@ export class VoiceV4Session {
       seq:target.seq++, captureMs:Date.now(), frameId:0, data })
   }
 
-  private async sendTo(which: Kind, literal: Uint8Array, scope: Budget, probe = false): Promise<Delivery> {
+  private async sendTo(which: Kind, literal: Uint8Array, scope: Budget, probe = false, only?: NodeInfo): Promise<Delivery> {
     const snapshot = this.routeSnapshot
     const round = budget(scope.signal, scope.deadline, undefined, snapshot.revoked)
-    try { return await this.sendRound(which, literal, round, snapshot, probe) }
+    try { return await this.sendRound(which, literal, round, snapshot, probe, only) }
     finally { round.release() }
   }
 
   private async sendRound(
-    which: Kind, literal: Uint8Array, scope: Budget, snapshot: RouteSnapshot, probe: boolean,
+    which: Kind, literal: Uint8Array, scope: Budget, snapshot: RouteSnapshot, probe: boolean, only?: NodeInfo,
   ): Promise<Delivery> {
     const target = this.remote[which]
-    const candidates = target.relay && !probe && this.eligible(snapshot, target.relay)
+    const candidates = only ? [only] : target.relay && !probe && this.eligible(snapshot, target.relay)
       ? [target.relay] : this.candidates(snapshot, '')
     let outcome: Delivery = 'unavailable'
     for (const relay of candidates) {
@@ -511,10 +548,13 @@ export class VoiceV4Session {
   }
 
   private async readyProbe(which: Kind, scope: Budget): Promise<boolean> {
+    // B6 §5 step 5: a ready goes only to the relay the peer announced; no announcement, no ready.
+    const relay = this.remote[which].relay
+    if (!relay) return false
     try {
       const literal = await this.signed('voice_channel_ready_v3', which, scope)
       for (let attempt = 0; scope.current(); attempt++) {
-        const result = await this.sendTo(which, literal, scope, true)
+        const result = await this.sendTo(which, literal, scope, true, relay)
         if (result === 'accepted') return true
         if (result === 'refused') return false
         await delay(Math.min(8000, 1000 * 2 ** attempt), scope)
@@ -546,7 +586,11 @@ export class VoiceV4Session {
       if (verifiedControlSeq!==null) own.lastControl=verifiedControlSeq
       this.lastRxAt=Date.now()
       if ((control as {type?:string}|null)?.type==='voice_channel_ready_v3') {
-        if (await this.announce(control as ReadyAnnounce)) this.readySeen.add(which)
+        if (await this.announce(control as ReadyAnnounce)) {
+          this.readySeen.add(which)
+          // B6 §5 step 4: the callee's own ready goes out only after the peer's first verified ready.
+          this.beginSetup()
+        }
         return
       }
       if ((control as {type?:string}|null)?.type==='voice_end_v1') {
