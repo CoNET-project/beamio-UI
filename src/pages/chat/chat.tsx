@@ -11,7 +11,7 @@ import { formatFingerprintForCompare, readStoredKeyFingerprint, storedKeyFingerp
 import { oneTimeVerifyPromptDue } from "@/services/verifyPrompt"
 import React, { useEffect, useMemo, useRef, useState, useLayoutEffect, useCallback, startTransition, useSyncExternalStore } from "react"
 import { isShellContext } from '@/services/shellContext'
-import { incomingCancelApplies, nativeV4ActiveKeyIsCall, preconnectCancelDue, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
+import { incomingCancelApplies, nativeV4ActiveKeyIsCall, preconnectCancelDue, preconnectCancelTerminalDecision, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
 import { probeHasSigner } from '@/services/mailboxProbeSigning'
 import { CHAT_WINDOW_INITIAL, anchoredScrollTop, hiddenCount, nextWindowCount, shouldExpandWindow, viewportForScroller, windowTail } from "@/utils/chatWindow"
 import { shortAddressLabel } from "@/utils/accountNameGuard"
@@ -4670,8 +4670,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			// send it here. iOS reports its setup failure as local_hangup (VoiceV4RelayTransport.swift:61) and emits no pre-active
 			// nativeCallHangup (VoiceV4HostCall finish: only when active), so this voiceV4Terminal is its carrier. The entry.end() path
 			// and this path send once together (claimPreconnectCancelSend).
-			if ((detail.cause === 'local_hangup' && !nativeV4ActiveKeyIsCall(nativeV4ActiveAppliedRef.current, detail.callId, detail.sessionId) || detail.cause === 'voice_accept_or_relay_failed') && current && current.proto === 4 && sameCallId(current.callId, detail.callId) && sameCallId(current.sessionId, detail.sessionId)) {
-				void sendPreconnectCancelRef.current(current, false)
+			const cancel = preconnectCancelTerminalDecision({
+					cause: detail.cause,
+					sameCall: Boolean(current && current.proto === 4 && sameCallId(current.callId, detail.callId) && sameCallId(current.sessionId, detail.sessionId)),
+					activeKeyIsCall: nativeV4ActiveKeyIsCall(nativeV4ActiveAppliedRef.current, detail.callId, detail.sessionId),
+				})
+				if (current && cancel.send) {
+				void sendPreconnectCancelRef.current(current, cancel.callerKnown)
 			}
 			void endVoiceCall('ended',false,{callId:detail.callId,sessionId:detail.sessionId}).then(()=>{
 				if(detail.cause==='connection_lost')setVoiceError('Call ended: connection lost')

@@ -178,3 +178,21 @@ export function nativeV4ActiveKeyIsCall(key: string, callId: unknown, sessionId:
 	if (parts.length !== 4 || !callId || !sessionId) return false
 	return sameCallId(parts[1], callId) && sameCallId(parts[2], sessionId)
 }
+
+/**
+ * The page's pre-active end decision on the shell's terminal event (chat.tsx onTerminal; J1017 ih (b), B6 §7).
+ * Sends the pre-connect cancel (voice_end_v1) for a local hang-up before active, and for a setup failure
+ * (voice_accept_or_relay_failed, which the active key does not limit). Nothing is sent for any other cause, for a terminal
+ * that is not this V4 call, or for a local hang-up after active (the active key names the call).
+ * callerKnown is passed to sendPreconnectCancelOnce; this step keeps it false, so the outgoing-row filter applies.
+ */
+export function preconnectCancelTerminalDecision(input: {
+	cause: string
+	sameCall: boolean
+	activeKeyIsCall: boolean
+}): { send: boolean; callerKnown: boolean } {
+	const callerKnown = false
+	if (!input.sameCall) return { send: false, callerKnown }
+	if (input.cause === 'voice_accept_or_relay_failed') return { send: true, callerKnown }
+	return { send: input.cause === 'local_hangup' && !input.activeKeyIsCall, callerKnown }
+}

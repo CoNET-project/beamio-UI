@@ -9,6 +9,7 @@ import * as path from 'path'
 
 const chat = fs.readFileSync(path.join(__dirname, '../pages/chat/chat.tsx'), 'utf8')
 const app = fs.readFileSync(path.join(__dirname, '../App.tsx'), 'utf8')
+const decision = fs.readFileSync(path.join(__dirname, '../services/preconnectCancelSend.ts'), 'utf8')
 
 describe('caller: hang-up, ring timeout, dial and shell local hang-up send the cancel', () => {
 	test('the hang-up path sends for a page hang-up or a ring timeout of an unanswered V4 outgoing call', () => {
@@ -33,32 +34,24 @@ describe('caller: hang-up, ring timeout, dial and shell local hang-up send the c
 		expect(chat).toContain('onEndedAfterOffer: offer => void sendPreconnectCancelRef.current(offer, true)')
 	})
 	test('the shell local hang-up before active sends (the active key, not the answered row, limits it); a relay-failure end (voice_accept_or_relay_failed, B6 §7) is not limited by it', () => {
-		expect(chat).toContain("(detail.cause === 'local_hangup' && !nativeV4ActiveKeyIsCall(nativeV4ActiveAppliedRef.current, detail.callId, detail.sessionId) || detail.cause === 'voice_accept_or_relay_failed')")
+		expect(chat).toContain('preconnectCancelTerminalDecision({')
+			expect(chat).toContain('activeKeyIsCall: nativeV4ActiveKeyIsCall(nativeV4ActiveAppliedRef.current, detail.callId, detail.sessionId)')
 			// J1017: the shell's active signal is the native active key of the call; the answered row is set at accept, before active.
 			expect(chat).toContain('nativeV4ActiveKeyIsCall(nativeV4ActiveAppliedRef.current, offerForHangup?.callId, offerForHangup?.sessionId)')
 			expect(chat).not.toContain('const wasActiveHangup = browserEnd ? browserEnd.wasActive === true : wasConnectedHangup')
 	})
-	test('a relay failure (voice_accept_or_relay_failed, B6 §7, J1017) has no answered limit: the failure disjunct carries no !voiceCallAnsweredRef.current', () => {
-		const literal = "'voice_accept_or_relay_failed'"
-		const sites: number[] = []
-		for (let at = chat.indexOf(literal); at > -1; at = chat.indexOf(literal, at + 1)) sites.push(at)
-		expect(sites.length).toBeGreaterThan(0)
-		for (const at of sites) {
-			const ifAt = chat.lastIndexOf('if (', at)
-			const condEnd = chat.indexOf(') {', at)
-			expect(ifAt).toBeGreaterThan(-1)
-			expect(condEnd).toBeGreaterThan(at)
-			const condition = chat.slice(ifAt, condEnd)
-			expect(condition).toContain("detail.cause === 'voice_accept_or_relay_failed'")
-			// Only the local hang-up (shell) keeps the answered limit; the failure literal sits after the local_hangup disjunct.
-			expect(condition.slice(condition.indexOf(literal))).not.toContain('!voiceCallAnsweredRef.current')
-		}
+	test('a relay failure (voice_accept_or_relay_failed, B6 §7, J1017) has no answered limit: its decision line carries no answered check', () => {
+		// J1127: the end decision is the pure function preconnectCancelTerminalDecision (preconnectCancelSend.ts), not the page.
+		const line = decision.split('\n').find(text => text.includes("if (input.cause === 'voice_accept_or_relay_failed')"))
+		expect(line).toBeDefined()
+		expect(line).toContain('return { send: true')
+		expect(line).not.toContain('answered')
 	})
 })
 
 describe('ih (b) carrier (J1017): the pre-active end of a shell call arrives on voiceV4Terminal', () => {
 	test('onTerminal sends the pre-active cancel for local_hangup and for voice_accept_or_relay_failed', () => {
-		expect(chat).toContain("if ((detail.cause === 'local_hangup' && !nativeV4ActiveKeyIsCall(")
+		expect(chat).toContain('preconnectCancelTerminalDecision({')
 		expect(chat).toContain('iOS reports its setup failure as local_hangup (VoiceV4RelayTransport.swift:61)')
 	})
 	test('the pre-active nativeCallHangup is not the carrier (VoiceV4HostCall finish emits it only when active)', () => {

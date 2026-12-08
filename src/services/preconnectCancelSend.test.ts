@@ -12,7 +12,7 @@ jest.mock('./nativeIdentityPublic', () => ({ shellPublicEoaOrEmpty: jest.fn(() =
 
 import { Wallet } from 'ethers'
 import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
-import { incomingCancelApplies, nativeV4ActiveKeyIsCall, preconnectCancelDue, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from './preconnectCancelSend'
+import { incomingCancelApplies, nativeV4ActiveKeyIsCall, preconnectCancelDue, preconnectCancelTerminalDecision, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from './preconnectCancelSend'
 import { claimPreconnectCancelSend, releasePreconnectCancelSend } from '@/utils/voiceCallSession'
 
 const CALL = 'c'.repeat(32)
@@ -213,6 +213,30 @@ describe('shell end decision (J1017 / J1025 一): accepted but not active sends 
 		expect(nativeV4ActiveKeyIsCall(key, 'e'.repeat(32), SESSION)).toBe(false)
 		expect(nativeV4ActiveKeyIsCall('', CALL, SESSION)).toBe(false)
 		expect(nativeV4ActiveKeyIsCall(key, undefined, SESSION)).toBe(false)
+	})
+})
+
+describe('preconnectCancelTerminalDecision (J1127): the page end on the shell terminal, before and after active', () => {
+	test('a local hang-up before active sends (the active key does not name this call)', () => {
+		expect(preconnectCancelTerminalDecision({ cause: 'local_hangup', sameCall: true, activeKeyIsCall: false }).send).toBe(true)
+	})
+
+	test('a local hang-up after active sends nothing (the active key names this call)', () => {
+		expect(preconnectCancelTerminalDecision({ cause: 'local_hangup', sameCall: true, activeKeyIsCall: true }).send).toBe(false)
+	})
+
+	test('a setup failure (voice_accept_or_relay_failed, B6 §7) sends and the active key does not limit it', () => {
+		expect(preconnectCancelTerminalDecision({ cause: 'voice_accept_or_relay_failed', sameCall: true, activeKeyIsCall: true }).send).toBe(true)
+		expect(preconnectCancelTerminalDecision({ cause: 'voice_accept_or_relay_failed', sameCall: true, activeKeyIsCall: false }).send).toBe(true)
+	})
+
+	test('an authenticated peer end, or any other cause, sends nothing', () => {
+		expect(preconnectCancelTerminalDecision({ cause: 'authenticated_peer_end', sameCall: true, activeKeyIsCall: false }).send).toBe(false)
+		expect(preconnectCancelTerminalDecision({ cause: 'transport_stopped', sameCall: true, activeKeyIsCall: false }).send).toBe(false)
+	})
+
+	test('a terminal that is not this V4 call sends nothing', () => {
+		expect(preconnectCancelTerminalDecision({ cause: 'local_hangup', sameCall: false, activeKeyIsCall: false }).send).toBe(false)
 	})
 })
 
