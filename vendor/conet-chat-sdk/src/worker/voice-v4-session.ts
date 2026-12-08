@@ -537,13 +537,10 @@ export class VoiceV4Session {
         }
         return result
       }
-      if (result === 'refused') {
-        if (!this.stopped && !probe && target.relay === relay) target.relay = null
-        return result
-      }
+      // B6 §6: a failed send changes only the entry (inside post); the relay is kept, and no other node is tried.
+      if (result === 'refused') return result
       if (result === 'missing') outcome = result
     }
-    if (!this.stopped && scope.current() && !probe) target.relay = null
     return outcome
   }
 

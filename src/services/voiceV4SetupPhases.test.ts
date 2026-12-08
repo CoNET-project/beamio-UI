@@ -192,6 +192,50 @@ describe('B6 §5 step 5: ready goes only to the announced relay', () => {
     expect(s.post.mock.calls.every((c: unknown[]) => (c[1] as { domain: string }).domain === relayA.domain)).toBe(true)
   })
 
+  it('a relay that fails two sends in a row is still the target of the third send, never the node table (B6 §6)', async () => {
+    const s = makeSession('caller', 'RELAY-A')
+    const relayA = s.remote.voice.relay
+    const candidates = jest.spyOn(s, 'candidates')
+    s.post = jest.fn()
+      .mockResolvedValueOnce('missing')
+      .mockResolvedValueOnce('missing')
+      .mockResolvedValueOnce('accepted')
+    for (let i = 0; i < 3; i++) await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot, false)
+    expect(s.post.mock.calls.length).toBe(3)
+    expect(s.post.mock.calls.every((c: unknown[]) => (c[1] as { domain: string }).domain === relayA.domain)).toBe(true)
+    expect(s.remote.voice.relay.domain).toBe(relayA.domain)
+    expect(candidates.mock.calls.some((c: unknown[]) => c[1] === '')).toBe(false)
+  })
+
+  it('listen retries change entries but never the announced relay (B6 §5 step 2, path (a))', async () => {
+    const s = makeSession('callee', null)
+    const A = node('RELAY-A'), B = node('RELAY-B'), C = node('RELAY-C')
+    const wire = s.own.voice.wire
+    wire.relay = 'RELAY-A'
+    s.own.voice.signedRelays = [A, B, C]
+    wire.listens = { 'RELAY-A': { sessionId: wire.sid, timestamp: Math.floor(Date.now() / 1000) } }
+    const snapshot = { entries: [A, B, C], blockNumber: 1, blockHash: '0x', revoked: new AbortController().signal }
+    const openEntry = jest.fn(async () => false)
+    s.openEntry = openEntry
+    expect(await s.openRound('voice', liveScope(), snapshot)).toBe(false)
+    expect(openEntry.mock.calls.every((c: unknown[]) => (c[1] as { domain: string }).domain === 'RELAY-A')).toBe(true)
+    expect(new Set(openEntry.mock.calls.map((c: unknown[]) => (c[2] as { domain: string }).domain))).toEqual(new Set(['RELAY-B', 'RELAY-C']))
+  })
+
+  it('after the accept and before the first ready, the callee keeps the announced relay (B6 §5 step 7)', async () => {
+    const s = makeSession('callee', 'RELAY-A')
+    const relayA = s.remote.voice.relay
+    const candidates = jest.spyOn(s, 'candidates')
+    s.post = jest.fn()
+      .mockResolvedValueOnce('unavailable')
+      .mockResolvedValueOnce('accepted')
+    await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot, false)
+    await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot, false)
+    expect(s.post.mock.calls.every((c: unknown[]) => (c[1] as { domain: string }).domain === relayA.domain)).toBe(true)
+    expect(s.remote.voice.relay.domain).toBe(relayA.domain)
+    expect(candidates.mock.calls.some((c: unknown[]) => c[1] === '')).toBe(false)
+  })
+
   it('a setup failure after phase A ends with the setup-failure cause, not connection_lost', async () => {
     const s = makeSession('caller', null)
     await s.establish()
