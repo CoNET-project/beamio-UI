@@ -1,8 +1,8 @@
 /**
- * the closed notice and the stopped-retries notice. Clear: idle, then confirm, then the outcome. The copy is the tu key
- * (tu is identity here). The native calls are fakes. SYNTHETIC values only.
+ * the closed notice and the stopped-retries notice. The closed notice has no user clear entry (J752 B); its only button is the import
+ * retry for an import switch. The native calls are fakes. SYNTHETIC values only.
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { ShellIdentityClosedNotice, ShellRetryExhaustedNotice } from './ShellIdentityClosedNotice'
 import { clearShellChatIdentity, getIdentityClosed, setIdentityClosed } from '../services/shellIdentityClosed'
 import { requestShellRetryNow, setShellRetryExhausted } from '../services/shellChatRetryCap'
@@ -11,16 +11,6 @@ import { requestShellImportRestoreEntry } from '../services/restoreRetryEntry'
 jest.mock('../locale/beamioLocale', () => ({ tu: (key: string) => key }))
 jest.mock('../services/nativeChatRouteRegister', () => ({ requestNativeAck: jest.fn(), nextReqId: () => 1, probeNativeCapabilities: jest.fn(), helloWithinWindow: () => true, onHelloValid: () => () => undefined, getCachedHello: () => undefined, getCachedHelloRaw: () => undefined }))
 jest.mock('../services/restoreRetryEntry', () => ({ requestShellImportRestoreEntry: jest.fn(() => true) }))
-// the local page record decides the refused copy (the decision): mocked per case here
-const mockLocalPage: { next: 'valid' | 'no_mnemonic' | 'address_only' | 'throws' } = { next: 'valid' }
-jest.mock('../services/beamio', () => ({
-	// a plain function (not jest.fn): the suite's resetMocks would clear a jest.fn implementation before each test
-	readPageIdbInit: async () => {
-		if (mockLocalPage.next === 'throws') throw new Error('read_failed')
-		if (mockLocalPage.next === 'no_mnemonic' || mockLocalPage.next === 'address_only') return { status: 'unknown', reason: 'no_mnemonic_record' }
-		return { status: 'valid', eoa: '0x' + '11'.repeat(20), phrase: 'synthetic', data: {} }
-	},
-}))
 jest.mock('../services/shellIdentityClosed', () => {
 	const actual = jest.requireActual('../services/shellIdentityClosed')
 	return { ...actual, clearShellChatIdentity: jest.fn() }
@@ -42,101 +32,47 @@ beforeEach(() => {
 	setShellRetryExhausted(false)
 })
 
-describe('the closed notice from a clear', () => {
-	it('shows the closed copy and the clear button; nothing is cleared before the confirmation', () => {
+describe('the closed notice has no user clear entry (J752 B)', () => {
+	it('a clear_failed closed state shows the notice without the clear button and without a confirmation view', () => {
 		setIdentityClosed({ reason: 'clear_failed', source: 'clear' })
 		render(<ShellIdentityClosedNotice />)
 		expect(screen.getByText('chat.clear_failed.body')).toBeTruthy()
-		expect(screen.getByRole('button', { name: 'chat.clear_failed.entry' })).toBeTruthy()
+		expect(screen.queryByRole('button', { name: 'chat.clear_failed.entry' })).toBeNull()
+		expect(screen.queryByText('chat.clear_confirm.body')).toBeNull()
+		expect(screen.queryByRole('button', { name: 'chat.clear_confirm.ok' })).toBeNull()
+		expect(screen.queryAllByRole('button')).toHaveLength(0)
 		expect(clearMock).not.toHaveBeenCalled()
 	})
 
-	it('the button asks for a confirmation that says what is cleared and that a recovery code is needed', () => {
-		setIdentityClosed({ reason: 'clear_failed', source: 'clear' })
+	it('an unregister_refused closed state from a clear also shows no clear entry', () => {
+		setIdentityClosed({ reason: 'unregister_refused', source: 'clear' })
 		render(<ShellIdentityClosedNotice />)
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_failed.entry' }))
-		expect(screen.getByText('chat.clear_confirm.body')).toBeTruthy()
-		expect(screen.getByRole('button', { name: 'chat.clear_confirm.ok' })).toBeTruthy()
-		expect(screen.getByRole('button', { name: 'cancel' })).toBeTruthy()
+		expect(screen.queryByRole('button', { name: 'chat.clear_failed.entry' })).toBeNull()
+		expect(screen.queryByRole('button', { name: 'chat.clear_confirm.ok' })).toBeNull()
 		expect(clearMock).not.toHaveBeenCalled()
 	})
 
-	it('cancel returns to the button without clearing', () => {
-		setIdentityClosed({ reason: 'clear_failed', source: 'clear' })
+	it('an import closed state keeps the import retry entry, and it is clickable', () => {
+		setIdentityClosed({ reason: 'unregister_refused', source: 'import' })
 		render(<ShellIdentityClosedNotice />)
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_failed.entry' }))
-		fireEvent.click(screen.getByRole('button', { name: 'cancel' }))
-		expect(screen.getByRole('button', { name: 'chat.clear_failed.entry' })).toBeTruthy()
-		expect(clearMock).not.toHaveBeenCalled()
+		const retry = screen.getByRole('button', { name: 'chat.import_retry.entry' })
+		expect(retry).toBeTruthy()
+		fireEvent.click(retry)
+		expect(openRestoreMock).toHaveBeenCalledTimes(1)
+		expect(screen.queryByRole('button', { name: 'chat.clear_failed.entry' })).toBeNull()
 	})
 
-	it('a confirmed clear that succeeds clears the closed state and runs the re-judgement', async () => {
-		setIdentityClosed({ reason: 'clear_failed', source: 'clear' })
-		clearMock.mockResolvedValue({ kind: 'ok' })
-		const onCleared = jest.fn()
-		render(<ShellIdentityClosedNotice onCleared={onCleared} />)
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_failed.entry' }))
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_confirm.ok' }))
-		await waitFor(() => expect(onCleared).toHaveBeenCalledTimes(1))
-		expect(clearMock).toHaveBeenCalledTimes(1)
-	})
-
-	it('a refusal (unregister_refused) shows the refusal copy and keeps the clear button', async () => {
-		setIdentityClosed({ reason: 'clear_failed', source: 'clear' })
-		clearMock.mockResolvedValue({ kind: 'refused' })
+	it('an import closed state shows exactly one button, the import retry entry', () => {
+		setIdentityClosed({ reason: 'unregister_refused', source: 'import' })
 		render(<ShellIdentityClosedNotice />)
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_failed.entry' }))
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_confirm.ok' }))
-		expect(await screen.findByText('chat.clear_refused.body')).toBeTruthy()
-		expect(screen.getByRole('button', { name: 'chat.clear_failed.entry' })).toBeTruthy()
-	})
-
-	it('clear_failed again keeps the notice with no refusal copy', async () => {
-		setIdentityClosed({ reason: 'clear_failed', source: 'clear' })
-		clearMock.mockResolvedValue({ kind: 'failed', code: 'clear_failed' })
-		render(<ShellIdentityClosedNotice />)
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_failed.entry' }))
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_confirm.ok' }))
-		await waitFor(() => expect(screen.getByRole('button', { name: 'chat.clear_failed.entry' })).toBeTruthy())
-		expect(screen.queryByText('chat.clear_refused.body')).toBeNull()
-		expect(screen.getByText('chat.clear_failed.body')).toBeTruthy()
-	})
-})
-
-describe('the clear answers that are neither a clear nor a missing account', () => {
-	it('clear_incomplete shows the retry copy and the clear button, and does not run the re-judgement', async () => {
-		setIdentityClosed({ reason: 'clear_failed', source: 'clear' })
-		clearMock.mockResolvedValue({ kind: 'incomplete' })
-		const onCleared = jest.fn()
-		render(<ShellIdentityClosedNotice onCleared={onCleared} />)
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_failed.entry' }))
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_confirm.ok' }))
-		expect(await screen.findByText('chat.clear_incomplete.body')).toBeTruthy()
-		expect(screen.getByRole('button', { name: 'chat.clear_failed.entry' })).toBeTruthy()
-		expect(screen.queryByText('chat.clear_refused.body')).toBeNull()
-		expect(onCleared).not.toHaveBeenCalled()
-		expect(getIdentityClosed()).not.toBeNull()
-	})
-
-	it('unregister_refused shows the backup-first copy and a backup entry, and removes nothing', async () => {
-		setIdentityClosed({ reason: 'clear_failed', source: 'clear' })
-		clearMock.mockResolvedValue({ kind: 'refused' })
-		const onCleared = jest.fn()
-		const onOpenBackup = jest.fn()
-		render(<ShellIdentityClosedNotice onCleared={onCleared} onOpenBackup={onOpenBackup} />)
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_failed.entry' }))
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_confirm.ok' }))
-		expect(await screen.findByText('chat.clear_refused.body', {}, { timeout: 4000 })).toBeTruthy()
-		expect(screen.queryByText('chat.clear_incomplete.body')).toBeNull()
-		expect(onCleared).not.toHaveBeenCalled()
-		expect(getIdentityClosed()).not.toBeNull()
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_refused.backup_entry' }))
-		expect(onOpenBackup).toHaveBeenCalledTimes(1)
+		const buttons = screen.getAllByRole('button')
+		expect(buttons).toHaveLength(1)
+		expect(buttons[0].textContent).toBe('chat.import_retry.entry')
 	})
 })
 
 describe('the closed notice from an import switch', () => {
-	it('the button enters the shared PWA restore flow (not native recovery); the closed state stays until persistence and handoff complete', async () => {
+	it('the button enters the shared PWA restore flow (not native recovery); the closed state stays until persistence and handoff complete', () => {
 		setIdentityClosed({ reason: 'unregister_refused', source: 'import' })
 		render(<ShellIdentityClosedNotice />)
 		expect(screen.queryByRole('button', { name: 'chat.clear_failed.entry' })).toBeNull()
@@ -154,43 +90,5 @@ describe('the stopped-retries notice', () => {
 		expect(screen.getByText('chat.retry_exhausted.body')).toBeTruthy()
 		fireEvent.click(screen.getByRole('button', { name: 'retry' }))
 		expect(retryMock).toHaveBeenCalledTimes(1)
-	})
-
-	it('a refused reset on a record with a private key and no phrase here: the neutral line, no backup entry, no retry (0.53.83: no separate copy)', async () => {
-		mockLocalPage.next = 'no_mnemonic'
-		setIdentityClosed({ reason: 'clear_failed', source: 'clear' })
-		clearMock.mockResolvedValue({ kind: 'refused' })
-		render(<ShellIdentityClosedNotice />)
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_failed.entry' }))
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_confirm.ok' }))
-		expect(await screen.findByText('chat.refused_unknown.body', {}, { timeout: 4000 })).toBeTruthy()
-		expect(screen.queryByText('chat.refused_key_only.body')).toBeNull()
-		expect(screen.queryByRole('button', { name: 'chat.clear_refused.backup_entry' })).toBeNull()
-		expect(screen.queryByText('chat.clear_refused.body')).toBeNull()
-		expect(getIdentityClosed()).not.toBeNull()
-	})
-
-	it('a refused reset when the local state cannot be read: a neutral line only, no backup entry, nothing removed', async () => {
-		mockLocalPage.next = 'throws'
-		setIdentityClosed({ reason: 'clear_failed', source: 'clear' })
-		clearMock.mockResolvedValue({ kind: 'refused' })
-		render(<ShellIdentityClosedNotice />)
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_failed.entry' }))
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_confirm.ok' }))
-		expect(await screen.findByText('chat.refused_unknown.body')).toBeTruthy()
-		expect(screen.queryByRole('button', { name: 'chat.clear_refused.backup_entry' })).toBeNull()
-		expect(getIdentityClosed()).not.toBeNull()
-	})
-
-	it('a refused reset on an address-only record (no phrase, no private key here): the neutral line, no entry (30046b27 as ruled 2026-11-22)', async () => {
-		mockLocalPage.next = 'address_only'
-		setIdentityClosed({ reason: 'clear_failed', source: 'clear' })
-		clearMock.mockResolvedValue({ kind: 'refused' })
-		render(<ShellIdentityClosedNotice />)
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_failed.entry' }))
-		fireEvent.click(screen.getByRole('button', { name: 'chat.clear_confirm.ok' }))
-		expect(await screen.findByText('chat.refused_unknown.body', {}, { timeout: 4000 })).toBeTruthy()
-		expect(screen.queryByText('chat.refused_key_only.body')).toBeNull()
-		expect(screen.queryByRole('button', { name: 'chat.clear_refused.backup_entry' })).toBeNull()
 	})
 })

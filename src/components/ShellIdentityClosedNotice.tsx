@@ -1,26 +1,16 @@
 /**
  * the chat notices of a shell whose identity module is closed, and of a start whose automatic retries stopped.
  *
- * - Closed (`init` answered clear_failed or unregister_refused): no automatic retry. The button starts the clear: a confirmation, then
- *   `clearIdentity`. The native layer runs its recovery-source check and refuses without deleting anything when it fails. After a
- *   successful clear the page reloads, which re-judges the account. When the closed state came from an account import, the button
- *   goes back to the native import
- * page instead (the native layer confirms there).
+ * - Closed (`init` answered clear_failed or unregister_refused): no automatic retry and no user clear entry (J752 B). When the closed
+ *   state came from an account import, the button goes back to the native import page instead (the native layer confirms there).
  * - Retries stopped (the sixth consecutive failed start): "chat is unavailable" with a manual retry.
  *
  * The copy is a placeholder pending final wording. SYNTHETIC values only.
  */
 import { useEffect, useState } from 'react'
-import { requestUserReload } from '@/services/chatWriteLock'
 import { tu } from '../locale/beamioLocale'
 import { useVisibleReadPoll } from '../hooks/useHelloWait'
-import {
-	clearShellChatIdentity,
-	getIdentityClosed,
-	setIdentityClosed,
-	subscribeIdentityClosed,
-	type IdentityClosedState,
-} from '../services/shellIdentityClosed'
+import { getIdentityClosed, subscribeIdentityClosed, type IdentityClosedState } from '../services/shellIdentityClosed'
 import { getShellRetryExhausted, requestShellRetryNow, subscribeShellRetryExhausted } from '../services/shellChatRetryCap'
 import { requestShellImportRestoreEntry } from '../services/restoreRetryEntry'
 
@@ -36,144 +26,30 @@ export function useShellRetryExhausted(): boolean {
 	return value
 }
 
-// a reload the app asks for is held while a chat write is in progress or a message exists only in memory (chatWriteLock.ts)
-const reloadPage = () => { requestUserReload() }
-
-/** The account settings hold the recovery-code backup. The default switches to them without a reload (the router listens to popstate). */
-const openSettingsForBackup = () => {
-	window.history.pushState({}, '', '/settings')
-	window.dispatchEvent(new PopStateEvent('popstate', { state: {} }))
-}
-
-type View = 'idle' | 'confirm' | 'busy'
 /**
- * The local account state of a refused reset (the decision): has_mnemonic = a valid phrase here (backup not confirmed); unknown = no valid
- * phrase here or the state cannot be read (the neutral line). Read from the page record only (no native call, no write).
+ * The closed notice. The user has no clear entry here (J752 B); the import retry entry stays.
  */
-type LocalKeyState = 'unknown' | 'has_mnemonic'
-async function readLocalKeyState(): Promise<LocalKeyState> {
-	try {
-		// loaded on demand: the page store module is heavy and is not needed for the other states of this notice
-		const { readPageIdbInit } = await import('../services/beamio')
-		const st = await readPageIdbInit()
-		if (st.status === 'valid') return 'has_mnemonic'
-		return 'unknown'
-	} catch {
-		return 'unknown'
-	}
-}
-/** The last clear answer that the notice shows. `none` shows nothing extra. Neither answer counts as cleared or as "no account". */
-type ClearNotice = 'none' | 'refused' | 'incomplete'
-
-/**
- * The closed notice. `onCleared` runs after a successful clear (the default reloads the page, which re-judges the account).
- * `onOpenBackup` opens the recovery-code backup when a reset is refused.
- */
-export function ShellIdentityClosedNotice({
-	onCleared,
-	onOpenBackup,
-}: { onCleared?: () => void; onOpenBackup?: () => void } = {}) {
+export function ShellIdentityClosedNotice() {
 	const closed = useIdentityClosedState()
-	const [view, setView] = useState<View>('idle')
-	const [notice, setNotice] = useState<ClearNotice>('none')
-	const [localKey, setLocalKey] = useState<LocalKeyState>('unknown')
 	const [restoreLaunchFailed, setRestoreLaunchFailed] = useState(false)
-	useEffect(() => {
-		if (notice !== 'refused') return
-		let alive = true
-		void readLocalKeyState().then((v) => {
-			if (alive) setLocalKey(v)
-		})
-		return () => {
-			alive = false
-		}
-	}, [notice])
 	if (!closed) return null
 	const fromImport = closed.source === 'import'
-
-	const clear = async () => {
-		setView('busy')
-		setNotice('none')
-		let outcome: Awaited<ReturnType<typeof clearShellChatIdentity>>
-		try {
-			outcome = await clearShellChatIdentity()
-		} catch {
-			outcome = { kind: 'failed', code: 'exception' }
-		}
-		if (outcome.kind === 'ok') {
-			setIdentityClosed(null)
-			;(onCleared ?? reloadPage)()
-			return
-		}
-		// A refusal removes nothing, and an incomplete clear can be retried. Both keep the notice; neither is a clear.
-		setView('idle')
-		if (outcome.kind === 'refused') setNotice('refused')
-		else if (outcome.kind === 'incomplete') setNotice('incomplete')
-	}
 
 	return (
 		<div role="status" className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[#071126] px-6 text-center text-white">
 			<div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/10 p-6 shadow-2xl backdrop-blur-xl">
 				<h1 className="text-xl font-semibold">{tu('chat.clear_failed.body')}</h1>
-				{view === 'confirm' && <p className="mt-3 text-sm leading-6 text-white/75">{tu('chat.clear_confirm.body')}</p>}
-				{notice === 'incomplete' && view !== 'confirm' && (
-					<p role="alert" className="mt-3 text-sm leading-6 text-amber-200">
-						{tu('chat.clear_incomplete.body')}
-					</p>
-				)}
-				{restoreLaunchFailed && fromImport && view !== 'confirm' && (
+				{restoreLaunchFailed && fromImport && (
 					<p role="alert" className="mt-3 text-sm leading-6 text-amber-200">{tu('chat.import_retry.unavailable')}</p>
 				)}
-				{notice === 'refused' && view !== 'confirm' && (
-					<p role="alert" className="mt-3 text-sm leading-6 text-amber-200">
-						{localKey === 'has_mnemonic' ? tu('chat.clear_refused.body') : tu('chat.refused_unknown.body')}
-					</p>
-				)}
 				<div className="mt-5 flex flex-wrap justify-center gap-3">
-					{view === 'confirm' ? (
-						<>
-							<button
-								type="button"
-								onClick={() => void clear()}
-								className="rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#071126]"
-							>
-								{tu('chat.clear_confirm.ok')}
-							</button>
-							<button
-								type="button"
-								onClick={() => setView('idle')}
-								className="rounded-full border border-white/30 px-5 py-2.5 text-sm font-semibold text-white"
-							>
-								{tu('cancel')}
-							</button>
-						</>
-					) : fromImport ? (
+					{fromImport && (
 						<button
 							type="button"
-							disabled={view === 'busy'}
 							onClick={() => setRestoreLaunchFailed(!requestShellImportRestoreEntry())}
-							className="rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#071126] disabled:opacity-60"
+							className="rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#071126]"
 						>
 							{tu('chat.import_retry.entry')}
-						</button>
-					) : (
-						<button
-							type="button"
-							disabled={view === 'busy'}
-							onClick={() => setView('confirm')}
-							className="rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#071126] disabled:opacity-60"
-						>
-							{tu('chat.clear_failed.entry')}
-						</button>
-					)}
-					{notice === 'refused' && view !== 'confirm' && localKey === 'has_mnemonic' && (
-						<button
-							type="button"
-							disabled={view === 'busy'}
-							onClick={() => (onOpenBackup ?? openSettingsForBackup)()}
-							className="rounded-full border border-white/30 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-60"
-						>
-							{tu('chat.clear_refused.backup_entry')}
 						</button>
 					)}
 				</div>

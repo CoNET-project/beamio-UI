@@ -8,11 +8,7 @@ import { tu } from '@/locale/beamioLocale'
 import en from './en.json'
 
 const KEYS = [
-	'chat.clear_confirm.body',
-	'chat.clear_confirm.ok',
 	'chat.clear_failed.body',
-	'chat.clear_failed.entry',
-	'chat.clear_refused.body',
 	'chat.first_identity.body',
 	'chat.first_identity.entry',
 	'chat.import_retry.entry',
