@@ -115,6 +115,9 @@ async function readNodesOrUnavailable(deps: ShellChatStartDeps): Promise<nodeInf
 }
 
 export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps): Promise<ShellStartResult> {
+	// S-1 (D349): every start entry withdraws the offline copy first. The early returns below do not clear it, so a stale copy would hide their state.
+	// Only the PGP evaluation (evaluateMissingPgp) sets it again, and only for the offline case.
+	deps.setOfflineNotice?.(false)
 	const id = await deps.readIdentity()
 	// S16 R3b (J816 1): the native identity must be this page's account. Another account is neutral: no listen, no retry, no notice; a later ready or hello re-enters.
 	if (id.kind === 'ok') {
