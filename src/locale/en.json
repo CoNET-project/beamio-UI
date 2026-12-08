@@ -61,7 +61,6 @@
     "native_restore_body": "The native wallet does not hold the key for this account. Restore it in the native wallet. Your data was not deleted, and no new wallet was created.",
     "chat.first_identity.body": "This wallet doesn't have a Chat identity yet.",
     "chat.first_identity.entry": "Create Chat identity",
-    "chat.replace_not_supported": "This action isn't supported in this version yet.",
     "chat.restore_retry.body": "Can't read your Chat identity right now. Try again later.",
     "chat.offline_retry.body": "No network connection. Please try again later.",
     "chat.clear_failed.body": "Clearing local chat data did not finish. Chat is unavailable for now.",

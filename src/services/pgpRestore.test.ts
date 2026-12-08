@@ -80,10 +80,11 @@ describe('J801 P1: the page sets the worker rotate flag only for a judged unreco
 	it('pgp_backup_undecryptable sets the flag', () => {
 		expect(flag(ok('undecryptable'))).toBe(true)
 	})
-	it('pgp_fingerprint_mismatch does not set the flag: it is not a first-open path (a local key differs)', () => {
-		expect(flag(ok('ok', 'FFFFFFFFFFFFFFFF'), 'ABCDEF0123456789', true)).toBe(false)
+	it('J823 行为 1: pgp_fingerprint_mismatch sets the flag (silent rotation by the worker, no notice)', () => {
+		expect(flag(ok('ok', 'FFFFFFFFFFFFFFFF'), 'ABCDEF0123456789', true)).toBe(true)
 	})
-	it('invalid_private does not set the flag: the page makes no validity judgement of a decrypted blob (known difference, ownPgpBlob.ts doRead)', () => {
+	it('J823 行为 4: a decrypted text that is not a private key (privateKeyValid false) sets the flag; without the page judgement a readable blob is ok', () => {
+		expect(pageRequestsRotate(classifyOwnPgp({ read: ok('ok'), localKeyID: '', hasLocalKey: false, privateKeyValid: false }))).toBe(true)
 		expect(flag(ok('ok'))).toBe(false)
 	})
 	it('pgp_locked (the wallet is locked, the blob read gives error) does not set the flag and waits', () => {

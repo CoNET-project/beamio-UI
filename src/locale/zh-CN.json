@@ -61,7 +61,6 @@
     "native_restore_body": "原生钱包未持有该账户的密钥。请在原生钱包中恢复。数据未删除，也未新建钱包。",
     "chat.first_identity.body": "此钱包还没有 Chat 身份。",
     "chat.first_identity.entry": "创建 Chat 身份",
-    "chat.replace_not_supported": "当前版本暂不支持此操作。",
     "chat.restore_retry.body": "暂时无法读取聊天身份，请稍后重试",
     "chat.offline_retry.body": "无网络，请稍后再试",
     "chat.clear_failed.body": "本机聊天数据清除未完成，聊天暂不可用。",

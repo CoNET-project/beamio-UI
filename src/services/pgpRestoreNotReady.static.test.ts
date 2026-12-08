@@ -11,9 +11,11 @@ import zh from '../locale/zh-CN.json'
 const read = (rel: string) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8')
 
 describe('pgp restore not_ready', () => {
-	it('the failure code is in the list and accepted by the guard', () => {
-		expect(PGP_RESTORE_FAILURES).toContain('pgp_restore_not_ready')
-		expect(isPgpRestoreFailure('pgp_restore_not_ready')).toBe(true)
+	it('J823 行为 6: the retired code pgp_restore_not_ready is out of the list and refused by the guard; pgp_invalid_private is in', () => {
+		expect(PGP_RESTORE_FAILURES).not.toContain('pgp_restore_not_ready')
+		expect(PGP_RESTORE_FAILURES).toContain('pgp_invalid_private')
+		expect(isPgpRestoreFailure('pgp_restore_not_ready')).toBe(false)
+		expect(isPgpRestoreFailure('pgp_invalid_private')).toBe(true)
 	})
 	it('the browser notice is removed, so no copy key is picked from it', () => {
 		expect(fs.existsSync(path.join(__dirname, '..', 'components', 'PgpRestoreFailedNotice.tsx'))).toBe(false)
@@ -38,9 +40,9 @@ describe('pgp restore not_ready', () => {
 		expect(start.slice(start.indexOf("if (r.code === 'cancelled') {"), start.indexOf('deps.retry(`pgp restore ${r.code}`)'))).not.toContain('showPgpFailure')
 	})
 
-	it('the replacement notice is removed; its locale key chat.replace_not_supported stays in both locales', () => {
+	it('J823 行为 6: the replacement notice is removed and its locale key chat.replace_not_supported is gone from both locales', () => {
 		expect(fs.existsSync(path.join(__dirname, '..', 'components', 'PgpRestoreFailedNotice.tsx'))).toBe(false)
-		expect(typeof (en as any).ui['chat.replace_not_supported']).toBe('string')
-		expect(typeof (zh as any).ui['chat.replace_not_supported']).toBe('string')
+		expect((en as any).ui['chat.replace_not_supported']).toBeUndefined()
+		expect((zh as any).ui['chat.replace_not_supported']).toBeUndefined()
 	})
 })

@@ -9,15 +9,15 @@
  */
 import type { OwnChainRead } from './chatOwnRoutePlan'
 
-export type PgpRestoreFailure = 'pgp_backup_missing' | 'pgp_backup_undecryptable' | 'pgp_fingerprint_mismatch' | 'pgp_registration_missing' | 'pgp_restore_not_ready' | 'pgp_verify_failed'
+export type PgpRestoreFailure = 'pgp_backup_missing' | 'pgp_backup_undecryptable' | 'pgp_fingerprint_mismatch' | 'pgp_invalid_private' | 'pgp_registration_missing' | 'pgp_verify_failed'
 
 export const PGP_RESTORE_FAILURES: readonly PgpRestoreFailure[] = [
 	'pgp_backup_missing',
 	'pgp_backup_undecryptable',
 	'pgp_fingerprint_mismatch',
 	'pgp_registration_missing',
-	// the native layer answered not_ready (an inconsistent record, or a locked store). Nothing was written; the user may replace explicitly.
-	'pgp_restore_not_ready',
+	// J823 行为 4: a decrypted backup that is not a usable private key (judged invalid_private; silent rotation, no notice).
+	'pgp_invalid_private',
 	// pgpRestore failed the native challenge-signature gate: nothing was written. A failure with the user's entry; never an automatic retry.
 	'pgp_verify_failed',
 ]
@@ -41,26 +41,34 @@ const norm = (s: string | undefined | null): string => String(s || '').trim().to
  * - Without a local key (a restore): an absent record is a new account; a record whose backup is missing or cannot be opened
  *   is a failure. A failed read is never a failure: it is retried.
  */
-export function classifyOwnPgp(input: { read: OwnChainRead; localKeyID: string; hasLocalKey: boolean }): PgpClassification {
+export function classifyOwnPgp(input: { read: OwnChainRead; localKeyID: string; hasLocalKey: boolean; privateKeyValid?: boolean }): PgpClassification {
 	const { read } = input
 	if (read.status === 'error') return { kind: 'read_error', reason: read.reason }
 	if (input.hasLocalKey) {
+		// J823 行为 2: a readable record without a chain user key is a missing registration (no write, no rotation, no wait).
+		if (read.status === 'ok' && !norm(read.userKeyID)) return { kind: 'failure', code: 'pgp_registration_missing' }
 		if (read.status === 'ok' && norm(input.localKeyID) && norm(read.userKeyID) !== norm(input.localKeyID)) {
 			return { kind: 'failure', code: 'pgp_fingerprint_mismatch' }
 		}
 		return { kind: 'ok' }
 	}
 	if (read.status === 'empty') return { kind: 'new_account' }
+	// J823 行为 2: a record without a chain registration is never a restore, never a rotation and never a write.
+	if (!norm(read.userKeyID)) return { kind: 'failure', code: 'pgp_registration_missing' }
 	if (read.privateBlob === 'missing') return { kind: 'failure', code: 'pgp_backup_missing' }
 	if (read.privateBlob === 'undecryptable') return { kind: 'failure', code: 'pgp_backup_undecryptable' }
 	if (read.privateBlob === 'error') return { kind: 'read_error', reason: 'private blob read failed' }
+	// J823 行为 4: a decrypted backup that is not a usable private key is invalid_private. Only an explicit false judges it:
+	// the caller decrypts the blob and passes its own check (privateKeyValid); without that judgement a readable blob is ok.
+	if (input.privateKeyValid === false) return { kind: 'failure', code: 'pgp_invalid_private' }
 	return { kind: 'ok' }
 }
 
 /**
  * J801 P1: the page asks the worker to replace the own key (rotateOwnPgp) only for a judged unrecoverable backup, that is a
- * missing or an unopenable one. A failed read, a locked wallet, an unknown result or a fingerprint mismatch sends no flag and waits.
+ * missing, an unopenable one, a decrypted text that is not a private key (J823 行为 4) or a chain user key that differs from the local key
+ * (J823 行为 1). A failed read, a locked wallet, an unknown result or a missing registration sends no flag and waits or stops.
  */
 export function pageRequestsRotate(restore: PgpClassification): boolean {
-	return restore.kind === 'failure' && (restore.code === 'pgp_backup_missing' || restore.code === 'pgp_backup_undecryptable')
+	return restore.kind === 'failure' && (restore.code === 'pgp_backup_missing' || restore.code === 'pgp_backup_undecryptable' || restore.code === 'pgp_invalid_private' || restore.code === 'pgp_fingerprint_mismatch')
 }

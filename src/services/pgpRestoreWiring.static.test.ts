@@ -25,7 +25,7 @@ describe('wiring', () => {
 	})
 
 	it('initBeamioPGPKeys classifies the restore before the new-account branch generates a key', () => {
-		const restore = chat.indexOf("classifyOwnPgp({ read: own.read, localKeyID: '', hasLocalKey: false })")
+		const restore = chat.indexOf("classifyOwnPgp({ read: own.read, localKeyID: '', hasLocalKey: false, privateKeyValid })")
 		const newAccount = chat.indexOf('firstOpenInWorker(profile, nodes')
 		expect(restore).toBeGreaterThan(0)
 		expect(newAccount).toBeGreaterThan(restore)
