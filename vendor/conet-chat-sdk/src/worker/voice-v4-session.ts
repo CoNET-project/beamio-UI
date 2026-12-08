@@ -8,7 +8,7 @@ import { buildPostBody, encryptOpaqueVoiceCommand, encryptVoiceChunkLiteral, wra
 import { conetNodeUrl, mailboxDomainsFor, normalizeArmoredKey, pickVoiceV4Nodes } from '../nodes.js'
 
 type Kind = 'voice' | 'video'
-type Own = { wire: VoiceV4RuntimeChannel; signedRelays: NodeInfo[]; relay: NodeInfo; abort: AbortController; ready: boolean; window: VoiceV4ReceiveWindow; lastControl: number }
+type Own = { wire: VoiceV4RuntimeChannel; signedRelays: NodeInfo[]; relay: NodeInfo; abort: AbortController; ready: boolean; window: VoiceV4ReceiveWindow; lastControl: number; listenedRelay: NodeInfo | null }
 type Remote = { sid: string; key: Uint8Array; wk: Uint8Array; relay: NodeInfo | null; seq: number; controlSeq: number }
 type ReadyAnnounce = { voiceRelay: string; videoRelay: string; seq: number }
 const controlText = (v: { type: string; callId: string; sessionId: string; from: string; at: number; seq: number }) =>
@@ -43,6 +43,10 @@ const pageControl = (v:unknown, callId:string):boolean => {
 const channels = ['voice', 'video'] as const
 const transportTimeout = 12_000
 type Delivery = 'accepted' | 'missing' | 'refused' | 'unavailable'
+/** Relay answers whose outcome is unknown and retryable (J1113 F2, J1116); only voice_temp_reused refuses outright. */
+const RETRYABLE_DELIVERY_ERRORS: ReadonlySet<string> = new Set([
+  'unavailable', 'no_route', 'target_voice_session_closed', 'session_conflict', 'pool_full',
+])
 
 /** Race non-cancellable crypto and I/O against the same authority that owns their results. */
 function within<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
@@ -161,7 +165,7 @@ export class VoiceV4Session {
       const signedRelays = relays.filter(n => wire.listens[n.domain]?.sessionId === wire.sid)
       if (!signedRelays.length) throw new Error('no_signed_v4_relay')
       return { wire, signedRelays, relay:signedRelays[0], abort:new AbortController(), ready:false,
-        window:new VoiceV4ReceiveWindow(), lastControl:0 }
+        window:new VoiceV4ReceiveWindow(), lastControl:0, listenedRelay:null }
     }
     this.own = { voice:pick(cfg.own.voice), video:pick(cfg.own.video) }
     const remote = (c: VoiceCallV4Config['remote']['voice']): Remote => {
@@ -364,7 +368,9 @@ export class VoiceV4Session {
         const body = JSON.parse(text) as { ok?: unknown; error?: unknown } | null
         if (body?.ok === true) return 'accepted'
         if (body?.ok === false && typeof body.error === 'string') {
-          if (body.error === 'unavailable') continue
+          // J1113 F2 / J1116: these outcomes are unknown, so the send retries at the next entry.
+          // voice_temp_reused stays an explicit refusal (J1116), and not_found keeps its own result.
+          if (RETRYABLE_DELIVERY_ERRORS.has(body.error)) continue
           return body.error === 'target_voice_session_not_found' ? 'missing' : 'refused'
         }
       } catch { /* Transport failure or malformed response is unavailable. */ }
@@ -413,6 +419,31 @@ export class VoiceV4Session {
     return false
   }
 
+  /** J1113 F1: ask the relay that may still hold this sid's listen to drop it (unsigned voice_unlisten, via entry). */
+  private async unlisten(which: Kind, relay: NodeInfo, entry: NodeInfo, scope: Budget, snapshot: RouteSnapshot): Promise<boolean> {
+    const url = conetNodeUrl(entry.domain)
+    if (!url) return false
+    const sessionId = this.own[which].wire.sid
+    const attempt = budget(scope.signal, Math.min(scope.deadline, Date.now() + transportTimeout))
+    try {
+      const inner = await within(attempt.signal, () => encryptOpaqueVoiceCommand({ command: 'voice_unlisten', sessionId }, relay.armoredPublicKey))
+      const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
+      if (!attempt.current() || !this.eligible(snapshot, entry) || !this.eligible(snapshot, relay)) return false
+      const response = await within(attempt.signal, () => fetch(url, {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(buildPostBody(armor)),
+        cache:'no-store', redirect:'error', referrerPolicy:'no-referrer', signal:attempt.signal,
+      }))
+      if (!attempt.current() || !response.ok || response.redirected) return false
+      const text = await within(attempt.signal, () => response.text())
+      const body = JSON.parse(text) as { ok?: unknown; sessionId?: unknown } | null
+      return body?.ok === true && body.sessionId === sessionId
+    } catch { return false }
+    finally {
+      attempt.abort()
+      attempt.release()
+    }
+  }
+
   private async openEntry(
     which: Kind, relay: NodeInfo, entry: NodeInfo, inner: string, scope: Budget, snapshot: RouteSnapshot,
   ): Promise<boolean> {
@@ -428,6 +459,10 @@ export class VoiceV4Session {
     try {
       const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
       if (!attempt.current() || !this.eligible(snapshot, entry) || !this.eligible(snapshot, relay)) return false
+      // J1113 F1: a listen already sent for this sid may still hold its session at the old relay (the SI answers
+      // session_conflict to a re-listen), so that relay gets voice_unlisten first; no listen goes out without it.
+      if (channel.listenedRelay && !await this.unlisten(which, channel.listenedRelay, entry, attempt, snapshot)) return false
+      channel.listenedRelay = relay
       const response = await within(attempt.signal, () => fetch(url, {
         method:'POST', headers:{'Content-Type':'application/json', Accept:'text/event-stream'},
         body:JSON.stringify(buildPostBody(armor)), signal:attempt.signal, cache:'no-store',

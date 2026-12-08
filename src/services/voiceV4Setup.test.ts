@@ -51,6 +51,18 @@ function material(deadlineMs: number) {
 	return { cfg, caller, callee, stranger }
 }
 
+/**
+ * The fake relay answers voice_unlisten the way CoNET-SI does: handleVoiceUnlisten (voiceForward.ts:290–297) replies
+ * response200Html with JSON {ok:true, sessionId}. Other non-stream POSTs (chunks) are not commands and return null.
+ */
+function relayUnlistenAck(init: RequestInit): Response | null {
+	let command: { command?: unknown; sessionId?: unknown }
+	try { command = JSON.parse((JSON.parse(String(init.body)) as { packet: string }).packet) } catch { return null }
+	if (command.command !== 'voice_unlisten' || typeof command.sessionId !== 'string') return null
+	const text = JSON.stringify({ ok: true, sessionId: command.sessionId })
+	return { ok: true, status: 200, redirected: false, text: async () => text } as unknown as Response
+}
+
 function fetchAdapter(post: (signal: AbortSignal, url: RequestInfo | URL, init: RequestInit) => Promise<Response>) {
 	const streams = new Map<string, (frame: unknown) => void>()
 	globalThis.fetch = jest.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
@@ -246,6 +258,8 @@ test('a stalled video round keeps its original entry roster while audio refreshe
 				return listenEntries.length === 1 ? heldListen : failed
 			}
 		}
+		const unlistenAck = relayUnlistenAck(init!)
+		if (unlistenAck) return unlistenAck
 		return sseFetch(url, init!)
 	}) as typeof fetch
 	const refreshed = jest.fn(async () => ({ blockNumber: 2, blockHash: '0x' + 'b'.repeat(64), nodes: [...nodes, c, d, e] }))
