@@ -114,6 +114,11 @@ export function parsePgpEvaluateResult(result: unknown): PgpEvaluation {
 		return { kind: 'evaluated', state, failureCode: null, offerEntry: r.offerEntry === true, ...fieldsOf(r) }
 	}
 	if (typeof cls !== 'string' || !FAILURE_CLASSES.includes(cls)) return { kind: 'unavailable' }
+	// J776 / J751 (C-08, Q-01, Q-02, Q-05): registration_missing is the existing no-data value, not a failure to show. The page
+	// sees state undetermined, no failure code, offerEntry false (the same values as iOS ca41b50 first_identity). Nothing is written.
+	if (state === 'failed' && cls === 'registration_missing') {
+		return { kind: 'evaluated', state: 'undetermined', failureCode: null, offerEntry: false, ...fieldsOf(r) }
+	}
 	return { kind: 'evaluated', state, failureCode: failureCodeOf(cls as PgpFailureClass), offerEntry: r.offerEntry === true, ...fieldsOf(r) }
 }
 

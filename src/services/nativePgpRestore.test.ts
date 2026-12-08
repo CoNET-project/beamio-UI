@@ -103,11 +103,24 @@ describe('evaluate (pgpRestoreEvaluate): read-only', () => {
 		})
 	})
 
-	it('a registration-missing failure maps to pgp_registration_missing', async () => {
+	// J776 (Peter J747 / J751, 2026-12-08): registration_missing is the existing no-data value. Basis: 项目/Beamio 已裁决定汇总.md J776,
+	// iOS ca41b50 BeamioPGPRestore.swift:116-122. Replaces the former expectation pgp_registration_missing.
+	it('a registration-missing failure is the no-data value: undetermined, no failure code, offerEntry false', async () => {
 		installShell([NATIVE_KEYS_CAPABILITY])
 		replyFor = () => ({ ack: { type: 'ack', ok: true, result: { state: 'failed', failureClass: 'registration_missing', offerEntry: true } } })
 		const r = await evaluateNativePgpRestore(ACCOUNT)
-		expect(r).toMatchObject({ kind: 'evaluated', failureCode: 'pgp_registration_missing' })
+		expect(r).toMatchObject({ kind: 'evaluated', state: 'undetermined', failureCode: null, offerEntry: false })
+		expect(sentOf(NATIVE_PGP_RESTORE_COMMAND)).toHaveLength(0)
+		expect(sentOf(NATIVE_PGP_CREATE_COMMAND)).toHaveLength(0)
+	})
+
+	// (d) negative: unavailable, offline copy and undetermined answers never send a write command.
+	it('an unavailable or undetermined evaluation writes nothing', async () => {
+		installShell([NATIVE_KEYS_CAPABILITY])
+		replyFor = () => ({ ack: { type: 'ack', ok: true, result: { state: 'undetermined', failureClass: null, code: 'pgp_source_unavailable', offerEntry: false } } })
+		await evaluateNativePgpRestore(ACCOUNT)
+		expect(sentOf(NATIVE_PGP_RESTORE_COMMAND)).toHaveLength(0)
+		expect(sentOf(NATIVE_PGP_CREATE_COMMAND)).toHaveLength(0)
 	})
 
 	it('a refused ack is a refusal code, not a state; an unknown refusal is unknown_ack', async () => {
