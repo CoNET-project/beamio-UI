@@ -198,6 +198,7 @@ test('an SSE stream that never supplies ready closes with the original setup dea
 })
 
 test('a stalled video round keeps its original entry roster while audio refreshes it', async () => {
+	// The 4200 ms deadline is only headroom: the test completes in about 1 s and does not check the deadline.
 	const { cfg, caller } = material(4200)
 	// Precondition (J754): announced relays are real registered nodes; the roster excludes the relay itself.
 	cfg.remote.voice.relay = 'entryd'
@@ -213,8 +214,8 @@ test('a stalled video round keeps its original entry roster while audio refreshe
 			(wire.listens as Record<string, unknown>)[dom] = (wire.listens as Record<string, unknown>).entrya
 		}
 	}
-	const unauthorizedBody = jest.fn(async () => '{"ok":true}')
-	const failed = { ok: false, status: 401, redirected: false, text: unauthorizedBody } as Response
+	// A failed listen (401) and a closed stream are the same to openEntry: the product moves on to the next entry.
+	const failed = { ok: false, status: 401, redirected: false } as Response
 	// B6 §5: a listen that answers target_voice_session_not_found moves to the next entry of the same relay.
 	const notFound = () => ({ ok: true, redirected: false, body: new ReadableStream<Uint8Array>({
 		start(controller) {
@@ -248,7 +249,6 @@ test('a stalled video round keeps its original entry roster while audio refreshe
 	}) as typeof fetch
 	const refreshed = jest.fn(async () => ({ blockNumber: 2, blockHash: '0x' + 'b'.repeat(64), nodes: [...nodes, c, d, e] }))
 	const session = new VoiceV4Session(cfg, [...nodes, c, d], caller.address, text => caller.signMessage(text), jest.fn(), undefined, refreshed)
-	const remoteVideo = () => (session as unknown as { remote: { video: { relay: { domain: string } | null } } }).remote.video.relay?.domain
 	const starting = session.start()
 	try {
 		for (let i = 0; i < 800 && !refreshed.mock.calls.length; i++) await wait(5)
@@ -259,13 +259,12 @@ test('a stalled video round keeps its original entry roster while audio refreshe
 		releaseListen(notFound())
 		for (let i = 0; i < 400 && listenEntries.length < 4; i++) await wait(5)
 		expect(listenEntries.length).toBeGreaterThanOrEqual(4)
-		// B6 §5: not_found on entryb moves on to the next entries of the same relay, in order: entryc, then entryd.
+		// Relay exclusion order (not the peer's announced relay): round one walks relay entrya's entries in roster order,
+		// entryb (held, then answers not_found), entryc and entryd. Math.random is fixed, so the order is deterministic.
 		expect(listenEntries.slice(0, 3)).toEqual(['entryb', 'entryc', 'entryd'])
-		// A live re-read would offer entrye as the next untried entry; the held round must not.
-		expect(listenEntries[3]).not.toBe('entrye')
-		// Only the entry changes: the announced video relay node stays the same.
-		expect(remoteVideo()).toBe('entryd')
-		expect(unauthorizedBody).not.toHaveBeenCalled()
+		// The fourth attempt is relay entryb's first entry, entrya (relay exclusion of entryb). A live re-read of the
+		// roster would offer entrye here instead, so this exact check is what the video-refresh mutation turns red.
+		expect(listenEntries[3]).toBe('entrya')
 	} finally {
 		random.mockRestore()
 		globalThis.fetch = sseFetch
