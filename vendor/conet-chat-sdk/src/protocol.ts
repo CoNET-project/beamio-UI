@@ -50,7 +50,7 @@ import type {
 	StatusEvent,
 	VoiceFrame,
 } from './types.js'
-import type { VoiceV4Terminal } from './voice-v4-runtime.js'
+import type { VoiceV4Active, VoiceV4Terminal } from './voice-v4-runtime.js'
 import type { VoiceConflictEvent, VoiceGapEvent } from './voice-reorder.js'
 import type { VoiceCallV3Config } from './voice-v3.js'
 import type { AccountSignRequest } from './signer.js'
@@ -541,6 +541,11 @@ export interface VoiceV4TerminalMessage {
 	type: 'event:voiceV4Terminal'
 	payload: VoiceV4Terminal
 }
+/** Browser Worker only (J1025 一): the session became active. Not a bridge command, not a frame. */
+export interface VoiceV4ActiveMessage {
+	type: 'event:voiceV4Active'
+	payload: VoiceV4Active
+}
 export interface VoiceGapEventMessage {
 	type: 'event:voiceGap'
 	payload: VoiceGapEvent
@@ -577,6 +582,7 @@ export type ChatDaemonOutbound =
 	| HistoryBufferEventMessage
 	| VoiceFrameEvent
 	| VoiceV4TerminalMessage
+	| VoiceV4ActiveMessage
 	| VoiceGapEventMessage
 	| VoiceConflictEventMessage
 	| LogEvent

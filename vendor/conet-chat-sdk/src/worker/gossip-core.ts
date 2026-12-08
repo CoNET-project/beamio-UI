@@ -157,7 +157,7 @@ import {
 	sealVoiceChunk,
 } from '../voice-channel-v2.js'
 import { buildVoiceListenV3, type VoiceCallV3Config, type VoiceOwnChannel } from '../voice-v3.js'
-import type { VoiceCallV4Config, VoiceV4NodeRefresh, VoiceV4Terminal } from '../voice-v4-runtime.js'
+import type { VoiceCallV4Config, VoiceV4Active, VoiceV4NodeRefresh, VoiceV4Terminal } from '../voice-v4-runtime.js'
 import { VoiceV4Session } from './voice-v4-session.js'
 import { postUntilPeerChannel } from '../voice-peer-wait.js'
 import {
@@ -209,6 +209,7 @@ export interface GossipEmit {
 	group(payload: GroupInboundEvent): void
 	voiceFrame(payload: VoiceFrame): void
 	voiceV4Terminal?(payload: VoiceV4Terminal): void
+	voiceV4Active?(payload: VoiceV4Active): void
 	voiceGap(payload: VoiceGapEvent): void
 	voiceConflict(payload: VoiceConflictEvent): void
 	status(status: StatusEvent['status'], detail?: string): void
@@ -1663,7 +1664,7 @@ export class GossipCore {
 						if (this.voiceV4 !== session) return
 						this.voiceV4 = null
 						this.emit.voiceV4Terminal?.(event)
-					}, this.refreshVoiceNodes)
+					}, this.refreshVoiceNodes, event => this.emit.voiceV4Active?.(event))
 				void this.voiceV4?.stop(false)
 				this.voiceV4 = session
 				const ready = await session.start()

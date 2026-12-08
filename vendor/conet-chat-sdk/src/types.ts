@@ -18,7 +18,7 @@
  */
 
 import type { FirstOpenRequest, FirstOpenResult, VoiceOfferArgs } from './protocol.js'
-import type { VoiceV4Terminal } from './voice-v4-runtime.js'
+import type { VoiceV4Active, VoiceV4Terminal } from './voice-v4-runtime.js'
 import type { VoiceCallV3Config } from './voice-v3.js'
 import type { AccountSignFn } from './signer.js'
 
@@ -194,6 +194,7 @@ export interface ChatEventMap {
 	historyBuffer: HistoryBufferEvent
 	voiceFrame: VoiceFrame
 	voiceV4Terminal: VoiceV4Terminal
+	voiceV4Active: VoiceV4Active
 	voiceGap: import('./voice-reorder.js').VoiceGapEvent
 	voiceConflict: import('./voice-reorder.js').VoiceConflictEvent
 	group: GroupInboundEvent

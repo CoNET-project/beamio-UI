@@ -41,7 +41,7 @@ import { nextPeerChatData, routeFieldsDiffer, applyPeerRouteToRows, pinnedChatDa
 import { IpfsImg } from '@/components/IpfsImg'
 import {
 	beginBrowserVoiceCall, bindBrowserVoiceCall, attachBrowserVoiceController, finishBrowserVoiceCall,
-	hasBrowserVoiceCall, setBrowserVoiceWindow, type BrowserCallEnd, type BrowserVoiceCall,
+	hasBrowserVoiceCall, isBrowserVoiceCallActive, setBrowserVoiceWindow, type BrowserCallEnd, type BrowserVoiceCall,
 } from '@/services/browserVoiceCallLifecycle'
 import {
   ArrowUp,
@@ -4399,9 +4399,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			// Pre-connect cancel (Chat call protocol §5A) before the browser early return below: the hang-up path's cancel is not reached for a browser caller.
 			const pendingOffer = voiceCallOfferRef.current
 			void sendBrowserPreAnswerCancel({
-				offer: pendingOffer, toAddress, proto: pendingOffer?.proto, wasConnected: voiceCallAnsweredRef.current,
+				offer: pendingOffer, toAddress, proto: pendingOffer?.proto,
+				// J1025 一: "connected" is the active signal, so a hang-up in the accept-to-active window still sends the cancel.
+				wasConnected: isBrowserVoiceCallActive(pendingOffer?.callId, pendingOffer?.sessionId),
 				notifyPeer, requestedStatus, privateKey, chats: profiles?.[0]?.chats, nodes: allNodes,
-				callRows: callRowsForCancel(), shell: isShellContext(), send: sendMessage, resolvePeer: resolvePeerVoiceMaterialAsync,
+				// J1017: an accepted call has no outgoing row on the callee's side, so the row filter is lifted for it.
+				callRows: voiceCallAnsweredRef.current ? null : callRowsForCancel(), shell: isShellContext(), send: sendMessage, resolvePeer: resolvePeerVoiceMaterialAsync,
 			})
 			if (finishBrowserVoiceCall(browserCall, {
 				cause: 'local_hangup', notifyPeer: notifyPeer && requestedStatus !== 'timed_out', status: requestedStatus,
@@ -4510,6 +4513,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		voiceControllerRef.current = null
 		// A connected call (answered) ends its system call locally on hang-up (v63 §70). The PWA sends voice_end_v1 itself (controller.end).
 		const wasConnectedHangup = voiceCallAnsweredRef.current
+			// J1025 一: the browser's active signal, read here before finishBrowserVoiceCall clears it (pre-connect cancel judgment only).
+			const wasActiveHangup = browserEnd ? browserEnd.wasActive === true : wasConnectedHangup
 		setVoiceError(null)
 		setVoiceCallConnecting(false)
 		setVoiceCallMinimized(false)
@@ -4550,10 +4555,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			}
 		}, async () => {
 			// Pre-connect cancel (Chat call protocol §5A): an unanswered caller's hang-up (page key or browser) or ring timeout sends the pre-connect cancel.
-			if (preconnectCancelDue({ browserEnd, proto: offerForHangup?.proto, wasConnected: wasConnectedHangup, notifyPeer, requestedStatus })) {
+			if (preconnectCancelDue({ browserEnd, proto: offerForHangup?.proto, wasConnected: wasActiveHangup, notifyPeer, requestedStatus })) {
 				await sendPreconnectCancelOnce({
 					offer: { ...offerForHangup, to: toAddress }, privateKey, chats: profiles?.[0]?.chats, nodes: allNodes,
-					callRows: callRowsForCancel(), shell: isShellContext(),
+					callRows: wasConnectedHangup ? null : callRowsForCancel(), shell: isShellContext(),
 					send: sendMessage, resolvePeer: resolvePeerVoiceMaterialAsync,
 				})
 			}
@@ -4660,7 +4665,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const incoming=lookupIncomingVoiceOffer(detail.callId,detail.sessionId)
 			if ((!current || current.proto!==4 || !sameCallId(current.callId,detail.callId) || !sameCallId(current.sessionId,detail.sessionId)) &&
 				(!incoming || incoming.proto!==4)) return
-			if ((detail.cause === 'local_hangup' || detail.cause === 'voice_accept_or_relay_failed') && !voiceCallAnsweredRef.current && current && current.proto === 4 && sameCallId(current.callId, detail.callId) && sameCallId(current.sessionId, detail.sessionId)) {
+			if ((detail.cause === 'local_hangup' && !voiceCallAnsweredRef.current || detail.cause === 'voice_accept_or_relay_failed') && current && current.proto === 4 && sameCallId(current.callId, detail.callId) && sameCallId(current.sessionId, detail.sessionId)) {
 				void sendPreconnectCancelRef.current(current, false)
 			}
 			void endVoiceCall('ended',false,{callId:detail.callId,sessionId:detail.sessionId}).then(()=>{
@@ -4768,7 +4773,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const detail = (event as CustomEvent<{ callId?: string; sessionId?: string }>).detail
 			if (!detail?.callId || !detail.sessionId) return
 			const ringing = Boolean(incomingVoiceOffer) && sameCallId(incomingVoiceOffer?.callId, detail.callId) && sameCallId(incomingVoiceOffer?.sessionId, detail.sessionId)
-			if (!incomingCancelApplies({ ringing, accepting: incomingVoiceAction === 'accepting', acceptingIds: incomingAcceptIdsRef.current }, { callId: detail.callId, sessionId: detail.sessionId })) return
+			// J1025 一: in the browser, an accepted call not yet active takes the cancel of that same call (the shell keeps its own rules).
+			const offerNow = voiceCallOfferRef.current
+			const connectedIds = !isCashTreesNativeWebView() && voiceCallAnsweredRef.current && offerNow && !isBrowserVoiceCallActive(offerNow.callId, offerNow.sessionId)
+				? { callId: offerNow.callId, sessionId: offerNow.sessionId }
+				: null
+			if (!incomingCancelApplies({ ringing, accepting: incomingVoiceAction === 'accepting', acceptingIds: incomingAcceptIdsRef.current, connected: connectedIds }, { callId: detail.callId, sessionId: detail.sessionId })) return
 			setIncomingVoiceOffer(null)
 			void endVoiceCall('cancelled', false, { callId: detail.callId, sessionId: detail.sessionId, peerAddress: incomingVoiceOffer?.from })
 		}

@@ -157,6 +157,7 @@ function makeGossip(): GossipCore {
 		group: (payload) => post({ type: 'event:group', payload }),
 		voiceFrame: (payload) => post({ type: 'event:voiceFrame', payload }),
 		voiceV4Terminal: (payload) => post({ type: 'event:voiceV4Terminal', payload }),
+		voiceV4Active: (payload) => post({ type: 'event:voiceV4Active', payload }),
 		voiceGap: (payload) => post({ type: 'event:voiceGap', payload }),
 		voiceConflict: (payload) => post({ type: 'event:voiceConflict', payload }),
 		status: (status: StatusEvent['status'], detail?: string) =>
