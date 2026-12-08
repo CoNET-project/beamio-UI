@@ -128,6 +128,14 @@ test('two V4 Worker sessions use original SI listen/chunk handlers through route
       if(payload instanceof Uint8Array && payload[0]!==67)payload=Buffer.from(new TextDecoder().decode(payload),'base64').toString('utf8')
       if(typeof payload==='string'){
         const command=JSON.parse(payload) as Record<string,unknown>
+        if(command.command==='voice_unlisten'){
+          // Real relay answer (CoNET-SI voiceForward.ts:290–297): handleVoiceUnlisten replies {ok:true, sessionId} via response200Html.
+          // The ack socket stays out of `sockets`, so the listen-socket count at :287–288 is unchanged.
+          const ack=new MemorySocket()
+          relay.si.handleVoiceUnlisten(ack,command)
+          trace.push(`unlisten_ack:${String(ack.answer?.ok)}`)
+          return jsonResponse(ack.answer)
+        }
         if(command.command!=='voice_listen')throw new Error('unexpected_command')
         let streamController:ReadableStreamDefaultController<Uint8Array>|null=null
         const stream=new ReadableStream<Uint8Array>({start(c){streamController=c}})
