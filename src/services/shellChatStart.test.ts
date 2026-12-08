@@ -657,3 +657,35 @@ describe('deprecated PGP source states stay out of the retry UI', () => {
 		await startShellChatFromNativeIdentity(next.deps)
 	})
 })
+
+// Offline copy: no local data and offline (or IPFS fault): the answer is failed with failureClass omitted. The offline copy shows
+// at once, on the first answer; nothing is restored and nothing is counted as a retry.
+describe('offline case: pgpRestoreEvaluate failed without failureClass (no local data, offline)', () => {
+	const NO_PGP_IDENTITY: NativeIdentityPublic = { ...OK, pgpReady: false, pgpPublicKeyArmored: undefined }
+	it('shows the offline copy at once, with no counted retry and no restore', async () => {
+		const setOfflineNotice = jest.fn()
+		const restorePgp = jest.fn(async (): Promise<PgpRestoreOutcome> => ({ ok: false, code: 'unavailable', failure: null }))
+		const { deps, calls } = fakeDeps(NO_PGP_IDENTITY, { evaluatePgp: async () => ({ kind: 'unclassified_failed' }), setOfflineNotice, restorePgp })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
+		expect(setOfflineNotice).toHaveBeenCalledWith(true)
+		expect(calls.retry).toBeUndefined()
+		expect(restorePgp).not.toHaveBeenCalled()
+	})
+
+	it('an unanswered evaluate is not the offline case: the offline copy is not shown', async () => {
+		const setOfflineNotice = jest.fn()
+		const { deps } = fakeDeps(NO_PGP_IDENTITY, { evaluatePgp: async () => ({ kind: 'unavailable' }), setOfflineNotice })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_not_ready')
+		expect(setOfflineNotice).not.toHaveBeenCalledWith(true)
+	})
+
+	it('a classified failure keeps its own code: the offline copy is not shown', async () => {
+		const setOfflineNotice = jest.fn()
+		const { deps } = fakeDeps(NO_PGP_IDENTITY, {
+			evaluatePgp: async () => ({ kind: 'evaluated', state: 'failed', failureCode: 'pgp_backup_missing', offerEntry: true, legacy: 'unknown', chain: 'unknown' }),
+			setOfflineNotice,
+		})
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('pgp_failed')
+		expect(setOfflineNotice).not.toHaveBeenCalledWith(true)
+	})
+})

@@ -67,6 +67,7 @@
     "chat.replace_not_supported": "当前版本暂不支持此操作。",
     "chat.restore_not_ready.body": "聊天身份暂时无法恢复。本机记录与备份不一致，或存储已锁定，未做任何改动。",
     "chat.restore_retry.body": "暂时无法读取聊天身份，请稍后重试",
+    "chat.offline_retry.body": "无网络，请稍后再试",
     "chat.clear_failed.body": "本机聊天数据清除未完成，聊天暂不可用。",
     "chat.clear_failed.entry": "重试清除",
     "chat.clear_confirm.body": "这会清除本机的聊天身份，以及本账户在本机的钱包密钥。清除后需要用恢复码重新登录。原生会先检查恢复源；不满足时会拒绝，且不删除任何项。",

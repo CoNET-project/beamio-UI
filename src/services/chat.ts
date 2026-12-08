@@ -48,6 +48,7 @@ import { gossipStartDecision, listenParamsFitAccount } from '@/services/historyC
 import { readRecipientRecord, isRecipientReadError, RecipientReadError, RecipientInternalError, type RecipientLookup } from './recipientRecord'
 import { resolveSigningPrivateKeyArmor } from '@/utils/resolveSigningPrivateKeyArmor'
 import { setShellIdentityPending } from './shellIdentitySource'
+import { setShellOfflineNotice } from './shellOfflineNotice'
 import { identityClosedSource, setIdentityClosed } from './shellIdentityClosed'
 import { captureHomeHandoffInitContext, clearReadyHandoffForActiveAccount, getHomeHandoffView, homeHandoffFailureCameFromImport, reportHomeHandoffInitResult, type HomeHandoffInitContext } from './homeBridgeHandoff'
 import { shellPageOwnerFromProfile } from './shellPageOwner'
@@ -660,6 +661,7 @@ const shellChatStartDeps = (ctx: {
 		? (eoa, nodes) => initShellIdentityOnly(eoa, nodes as unknown as Parameters<typeof initShellIdentityOnly>[1])
 		: undefined,
 	setIdentityPending: setShellIdentityPending,
+	setOfflineNotice: setShellOfflineNotice,
 	evaluatePgp: () => {
 		return evaluateNativePgpRestore(shellAccountKeyOrEmpty())
 	},

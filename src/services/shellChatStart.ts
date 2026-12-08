@@ -65,6 +65,11 @@ export interface ShellChatStartDeps {
 	evaluatePgp: () => Promise<PgpEvaluation>
 	/** Restores the original identity (pgpRestore). Called only after an evaluation of ok. */
 	restorePgp: () => Promise<PgpRestoreOutcome>
+	/**
+	 * Offline copy: shows or clears the offline copy in the existing retry position. Shown at once on offline case (no local data and
+	 * offline or IPFS fault); not counted as a retry. Optional: absent in builds without the copy.
+	 */
+	setOfflineNotice?: (on: boolean) => void
 	/** Shows the restore failure; the user's entry is the only way to generate, and the page never generates from here. */
 	showPgpFailure: (code: PgpRestoreFailure) => void
 	/** the unified chat-unavailable state (option A), the same screen as a missing identity capability. */
@@ -156,6 +161,7 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 	}
 
 	// the identity is ready: a notice left by an earlier start of this process (identity pending, set up) is withdrawn
+	deps.setOfflineNotice?.(false)
 	await deps.markChatUiReady?.()
 	const nodes = await readNodesOrUnavailable(deps)
 	if (!nodes) return 'failed'
@@ -242,6 +248,13 @@ function accountKeyOf(id: { accountKey?: string; eoa?: string }): string {
  */
 async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string): Promise<ShellStartResult> {
 	const ev = await deps.evaluatePgp()
+	if (ev.kind === 'unclassified_failed') {
+		// Offline copy: failed without failureClass: no local data and offline (or IPFS fault). The copy shows at once; no restore, no counted retry.
+		deps.setOfflineNotice?.(true)
+		deps.log('info', 'shell chat: pgpRestoreEvaluate failed without failureClass: the offline copy is shown; no restore, no counted retry')
+		return 'pgp_not_ready'
+	}
+	deps.setOfflineNotice?.(false)
 	if (ev.kind === 'source_unavailable') {
 		deps.log('info', 'shell chat: ignored deprecated pgp_source_unavailable; no PGP notice or retry')
 		return 'pgp_not_ready'

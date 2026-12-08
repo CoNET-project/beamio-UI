@@ -327,3 +327,18 @@ describe('the evaluate result is in the ack: result.code, no result event (-4)',
 		await expect(evaluateNativePgpRestore(ACCOUNT)).resolves.toEqual({ kind: 'source_unavailable' })
 	})
 })
+
+// Offline copy: the answer is `failed` and failureClass is omitted (null or absent). Any other value is not the offline case.
+import { isUnclassifiedFailed } from './nativePgpRestore'
+describe('isUnclassifiedFailed: failed with failureClass omitted', () => {
+	it('is true for failed with failureClass null or absent', () => {
+		expect(isUnclassifiedFailed({ state: 'failed', failureClass: null })).toBe(true)
+		expect(isUnclassifiedFailed({ state: 'failed' })).toBe(true)
+	})
+	it('is false for a classified failure, an unknown class, another state, or no body', () => {
+		expect(isUnclassifiedFailed({ state: 'failed', failureClass: 'decrypt_failed' })).toBe(false)
+		expect(isUnclassifiedFailed({ state: 'failed', failureClass: 'whatever' })).toBe(false)
+		expect(isUnclassifiedFailed({ state: 'ok', failureClass: null })).toBe(false)
+		expect(isUnclassifiedFailed(null)).toBe(false)
+	})
+})
