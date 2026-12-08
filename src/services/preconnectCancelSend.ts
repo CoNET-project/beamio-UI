@@ -150,6 +150,8 @@ export async function sendPreconnectCancelOnce<N>(args: {
  * Accepting: fixed: only the call being accepted, by both ids, is affected. A cancel of another call leaves it alone.
  * Connected (J1025 一): an accepted call that is not active yet is affected by the cancel of that same call only.
  * The page passes `connected` only for an accepted call before active; an active call is never passed here.
+ * Dialing (J1017 Q2c): the caller's own browser dial that its accept has not reached yet (ringing, not answered, not active).
+ * The callee sends its cancel only after it accepted, so that cancel of the same call ends this dial, not the 60 s clock.
  */
 export function incomingCancelApplies(
 	state: {
@@ -157,6 +159,7 @@ export function incomingCancelApplies(
 		accepting: boolean
 		acceptingIds: { callId: string; sessionId: string } | null
 		connected?: { callId: string; sessionId: string } | null
+		dialing?: { callId: string; sessionId: string } | null
 	},
 	detail: { callId: string; sessionId: string },
 ): boolean {
@@ -164,6 +167,7 @@ export function incomingCancelApplies(
 	const sameCall = (ids: { callId: string; sessionId: string } | null | undefined) =>
 		!!ids && sameCallId(ids.callId, detail.callId) && sameCallId(ids.sessionId, detail.sessionId)
 	if (state.accepting && sameCall(state.acceptingIds)) return true
+	if (sameCall(state.dialing)) return true
 	return sameCall(state.connected)
 }
 

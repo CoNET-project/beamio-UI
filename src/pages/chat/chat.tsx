@@ -4790,7 +4790,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const connectedIds = !isCashTreesNativeWebView() && voiceCallAnsweredRef.current && offerNow && !isBrowserVoiceCallActive(offerNow.callId, offerNow.sessionId)
 				? { callId: offerNow.callId, sessionId: offerNow.sessionId }
 				: null
-			if (!incomingCancelApplies({ ringing, accepting: incomingVoiceAction === 'accepting', acceptingIds: incomingAcceptIdsRef.current, connected: connectedIds }, { callId: detail.callId, sessionId: detail.sessionId })) return
+			// J1017 (Q2c): the caller's own browser dial before its accept is processed (ringing, not answered, not active).
+			// The callee's verified cancel of this call ends it. A shell caller is handled by the shell, not here.
+			const dialingIds = !isCashTreesNativeWebView() && offerNow && offerNow.proto === 4 && !voiceCallAnsweredRef.current && !isBrowserVoiceCallActive(offerNow.callId, offerNow.sessionId)
+				? { callId: offerNow.callId, sessionId: offerNow.sessionId }
+				: null
+			if (!incomingCancelApplies({ ringing, accepting: incomingVoiceAction === 'accepting', acceptingIds: incomingAcceptIdsRef.current, connected: connectedIds, dialing: dialingIds }, { callId: detail.callId, sessionId: detail.sessionId })) return
 			setIncomingVoiceOffer(null)
 			void endVoiceCall('cancelled', false, { callId: detail.callId, sessionId: detail.sessionId, peerAddress: incomingVoiceOffer?.from })
 		}
