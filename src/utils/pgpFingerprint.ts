@@ -3,7 +3,7 @@
  * public key, as the Chat SDK reads it: lowercase hex, 40 characters for v4 and 64 for v5/v6. It is not a hash of the armor text: the same key
  * can come as armor that differs in line breaks or headers, and the armor hash would then differ.
  */
-import { readKey } from 'openpgp'
+import { enums, readKey } from 'openpgp'
 
 export async function openPgpFingerprintOfArmor(armor: string): Promise<string> {
 	const key = await readKey({ armoredKey: armor.trim() })
@@ -20,6 +20,47 @@ export async function openPgpEncryptionKeyFingerprintOfArmor(armor: string): Pro
 	const key = await readKey({ armoredKey: armor.trim() })
 	const enc = await key.getEncryptionKey()
 	return enc.getFingerprint().toLowerCase()
+}
+
+// The algorithms this client verifies (the call-key rule, the same in the PWA and both SDKs). A key that uses anything else is refused.
+const PRIMARY_ALGORITHM = enums.publicKey.eddsaLegacy
+const ENCRYPTION_ALGORITHM = enums.publicKey.ecdh
+const ED25519 = 'ed25519Legacy'
+const CURVE25519 = 'curve25519Legacy'
+const SHA2_HASHES: ReadonlySet<number> = new Set([enums.hash.sha256, enums.hash.sha384, enums.hash.sha512])
+
+function isSha2(hash: number | null | undefined): boolean {
+	return hash !== null && hash !== undefined && SHA2_HASHES.has(hash)
+}
+
+function curveOf(packet: unknown): string {
+	const oid = (packet as { publicParams?: { oid?: { getName?: () => string } } } | null | undefined)?.publicParams?.oid
+	return typeof oid?.getName === 'function' ? oid.getName() : ''
+}
+
+/**
+ * Throws for a public key that uses an algorithm, curve or hash outside the verifiable set: the primary key is EdDSA on Ed25519; every
+ * subkey is ECDH on Curve25519 (encrypting) or EdDSA on Ed25519 (signing); every self-certification and binding signature uses SHA-2.
+ * The encryption subkey itself is read by openPgpEncryptionKeyFingerprintOfArmor, which refuses a key that has none.
+ */
+export async function assertVerifiableKeyOfArmor(armor: string): Promise<void> {
+	const key = await readKey({ armoredKey: armor.trim() })
+	if (key.keyPacket.algorithm !== PRIMARY_ALGORITHM || curveOf(key.keyPacket) !== ED25519) throw new Error('unverifiable primary key')
+	if (key.users.length === 0) throw new Error('no user id')
+	for (const user of key.users) {
+		if (user.selfCertifications.length === 0 || !user.selfCertifications.every((s) => isSha2(s.hashAlgorithm))) {
+			throw new Error('unverifiable self-certification')
+		}
+	}
+	for (const sub of key.subkeys) {
+		const sp = sub.keyPacket
+		const curve = curveOf(sp)
+		const allowed = (sp.algorithm === ENCRYPTION_ALGORITHM && curve === CURVE25519) || (sp.algorithm === PRIMARY_ALGORITHM && curve === ED25519)
+		if (!allowed) throw new Error('unverifiable subkey')
+		if (sub.bindingSignatures.length === 0 || !sub.bindingSignatures.every((s) => isSha2(s.hashAlgorithm))) {
+			throw new Error('unverifiable binding signature')
+		}
+	}
 }
 
 /** The fingerprint as the user compares it: groups of four characters, in upper case. */

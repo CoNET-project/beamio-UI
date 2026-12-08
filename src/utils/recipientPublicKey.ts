@@ -13,7 +13,7 @@
  * The fingerprint is the OpenPGP standard fingerprint, not a hash of the armor text. The fetch is injected, so the rules can be
  * tested without the chat stack.
  */
-import { openPgpFingerprintOfArmor, openPgpEncryptionKeyFingerprintOfArmor, readStoredKeyFingerprint } from './pgpFingerprint'
+import { assertVerifiableKeyOfArmor, openPgpFingerprintOfArmor, openPgpEncryptionKeyFingerprintOfArmor, readStoredKeyFingerprint } from './pgpFingerprint'
 import { chainRecordTrust, type RecordSource } from './chainPgpTrust'
 import { fetchTypeErrorWording, isProgrammingError } from '../services/recipientRecord'
 
@@ -119,7 +119,7 @@ export type RecipientRefresh =
 /**
  * Re-reads the recipient's key and route. `no_record` is `recipient_no_record`; `network_error`, an incomplete registration (a key without a
  * route or the reverse), and an undecodable answer are `network_error`. An armor that is not a readable OpenPGP key is
- * `recipient_key_invalid`.
+ * `recipient_key_invalid`. So is a key that uses an algorithm, curve or hash outside the verifiable set, or that has no encryption key.
  */
 export async function refreshRecipient(chat: RecipientChat | null | undefined, fetchRoute: FetchRecipientRoute): Promise<RecipientRefresh> {
 	const address = (chat?.address ?? '').trim()
@@ -137,14 +137,16 @@ export async function refreshRecipient(chat: RecipientChat | null | undefined, f
 	let fingerprint: string
 	try {
 		fingerprint = await fingerprintOfArmor(publicArmored)
+		await assertVerifiableKeyOfArmor(publicArmored)
 	} catch {
 		return { ok: false, code: 'recipient_key_invalid' }
 	}
-	let encryptionFingerprint = ''
+	let encryptionFingerprint: string
 	try {
 		encryptionFingerprint = await openPgpEncryptionKeyFingerprintOfArmor(publicArmored)
 	} catch {
-		encryptionFingerprint = ''
+		// no encryption key: refused, never read as an empty fingerprint
+		return { ok: false, code: 'recipient_key_invalid' }
 	}
 	const oldPublic = (chat?.chatData?.publicArmored ?? '').trim()
 	const oldRoute = (chat?.chatData?.routersArmoreds ?? '').trim()
@@ -342,6 +344,8 @@ export async function sendViaCachedRoute<TNodes>(
 	let fingerprint: string
 	try {
 		fingerprint = await fingerprintOfArmor(cached.trim())
+		await assertVerifiableKeyOfArmor(cached.trim())
+		await openPgpEncryptionKeyFingerprintOfArmor(cached.trim())
 	} catch {
 		return { ok: false, code: 'recipient_key_invalid' }
 	}
