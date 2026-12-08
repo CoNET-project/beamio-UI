@@ -69,13 +69,39 @@ describe('AAD binds field and account', () => {
 		initJson = JSON.stringify(swapped)
 		const res = await openWalletForStartup(stores, JSON.parse(initJson))
 		// Q7 (walletVault.ts openSlotsWithKey): only the mnemonic slot decides the open. The moved record is not that slot's account, so it stays as stored
-			// (not blanked, not decrypted); the start is not failed. Account A's key must not appear in the result.
-			expect(res.status).toBe('loaded')
-			const data = (res as { data: { mnemonicPhrase: string; profiles: Array<{ privateKeyArmor: unknown }> } }).data
-			expect(data.mnemonicPhrase).toBe('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about')
-			expect(data.profiles[0].privateKeyArmor).toEqual(stored.profiles[1].privateKeyArmor)
-			expect(data.profiles[1].privateKeyArmor).toBe(KEY_B)
-			expect(JSON.stringify(res)).not.toContain(KEY_A)
+		// (not blanked, not decrypted); the start is not failed. Account A's key must not appear in the result.
+		expect(res.status).toBe('loaded')
+		const data = (res as { data: { mnemonicPhrase: string; profiles: Array<{ privateKeyArmor: unknown }> } }).data
+		expect(data.mnemonicPhrase).toBe('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about')
+		expect(data.profiles[0].privateKeyArmor).toEqual(stored.profiles[1].privateKeyArmor)
+		expect(data.profiles[1].privateKeyArmor).toBe(KEY_B)
+		expect(JSON.stringify(res)).not.toContain(KEY_A)
+	}, 120_000)
+
+	it('a damaged mnemonic envelope fails the startup open: the mnemonic slot decides, nothing is loaded (D142 B1, Q7)', async () => {
+		resetWalletSession()
+		let initJson = JSON.stringify({ profiles: [{ keyID: A, privateKeyArmor: KEY_A }, { keyID: B, privateKeyArmor: KEY_B }], mnemonicPhrase: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about' })
+		const attemptDb = memoryAtomicKeyValueDb()
+		const meta: WalletMeta = { failures: 0, nextAt: 0 }
+		const stores: WalletStores = {
+			readInit: async () => JSON.parse(initJson),
+			writeInit: async (d) => {
+				initJson = JSON.stringify(d)
+			},
+			readMeta: async () => meta,
+			writeMeta: async () => undefined,
+			attemptsFor: (e: string) => passcodeAttemptRecordStore(attemptDb, e),
+		}
+		expect((await setWalletPasscode(stores, PASS, JSON.parse(initJson))).ok).toBe(true)
+		expect((await unlockWalletPasscode(stores, PASS, 1_800_000_000_000)).ok).toBe(true)
+		// flip one bit of the mnemonic envelope's ciphertext and keep its salt: the session still matches the record, so the open reaches the mnemonic slot
+		const stored = JSON.parse(initJson) as { mnemonicPhrase: WrapRecord }
+		const ct = Buffer.from(stored.mnemonicPhrase.ct, 'base64')
+		ct[0] ^= 0x01
+		initJson = JSON.stringify({ ...stored, mnemonicPhrase: { ...stored.mnemonicPhrase, ct: ct.toString('base64') } })
+		const res = await openWalletForStartup(stores, JSON.parse(initJson))
+		// Q7 (walletVault.ts openSlotsWithKey): a failure in the mnemonic slot throws, so the start is not loaded
+		expect(res).toEqual({ status: 'error', reason: 'decrypt_failed' })
 	}, 120_000)
 })
 
