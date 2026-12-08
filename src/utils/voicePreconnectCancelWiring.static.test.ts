@@ -20,7 +20,10 @@ describe('caller: hang-up, ring timeout, dial and shell local hang-up send the c
 		const returnAt = chat.indexOf('if (finishBrowserVoiceCall(browserCall, {')
 		expect(sendAt).toBeGreaterThan(-1)
 		expect(returnAt).toBeGreaterThan(sendAt)
-		expect(chat.slice(sendAt, returnAt)).toContain('wasConnected: voiceCallAnsweredRef.current')
+		// J1025 二: "connected" is the active signal, so a hang-up in the accept-to-active window still sends the cancel.
+		expect(chat.slice(sendAt, returnAt)).toContain('wasConnected: isBrowserVoiceCallActive(pendingOffer?.callId, pendingOffer?.sessionId)')
+		// J1017: an accepted call (answered) is not filtered by its ringing row, so the callee's accepted hang-up sends too.
+		expect(chat.slice(sendAt, returnAt)).toContain('callRows: voiceCallAnsweredRef.current ? null : callRowsForCancel()')
 	})
 	test('the browser ring timer ends the call with timed_out and notifies the peer (the timeout entry)', () => {
 		expect(chat).toContain("void endVoiceCallRef.current('timed_out', true)")
@@ -29,10 +32,10 @@ describe('caller: hang-up, ring timeout, dial and shell local hang-up send the c
 		expect(chat).toContain('if (channel) void sendPreconnectCancelRef.current(')
 		expect(chat).toContain('onEndedAfterOffer: offer => void sendPreconnectCancelRef.current(offer, true)')
 	})
-	test('the shell local hang-up and a relay-failure end (voice_accept_or_relay_failed, B6 §7) share one judgment limited to an unanswered call', () => {
-		expect(chat).toContain("(detail.cause === 'local_hangup' || detail.cause === 'voice_accept_or_relay_failed') && !voiceCallAnsweredRef.current")
+	test('the shell local hang-up keeps the answered limit; a relay-failure end (voice_accept_or_relay_failed, B6 §7) is not limited by it', () => {
+		expect(chat).toContain("(detail.cause === 'local_hangup' && !voiceCallAnsweredRef.current || detail.cause === 'voice_accept_or_relay_failed')")
 	})
-	test('an answered call never sends the pre-connect cancel on a relay failure: every voice_accept_or_relay_failed test sits in an if-condition that carries !voiceCallAnsweredRef.current', () => {
+	test('a relay failure (voice_accept_or_relay_failed, B6 §7, J1017) has no answered limit: the failure disjunct carries no !voiceCallAnsweredRef.current', () => {
 		const literal = "'voice_accept_or_relay_failed'"
 		const sites: number[] = []
 		for (let at = chat.indexOf(literal); at > -1; at = chat.indexOf(literal, at + 1)) sites.push(at)
@@ -44,7 +47,8 @@ describe('caller: hang-up, ring timeout, dial and shell local hang-up send the c
 			expect(condEnd).toBeGreaterThan(at)
 			const condition = chat.slice(ifAt, condEnd)
 			expect(condition).toContain("detail.cause === 'voice_accept_or_relay_failed'")
-			expect(condition).toContain('!voiceCallAnsweredRef.current')
+			// Only the local hang-up (shell) keeps the answered limit; the failure literal sits after the local_hangup disjunct.
+			expect(condition.slice(condition.indexOf(literal))).not.toContain('!voiceCallAnsweredRef.current')
 		}
 	})
 })
@@ -61,5 +65,26 @@ describe('callee: a verified cancel releases an accept in flight and is recorded
 	test('App records a pre-connect cancel by the ring-deadline class', () => {
 		expect(app).toContain('preconnectCancelRecordStatus(retainedCancelOffer, Date.now())')
 		expect(app).toContain('offerFor: batchOfferFor')
+	})
+})
+
+describe('accept-to-active window (J1017, J1025): the connected gate and the peer-cancel receipt', () => {
+	test('the page imports the active signal from the browser call lifecycle', () => {
+		expect(chat).toContain('isBrowserVoiceCallActive')
+	})
+	test('App gates the pre-connect cancel on the active signal in the browser and on the answered row in the shell', () => {
+		expect(app).toContain('const connectedForCancel = (callId: string, sessionId: string, row')
+		expect(app).toContain('isBrowserVoiceCallActive(callId, sessionId)')
+		expect(app).toContain('isActive: (callId, sessionId) => connectedForCancel(callId, sessionId, findPhoneCallByIds(')
+		expect(app).not.toContain('isAnswered:')
+	})
+	test('the connected gate that drops a peer end also reads the active signal, not the row alone', () => {
+		expect(app).toContain('if (connectedForCancel(signal.callId, signal.sessionId, endRow)) {')
+	})
+	test('the caller can verify the callee cancel against its own retained offer (outgoing store)', () => {
+		expect(app).toContain('retainedOutgoingV4Offer(callId, sessionId)')
+	})
+	test('an accepted call not yet active takes the peer cancel of that call (incomingCancelApplies connected state)', () => {
+		expect(chat).toContain('connected: connectedIds')
 	})
 })

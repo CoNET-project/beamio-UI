@@ -53,6 +53,8 @@ export function preconnectCancelDue(input: {
 }): boolean {
 	if (input.proto !== 4 || input.wasConnected) return false
 	if (input.browserEnd) {
+		// J1017 failSetup: a browser setup failure before active notifies the peer. wasConnected above keeps active calls out.
+		if (input.browserEnd.cause === 'voice_accept_or_relay_failed') return true
 		return input.browserEnd.cause === 'local_hangup'
 			&& (input.browserEnd.notifyPeer === true || input.browserEnd.status === 'timed_out')
 	}
@@ -125,7 +127,8 @@ export async function sendPreconnectCancelOnce<N>(args: {
 	let sent = false
 	try {
 		const { peerPgp, peerRoute } = await resolvePeer(chats, peer, privateKey, { hostSigned: shell && !privateKey })
-		if (peerPgp) {
+		// J1025 二: only to the relay the peer has announced. No announced relay means no send, never a guessed address.
+			if (peerPgp && peerRoute) {
 			const signal = makePreconnectCancelSignal({ callId, sessionId, from, to: peer, expiresAt })
 			sent = await send(peerPgp, JSON.stringify(signal), privateKey, nodes, {
 				beamioNoPush: true,
@@ -145,13 +148,21 @@ export async function sendPreconnectCancelOnce<N>(args: {
  * Whether a pre-connect cancel for `detail` ends the current call state (chat.tsx onIncomingCancelled).
  * Ringing: as before, the cancel applies (endVoiceCall itself closes only the call it names).
  * Accepting: fixed: only the call being accepted, by both ids, is affected. A cancel of another call leaves it alone.
+ * Connected (J1025 一): an accepted call that is not active yet is affected by the cancel of that same call only.
+ * The page passes `connected` only for an accepted call before active; an active call is never passed here.
  */
 export function incomingCancelApplies(
-	state: { ringing: boolean; accepting: boolean; acceptingIds: { callId: string; sessionId: string } | null },
+	state: {
+		ringing: boolean
+		accepting: boolean
+		acceptingIds: { callId: string; sessionId: string } | null
+		connected?: { callId: string; sessionId: string } | null
+	},
 	detail: { callId: string; sessionId: string },
 ): boolean {
 	if (state.ringing) return true
-	if (!state.accepting) return false
-	const ids = state.acceptingIds
-	return !!ids && sameCallId(ids.callId, detail.callId) && sameCallId(ids.sessionId, detail.sessionId)
+	const sameCall = (ids: { callId: string; sessionId: string } | null | undefined) =>
+		!!ids && sameCallId(ids.callId, detail.callId) && sameCallId(ids.sessionId, detail.sessionId)
+	if (state.accepting && sameCall(state.acceptingIds)) return true
+	return sameCall(state.connected)
 }

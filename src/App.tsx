@@ -1,10 +1,10 @@
 import { BrowserChatHost, BrowserChatOutlet } from '@/components/BrowserChatHost'
-import { closeBrowserVoiceCall, switchBrowserVoiceAccount } from '@/services/browserVoiceCallLifecycle'
+import { closeBrowserVoiceCall, isBrowserVoiceCallActive, switchBrowserVoiceAccount } from '@/services/browserVoiceCallLifecycle'
 import { accountPgpKeyIds, switchVoiceV4RecipientAccount } from '@/services/voiceV4RecipientKeys'
 import { cachedOwnPgpPublic } from '@/services/ownPgpPublic'
 import { isUnknownVoiceProtocolChatType, isV4VoiceSignalText } from '@/utils/voiceCallSignal'
 import type { VoiceCallSignal } from '@/utils/voiceCallSession'
-import { classifyProtectedV4, publishBrowserV4Accept } from '@/services/voiceV4Inbox'
+import { classifyProtectedV4, publishBrowserV4Accept, retainedOutgoingV4Offer } from '@/services/voiceV4Inbox'
 import { nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
 import { requestNativeV4Command, requestNativeVoiceBridge } from '@/services/nativeVoiceV4Handoff'
 import { getChatAccessState, subscribeChatAccess } from '@/services/passcode/chatAccessGuard'
@@ -258,6 +258,16 @@ function ChatAddressDeepLinkRedirect() {
 	}, [id, navigate, resolvePeerSearchResult, setChatHomeItem])
 
 	return null
+}
+
+/**
+ * J1025 一: whether a call counts as connected for the pre-connect cancel (J1017 / J1019). The shell keeps the answered row
+ * (unchanged). In the browser the signal is the worker's voiceV4Active, so an accepted call not yet active still takes its
+ * own cancel, and an active call takes none.
+ */
+const connectedForCancel = (callId: string, sessionId: string, row: { status?: string; answeredAt?: unknown } | null | undefined): boolean => {
+	if (isCashTreesNativeWebView()) return row?.status === 'answered' || Boolean(row?.answeredAt)
+	return isBrowserVoiceCallActive(callId, sessionId)
 }
 
 /** The signature check of addNewMessage, for a replayed line (the same rule: the sender's own signature, or the inner text claimed by `from`): the signer and the text it signed, or null. */
@@ -2477,8 +2487,10 @@ function AppShell() {
 		// native inbox at once): their offer must not ring the shell again.
 		const voiceCallsEndedInBatch = voiceCallHandlesEndedInBatch(uniqLines, recoverChatSigner, corpusAccountOf(profile))
 		noteVoiceCallsEnded(voiceCallsEndedInBatch)
-		// A cancel is judged against this batch's own verified offers first (either order), then the retained ones.
-		const batchOfferFor = batchOfferLookup(verifiedOffersInBatch(uniqLines))
+		// A cancel is judged against this batch's own verified offers first (either order), then the retained incoming ones, then the caller's own retained outgoing offer (J1017: the callee's accept-to-active cancel reaches the caller).
+		const batchOfferLookupFor = batchOfferLookup(verifiedOffersInBatch(uniqLines))
+			const batchOfferFor = (callId: string, sessionId: string): VoiceCallSignal | null =>
+				batchOfferLookupFor(callId, sessionId) ?? (retainedOutgoingV4Offer(callId, sessionId) as unknown as VoiceCallSignal | null)
 
 		const unparseableLines: string[] = []
 
@@ -2581,10 +2593,7 @@ function AppShell() {
 				? verifiedPreconnectCancelFromLine(JSON.stringify({ text: msg.text, signMessage: msg.signMessage, from: msg.from }), {
 					localAddress: corpusAccountOf(profile),
 					offerFor: batchOfferFor,
-					isAnswered: (callId, sessionId) => {
-						const row = findPhoneCallByIds(Array.isArray(profile.phoneCalls) ? profile.phoneCalls : [], { callId, sessionId })
-						return row?.status === 'answered' || Boolean(row?.answeredAt)
-					},
+					isActive: (callId, sessionId) => connectedForCancel(callId, sessionId, findPhoneCallByIds(Array.isArray(profile.phoneCalls) ? profile.phoneCalls : [], { callId, sessionId })),
 				})
 				: null
 			const verifiedVoice = protectedVoice
@@ -2933,7 +2942,7 @@ function AppShell() {
 					const endRow = findPhoneCallByIds(Array.isArray(profile.phoneCalls) ? profile.phoneCalls : [], {
 						callId: signal.callId, sessionId: signal.sessionId,
 					})
-					if (endRow?.status === 'answered' || endRow?.answeredAt) {
+					if (connectedForCancel(signal.callId, signal.sessionId, endRow)) {
 						if (isV4Voice) consumeV4Voice()
 						else recordDroppedLine(inboundLists, raw)
 						continue

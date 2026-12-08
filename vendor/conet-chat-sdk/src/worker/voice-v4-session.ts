@@ -1,7 +1,7 @@
 import { ethers } from 'ethers'
 import { readKey } from 'openpgp'
 import type { NodeInfo, VoiceFrame } from '../types.js'
-import type { VoiceCallV4Config, VoiceV4NodeRefresh, VoiceV4RuntimeChannel, VoiceV4Terminal } from '../voice-v4-runtime.js'
+import type { VoiceCallV4Config, VoiceV4Active, VoiceV4NodeRefresh, VoiceV4RuntimeChannel, VoiceV4Terminal } from '../voice-v4-runtime.js'
 import { aesDecryptV1, aesEncryptV1, base64ToBytes } from '../voice-channel-v2.js'
 import { openVoiceV4Blob, sealVoiceV4Chunk, VoiceV4ReceiveWindow, forgetVoiceV4NonceSequence } from '../voice-v4-media.js'
 import { buildPostBody, encryptOpaqueVoiceCommand, encryptVoiceChunkLiteral, wrapArmorToEntryRoute } from '../envelope.js'
@@ -144,6 +144,7 @@ export class VoiceV4Session {
     private readonly emit: (frame: VoiceFrame) => void,
     private readonly emitTerminal?: (event: VoiceV4Terminal) => void,
     private readonly refreshNodes?: VoiceV4NodeRefresh,
+    private readonly emitActive?: (event: VoiceV4Active) => void,
   ) {
     if (cfg.v !== 4 || cfg.self !== ownAddress.toLowerCase() || cfg.peer === ownAddress.toLowerCase() ||
         (cfg.role !== 'caller' && cfg.role !== 'callee') ||
@@ -234,6 +235,8 @@ export class VoiceV4Session {
     }, 1000)
     this.setupScope = null
     scope.release()
+    // J1025 一: the active signal reaches the page once, here only (never on a repeat, a terminal or a failed setup).
+    this.emitActive?.({ eoa: this.cfg.self, callId: this.cfg.callId, sessionId: this.cfg.sessionId, generation: this.own.voice.wire.sid })
   }
 
   /** A setup that fails after phase A ends with the setup-failure cause (PWA-internal; never connection_lost). */

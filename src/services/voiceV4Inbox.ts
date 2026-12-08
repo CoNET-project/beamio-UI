@@ -39,6 +39,15 @@ export function pendingBrowserV4Accept(callId?: string, sessionId?: string): V4A
   if (current?.offer.callId === callId && current?.offer.sessionId === sessionId) return current?.accept
 }
 
+/**
+ * The caller's own retained outgoing offer for these handles (J1017 / J1025 四: the caller verifies the callee's
+ * accept-to-active cancel against it). An incoming retained offer is never returned here.
+ */
+export function retainedOutgoingV4Offer(callId: string, sessionId: string): V4Offer | null {
+  if (!current || current.local !== current.offer.from || current.peer !== current.offer.to) return null
+  return current.offer.callId === callId && current.offer.sessionId === sessionId ? current.offer : null
+}
+
 type ProtectedV4Disposition = {kind:'chat' | 'retired' | 'rejected'} | {kind:'signal'; signal:V4Accept | V4Control}
 
 export type ClassifyProtectedV4Options = {

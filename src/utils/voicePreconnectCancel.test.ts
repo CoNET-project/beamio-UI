@@ -153,7 +153,7 @@ describe('verifiedPreconnectCancelFromLine', () => {
 		const callee = Wallet.createRandom()
 		retainOffer(caller.address, callee.address)
 		const text = JSON.stringify(cancelFields(caller.address, callee.address))
-		expect(verifiedPreconnectCancelFromLine(await line(caller, text), { localAddress: callee.address, isAnswered: () => true })).toBeNull()
+		expect(verifiedPreconnectCancelFromLine(await line(caller, text), { localAddress: callee.address, isActive: () => true })).toBeNull()
 	})
 
 	test('a bare cancel without an envelope is refused', async () => {

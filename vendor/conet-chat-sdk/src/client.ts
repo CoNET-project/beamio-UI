@@ -247,6 +247,7 @@ class BeamioChatClientImpl implements BeamioChatClient {
 		historyBuffer: new Set(),
 		voiceFrame: new Set(),
 		voiceV4Terminal: new Set(),
+		voiceV4Active: new Set(),
 		voiceGap: new Set(),
 		voiceConflict: new Set(),
 		group: new Set(),
@@ -600,6 +601,9 @@ class BeamioChatClientImpl implements BeamioChatClient {
 				return
 			case 'event:voiceV4Terminal':
 				this.emit('voiceV4Terminal', msg.payload)
+				return
+			case 'event:voiceV4Active':
+				this.emit('voiceV4Active', msg.payload)
 				return
 			case 'event:voiceGap':
 				this.emit('voiceGap', msg.payload)

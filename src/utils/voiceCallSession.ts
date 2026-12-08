@@ -690,10 +690,11 @@ export function verifiedVoiceOfferFromLine(raw: string): VoiceCallSignal | null 
 }
 
 /**
- * Pre-connect cancel (Chat call protocol §5A). The caller sends one plaintext voice_end_v1 (no temporary PGP
- * layer) when it hangs up or times out before the callee answers. This is the only plaintext V4 control the page accepts, and
- * only for a call it is still ringing: the outer signer is the caller, both handles match a retained offer, `to` is this account,
- * the call is not answered, and the time window holds. verifiedVoiceSignalFromLine is not relaxed for anything else.
+ * Pre-connect cancel (Chat call protocol §5A, J1017 / J1025 四). A party sends one plaintext voice_end_v1 (no temporary PGP
+ * layer) when it hangs up, times out or fails setup before the call is active. This is the only plaintext V4 control the page
+ * accepts. The signer and this account must be the two parties of a retained offer, in either direction (caller or callee);
+ * `to` is this account, both handles match, the call is not active, and the time window holds. Once active, the same cancel
+ * is refused. verifiedVoiceSignalFromLine is not relaxed for anything else.
  */
 export const PRECONNECT_CANCEL_WINDOW_MS = 300_000
 const PRECONNECT_CANCEL_KEYS: readonly string[] = ['callId', 'createdAt', 'expiresAt', 'from', 'proto', 'sessionId', 'timestamp', 'to', 'type']
@@ -751,7 +752,8 @@ export function verifiedPreconnectCancelFromLine(
 	options: {
 		localAddress: string
 		offerFor?: (callId: string, sessionId: string) => VoiceCallSignal | null
-		isAnswered?: (callId: string, sessionId: string) => boolean
+		/** True once the call's setup is complete (voiceV4Active). An active call takes no pre-connect cancel. */
+		isActive?: (callId: string, sessionId: string) => boolean
 		nowMs?: number
 	},
 ): VoiceCallSignal | null {
@@ -783,12 +785,17 @@ export function verifiedPreconnectCancelFromLine(
 	if (typeof inner.createdAt !== 'number' || !Number.isFinite(inner.createdAt) || inner.createdAt > now + PRECONNECT_CANCEL_WINDOW_MS) return null
 	if (typeof inner.expiresAt !== 'number' || !Number.isFinite(inner.expiresAt) || now > inner.expiresAt) return null
 	if (typeof inner.timestamp !== 'number' || !Number.isFinite(inner.timestamp)) return null
-	if (options.isAnswered?.(callId, sessionId)) return null
+	if (options.isActive?.(callId, sessionId)) return null
 	const offer = (options.offerFor ?? exactIncomingVoiceOffer)(callId, sessionId)
 	if (!offer || offer.type !== 'voice_call_offer_v1') return null
 	if (!sameCallId(offer.callId, callId) || !sameCallId(offer.sessionId, sessionId)) return null
-	if (String(offer.from || '').toLowerCase() !== outerSigner) return null
-	if (String(offer.to || '').toLowerCase() !== local) return null
+	// The signer and this account are the two parties of the offer, in either direction (J1025 一: caller or callee may cancel).
+	if (outerSigner === local) return null
+	const offerFrom = String(offer.from || '').toLowerCase()
+	const offerTo = String(offer.to || '').toLowerCase()
+	const callerSigned = offerFrom === outerSigner && offerTo === local
+	const calleeSigned = offerFrom === local && offerTo === outerSigner
+	if (!callerSigned && !calleeSigned) return null
 	return inner as unknown as VoiceCallSignal
 }
 

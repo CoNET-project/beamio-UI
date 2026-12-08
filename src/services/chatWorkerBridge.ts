@@ -1,4 +1,4 @@
-import { acceptBrowserVoiceTerminal, closeBrowserVoiceCall } from './browserVoiceCallLifecycle'
+import { acceptBrowserVoiceActive, acceptBrowserVoiceTerminal, closeBrowserVoiceCall } from './browserVoiceCallLifecycle'
 /**
  * Bridge between SilentPassUI `services/chat.ts` and `@conet.project/chat-sdk`
  * worker client **or** native Conet Chat Modules:
@@ -1156,6 +1156,9 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 	)
 	if (!useIosNative && !useAndroidNative) unsubs.push(client.on('voiceV4Terminal', (event) => {
 		if (activeClient === client && event.eoa === activeClientEoa) acceptBrowserVoiceTerminal(event)
+	}))
+	if (!useIosNative && !useAndroidNative) unsubs.push(client.on('voiceV4Active', (event) => {
+		if (activeClient === client && event.eoa === activeClientEoa) acceptBrowserVoiceActive(event)
 	}))
 	unsubs.push(client.on('voiceFrame', (frame) => {
 		for (const cb of voiceFrameListeners) {

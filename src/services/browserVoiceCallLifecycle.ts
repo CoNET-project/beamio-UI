@@ -1,4 +1,4 @@
-import type { VoiceV4CallIdentity, VoiceV4Terminal } from '../../vendor/conet-chat-sdk/dist/voice-v4-runtime.js'
+import type { VoiceV4Active, VoiceV4CallIdentity, VoiceV4Terminal } from '../../vendor/conet-chat-sdk/dist/voice-v4-runtime.js'
 import { publishMinimizedVoiceCallWindow, type MinimizedVoiceCallWindowState } from '@/utils/minimizedVoiceCallWindow'
 
 export type BrowserCallEnd = {
@@ -6,6 +6,8 @@ export type BrowserCallEnd = {
 	notifyPeer: boolean
 	status?: PhoneCallRecord['status']
 	identity?: VoiceV4CallIdentity
+	/** Whether the call had completed setup (voiceV4Active) when it ended. Set by finishBrowserVoiceCall (J1025 一). */
+	wasActive?: boolean
 }
 type LocalMedia = { stop: () => void; close: (end: BrowserCallEnd) => void }
 type Controller = { end: (notifyPeer: boolean) => Promise<void> }
@@ -25,6 +27,10 @@ export function subscribeBrowserVoiceCall(listener: () => void): () => void {
 }
 export const hasBrowserVoiceCall = (): boolean => current !== null
 const notify = () => { listeners.forEach(listener => listener()) }
+
+/** J1025 一: calls whose setup completed (voiceV4Active), keyed by callId and sessionId. Cleared when the call ends. */
+const activeCalls = new Set<string>()
+const activeKey = (callId: string, sessionId: string): string => `${callId}|${sessionId}`
 
 export function beginBrowserVoiceCall(eoa: string, media: LocalMedia): BrowserVoiceCall | null {
 	const account = eoa.toLowerCase()
@@ -54,10 +60,13 @@ export function setBrowserVoiceWindow(lease: BrowserVoiceCall, view: MinimizedVo
 export function finishBrowserVoiceCall(lease: BrowserVoiceCall, end: BrowserCallEnd): boolean {
 	const call = current
 	if (call?.lease !== lease) return false
+	// A finished call is no longer active (J1025 一). Read first, so the close below still knows it was active.
+	const wasActive = !!call.identity && activeCalls.has(activeKey(call.identity.callId, call.identity.sessionId))
+	if (call.identity) activeCalls.delete(activeKey(call.identity.callId, call.identity.sessionId))
 	// Retire the generation before a callback can re-enter or a later event can be delivered.
 	current = null
 	try { call.media.stop() } catch { /* still close and forget the call */ }
-	try { call.media.close({...end, identity: call.identity}) } catch { /* still close and forget the call */ }
+	try { call.media.close({...end, identity: call.identity, wasActive}) } catch { /* still close and forget the call */ }
 	publishMinimizedVoiceCallWindow(null)
 	if (call.controller) {
 		const controller = call.controller
@@ -76,6 +85,23 @@ export function acceptBrowserVoiceTerminal(event: VoiceV4Terminal): boolean {
 		event.eoa !== id.eoa || event.callId !== id.callId || event.sessionId !== id.sessionId ||
 		event.generation !== id.generation) return false
 	return finishBrowserVoiceCall(call.lease, {cause: event.cause, notifyPeer: false, status: 'ended'})
+}
+
+/**
+ * J1025 一: records the worker's voiceV4Active for the bound call only (same identity checks as the terminal path).
+ * Returns false, and records nothing, for any other call or generation.
+ */
+export function acceptBrowserVoiceActive(event: VoiceV4Active): boolean {
+	const id = current?.identity
+	if (!id || event.eoa !== id.eoa || event.callId !== id.callId || event.sessionId !== id.sessionId ||
+		event.generation !== id.generation) return false
+	activeCalls.add(activeKey(id.callId, id.sessionId))
+	return true
+}
+
+/** Whether the browser call with these handles has completed setup (active). Null or empty handles are never active. */
+export function isBrowserVoiceCallActive(callId?: string, sessionId?: string): boolean {
+	return !!callId && !!sessionId && activeCalls.has(activeKey(callId, sessionId))
 }
 
 export function switchBrowserVoiceAccount(eoa: string): void {

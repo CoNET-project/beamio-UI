@@ -37,3 +37,5 @@ export type VoiceV4Terminal = VoiceV4CallIdentity & {
   /** voice_accept_or_relay_failed: a setup failure after the own listens (B6 §7); PWA-internal, never shown as connection_lost. */
   cause: 'authenticated_peer_end' | 'connection_lost' | 'voice_accept_or_relay_failed'
 }
+/** J1025 一: the session became active (setup completed). PWA-internal worker→page event, emitted once per session, same identity as VoiceV4Terminal. */
+export type VoiceV4Active = VoiceV4CallIdentity
