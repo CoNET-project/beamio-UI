@@ -144,7 +144,7 @@ describe('homeBridgeHandoff: one valid handoff per start cycle', () => {
 		const sendStart = gate.indexOf('const sendPhraseOnce = async')
 		const sendEnd = gate.indexOf('\n\t/** The read-back check', sendStart)
 		const send = gate.slice(sendStart, sendEnd)
-		expect(send).toContain('consumeAppEntryGateHandoffClaim(payload.eoa)')
+		expect(send).toContain('consumeAppEntryGateHandoffClaim(account)')
 		expect(send).toContain('isHomeHandoffOwnedByPathA()')
 		expect(send).toMatch(/sets\.confirmed\.has\(key\)\s*\|\|\s*sets\.inFlight\.has\(key\)/)
 		expect(send.indexOf('shellMnemonicSync.sync(payload.phrase')).toBeGreaterThan(send.indexOf('sets.inFlight.add(key)'))
