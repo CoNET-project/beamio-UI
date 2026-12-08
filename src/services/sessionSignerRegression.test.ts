@@ -17,6 +17,9 @@ jest.mock('./chatLocalMigration', () => ({ lockChatLocalOnLogout: async () => fa
 jest.mock('./beamio', () => ({ lockWalletVaultOnLogout: async () => false }))
 jest.mock('./nativeKeyState', () => ({ sendGlobalDestroyOnLogout: () => false }))
 jest.mock('./shellEntryReset', () => ({ SHELL_ENTRY_RESET_EVENT: 'beamio:test-reset' }))
+// signOutLocal.ts:14 imports nativeWallet, whose chatWorkerBridge import (import.meta) does not load under Jest. Stub the one export the sign-out uses,
+// as signOutLocal.test.ts:17-19 does. Fixes the three signOutLocal cases (ks1 #16-18); no product import is changed.
+jest.mock('./nativeWallet', () => ({ forgetNativeEoa: jest.fn() }))
 
 // Two public BIP-39 test vectors (no funds, no person).
 const PHRASE_A = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'

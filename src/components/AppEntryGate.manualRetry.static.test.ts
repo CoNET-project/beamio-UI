@@ -43,7 +43,7 @@ const notice = readFileSync(join(__dirname, 'Home', 'ShellSyncNotice.tsx'), 'utf
 describe('manual retry visibility and account change (v10 §六.1, §六.2)', () => {
 	it('MR-11: the sync entry clears a held record of another account before it sends', () => {
 		const at = gate.indexOf('const syncPageMnemonicToShell = () => {')
-		const clear = gate.indexOf('if (held && !recordMatchesAccount(held, payload.eoa)) clearFailureRecord(failureStore())', at)
+		const clear = gate.indexOf('if (held && !recordMatchesAccount(held, mnemonicEoa(payload.phrase))) {', at)
 		const send = gate.indexOf('void sendPhraseOnce(payload)', at)
 		expect(at).toBeGreaterThan(0)
 		expect(clear).toBeGreaterThan(at)
@@ -64,7 +64,7 @@ describe('PWA-RETRY-03 wiring (v10.2 R-22)', () => {
 		const at = gate.indexOf('const rereadThenSync = () => {')
 		const reread = gate.indexOf('readWalletEoaAddress()', at)
 		const hold = gate.indexOf("if (decision === 'hold') {", at)
-		const flight = gate.indexOf('phraseSyncs.current.inFlight.has(`${payload.eoa}|${payload.phrase}`)', at)
+		const flight = gate.indexOf('phraseSyncs.current.inFlight.has(canonicalPhrase(payload.phrase))', at)
 		const send = gate.indexOf('syncPageMnemonicToShell()', flight)
 		expect(at).toBeGreaterThan(0)
 		expect(reread).toBeGreaterThan(at)

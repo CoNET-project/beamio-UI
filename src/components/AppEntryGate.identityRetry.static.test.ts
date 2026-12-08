@@ -26,8 +26,8 @@ describe('AppEntryGate: the unanswered hello is probed on the cadence and retrie
 	})
 
 	// Rewritten for the current rule (spec item 42(5)): an unanswered hello never routes. A valid page mnemonic is the one route.
-	it('an unanswered hello never opens the home by itself: only a valid page mnemonic does (applyLocalWallet(first.eoa, …))', () => {
-		expect(gate).toContain('applyLocalWallet(first.eoa, ')
+	it('an unanswered hello never opens the home by itself: only a valid page mnemonic does (applyLocalWallet(mnemonicEoa(first.phrase),…))', () => {
+		expect(gate).toContain('applyLocalWallet(mnemonicEoa(first.phrase)')
 		expect(gate).not.toContain('applyLocalWallet(persisted)')
 	})
 })
