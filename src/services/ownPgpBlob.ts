@@ -18,7 +18,7 @@
  * The chain holds one slot per account, so step 3 replaces the legacy ciphertext. The backup in step 1 is what keeps
  * the old copy until the new one is verified.
  */
-import { PGP_BLOB_V2_WRITES_ENABLED, isPgpBlobV2 } from './pgpBlob'
+import { PGP_BLOB_V2_WRITES_ENABLED, PgpTextError, isPgpBlobV2 } from './pgpBlob'
 import { WalletError } from './walletCore'
 
 export type OwnPgpBlobState = 'ok' | 'missing' | 'undecryptable' | 'locked' | 'error'
@@ -119,6 +119,8 @@ async function doRead(deps: OwnPgpBlobDeps): Promise<OwnPgpBlobResult> {
 			}
 			return { state: 'ok', armored, migrated: false }
 		} catch (ex) {
+			// J832: the key opened the blob but the plaintext is not UTF-8. The result is unknown: no judgement, no rotation, no write.
+			if (ex instanceof PgpTextError) return none('error')
 			return codeOf(ex) === 'locked' ? none('locked') : none(codeOf(ex) === 'account_mismatch' ? 'error' : 'undecryptable')
 		}
 	}
@@ -127,6 +129,8 @@ async function doRead(deps: OwnPgpBlobDeps): Promise<OwnPgpBlobResult> {
 	try {
 		plain = await deps.core.pgpBlobLegacyOpen(deps.accountKey, blob)
 	} catch (ex) {
+		// J832: the key opened the legacy blob but the plaintext is not UTF-8: unknown, no judgement, no rotation, no write.
+		if (ex instanceof PgpTextError) return none('error')
 		const code = codeOf(ex)
 		return code === 'locked' ? none('locked') : code === 'account_mismatch' ? none('error') : none('undecryptable')
 	}

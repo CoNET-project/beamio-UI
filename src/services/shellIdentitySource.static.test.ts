@@ -26,10 +26,10 @@ describe('the public address is kept only on an ok native recovery exit or a cre
 })
 
 describe('the gate shows the retry state before the PGP notice', () => {
-	it('ShellChatGate checks identityPending before pgp', () => {
+	it('ShellChatGate checks identityPending before the first-identity notice', () => {
 		const src = read('components/ShellChatUnavailableNotice.tsx')
 		const i = src.indexOf('if (identityPending) return <ShellIdentityRetryNotice />')
-		const j = src.indexOf('if (pgp) return <PgpRestoreFailedNotice')
+		const j = src.indexOf('if (firstIdentity) return <PgpFirstIdentityNotice />')
 		expect(i).toBeGreaterThan(0)
 		expect(j).toBeGreaterThan(i)
 	})

@@ -9,8 +9,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react
 import { tu } from '../locale/beamioLocale'
 import { getShellChatUiState, subscribeShellChatUiState } from '../services/shellChatUiState'
 import type { UiState } from '../services/shellChatState'
-import { getPgpRestoreFailure, subscribePgpRestoreFailure, type PgpRestoreFailure } from '../services/pgpRestore'
-import PgpRestoreFailedNotice from './PgpRestoreFailedNotice'
+import { getShellOfflineNotice, subscribeShellOfflineNotice } from '../services/shellOfflineNotice'
 import { getShellFirstIdentity, getShellIdentityPending, subscribeShellFirstIdentity, subscribeShellIdentityPending } from '../services/shellIdentitySource'
 import PgpFirstIdentityNotice from './PgpFirstIdentityNotice'
 import { ShellIdentityClosedNotice, ShellRetryExhaustedNotice, useIdentityClosedState, useShellRetryExhausted } from './ShellIdentityClosedNotice'
@@ -66,10 +65,10 @@ export function useShellChatUiState(): UiState {
 	return state
 }
 
-export function usePgpRestoreFailure(): PgpRestoreFailure | null {
-	const [code, setCode] = useState<PgpRestoreFailure | null>(() => getPgpRestoreFailure())
-	useEffect(() => subscribePgpRestoreFailure(setCode), [])
-	return code
+export function useShellOfflineNotice(): boolean {
+	const [offline, setOffline] = useState<boolean>(() => getShellOfflineNotice())
+	useEffect(() => subscribeShellOfflineNotice(setOffline), [])
+	return offline
 }
 
 export function useShellFirstIdentity(): boolean {
@@ -134,6 +133,17 @@ export function ShellIdentityRetryNotice() {
 	)
 }
 
+/** Offline copy: the offline copy in the same retry position (same markup); shown at once, not counted as a retry. */
+export function ShellOfflineRetryNotice() {
+	return (
+		<div role="status" className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[#071126] px-6 text-center text-white">
+			<div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/10 p-6 shadow-2xl backdrop-blur-xl">
+				<h1 className="text-xl font-semibold">{tu('chat.offline_retry.body')}</h1>
+			</div>
+		</div>
+	)
+}
+
 /**
  * Renders the chat in place of the notice unless the shell says otherwise. Order: a closed identity module, then
  * stopped automatic retries, then the unavailable state, then the identity and restore notices.
@@ -141,19 +151,19 @@ export function ShellIdentityRetryNotice() {
 export function ShellChatGate({ children }: { children: ReactNode }) {
 	const homeHandoff = useHomeHandoffView()
 	const state = useShellChatUiState()
-	const pgp = usePgpRestoreFailure()
 	const identityPending = useShellIdentityPending()
 	const firstIdentity = useShellFirstIdentity()
 	const setup = useFirstIdentitySetup()
 	const closed = useIdentityClosedState()
 	const retriesStopped = useShellRetryExhausted()
+	const offline = useShellOfflineNotice()
 	if (homeHandoff.kind === 'pending' || homeHandoff.kind === 'syncing' || homeHandoff.kind === 'failed' || homeHandoff.kind === 'awaiting_init') return <HomeBridgeHandoffNotice />
 	if (closed) return <ShellIdentityClosedNotice />
 	if (retriesStopped) return <ShellRetryExhaustedNotice />
+	if (offline) return <ShellOfflineRetryNotice />
 	if (state === 'chat_unavailable') return <ShellChatUnavailableNotice />
 	if (state === 'identity_pending') return <ShellIdentityPendingNotice />
 	if (identityPending) return <ShellIdentityRetryNotice />
-	if (pgp) return <PgpRestoreFailedNotice code={pgp} />
 	if (setup === 'setting_up') return <FirstIdentitySettingUpNotice />
 	if (setup === 'failed') return <FirstIdentityFailedNotice />
 	if (firstIdentity) return <PgpFirstIdentityNotice />

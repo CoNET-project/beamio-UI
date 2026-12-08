@@ -10,16 +10,9 @@ import path from 'path'
 const read = (rel: string) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8')
 
 describe('chat identity copy keys', () => {
-	it('the failure notice and the retry line use chat.* keys only', () => {
-		const src = read('components/PgpRestoreFailedNotice.tsx')
-		// the not_ready failure picks its own keys through a ternary; the other failures keep theirs.
-		expect(src).toContain("'chat.restore_failed.body'")
-		expect(src).toContain("'chat.restore_failed.entry'")
-		// 0.53.52: the retry key is kept for a real read failure (the not_ready path), the other failures name their reason (pgpCreateFailureCopyKey)
-		expect(src).toContain("'chat.restore_retry.body'")
-		expect(src).toMatch(/tu\(failedKey\)/)
-		expect(src).toContain('pgpCreateFailureCopyKey(')
-		expect(src).not.toMatch(/tu\('pgp_|tu\(REASON_KEYS/)
+	it('the browser failure notice is removed, and no component reads its copy keys', () => {
+		expect(fs.existsSync(path.join(__dirname, 'PgpRestoreFailedNotice.tsx'))).toBe(false)
+		expect(read('components/ShellChatUnavailableNotice.tsx')).not.toMatch(/chat\.restore_(failed|generate|not_ready)/)
 	})
 
 	it('the shell retry notice uses the chat.* retry key', () => {
@@ -31,7 +24,10 @@ describe('chat identity copy keys', () => {
 	it('the locale has the chat.* keys in both languages, and none of the retired keys', () => {
 		for (const f of ['locale/en.json', 'locale/zh-CN.json']) {
 			const ui = (JSON.parse(read(f)) as { ui: Record<string, string> }).ui
-			for (const k of ['chat.restore_failed.body', 'chat.restore_failed.entry', 'chat.restore_retry.body']) {
+			for (const k of ['chat.restore_failed.body', 'chat.restore_failed.entry', 'chat.restore_generate.entry', 'chat.restore_not_ready.body']) {
+				expect(ui[k]).toBeUndefined()
+			}
+			for (const k of ['chat.restore_retry.body']) {
 				expect(typeof ui[k]).toBe('string')
 			}
 			const retired = Object.keys(ui).filter((k) => /^(pgp_regen_|pgp_restore_failed_|pgp_restore_generate_|shell_identity_retry_)/.test(k))

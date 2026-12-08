@@ -27,7 +27,6 @@ const OK_CONFIRMED: Reply = { ok: true, result: { code: 'ok', stored: true, read
 
 jest.mock('../locale/beamioLocale', () => ({ tu: (key: string) => key }))
 jest.mock('@/locale/beamioLocale', () => ({ tu: (key: string) => key }), { virtual: true })
-jest.mock('./PgpRestoreFailedNotice', () => () => null)
 jest.mock('./PgpFirstIdentityNotice', () => () => null)
 jest.mock('../services/pgpRestore', () => ({ getPgpRestoreFailure: () => null, subscribePgpRestoreFailure: () => () => undefined }))
 jest.mock('../services/shellIdentitySource', () => ({

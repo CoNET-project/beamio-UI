@@ -6,7 +6,6 @@
 
 import type { NativeIdentityPublic } from './nativeIdentityPublic'
 import type { PgpEvaluation, PgpRestoreOutcome } from './nativePgpRestore'
-import type { PgpRestoreFailure } from './pgpRestore'
 
 export type ShellStartResult =
 	| 'started'
@@ -65,8 +64,11 @@ export interface ShellChatStartDeps {
 	evaluatePgp: () => Promise<PgpEvaluation>
 	/** Restores the original identity (pgpRestore). Called only after an evaluation of ok. */
 	restorePgp: () => Promise<PgpRestoreOutcome>
-	/** Shows the restore failure; the user's entry is the only way to generate, and the page never generates from here. */
-	showPgpFailure: (code: PgpRestoreFailure) => void
+	/**
+	 * Offline copy: shows or clears the offline copy in the existing retry position. Shown at once on offline case (no local data and
+	 * offline or IPFS fault); not counted as a retry. Optional: absent in builds without the copy.
+	 */
+	setOfflineNotice?: (on: boolean) => void
 	/** the unified chat-unavailable state (option A), the same screen as a missing identity capability. */
 	showChatUnavailable: () => void
 	markChatUiReady?: () => Promise<void> | void
@@ -142,11 +144,6 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 			deps.log('info', 'shell chat: ignored deprecated pgpReadyKnown=false; no PGP evaluate or retry')
 			return 'pgp_not_ready'
 		}
-		if (verifyFailedAccounts.has(accountKeyOf(id))) {
-			deps.log('warn', 'shell chat: pgpRestore already failed the native verification for this account in this process; the failure is shown, no evaluate, no restore, no retry')
-			deps.showPgpFailure('pgp_verify_failed')
-			return 'pgp_failed'
-		}
 		if (confirmedAccounts.has(accountKeyOf(id))) {
 			deps.log('info', 'shell chat: already_exists was confirmed for this account; stale pgpReady=false is neutral and does not repeat PGP commands')
 			return 'pgp_not_ready'
@@ -156,6 +153,7 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 	}
 
 	// the identity is ready: a notice left by an earlier start of this process (identity pending, set up) is withdrawn
+	deps.setOfflineNotice?.(false)
 	await deps.markChatUiReady?.()
 	const nodes = await readNodesOrUnavailable(deps)
 	if (!nodes) return 'failed'
@@ -222,15 +220,9 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
  * pgpRestoreEvaluate nor pgpRestore. A process restart (a cold start) starts with an empty set, so at most one restore per cold start.
  */
 const confirmedAccounts = new Set<string>()
-/**
- * Accounts whose pgpRestore failed the native challenge-signature gate (pgp_verify_failed) in this process. For them later starts show the
- * failure again and send neither pgpRestoreEvaluate nor pgpRestore: no restore loop, no automatic retry. A cold start clears the set.
- */
-const verifyFailedAccounts = new Set<string>()
 /** For tests: a cold start (an empty confirmation set). */
 export function resetShellChatStartLoopGuard(): void {
 	confirmedAccounts.clear()
-	verifyFailedAccounts.clear()
 }
 function accountKeyOf(id: { accountKey?: string; eoa?: string }): string {
 	return (id.accountKey || id.eoa || '').trim().toLowerCase()
@@ -242,6 +234,13 @@ function accountKeyOf(id: { accountKey?: string; eoa?: string }): string {
  */
 async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string): Promise<ShellStartResult> {
 	const ev = await deps.evaluatePgp()
+	if (ev.kind === 'unclassified_failed') {
+		// Offline copy: failed without failureClass: no local data and offline (or IPFS fault). The copy shows at once; no restore, no counted retry.
+		deps.setOfflineNotice?.(true)
+		deps.log('info', 'shell chat: pgpRestoreEvaluate failed without failureClass: the offline copy is shown; no restore, no counted retry')
+		return 'pgp_not_ready'
+	}
+	deps.setOfflineNotice?.(false)
 	if (ev.kind === 'source_unavailable') {
 		deps.log('info', 'shell chat: ignored deprecated pgp_source_unavailable; no PGP notice or retry')
 		return 'pgp_not_ready'
@@ -255,8 +254,9 @@ async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string):
 		return 'pgp_not_ready'
 	}
 	if (ev.state === 'failed') {
-		if (ev.failureCode) deps.showPgpFailure(ev.failureCode)
-		return 'pgp_failed'
+		// J776/J751 (2026-12-08): a failure answer is the no-data value on the shell path: no notice, no retry (pgp_not_ready).
+		deps.log('info', 'shell chat: pgpRestoreEvaluate failed on the shell path; treated as no data (no notice, no retry)')
+		return 'pgp_not_ready'
 	}
 	if (ev.state === 'undetermined') {
 		deps.log('info', 'shell chat: ignored deprecated undetermined PGP snapshot; no PGP error or retry')
@@ -270,11 +270,9 @@ async function evaluateMissingPgp(deps: ShellChatStartDeps, accountKey: string):
 		return 'pgp_restored'
 	}
 	if (r.failure) {
-		// pgp_verify_failed (evaluate ok, restore refused by the native gate, nothing written): a failure with the user's entry. Remembered for
-		// this process so no later start sends restore again; never an automatic retry.
-		if (r.failure === 'pgp_verify_failed' && accountKey) verifyFailedAccounts.add(accountKey)
-		deps.showPgpFailure(r.failure)
-		return 'pgp_failed'
+		// J776/J751: every restore failure on the shell path is the no-data value (no notice, no retry); nothing is shown.
+		deps.log('info', `shell chat: pgpRestore failure (${r.failure}) on the shell path; treated as no data (no notice, no retry)`)
+		return 'pgp_not_ready'
 	}
 	// already_exists = the local identity already matches the backup and is usable. The account is
 	// confirmed for this process (no further pgpRestore), and the start continues once (no notice, no pgp_not_ready).

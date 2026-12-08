@@ -24,16 +24,8 @@ describe('chat.ts holds no AES key material from the account key', () => {
 		expect(create).toBeGreaterThan(guard)
 	})
 
-	it('the user click generates only after a successful read and an unchanged chain (regeneratePgpKeyByUser)', () => {
-		// After the user click (plan A, 2026-11-13): a read error or a changed chain stops before any generation.
-		const fn = CHAT.indexOf('export const regeneratePgpKeyByUser')
-		const readError = CHAT.indexOf("if (own.read.status === 'error') return { ok: false, reason: 'read_error' }", fn)
-		const changed = CHAT.indexOf('if (snapshotOfRead(own.read) !== shown) return', fn)
-		const create = CHAT.indexOf("generatePgpKey(profile.keyID, '')", fn)
-		expect(fn).toBeGreaterThan(0)
-		expect(readError).toBeGreaterThan(fn)
-		expect(changed).toBeGreaterThan(readError)
-		expect(create).toBeGreaterThan(changed)
+	it('the page holds no user-click generation: regeneratePgpKeyByUser and generatePgpKey are gone (J801 P1, plan c)', () => {
+		expect(CHAT).not.toMatch(/regeneratePgpKeyByUser|generatePgpKey\(/)
 	})
 
 	it('reads and writes the blob only through the wallet module', () => {

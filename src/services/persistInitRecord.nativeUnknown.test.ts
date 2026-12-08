@@ -362,9 +362,12 @@ describe('native read replies: persistInitRecord completes whatever the native p
 			expect(res).toEqual({ ok: false, reason: 'readback_missing' })
 		}
 	}, 60000)
-	it('key recovery: the persist step of the recovery path is the same save and not persist_failed', () => {
+	// J789 (2026-12-08T02:57:14Z) and J801 P1 (commit 79aff7f1): the user-click key regeneration and its persist step were removed
+	// from the browser path. This guard now pins that removal: chat.ts must not contain them again.
+	it('key recovery: the user-click regeneration and its persist step stay removed (J789, J801 P1): chat.ts has neither', () => {
 		const src = require('fs').readFileSync(require('path').join(__dirname, 'chat.ts'), 'utf8')
-		expect(src).toContain("if (!(await storeSystemDataAndWait())) return { ok: false, reason: 'persist_failed' }")
+		expect(src).not.toMatch(/regeneratePgpKeyByUser/)
+		expect(src).not.toContain("if (!(await storeSystemDataAndWait())) return { ok: false, reason: 'persist_failed' }")
 	})
 
 	it('persistent answers (migrating, legacy_store_unreadable, not_ready, too_large): every cold start saves at once, no retry needed', async () => {

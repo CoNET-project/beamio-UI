@@ -8,7 +8,6 @@ import ShellChatUnavailableNotice from './ShellChatUnavailableNotice'
 // jest does not resolve the `@/` alias used inside the locale module; the copy is not under test here.
 jest.mock('../locale/beamioLocale', () => ({ tu: (key: string) => key }))
 // The other notices pull in the PGP stack, which does not load under jest here; the default export does not use them.
-jest.mock('./PgpRestoreFailedNotice', () => () => null)
 jest.mock('./PgpFirstIdentityNotice', () => () => null)
 jest.mock('../services/pgpRestore', () => ({
 	getPgpRestoreFailure: () => null,

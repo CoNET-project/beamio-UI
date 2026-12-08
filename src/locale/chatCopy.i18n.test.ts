@@ -16,7 +16,6 @@ const KEYS = [
 	'chat.first_identity.body',
 	'chat.first_identity.entry',
 	'chat.import_retry.entry',
-	'chat.replace_not_supported',
 	'chat.restore_retry.body',
 	'chat.retry_exhausted.body',
 ]

@@ -205,7 +205,7 @@ describe('plan (c): the page generates no key; the first open runs in the chat w
 		expect(body).not.toContain('writePendingChatKey(profile, savedKey)')
 		expect(body).toContain('firstOpenInWorker(profile, nodes')
 		expect(chat.indexOf('const firstOpenInWorker = async')).toBeGreaterThan(0)
-		expect(chat.slice(chat.indexOf('const firstOpenInWorker = async'), chat.indexOf('const firstOpenInWorker = async') + 1500)).toContain('runPageFirstOpen(request')
+		expect(chat.slice(chat.indexOf('const firstOpenInWorker = async'), chat.indexOf('const firstOpenInWorker = async') + 2600)).toContain('runPageFirstOpen(request, guardedSigner)')
 	})
 
 	it('the pause switch is gone from the policy', () => {

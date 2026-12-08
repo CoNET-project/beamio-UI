@@ -60,11 +60,38 @@ const utf8 = (s: string): Uint8Array => {
 	return out
 }
 
+/**
+ * The decrypted plaintext is not valid UTF-8 (J832). Raised only after the AES-GCM tag checked: the key was right, the bytes are not text.
+ * The message carries no key material and no plaintext.
+ */
+export class PgpTextError extends Error {
+	constructor() {
+		super('pgp-blob: plaintext is not UTF-8')
+		this.name = 'PgpTextError'
+	}
+}
+
+/**
+ * Strict UTF-8 (J832): any malformed sequence (overlong, surrogate, truncated, above U+10FFFF) throws PgpTextError. It never
+ * substitutes a replacement character. ignoreBOM keeps a leading U+FEFF, so both branches return the same text.
+ */
 const fromUtf8 = (bytes: ArrayBuffer | Uint8Array): string => {
 	const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+	if (typeof TextDecoder !== 'undefined') {
+		try {
+			return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(u8)
+		} catch {
+			throw new PgpTextError()
+		}
+	}
+	// No TextDecoder (jsdom): decodeURIComponent throws on the same malformed sequences.
 	let bin = ''
 	for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i])
-	return decodeURIComponent(escape(bin))
+	try {
+		return decodeURIComponent(escape(bin))
+	} catch {
+		throw new PgpTextError()
+	}
 }
 
 const toB64 = (u8: Uint8Array): string => {

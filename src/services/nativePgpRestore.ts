@@ -82,6 +82,18 @@ export type PgpEvaluation =
 	| { kind: 'unavailable' }
 	/**1: a temporary state (undetermined). Retried, never terminal, never a missing PGP. */
 	| { kind: 'source_unavailable' }
+	/** Offline copy: the answer is `failed` with failureClass omitted: no local data and offline (or IPFS fault). Shown at once. */
+	| { kind: 'unclassified_failed' }
+
+/**
+ * Offline copy: true for an answer of `failed` whose failureClass is omitted (null or absent). A value that is present but not
+ * in the spec is not the offline case and stays `unavailable` (see parsePgpEvaluateResult).
+ */
+export function isUnclassifiedFailed(result: unknown): boolean {
+	if (!result || typeof result !== 'object') return false
+	const r = result as Loose
+	return r.state === 'failed' && (r.failureClass === null || r.failureClass === undefined)
+}
 
 /** The legacy and chain fields (first-identity rule): a missing or unknown value is unknown, never a confirmation. */
 function fieldsOf(r: Loose): { legacy: LegacyReportState; chain: ChainRegistrationState } {
@@ -102,6 +114,11 @@ export function parsePgpEvaluateResult(result: unknown): PgpEvaluation {
 		return { kind: 'evaluated', state, failureCode: null, offerEntry: r.offerEntry === true, ...fieldsOf(r) }
 	}
 	if (typeof cls !== 'string' || !FAILURE_CLASSES.includes(cls)) return { kind: 'unavailable' }
+	// J776 / J751 (C-08, Q-01, Q-02, Q-05): registration_missing is the existing no-data value, not a failure to show. The page
+	// sees state undetermined, no failure code, offerEntry false (the same values as iOS ca41b50 first_identity). Nothing is written.
+	if (state === 'failed' && cls === 'registration_missing') {
+		return { kind: 'evaluated', state: 'undetermined', failureCode: null, offerEntry: false, ...fieldsOf(r) }
+	}
 	return { kind: 'evaluated', state, failureCode: failureCodeOf(cls as PgpFailureClass), offerEntry: r.offerEntry === true, ...fieldsOf(r) }
 }
 
@@ -175,6 +192,7 @@ export async function evaluateNativePgpRestore(accountKey: string): Promise<PgpE
 	if (a.kind === 'refused') return isTemporarySourceCode(a.code) ? { kind: 'source_unavailable' } : { kind: 'refused', code: a.code }
 	const body = a.result && typeof a.result === 'object' ? (a.result as Loose) : null
 	if (!body) return { kind: 'unavailable' }
+	if (isUnclassifiedFailed(body)) return { kind: 'unclassified_failed' }
 	return evaluationOf(body)
 }
 

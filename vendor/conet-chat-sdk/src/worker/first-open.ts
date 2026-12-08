@@ -58,6 +58,8 @@ export type FirstOpenEnv = {
 	generateKeys: (eoa: string) => Promise<PendingKey>
 	now: () => number
 	random: () => string
+	/** Whether the account of this command is still the current one; checked just before a rotation writes. Absent: true. */
+	accountCurrent?: () => boolean
 }
 
 const PENDING_KEY = (eoa: string) => `firstOpen.pending.v1:${eoa.toLowerCase()}`
@@ -65,6 +67,9 @@ const REFUSED_KEY = (eoa: string) => `firstOpen.refused.v1:${eoa.toLowerCase()}`
 const BACKOFF_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000]
 /** After an accepted registration: no second send of the same copy for this long (the record may show later). */
 const REGISTERED_HOLD_MS = 60_000
+
+/** A pending copy made by a rotation: `rotateSeen` is the chain record it was made for (a changed record stops the continuation). */
+type RotatePending = PendingKey & { rotateSeen?: string }
 
 const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s)
 const toBase64Utf8 = (s: string): string => {
@@ -163,7 +168,7 @@ export async function runFirstOpenCommand(request: FirstOpenRequest, env: FirstO
 		return isPending(v) ? v : null
 	}
 
-	async function registerOnce(wallet: string, key: PendingKey): Promise<RegisterClass> {
+	async function registerOnce(wallet: string, key: PendingKey, replacing = false): Promise<RegisterClass> {
 		// the route: the page's known mailbox, else a recorded node; a failed check or no recorded node waits (retry), never a guess
 		const pick = await chooseFirstOpenMailbox({ current: request.currentMailbox, nodes: request.nodes, isRecorded: env.isRecorded })
 		if (pick.status !== 'ok') return 'retry'
@@ -185,7 +190,43 @@ export async function runFirstOpenCommand(request: FirstOpenRequest, env: FirstO
 			await saveHold()
 			return 'registered'
 		}
+		// a rotation (replacing): 409 means another key is on the chain, which the rotation replaces; it waits, it is not a refusal (iOS 0.1.15)
+		if (replacing && res.status === 409) return 'retry'
 		return classifyRegisterStatus(res.status)
+	}
+
+	/** The chain record as a rotation token: null unless the record is readable and its backup was read (a failed read never counts). */
+	async function chainToken(): Promise<string | null> {
+		const rec = await env.readRecord(eoa).catch((): ChainRecordRead | null => null)
+		if (!rec || rec.blob === 'unknown' || rec.lookup.status !== 'ok') return null
+		if (chainReadFromLookup(rec.lookup as never) !== 'record') return null
+		return `${ethers.id(rec.lookup.publicArmored ?? '')}|${rec.blob}`
+	}
+
+	/**
+	 * The page judged the own backup unrecoverable: one key replaces the chain key silently (iOS recoverOrRotate, rotate). The chain must be a
+	 * readable record before the key is kept and unchanged just before the send; the account must be current. Any other case writes nothing.
+	 */
+	async function rotateLocked(): Promise<FirstOpenResult> {
+		if (refusedNow) return { status: 'error' }
+		if (deps.backoffMs() > 0) return { status: 'pending_confirm' }
+		const seen = await chainToken()
+		if (seen === null) return { status: 'unknown' }
+		// a kept key is continued (pending interrupted); a kept key made for another chain state is not used
+		const kept = (await loadPending()) as RotatePending | null
+		if (kept?.rotateSeen && kept.rotateSeen !== seen) return { status: 'unknown' }
+		const key: RotatePending = { ...(kept ?? (await env.generateKeys(eoa))), rotateSeen: seen }
+		if (!(await deps.savePending(key))) return { status: 'error' }
+		if ((await chainToken()) !== seen) return { status: 'unknown' }
+		if (!(env.accountCurrent ?? (() => true))()) return { status: 'unknown' }
+		const cls = await registerOnce(eoa, key, true)
+		if (cls === 'registered') return { status: 'registering', keyID: key.keyID }
+		if (cls === 'refused') {
+			deps.markRefused()
+			return { status: 'error' }
+		}
+		deps.recordFailure()
+		return { status: 'pending_confirm', keyID: key.keyID }
 	}
 
 	const deps: FirstOpenDeps = {
@@ -223,7 +264,8 @@ export async function runFirstOpenCommand(request: FirstOpenRequest, env: FirstO
 			refusedNow = refusedAtStart
 			const holdRaw = await env.store.get(HOLD_KEY(eoa)).catch(() => undefined)
 			hold = isHold(holdRaw) ? holdRaw : { failures: 0, nextAt: 0 }
-			const r = await runFirstOpenLocked(eoa, deps)
+			// J795/J823: only the exact boolean true rotates; a truthy non-boolean (e.g. 'false', 1) keeps the normal path.
+			const r = request.rotateOwnPgp === true ? await rotateLocked() : await runFirstOpenLocked(eoa, deps)
 			await Promise.all(writes)
 			const reason = r.status === 'error' && refusedNow && !refusedAtStart ? 'refused_4xx' : undefined
 			return { status: r.status as ChatInitStatus, keyID: r.keyID, ...(reason ? { reason } : {}) }

@@ -17,7 +17,6 @@ const mockRememberNativeEoa = jest.fn()
 jest.mock('@/utils/cashTreesNativeNfc', () => ({
 	isCashTreesNativeWebView: (...args: unknown[]) => mockIsCashTreesNativeWebView(...args),
 }))
-jest.mock('@/components/PgpRestoreFailedNotice', () => () => null)
 jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: jest.fn() }))
 jest.mock('@/services/pwaWalletSyncTransport', () => ({
 	pwaWalletSyncTransportAvailable: (...args: unknown[]) => mockPwaWalletSyncTransportAvailable(...args),

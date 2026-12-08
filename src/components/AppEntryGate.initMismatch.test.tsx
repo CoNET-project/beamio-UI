@@ -46,7 +46,6 @@ jest.mock('@/utils/voiceCallSession', () => {
 	;(globalThis as any).__voiceLoads = ((globalThis as any).__voiceLoads ?? 0) + 1
 	return { browserVoiceCallBusyFor: () => !!(globalThis as any).__voiceBusy }
 }, { virtual: true })
-jest.mock('./PgpRestoreFailedNotice', () => () => null)
 jest.mock('./PgpFirstIdentityNotice', () => () => null)
 jest.mock('../services/pgpRestore', () => ({ getPgpRestoreFailure: () => null, subscribePgpRestoreFailure: () => () => undefined }))
 jest.mock('../services/shellIdentitySource', () => ({

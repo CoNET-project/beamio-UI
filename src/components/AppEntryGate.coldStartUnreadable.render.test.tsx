@@ -15,7 +15,6 @@ import { probeNativeCapabilities } from '@/services/nativeChatRouteRegister'
 
 jest.mock('../locale/beamioLocale', () => ({ tu: (key: string) => key }))
 jest.mock('@/locale/beamioLocale', () => ({ tu: (key: string) => key }), { virtual: true })
-jest.mock('./PgpRestoreFailedNotice', () => () => null)
 jest.mock('./PgpFirstIdentityNotice', () => () => null)
 jest.mock('../services/pgpRestore', () => ({
 	getPgpRestoreFailure: () => null,

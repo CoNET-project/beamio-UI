@@ -273,9 +273,14 @@ export interface FirstOpenRequest {
 	currentMailbox: { routeKeyID: string; routeArmor: string } | null
 	/** Recorded-candidate nodes from the page's node list (public data). */
 	nodes: { domain: string; armoredPublicKey: string }[]
+	/**
+	 * Set by the page only when it judged the own chain backup unrecoverable (missing or not openable): the worker then replaces the key silently,
+	 * as iOS recoverOrRotate does. Absent means false. The worker never decides this itself; a failed read never sets it.
+	 */
+	rotateOwnPgp?: boolean
 }
 export interface FirstOpenResult {
-	status: 'ready' | 'pending_confirm' | 'unknown' | 'restore_failed' | 'registering' | 'error'
+	status: 'ready' | 'pending_confirm' | 'unknown' | 'registering' | 'error'
 	keyID?: string
 	reason?: string
 }

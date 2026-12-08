@@ -103,11 +103,24 @@ describe('evaluate (pgpRestoreEvaluate): read-only', () => {
 		})
 	})
 
-	it('a registration-missing failure maps to pgp_registration_missing', async () => {
+	// J776 (Peter J747 / J751, 2026-12-08): registration_missing is the existing no-data value. Basis: 项目/Beamio 已裁决定汇总.md J776,
+	// iOS ca41b50 BeamioPGPRestore.swift:116-122. Replaces the former expectation pgp_registration_missing.
+	it('a registration-missing failure is the no-data value: undetermined, no failure code, offerEntry false', async () => {
 		installShell([NATIVE_KEYS_CAPABILITY])
 		replyFor = () => ({ ack: { type: 'ack', ok: true, result: { state: 'failed', failureClass: 'registration_missing', offerEntry: true } } })
 		const r = await evaluateNativePgpRestore(ACCOUNT)
-		expect(r).toMatchObject({ kind: 'evaluated', failureCode: 'pgp_registration_missing' })
+		expect(r).toMatchObject({ kind: 'evaluated', state: 'undetermined', failureCode: null, offerEntry: false })
+		expect(sentOf(NATIVE_PGP_RESTORE_COMMAND)).toHaveLength(0)
+		expect(sentOf(NATIVE_PGP_CREATE_COMMAND)).toHaveLength(0)
+	})
+
+	// (d) negative: unavailable, offline copy and undetermined answers never send a write command.
+	it('an unavailable or undetermined evaluation writes nothing', async () => {
+		installShell([NATIVE_KEYS_CAPABILITY])
+		replyFor = () => ({ ack: { type: 'ack', ok: true, result: { state: 'undetermined', failureClass: null, code: 'pgp_source_unavailable', offerEntry: false } } })
+		await evaluateNativePgpRestore(ACCOUNT)
+		expect(sentOf(NATIVE_PGP_RESTORE_COMMAND)).toHaveLength(0)
+		expect(sentOf(NATIVE_PGP_CREATE_COMMAND)).toHaveLength(0)
 	})
 
 	it('a refused ack is a refusal code, not a state; an unknown refusal is unknown_ack', async () => {
@@ -325,5 +338,20 @@ describe('the evaluate result is in the ack: result.code, no result event (-4)',
 		installShell([NATIVE_KEYS_CAPABILITY])
 		replyFor = (cmd) => (cmd.type === NATIVE_PGP_EVALUATE_COMMAND ? { ack: { type: 'ack', ok: true, result: { state: 'undetermined', failureClass: null, code: 'not_ready', offerEntry: false } } } : null)
 		await expect(evaluateNativePgpRestore(ACCOUNT)).resolves.toEqual({ kind: 'source_unavailable' })
+	})
+})
+
+// Offline copy: the answer is `failed` and failureClass is omitted (null or absent). Any other value is not the offline case.
+import { isUnclassifiedFailed } from './nativePgpRestore'
+describe('isUnclassifiedFailed: failed with failureClass omitted', () => {
+	it('is true for failed with failureClass null or absent', () => {
+		expect(isUnclassifiedFailed({ state: 'failed', failureClass: null })).toBe(true)
+		expect(isUnclassifiedFailed({ state: 'failed' })).toBe(true)
+	})
+	it('is false for a classified failure, an unknown class, another state, or no body', () => {
+		expect(isUnclassifiedFailed({ state: 'failed', failureClass: 'decrypt_failed' })).toBe(false)
+		expect(isUnclassifiedFailed({ state: 'failed', failureClass: 'whatever' })).toBe(false)
+		expect(isUnclassifiedFailed({ state: 'ok', failureClass: null })).toBe(false)
+		expect(isUnclassifiedFailed(null)).toBe(false)
 	})
 })

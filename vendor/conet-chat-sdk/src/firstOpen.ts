@@ -9,7 +9,7 @@
  */
 import { generateKey, readKey } from 'openpgp'
 
-export type ChatInitStatus = 'ready' | 'pending_confirm' | 'unknown' | 'restore_failed' | 'registering' | 'error'
+export type ChatInitStatus = 'ready' | 'pending_confirm' | 'unknown' | 'registering' | 'error'
 
 export type ChainPgpRead = 'record' | 'absent' | 'unknown'
 export type ChainBackupRead = 'present' | 'absent' | 'unknown'
@@ -172,7 +172,8 @@ export async function runFirstOpenLocked(_eoa: string, deps: FirstOpenDeps): Pro
 	return { status: 'ready' }
 	}
 	if (decision === 'wait_unknown') return { status: 'unknown' }
-	if (decision === 'keep_protection') return { status: inputs.restore === 'failure' || inputs.chainBackup === 'present' ? 'restore_failed' : 'ready' }
+	// a record whose backup the page has not judged unrecoverable is kept and waits (undetermined): nothing is replaced here (rotation is page-requested only)
+	if (decision === 'keep_protection') return { status: inputs.restore === 'failure' || inputs.chainBackup === 'present' ? 'unknown' : 'ready' }
 	if (deps.backoffMs() > 0) return { status: 'pending_confirm' }
 	if (decision === 'generate_and_register') {
 		const keys = await deps.generateKeys()

@@ -5,15 +5,7 @@
  * stops on a missing or unopenable backup; a mismatched chain key stops any start; a failed read is only retried.
  */
 import type { OwnChainRead } from './chatOwnRoutePlan'
-import {
-	classifyOwnPgp,
-	getPgpRestoreFailure,
-	getPgpRestoreSnapshot,
-	isPgpRestoreFailure,
-	setPgpRestoreFailure,
-	snapshotOfRead,
-	subscribePgpRestoreFailure,
-} from './pgpRestore'
+import { classifyOwnPgp, isPgpRestoreFailure, pageRequestsRotate } from './pgpRestore'
 
 const ok = (privateBlob: 'ok' | 'missing' | 'error' | 'undecryptable', userKeyID = 'ABCDEF0123456789'): OwnChainRead => ({
 	status: 'ok',
@@ -68,38 +60,7 @@ describe('working account (local key present)', () => {
 	})
 })
 
-describe('the state shown is the state the user confirms (snapshot)', () => {
-	it('an error or an empty record has its own snapshot', () => {
-		expect(snapshotOfRead(ERR)).toBe('error')
-		expect(snapshotOfRead(EMPTY)).toBe('empty')
-	})
-	it('the same chain state gives the same snapshot (case and space ignored)', () => {
-		expect(snapshotOfRead(ok('missing', ' abcdef0123456789 '))).toBe(snapshotOfRead(ok('missing', 'ABCDEF0123456789')))
-	})
-	it('a changed user key, route or backup gives another snapshot', () => {
-		const base = snapshotOfRead(ok('missing'))
-		const otherRoute: OwnChainRead = { status: 'ok', userKeyID: 'ABCDEF0123456789', routeKeyID: 'S', routeArmor: 'ARMOR', privateBlob: 'missing' }
-		expect(snapshotOfRead(ok('missing', 'FFFFFFFFFFFFFFFF'))).not.toBe(base)
-		expect(snapshotOfRead(otherRoute)).not.toBe(base)
-		expect(snapshotOfRead(ok('ok'))).not.toBe(base)
-		expect(snapshotOfRead(ERR)).not.toBe(base)
-	})
-	it('the store keeps the snapshot with the failure, and drops it when cleared', () => {
-		const snap = snapshotOfRead(ok('missing'))
-		setPgpRestoreFailure('pgp_backup_missing', snap)
-		expect(getPgpRestoreSnapshot()).toBe(snap)
-		setPgpRestoreFailure(null)
-		expect(getPgpRestoreSnapshot()).toBeNull()
-		expect(getPgpRestoreFailure()).toBeNull()
-	})
-	it('a failure without a snapshot has none, so the user click refuses', () => {
-		setPgpRestoreFailure('pgp_backup_missing')
-		expect(getPgpRestoreSnapshot()).toBeNull()
-		setPgpRestoreFailure(null)
-	})
-})
-
-describe('codes and the store', () => {
+describe('codes', () => {
 	it('only the three codes are restore failures', () => {
 		expect(isPgpRestoreFailure('pgp_backup_missing')).toBe(true)
 		expect(isPgpRestoreFailure('pgp_backup_undecryptable')).toBe(true)
@@ -108,16 +69,38 @@ describe('codes and the store', () => {
 		expect(isPgpRestoreFailure(undefined)).toBe(false)
 	})
 
-	it('the store notifies a change, and stops after unsubscribe', () => {
-		const seen: Array<string | null> = []
-		const off = subscribePgpRestoreFailure((v) => seen.push(v))
-		setPgpRestoreFailure('pgp_backup_missing')
-		setPgpRestoreFailure('pgp_backup_missing')
-		setPgpRestoreFailure(null)
-		off()
-		setPgpRestoreFailure('pgp_fingerprint_mismatch')
-		expect(seen).toEqual(['pgp_backup_missing', null])
-		expect(getPgpRestoreFailure()).toBe('pgp_fingerprint_mismatch')
-		setPgpRestoreFailure(null)
+})
+
+describe('J801 P1: the page sets the worker rotate flag only for a judged unrecoverable backup (pageRequestsRotate), one case per code', () => {
+	const flag = (read: OwnChainRead, localKeyID = '', hasLocalKey = false) => pageRequestsRotate(classifyOwnPgp({ read, localKeyID, hasLocalKey }))
+
+	it('pgp_backup_missing sets the flag', () => {
+		expect(flag(ok('missing'))).toBe(true)
+	})
+	it('pgp_backup_undecryptable sets the flag', () => {
+		expect(flag(ok('undecryptable'))).toBe(true)
+	})
+	it('J823 行为 1: pgp_fingerprint_mismatch sets the flag (silent rotation by the worker, no notice)', () => {
+		expect(flag(ok('ok', 'FFFFFFFFFFFFFFFF'), 'ABCDEF0123456789', true)).toBe(true)
+	})
+	it('J823 行为 4: a decrypted text that is not a private key (privateKeyValid false) sets the flag; without the page judgement a readable blob is ok', () => {
+		expect(pageRequestsRotate(classifyOwnPgp({ read: ok('ok'), localKeyID: '', hasLocalKey: false, privateKeyValid: false }))).toBe(true)
+		expect(flag(ok('ok'))).toBe(false)
+	})
+	it('pgp_locked (the wallet is locked, the blob read gives error) does not set the flag and waits', () => {
+		expect(flag(ok('error'))).toBe(false)
+	})
+	it('a failed chain read (status error) does not set the flag and waits', () => {
+		expect(flag(ERR)).toBe(false)
+	})
+	it('an IPFS or chain blob read failure (blob error) does not set the flag and waits', () => {
+		expect(flag(ok('error'))).toBe(false)
+	})
+	it('a result not known yet (a read that threw) does not set the flag and waits', () => {
+		expect(flag({ status: 'error', reason: 'timeout' })).toBe(false)
+	})
+	it('a new account (no record) and a readable backup do not set the flag', () => {
+		expect(flag(EMPTY)).toBe(false)
+		expect(flag(ok('ok'))).toBe(false)
 	})
 })
