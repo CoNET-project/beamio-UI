@@ -309,7 +309,9 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			if (ended) return null
 			const sent=await sendMessage(options.peerPgp,armor,options.privateKey,allowedNodes,
 				{recipientRouteArmored:options.peerRoute})
-			if (!sent || ended) throw new Error('voice_accept_or_relay_failed')
+			// J1155 ②: the accept is already on the wire; a call ended during that send tells the announced peer once (signed voice_end_v1, NoPush).
+				if (sent && ended) await sendProtectedControl(verified as VoiceCallSignal, 'voice_end_v1')
+				if (!sent || ended) throw new Error('voice_accept_or_relay_failed')
 			return {callId:verified.callId,sessionId:cfg.own.voice.sid,peerSessionId:cfg.remote.voice.sid,
 				signal:verified as VoiceCallSignal,sessionKey:key}
 		} catch {
@@ -338,7 +340,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		try {
 			const armor = await encryptForPeerTemporary(offer.cv, JSON.stringify(signal))
 			return await sendMessage(options.peerPgp, armor, options.privateKey, allowedNodes,
-				{ beamioNoPush: type === 'voice_call_ringing_v1' || type === 'voice_call_reject_v1', recipientRouteArmored: options.peerRoute })
+				{ beamioNoPush: type === 'voice_call_ringing_v1' || type === 'voice_call_reject_v1' || type === 'voice_end_v1', recipientRouteArmored: options.peerRoute })
 		} catch {
 			return false
 		}

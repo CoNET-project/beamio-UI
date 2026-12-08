@@ -14,7 +14,7 @@ jest.mock('./callCapability', () => ({ callAllowed: () => true }))
 jest.mock('./callCapabilityRuntime', () => ({ getCallCapabilityState: () => ({}) }))
 jest.mock('./voiceV4Media', () => ({ V4_RELAY_INTEROP_READY: true }))
 jest.mock('./voiceEphemeralV4', () => ({
-	browserVoiceEphemeralV4: { forget: async () => {} },
+	browserVoiceEphemeralV4: { forget: jest.fn() },
 	shellVoiceEphemeralV4: { forget: async () => {} },
 }))
 jest.mock('./voiceV4Flow', () => ({
@@ -54,9 +54,16 @@ jest.mock('../../vendor/conet-chat-sdk/dist/nodes.js', () => ({
 
 import { Wallet } from 'ethers'
 import { createVoiceCallController } from './voiceCallController'
-import { createOfferV4, encryptForPeerTemporary } from './voiceV4Flow'
+import { createAcceptV4, createOfferV4, encryptForPeerTemporary } from './voiceV4Flow'
 import { sendMessage, sendVoiceV4Offer } from './chat'
-import { retainOutgoingV4 } from './voiceV4Inbox'
+import { retainIncomingV4, retainOutgoingV4 } from './voiceV4Inbox'
+import { startWorkerVoiceListen, stopWorkerVoiceListen } from './chatWorkerBridge'
+import { buildVoiceV4Listen } from './voiceV4Relay'
+import { browserVoiceEphemeralV4 } from './voiceEphemeralV4'
+import { webcrypto } from 'crypto'
+
+// The node test environment has no global crypto; createVoiceSessionKey reads it at call time, on the accept path.
+if (typeof globalThis.crypto === 'undefined') Object.defineProperty(globalThis, 'crypto', { value: webcrypto })
 import { verifyOfferV4 } from './voiceV4Verification'
 
 const PRIVATE_KEY = '0x' + '11'.repeat(32)
@@ -85,6 +92,11 @@ function controllerWith(onEndedAfterOffer?: (offer: { callId: string; sessionId:
 		onEndedAfterOffer,
 	})
 }
+
+beforeEach(() => {
+	// resetMocks is on: the ephemeral-key store answers every forget, on the accept path and the end path.
+	;(browserVoiceEphemeralV4.forget as jest.Mock).mockResolvedValue(undefined)
+})
 
 describe('callee: the decline control is sent with NoPush (J1127 F5)', () => {
 	it('voice_call_reject_v1 is sent with beamioNoPush true, to the announced route', async () => {
@@ -131,5 +143,90 @@ describe('caller: an offer ended after it reached the relay, before any accept',
 		ctrl = controllerWith(onEndedAfterOffer)
 		expect(await ctrl.startOutgoing()).toBeNull()
 		expect(onEndedAfterOffer).not.toHaveBeenCalled()
+	})
+
+	it('receiving a 建通中 cancel ends the caller and clears its own keys (offer side, no notify back)', async () => {
+		;(createOfferV4 as jest.Mock).mockResolvedValue(fakeOffer())
+		;(sendVoiceV4Offer as jest.Mock).mockResolvedValue(true)
+		const ctrl = controllerWith()
+		expect(await ctrl.startOutgoing()).toMatchObject({ callId: CALL_ID })
+		await ctrl.end(false)
+		expect(browserVoiceEphemeralV4.forget).toHaveBeenCalledTimes(2)
+		expect(browserVoiceEphemeralV4.forget).toHaveBeenCalledWith({ sid: 'ee'.repeat(16) })
+		expect(browserVoiceEphemeralV4.forget).toHaveBeenCalledWith({ sid: 'ff'.repeat(16) })
+	})
+})
+
+describe('callee: a call that ends while its accept is being sent (J1155 ②, G2)', () => {
+	function incomingOffer(): Record<string, unknown> {
+		return { ...fakeOffer(), from: PEER.toLowerCase(), to: CALLER.toLowerCase() }
+	}
+	function fakeAccept(): Record<string, unknown> {
+		const createdAt = Date.now()
+		return {
+			type: 'voice_call_accept_v1', proto: 4, callId: CALL_ID, sessionId: SESSION_ID,
+			from: CALLER.toLowerCase(), to: PEER.toLowerCase(), createdAt, expiresAt: createdAt + 900_000, timestamp: createdAt,
+			ev: { sid: '11'.repeat(16) }, eV: { sid: '33'.repeat(16) },
+			cv_pay: {}, cV_pay: {}, ev_pay: {}, eV_pay: {},
+		}
+	}
+
+	beforeEach(() => {
+		// resetMocks is on: every stub on the accept path is set again for every case.
+		;(verifyOfferV4 as jest.Mock).mockResolvedValue(true)
+		;(createAcceptV4 as jest.Mock).mockResolvedValue(fakeAccept())
+		;(retainIncomingV4 as jest.Mock).mockResolvedValue(true)
+		;(buildVoiceV4Listen as jest.Mock).mockResolvedValue({})
+		;(startWorkerVoiceListen as jest.Mock).mockResolvedValue(true)
+		;(stopWorkerVoiceListen as jest.Mock).mockResolvedValue(undefined)
+		;(encryptForPeerTemporary as jest.Mock).mockResolvedValue('ARMOR')
+	})
+
+	it('the accept is sent, then the end is sent once, with NoPush, to the announced route', async () => {
+		let ctrl: ReturnType<typeof controllerWith> | undefined
+		;(sendMessage as jest.Mock)
+			.mockImplementationOnce(async () => { await ctrl!.end(true); return true })
+			.mockResolvedValueOnce(true)
+		ctrl = controllerWith()
+		expect(await ctrl.acceptIncoming(incomingOffer() as never)).toBeNull()
+		expect(sendMessage).toHaveBeenCalledTimes(2)
+		expect((sendMessage as jest.Mock).mock.calls[0][4]).toEqual({ recipientRouteArmored: 'PEER-ROUTE' })
+		expect((sendMessage as jest.Mock).mock.calls[1][4]).toEqual({ beamioNoPush: true, recipientRouteArmored: 'PEER-ROUTE' })
+		const end = JSON.parse((encryptForPeerTemporary as jest.Mock).mock.calls[1][1] as string)
+		expect(Object.keys(end).sort()).toEqual(['callId', 'createdAt', 'expiresAt', 'from', 'proto', 'sessionId', 'timestamp', 'to', 'type'])
+		expect(end).toMatchObject({ type: 'voice_end_v1', proto: 4, callId: CALL_ID, sessionId: SESSION_ID, from: CALLER.toLowerCase(), to: PEER.toLowerCase() })
+	})
+
+	it('the accept is not sent: no end is sent', async () => {
+		;(sendMessage as jest.Mock).mockResolvedValueOnce(false)
+		const ctrl = controllerWith()
+		expect(await ctrl.acceptIncoming(incomingOffer() as never)).toBeNull()
+		expect(sendMessage).toHaveBeenCalledTimes(1)
+	})
+
+	it('the accept is not sent and the call ends during that send: no end is sent', async () => {
+		let ctrl: ReturnType<typeof controllerWith> | undefined
+		;(sendMessage as jest.Mock).mockImplementationOnce(async () => { await ctrl!.end(true); return false })
+		ctrl = controllerWith()
+		expect(await ctrl.acceptIncoming(incomingOffer() as never)).toBeNull()
+		expect(sendMessage).toHaveBeenCalledTimes(1)
+	})
+
+	it('the accept is sent and the call stays live: one accept, no end', async () => {
+		;(sendMessage as jest.Mock).mockResolvedValueOnce(true)
+		const ctrl = controllerWith()
+		expect(await ctrl.acceptIncoming(incomingOffer() as never)).toMatchObject({ callId: CALL_ID })
+		expect(sendMessage).toHaveBeenCalledTimes(1)
+	})
+
+	it('receiving a 建通中 cancel ends the callee and clears its own keys (accept side, no notify back)', async () => {
+		;(sendMessage as jest.Mock).mockResolvedValueOnce(true)
+		const ctrl = controllerWith()
+		expect(await ctrl.acceptIncoming(incomingOffer() as never)).toMatchObject({ callId: CALL_ID })
+		await ctrl.end(false)
+		expect(browserVoiceEphemeralV4.forget).toHaveBeenCalledTimes(2)
+		expect(browserVoiceEphemeralV4.forget).toHaveBeenCalledWith({ sid: '11'.repeat(16) })
+		expect(browserVoiceEphemeralV4.forget).toHaveBeenCalledWith({ sid: '33'.repeat(16) })
+		expect(sendMessage).toHaveBeenCalledTimes(1)
 	})
 })
