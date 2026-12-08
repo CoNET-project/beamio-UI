@@ -733,5 +733,5 @@ describe('S16 R3b: a native identity for another account than the page starts no
 		const at = src.indexOf('const shellChatStartDeps')
 		expect(at).toBeGreaterThan(-1)
 		expect(src.slice(at, at + 1200)).toMatch(/pageAccount:\s*\(\)\s*=>\s*shellPageOwnerFromProfile\(CoNET_Data\?\.profiles\?\.\[0\]\?\.keyID\)/)
->	})
+	})
 })
