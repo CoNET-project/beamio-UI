@@ -35,17 +35,18 @@ export function dialTapAction(state: CallCapabilityState): 'prompt_upgrade' | 'd
  * The state of the chat call button.
  * - An old shell: always enabled, whatever the peer's presence (a tap shows the update prompt and dials nothing); its label says to update.
  * - A new shell and a browser: enabled by presence or a wakeable native peer, as before; busy while a call is running or the capability is checked.
+ * - A native call is live on this device (contract C3/C4): disabled with the 'start' label, not 'calling' (the page is not dialling).
  */
-export function callButtonView(input: { oldShell: boolean; online: boolean; nativeWakeable?: boolean; callBusy?: boolean }): {
+export function callButtonView(input: { oldShell: boolean; online: boolean; nativeWakeable?: boolean; callBusy?: boolean; nativeCallLive?: boolean }): {
 	canPlaceCall: boolean
 	disabled: boolean
 	label: 'update_app' | 'unavailable' | 'calling' | 'start'
 } {
-	if (input.oldShell && !input.callBusy) return { canPlaceCall: true, disabled: false, label: 'update_app' }
+	if (input.oldShell && !input.callBusy && !input.nativeCallLive) return { canPlaceCall: true, disabled: false, label: 'update_app' }
 	const canPlaceCall = input.online || !!input.nativeWakeable
 	return {
 		canPlaceCall,
-		disabled: !canPlaceCall || !!input.callBusy,
+		disabled: !canPlaceCall || !!input.callBusy || !!input.nativeCallLive,
 		label: !canPlaceCall ? 'unavailable' : input.callBusy ? 'calling' : 'start',
 	}
 }

@@ -58,7 +58,7 @@ export type BeamioShellAction = (typeof BEAMIO_SHELL_ACTIONS)[number]
  */
 export const BEAMIO_SHELL_RECOVERY_ACTIONS = ['nativeRecoverySubmit', 'nativeRecoveryCancel', 'shellCapabilities', 'accountCreateRegister', 'secureScreen'] as const
 export type BeamioShellRecoveryAction = (typeof BEAMIO_SHELL_RECOVERY_ACTIONS)[number]
-export const BEAMIO_SHELL_V4_ACTIONS = ['voiceV4AcceptReceived', 'voiceV4ResumeAnswer', 'voiceV4Hangup', 'voiceV4DecryptInner', 'voiceV4CreateOffer', 'incomingCallUnlockShown'] as const
+export const BEAMIO_SHELL_V4_ACTIONS = ['voiceV4AcceptReceived', 'voiceV4ResumeAnswer', 'voiceV4Hangup', 'voiceV4DecryptInner', 'voiceV4CreateOffer', 'incomingCallUnlockShown', 'voiceV4NativeCallLiveQuery'] as const
 export type BeamioShellV4Action = (typeof BEAMIO_SHELL_V4_ACTIONS)[number]
 
 /** The shell's answer. `error` is a code (for example `origin_refused`, `bad_args`, `not_ready`, `not_supported`), never a value. */

@@ -159,6 +159,7 @@ import { VOICE_LINK, newVoiceLinkState, noteVoiceLinkRx, tickVoiceLink, type Voi
 import { androidShellOwnsCallAudio, dispatchNativeSystemCallAction, nativeSaveFileAvailable, getCashTreesNativeNfcHost, isCashTreesNativeWebView, nativeShellAcksDialer, notifyNativeVoiceMicReady, openExternalUrl, requestNativeCameraCapture, requestNativePhotoPicker, saveFileToNative } from '@/utils/cashTreesNativeNfc'
 import { awaitPrepareReply, awaitsPrepareReply, dialReserveDeclared, isPrepareDialerReply, prepareOutcomeProceeds } from '@/utils/nativeDialReserve'
 import type { PrepareWaiter } from '@/utils/nativeDialReserve'
+import { nativeCallLiveFromEvent, queryNativeCallLive } from '@/utils/nativeCallLive'
 import { androidMicPrewarmMaxMs, shouldPrewarmAndroidMic, shouldReleaseAndroidMicPrewarm } from '@/utils/androidMicPrewarm'
 import { NATIVE_DIALER_ACK_MS, nativeDialerAckOverdue } from '@/utils/nativeDialerAck'
 import { MessageSendReceiveCard } from "./components/messageSendReceiveCard"
@@ -2203,6 +2204,27 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const nativeDialerAckTimerRef = useRef<number | null>(null)
 	// Dial reserve (contract C1, C2): the waiter for the shell's prepare answer, set at the dispatch of prepareSystemCall.
 	const prepareWaiterRef = useRef<PrepareWaiter | null>(null)
+	// Native call live (contract C3, C4): the shell says whether a call is live on this device. It disables the call button and nothing else.
+	const [nativeCallLive, setNativeCallLive] = useState(false)
+	// Cold start and every return to the foreground ask the shell (C4). An old shell's refusal or silence reads as no native call.
+	useEffect(() => {
+		if (!isCashTreesNativeWebView()) return
+		let active = true
+		const ask = () => {
+			void queryNativeCallLive().then((live) => {
+				if (active) setNativeCallLive(live)
+			})
+		}
+		ask()
+		const onVisible = () => {
+			if (document.visibilityState === 'visible') ask()
+		}
+		document.addEventListener('visibilitychange', onVisible)
+		return () => {
+			active = false
+			document.removeEventListener('visibilitychange', onVisible)
+		}
+	}, [])
 	// Browser dialer: the call window stays up while the busy tone plays, then closes.
 	const busyHoldTimerRef = useRef<number | null>(null)
 	const pageVisibleSinceRef = useRef(0)
@@ -5144,6 +5166,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				// A reply for another prepareId is ignored; the old callDialerStarted/Failed (no prepareId) keep their path.
 				if (isPrepareDialerReply(detail)) {
 					prepareWaiterRef.current?.reply(detail)
+					return
+				}
+				// Native call live (contract C3): the event carries only `live`, so it is read here, before the guard below.
+				const liveNow = nativeCallLiveFromEvent(detail)
+				if (liveNow !== null) {
+					setNativeCallLive(liveNow)
 					return
 				}
 				if (!detail?.action || (!detail.callId && !detail.sessionId)) return
@@ -8993,6 +9021,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				// While the capability probe runs the call button is disabled (decision 2026-11-21).
 				oldShell={callCapState === 'old_shell'}
 				callBusy={voiceCallState === 'outgoing' || callCapState === 'loading'}
+				nativeCallLive={nativeCallLive}
 				callLoading={(voiceCallConnecting && voiceCallState === 'outgoing') || callCapState === 'loading'}
 			/>
 			{showContactProfile && peerProfile?.address ? (
