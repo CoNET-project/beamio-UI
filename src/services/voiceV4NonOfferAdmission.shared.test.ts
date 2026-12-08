@@ -17,8 +17,8 @@ import { verifyAcceptV4, verifyOfferV4 } from './voiceV4Verification'
 import type { V4Accept, V4Offer } from './voiceV4Schema'
 
 const FIXTURE = join(__dirname, '__fixtures__', 'voice-v4', 'vectors', 'wire', 'non-offer-admission-shared.json')
-const FIXTURE_SHA256 = 'ad834624965cf9eed6560bbac7d931cf76e4fca76b97af154a827283c6a01a59'
-const FIXTURE_BYTES = 94578
+const FIXTURE_SHA256 = '642ab5175b27fdcaaa8b360a97acd4c4fc6c2a98bbf769692a58493f743b5536'
+const FIXTURE_BYTES = 94842
 
 type Layer = 'sdk_inbound' | 'sdk_inbound_discard' | 'host_accept'
 type SharedCase = {
