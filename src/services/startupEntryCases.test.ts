@@ -30,20 +30,21 @@ const notReady: WalletEoaAddressAnswer = { kind: 'refused', code: 'not_ready' }
 /** The sync the gate starts for a valid page evidence: the production payload rule, then the sync with a fake bridge. */
 function syncFor(evidence: ReturnType<typeof copyPageEvidence>) {
 	const payload = evidence ? pageSyncPayload(evidence.kind === 'valid' ? evidence : { kind: 'unknown' }) : null
-	const send = jest.fn(async (_c: string, _t: number, _m: string, _e: string): Promise<ShellSyncAnswer> => 'ok')
+	const send = jest.fn(async (_c: string, _t: number, _m: string): Promise<ShellSyncAnswer> => 'ok')
 	const sync = createShellMnemonicSync({ send, retryDelaysMs: [], wait: async () => undefined, log: () => undefined, bridgeAvailable: () => true })
-	return { payload, send, run: () => (payload ? sync.sync(payload.phrase, payload.eoa) : Promise.resolve(null)) }
+	return { payload, send, run: () => (payload ? sync.sync(payload.phrase) : Promise.resolve(null)) }
 }
 
 describe('start-up entry case 1: validated copy and native address for the same account', () => {
-	it('enters on the native EOA; the sync is sent once with that EOA; nothing is derived from the page', async () => {
+	it('enters on the native EOA; the sync is sent once with the phrase only; nothing is derived from the page', async () => {
 		const evidence = copyPageEvidence(validatedCopy(COPY_EOA), address(COPY_EOA))
 		expect(evidence).toEqual({ kind: 'valid', eoa: COPY_EOA, phrase: PHRASE, nativeValidated: true })
 		const s = syncFor(evidence)
 		await s.run()
 		expect(s.send).toHaveBeenCalledTimes(1)
 		expect((s.send.mock.calls[0] as unknown[])[0]).toBe(SHELL_MNEMONIC_SYNC_COMMAND)
-		expect((s.send.mock.calls[0] as unknown[])[3]).toBe(COPY_EOA)
+		expect((s.send.mock.calls[0] as unknown[])[2]).toBe(PHRASE)
+			expect((s.send.mock.calls[0] as unknown[])).toHaveLength(3)
 	})
 })
 
