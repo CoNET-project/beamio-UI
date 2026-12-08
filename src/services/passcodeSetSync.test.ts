@@ -158,7 +158,7 @@ describe('setting the passcode: in-memory check before the IDB write; the first 
 			sendCipher: async () => ({ code: 'verify_failed' as never }),
 			nextSeq: () => 8,
 		})
-		await shell.syncCipher(env as unknown as Record<string, unknown>, EOA, PASS)
+		await shell.syncCipher(env as unknown as Record<string, unknown>, PASS)
 		expect(lines.length).toBeGreaterThan(0)
 		expect(lines.some((l) => l.includes(PASS))).toBe(false)
 		expect(lines.some((l) => l.includes(PHRASE))).toBe(false)
