@@ -382,9 +382,12 @@ export class VoiceV4Session {
         if (body?.ok === true) return 'accepted'
         if (body?.ok === false && typeof body.error === 'string') {
           // J1113 F2 / J1116: these outcomes are unknown, so the send retries at the next entry.
-          // voice_temp_reused stays an explicit refusal (J1116), and not_found keeps its own result.
           if (RETRYABLE_DELIVERY_ERRORS.has(body.error)) continue
-          return body.error === 'target_voice_session_not_found' ? 'missing' : 'refused'
+          // J1116: voice_temp_reused is the only explicit refusal; not_found keeps its own result.
+          if (body.error === 'voice_temp_reused') return 'refused'
+          if (body.error === 'target_voice_session_not_found') return 'missing'
+          // J1129: an unrecognized code is not a refusal; it waits for the setup deadline, as unavailable does.
+          return 'unavailable'
         }
       } catch { /* Transport failure or malformed response is unavailable. */ }
       finally {
