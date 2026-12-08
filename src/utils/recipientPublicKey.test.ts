@@ -13,8 +13,8 @@ const ADDRESS = '0x2222222222222222222222222222222222222222'
 let ARMOR = ''
 let OTHER_ARMOR = ''
 beforeAll(async () => {
-	ARMOR = (await generateKey({ type: 'curve25519', userIDs: [{ name: 'syn' }], format: 'armored' })).publicKey.trim()
-	OTHER_ARMOR = (await generateKey({ type: 'curve25519', userIDs: [{ name: 'other' }], format: 'armored' })).publicKey.trim()
+	ARMOR = (await generateKey({ type: 'ecc', curve: 'curve25519', userIDs: [{ name: 'syn' }], format: 'armored' })).publicKey.trim()
+	OTHER_ARMOR = (await generateKey({ type: 'ecc', curve: 'curve25519', userIDs: [{ name: 'other' }], format: 'armored' })).publicKey.trim()
 }, 60_000)
 const ROUTE = 'synthetic-route'
 

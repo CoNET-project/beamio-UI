@@ -96,7 +96,7 @@ describe('wiring in chat.tsx (static)', () => {
 
 describe('the resend is a full new send: a failed read is not remembered', () => {
 	it('after a read failure the first send is not sent; the resend of the same wire does a NEW lookup and goes out (no cached failure, no back-off)', async () => {
-		const KEY = (await generateKey({ type: 'curve25519', userIDs: [{ name: 'a' }], format: 'armored' })).publicKey.trim()
+		const KEY = (await generateKey({ type: 'ecc', curve: 'curve25519', userIDs: [{ name: 'a' }], format: 'armored' })).publicKey.trim()
 		const chat = { address: '0x' + 'ab12'.repeat(10), chatData: { verifiedFingerprint: storedKeyFingerprint('a'.repeat(40)) } }
 		const answers: RecipientLookup[] = [
 			{ status: 'network_error', reason: 'blocked' },

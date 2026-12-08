@@ -9,7 +9,7 @@ import { generateKey } from 'openpgp'
 const CONTACT = '0x' + 'ab12'.repeat(10)
 let KEY = ''
 beforeAll(async () => {
-	KEY = (await generateKey({ type: 'curve25519', userIDs: [{ name: 'a' }], format: 'armored' })).publicKey.trim()
+	KEY = (await generateKey({ type: 'ecc', curve: 'curve25519', userIDs: [{ name: 'a' }], format: 'armored' })).publicKey.trim()
 }, 60_000)
 
 const ok = (): RecipientLookup => ({ status: 'ok', publicArmored: KEY, routersArmoreds: 'route-1', routePgpKeyID: 'r1', userPgpKeyID: 'x' })

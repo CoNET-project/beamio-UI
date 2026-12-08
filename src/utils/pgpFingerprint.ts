@@ -22,6 +22,50 @@ export async function openPgpEncryptionKeyFingerprintOfArmor(armor: string): Pro
 	return enc.getFingerprint().toLowerCase()
 }
 
+// The algorithms this client verifies (the call-key rule, the same in the PWA and both SDKs). A key that uses anything else is refused.
+// The numbers are the OpenPGP algorithm IDs as openpgp 6.3.0 writes them for the legacy EdDSA/ECDH keys this client generates:
+// EdDSA 22 (Ed25519), ECDH 18 (Curve25519); SHA-256 8, SHA-384 9, SHA-512 10. They are written out here rather than read from openpgp's
+// `enums` at load time, so that a module which mocks openpgp without `enums` can still load this file.
+const PRIMARY_ALGORITHM = 22
+const ENCRYPTION_ALGORITHM = 18
+const ED25519 = 'ed25519Legacy'
+const CURVE25519 = 'curve25519Legacy'
+const SHA2_HASHES: ReadonlySet<number> = new Set([8, 9, 10])
+
+function isSha2(hash: number | null | undefined): boolean {
+	return hash !== null && hash !== undefined && SHA2_HASHES.has(hash)
+}
+
+function curveOf(packet: unknown): string {
+	const oid = (packet as { publicParams?: { oid?: { getName?: () => string } } } | null | undefined)?.publicParams?.oid
+	return typeof oid?.getName === 'function' ? oid.getName() : ''
+}
+
+/**
+ * Throws for a public key that uses an algorithm, curve or hash outside the verifiable set: the primary key is EdDSA on Ed25519; every
+ * subkey is ECDH on Curve25519 (encrypting) or EdDSA on Ed25519 (signing); every self-certification and binding signature uses SHA-2.
+ * The encryption subkey itself is read by openPgpEncryptionKeyFingerprintOfArmor, which refuses a key that has none.
+ */
+export async function assertVerifiableKeyOfArmor(armor: string): Promise<void> {
+	const key = await readKey({ armoredKey: armor.trim() })
+	if (key.keyPacket.algorithm !== PRIMARY_ALGORITHM || curveOf(key.keyPacket) !== ED25519) throw new Error('unverifiable primary key')
+	if (key.users.length === 0) throw new Error('no user id')
+	for (const user of key.users) {
+		if (user.selfCertifications.length === 0 || !user.selfCertifications.every((s) => isSha2(s.hashAlgorithm))) {
+			throw new Error('unverifiable self-certification')
+		}
+	}
+	for (const sub of key.subkeys) {
+		const sp = sub.keyPacket
+		const curve = curveOf(sp)
+		const allowed = (sp.algorithm === ENCRYPTION_ALGORITHM && curve === CURVE25519) || (sp.algorithm === PRIMARY_ALGORITHM && curve === ED25519)
+		if (!allowed) throw new Error('unverifiable subkey')
+		if (sub.bindingSignatures.length === 0 || !sub.bindingSignatures.every((s) => isSha2(s.hashAlgorithm))) {
+			throw new Error('unverifiable binding signature')
+		}
+	}
+}
+
 /** The fingerprint as the user compares it: groups of four characters, in upper case. */
 export function formatFingerprintForCompare(fingerprint: string): string {
 	return (fingerprint.toUpperCase().match(/.{1,4}/g) ?? []).join(' ')
