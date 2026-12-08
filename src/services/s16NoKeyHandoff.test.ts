@@ -24,6 +24,7 @@ import { initShellIdentityOnly } from './chatWorkerBridge'
 import { decideFirstHomeSync } from './coldStartSync'
 import { reachNativeWallet } from './nativeWallet'
 import { createShellMnemonicSync } from './shellMnemonicSync'
+import { readNodeListForInit } from './coNETNodeRead'
 
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 const PAGE_EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
@@ -33,6 +34,7 @@ describe('S16 evidence 1: no persisted address, the page phrase still reaches th
 		;(initShellIdentityOnly as jest.Mock).mockReset().mockResolvedValue({ ok: true })
 		;(queryNativeWalletStatus as jest.Mock).mockReset().mockResolvedValue({ status: 'not_ready', notReadyReason: 'g1_uninitialized' })
 		;(probeNativeCapabilities as jest.Mock).mockReset().mockResolvedValue({ answered: true, capabilities: ['identity.native-keys.v1'] })
+		;(readNodeListForInit as jest.Mock).mockReset().mockResolvedValue([])
 	})
 
 	it('S16-1c noKeyStillSendsG1InitOnPageAccount: with no persisted address the G1 init is sent once on the page account (the real reachNativeWallet)', async () => {
