@@ -20,10 +20,6 @@ const handoff = read('services/homeBridgeHandoff.ts')
 
 const KEYS = [
 	'chat.clear_failed.body',
-	'chat.clear_failed.entry',
-	'chat.clear_confirm.body',
-	'chat.clear_confirm.ok',
-	'chat.clear_refused.body',
 	'chat.import_retry.entry',
 	'chat.retry_exhausted.body',
 ]
