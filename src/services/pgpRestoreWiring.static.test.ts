@@ -14,8 +14,8 @@ describe('wiring', () => {
 	const chat = read('services/chat.ts')
 
 	it('J801 P1: the failure branch of initBeamioPGPKeys asks the worker with the flag from pageRequestsRotate and never passes a code', () => {
-			expect(chat).toMatch(/return firstOpenAnswer\(profile, nodes, pageRequestsRotate\(restore\)\)/)
-			expect(chat).toMatch(/const firstOpenInWorker = async \(profile: profile, nodes: nodeInfo\[\], rotate = false\)/)
+			expect(chat).toMatch(/return firstOpenAnswer\(profile, nodes, pageRequestsRotate\(restore\), await ownKeySnapshotOf\(/)
+			expect(chat).toMatch(/const firstOpenInWorker = async \(profile: profile, nodes: nodeInfo\[\], rotate: boolean, snapshot: OwnKeySnapshot\)/)
 			expect(chat).toMatch(/\.\.\.\(rotate \? \{ rotateOwnPgp: true \} : \{\}\)/)
 			expect(chat).not.toMatch(/rotateOwnPgp: restore\.code/)
 		})

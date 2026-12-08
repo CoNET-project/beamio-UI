@@ -52,7 +52,7 @@ describe('J823 行为 1: a chain user key that differs from the local key is sil
 		const stop = chatSource.indexOf('initChat stopped: ${pgpState.code}')
 		expect(silent).toBeGreaterThan(0)
 		expect(stop).toBeGreaterThan(silent)
-		expect(chatSource).toMatch(/if \(pgpState\.kind === 'failure' && pageRequestsRotate\(pgpState\)\) \{[\s\S]{0,900}await firstOpenAnswer\(profile, allNodes \?\? \[\], true\)[\s\S]{0,300}\n\t+return\n/)
+		expect(chatSource).toMatch(/if \(pgpState\.kind === 'failure' && pageRequestsRotate\(pgpState\)\) \{[\s\S]{0,900}await firstOpenAnswer\(profile, allNodes \?\? \[\], true, await ownKeySnapshotOf\([\s\S]{0,300}\n\t+return\n/)
 	})
 })
 
