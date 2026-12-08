@@ -12,7 +12,7 @@ jest.mock('./nativeIdentityPublic', () => ({ shellPublicEoaOrEmpty: jest.fn(() =
 
 import { Wallet } from 'ethers'
 import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
-import { incomingCancelApplies, preconnectCancelDue, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from './preconnectCancelSend'
+import { incomingCancelApplies, nativeV4ActiveKeyIsCall, preconnectCancelDue, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from './preconnectCancelSend'
 import { claimPreconnectCancelSend, releasePreconnectCancelSend } from '@/utils/voiceCallSession'
 
 const CALL = 'c'.repeat(32)
@@ -177,6 +177,42 @@ describe('sendPreconnectCancelOnce: the send', () => {
 		expect(await sendPreconnectCancelOnce({ offer: offer({ expiresAt: 0 }), privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })).toBe(false)
 		expect(await sendPreconnectCancelOnce({ offer: { to: PEER, expiresAt: Date.now() + 1 }, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })).toBe(false)
 		expect(mockSend).not.toHaveBeenCalled()
+	})
+})
+
+describe('shell end decision (J1017 / J1025 一): accepted but not active sends once; active or a peer end sends nothing', () => {
+	const SHELL_EOA = '0x' + '5'.repeat(40)
+
+	test('accepted, not yet active: a local hang-up sends the cancel once (the entry.end() and onTerminal paths share the claim)', async () => {
+		mockShellEoa.mockReturnValue(SHELL_EOA)
+		const o = offer()
+		// Before active the shell's active key does not name this call, so wasConnected is false and the hang-up is due.
+		expect(preconnectCancelDue({ proto: 4, wasConnected: false, notifyPeer: true, requestedStatus: 'ended' })).toBe(true)
+		const send = () => sendPreconnectCancelOnce({
+			offer: o, privateKey: '', chats: [], nodes: NODES, callRows: null, shell: true, send: mockSend, resolvePeer: mockPeer,
+		})
+		expect(await send()).toBe(true)
+		expect(await send()).toBe(false)
+		expect(mockSend).toHaveBeenCalledTimes(1)
+	})
+
+	test('active: the same hang-up sends nothing (the active key names this call, so wasConnected is true)', () => {
+		expect(preconnectCancelDue({ proto: 4, wasConnected: true, notifyPeer: true, requestedStatus: 'ended' })).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+	})
+
+	test('a peer end (no notify) sends nothing', () => {
+		expect(preconnectCancelDue({ proto: 4, wasConnected: false, notifyPeer: false, requestedStatus: 'ended' })).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+	})
+
+	test('the chat shell active key names this call only when both handles match', () => {
+		const key = `${SHELL_EOA}:${CALL}:${SESSION}:${'f'.repeat(32)}`
+		expect(nativeV4ActiveKeyIsCall(key, CALL, SESSION)).toBe(true)
+		expect(nativeV4ActiveKeyIsCall(key, CALL, 'e'.repeat(32))).toBe(false)
+		expect(nativeV4ActiveKeyIsCall(key, 'e'.repeat(32), SESSION)).toBe(false)
+		expect(nativeV4ActiveKeyIsCall('', CALL, SESSION)).toBe(false)
+		expect(nativeV4ActiveKeyIsCall(key, undefined, SESSION)).toBe(false)
 	})
 })
 

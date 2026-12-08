@@ -32,8 +32,11 @@ describe('caller: hang-up, ring timeout, dial and shell local hang-up send the c
 		expect(chat).toContain('if (channel) void sendPreconnectCancelRef.current(')
 		expect(chat).toContain('onEndedAfterOffer: offer => void sendPreconnectCancelRef.current(offer, true)')
 	})
-	test('the shell local hang-up keeps the answered limit; a relay-failure end (voice_accept_or_relay_failed, B6 §7) is not limited by it', () => {
-		expect(chat).toContain("(detail.cause === 'local_hangup' && !voiceCallAnsweredRef.current || detail.cause === 'voice_accept_or_relay_failed')")
+	test('the shell local hang-up before active sends (the active key, not the answered row, limits it); a relay-failure end (voice_accept_or_relay_failed, B6 §7) is not limited by it', () => {
+		expect(chat).toContain("(detail.cause === 'local_hangup' && !nativeV4ActiveKeyIsCall(nativeV4ActiveAppliedRef.current, detail.callId, detail.sessionId) || detail.cause === 'voice_accept_or_relay_failed')")
+			// J1017: the shell's active signal is the native active key of the call; the answered row is set at accept, before active.
+			expect(chat).toContain('nativeV4ActiveKeyIsCall(nativeV4ActiveAppliedRef.current, offerForHangup?.callId, offerForHangup?.sessionId)')
+			expect(chat).not.toContain('const wasActiveHangup = browserEnd ? browserEnd.wasActive === true : wasConnectedHangup')
 	})
 	test('a relay failure (voice_accept_or_relay_failed, B6 §7, J1017) has no answered limit: the failure disjunct carries no !voiceCallAnsweredRef.current', () => {
 		const literal = "'voice_accept_or_relay_failed'"
@@ -50,6 +53,16 @@ describe('caller: hang-up, ring timeout, dial and shell local hang-up send the c
 			// Only the local hang-up (shell) keeps the answered limit; the failure literal sits after the local_hangup disjunct.
 			expect(condition.slice(condition.indexOf(literal))).not.toContain('!voiceCallAnsweredRef.current')
 		}
+	})
+})
+
+describe('ih (b) carrier (J1017): the pre-active end of a shell call arrives on voiceV4Terminal', () => {
+	test('onTerminal sends the pre-active cancel for local_hangup and for voice_accept_or_relay_failed', () => {
+		expect(chat).toContain("if ((detail.cause === 'local_hangup' && !nativeV4ActiveKeyIsCall(")
+		expect(chat).toContain('iOS reports its setup failure as local_hangup (VoiceV4RelayTransport.swift:61)')
+	})
+	test('the pre-active nativeCallHangup is not the carrier (VoiceV4HostCall finish emits it only when active)', () => {
+		expect(chat).toContain('this voiceV4Terminal is its carrier')
 	})
 })
 
@@ -77,12 +90,15 @@ describe('accept-to-active window (J1017, J1025): the connected gate and the pee
 		expect(app).toContain('isBrowserVoiceCallActive(callId, sessionId)')
 		expect(app).toContain('isActive: (callId, sessionId) => connectedForCancel(callId, sessionId, findPhoneCallByIds(')
 		expect(app).not.toContain('isAnswered:')
+			// J1017: the shell's connected gate reads the native active record, not the answered row (set at accept).
+			expect(app).toContain('return Boolean(row) && nativeV4WasActivated(callId, sessionId)')
+			expect(app).toContain("import { nativeV4WasActivated, nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'")
 	})
 	test('the connected gate that drops a peer end also reads the active signal, not the row alone', () => {
 		expect(app).toContain('if (connectedForCancel(signal.callId, signal.sessionId, endRow)) {')
 	})
-	test('the caller can verify the callee cancel against its own retained offer (outgoing store)', () => {
-		expect(app).toContain('retainedOutgoingV4Offer(callId, sessionId)')
+	test('either party verifies the peer cancel against its own retained offer (caller or callee, J1017)', () => {
+		expect(app).toContain('retainedV4OfferForCall(callId, sessionId)')
 	})
 	test('an accepted call not yet active takes the peer cancel of that call (incomingCancelApplies connected state)', () => {
 		expect(chat).toContain('connected: connectedIds')

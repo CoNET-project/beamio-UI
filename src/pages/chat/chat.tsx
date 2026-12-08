@@ -11,7 +11,7 @@ import { formatFingerprintForCompare, readStoredKeyFingerprint, storedKeyFingerp
 import { oneTimeVerifyPromptDue } from "@/services/verifyPrompt"
 import React, { useEffect, useMemo, useRef, useState, useLayoutEffect, useCallback, startTransition, useSyncExternalStore } from "react"
 import { isShellContext } from '@/services/shellContext'
-import { incomingCancelApplies, preconnectCancelDue, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
+import { incomingCancelApplies, nativeV4ActiveKeyIsCall, preconnectCancelDue, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
 import { probeHasSigner } from '@/services/mailboxProbeSigning'
 import { CHAT_WINDOW_INITIAL, anchoredScrollTop, hiddenCount, nextWindowCount, shouldExpandWindow, viewportForScroller, windowTail } from "@/utils/chatWindow"
 import { shortAddressLabel } from "@/utils/accountNameGuard"
@@ -4513,8 +4513,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		voiceControllerRef.current = null
 		// A connected call (answered) ends its system call locally on hang-up (v63 §70). The PWA sends voice_end_v1 itself (controller.end).
 		const wasConnectedHangup = voiceCallAnsweredRef.current
-			// J1025 一: the browser's active signal, read here before finishBrowserVoiceCall clears it (pre-connect cancel judgment only).
-			const wasActiveHangup = browserEnd ? browserEnd.wasActive === true : wasConnectedHangup
+			// J1025 一: the active signal, read here before finishBrowserVoiceCall clears it (pre-connect cancel judgment only).
+			// Shell: the native active key of this call. Answered is set at accept, before active, so it is not the signal here (J1017).
+			const wasActiveHangup = browserEnd ? browserEnd.wasActive === true : nativeV4ActiveKeyIsCall(nativeV4ActiveAppliedRef.current, offerForHangup?.callId, offerForHangup?.sessionId)
 		setVoiceError(null)
 		setVoiceCallConnecting(false)
 		setVoiceCallMinimized(false)
@@ -4665,7 +4666,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const incoming=lookupIncomingVoiceOffer(detail.callId,detail.sessionId)
 			if ((!current || current.proto!==4 || !sameCallId(current.callId,detail.callId) || !sameCallId(current.sessionId,detail.sessionId)) &&
 				(!incoming || incoming.proto!==4)) return
-			if ((detail.cause === 'local_hangup' && !voiceCallAnsweredRef.current || detail.cause === 'voice_accept_or_relay_failed') && current && current.proto === 4 && sameCallId(current.callId, detail.callId) && sameCallId(current.sessionId, detail.sessionId)) {
+			// Pre-connect cancel (J1017, ih (b)): a local hang-up before active, and a setup failure (voice_accept_or_relay_failed, B6 §7),
+			// send it here. iOS reports its setup failure as local_hangup (VoiceV4RelayTransport.swift:61) and emits no pre-active
+			// nativeCallHangup (VoiceV4HostCall finish: only when active), so this voiceV4Terminal is its carrier. The entry.end() path
+			// and this path send once together (claimPreconnectCancelSend).
+			if ((detail.cause === 'local_hangup' && !nativeV4ActiveKeyIsCall(nativeV4ActiveAppliedRef.current, detail.callId, detail.sessionId) || detail.cause === 'voice_accept_or_relay_failed') && current && current.proto === 4 && sameCallId(current.callId, detail.callId) && sameCallId(current.sessionId, detail.sessionId)) {
 				void sendPreconnectCancelRef.current(current, false)
 			}
 			void endVoiceCall('ended',false,{callId:detail.callId,sessionId:detail.sessionId}).then(()=>{

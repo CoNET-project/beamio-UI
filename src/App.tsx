@@ -4,8 +4,8 @@ import { accountPgpKeyIds, switchVoiceV4RecipientAccount } from '@/services/voic
 import { cachedOwnPgpPublic } from '@/services/ownPgpPublic'
 import { isUnknownVoiceProtocolChatType, isV4VoiceSignalText } from '@/utils/voiceCallSignal'
 import type { VoiceCallSignal } from '@/utils/voiceCallSession'
-import { classifyProtectedV4, publishBrowserV4Accept, retainedOutgoingV4Offer } from '@/services/voiceV4Inbox'
-import { nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
+import { classifyProtectedV4, publishBrowserV4Accept, retainedV4OfferForCall } from '@/services/voiceV4Inbox'
+import { nativeV4WasActivated, nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
 import { requestNativeV4Command, requestNativeVoiceBridge } from '@/services/nativeVoiceV4Handoff'
 import { getChatAccessState, subscribeChatAccess } from '@/services/passcode/chatAccessGuard'
 import { confirmV4AnswerUnlock } from '@/services/passcode/uiUnlockNative'
@@ -261,12 +261,13 @@ function ChatAddressDeepLinkRedirect() {
 }
 
 /**
- * J1025 一: whether a call counts as connected for the pre-connect cancel (J1017 / J1019). The shell keeps the answered row
- * (unchanged). In the browser the signal is the worker's voiceV4Active, so an accepted call not yet active still takes its
- * own cancel, and an active call takes none.
+ * J1025 一: whether a call counts as connected for the pre-connect cancel (J1017 / J1019). In the browser the signal is the
+ * worker's voiceV4Active. In the shell it is the native active record of this call (nativeV4WasActivated, the App's mirror of
+ * chat.tsx nativeV4ActiveAppliedRef). The answered row is not used: it is set at accept, before active, so an accepted call not
+ * yet active still takes its own cancel. An active call takes none; an ended call keeps its answer (the record is not reset).
  */
 const connectedForCancel = (callId: string, sessionId: string, row: { status?: string; answeredAt?: unknown } | null | undefined): boolean => {
-	if (isCashTreesNativeWebView()) return row?.status === 'answered' || Boolean(row?.answeredAt)
+	if (isCashTreesNativeWebView()) return Boolean(row) && nativeV4WasActivated(callId, sessionId)
 	return isBrowserVoiceCallActive(callId, sessionId)
 }
 
@@ -2487,10 +2488,10 @@ function AppShell() {
 		// native inbox at once): their offer must not ring the shell again.
 		const voiceCallsEndedInBatch = voiceCallHandlesEndedInBatch(uniqLines, recoverChatSigner, corpusAccountOf(profile))
 		noteVoiceCallsEnded(voiceCallsEndedInBatch)
-		// A cancel is judged against this batch's own verified offers first (either order), then the retained incoming ones, then the caller's own retained outgoing offer (J1017: the callee's accept-to-active cancel reaches the caller).
+		// A cancel is judged against this batch's own verified offers first (either order), then the retained incoming ones, then this device's own retained offer of the call, as caller or callee (J1017: the accept-to-active cancel reaches either party; the callee forgets its incoming offer at accept).
 		const batchOfferLookupFor = batchOfferLookup(verifiedOffersInBatch(uniqLines))
 			const batchOfferFor = (callId: string, sessionId: string): VoiceCallSignal | null =>
-				batchOfferLookupFor(callId, sessionId) ?? (retainedOutgoingV4Offer(callId, sessionId) as unknown as VoiceCallSignal | null)
+				batchOfferLookupFor(callId, sessionId) ?? (retainedV4OfferForCall(callId, sessionId) as unknown as VoiceCallSignal | null)
 
 		const unparseableLines: string[] = []
 

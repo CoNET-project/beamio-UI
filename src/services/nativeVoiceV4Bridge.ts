@@ -27,6 +27,13 @@ const identity = (raw:unknown):Identity|null => {
   return {callId:r.callId,sessionId:r.sessionId,eoa:r.eoa,generation:r.generation}
 }
 const same = (a:Identity,b:Identity):boolean => a.callId===b.callId&&a.sessionId===b.sessionId&&a.eoa===b.eoa&&a.generation===b.generation
+/**
+ * Handles of every call that reached active on this device (J1017 / J1025 一). Never cleared when the call ends, like the chat
+ * page's nativeV4ActiveAppliedRef, which this mirrors for the App: a cancel of a call that was ever active is refused, and the
+ * page's end decision reads the same fact after the call has ended. Keyed by callId and sessionId only.
+ */
+const activatedHandles = new Set<string>()
+const handleKey = (callId: unknown, sessionId: unknown): string => `${String(callId ?? '').trim().toLowerCase()}|${String(sessionId ?? '').trim().toLowerCase()}`
 
 export class NativeVoiceV4Bridge {
   private readyAccount = ''
@@ -241,6 +248,7 @@ export class NativeVoiceV4Bridge {
     if(!id||!r||!c||c.terminal||!this.readyFor(c.eoa)||!same(c,id)||!c.verified||
       (c.eoa===c.offer.to&&!c.sent)||r.phase!=='active') return false
     c.active=true
+    activatedHandles.add(handleKey(c.callId,c.sessionId))
     return true
   }
   isActive(callId:string,sessionId:string,eoa:string,generation:string):boolean {
@@ -273,6 +281,11 @@ export class NativeVoiceV4Bridge {
 }
 
 export const nativeVoiceV4Bridge=new NativeVoiceV4Bridge()
+
+/** Whether this device has ever brought the call (callId, sessionId) to active (see activatedHandles). Not reset at call end. */
+export function nativeV4WasActivated(callId: string, sessionId: string): boolean {
+  return activatedHandles.has(handleKey(callId, sessionId))
+}
 
 /** Installed at boot, before a chat page or the account profile has mounted. */
 export function installNativeVoiceV4ReadyListener():()=>void {

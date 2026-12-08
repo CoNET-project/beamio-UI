@@ -166,3 +166,15 @@ export function incomingCancelApplies(
 	if (state.accepting && sameCall(state.acceptingIds)) return true
 	return sameCall(state.connected)
 }
+
+/**
+ * Whether the chat page's shell active key (`eoa:callId:sessionId:generation`, chat.tsx nativeV4ActiveAppliedRef, set when the
+ * native host reports active) belongs to these handles (J1017 / J1025 一). Both handles must match. The key is not reset when
+ * the call ends, so the page's end decision still sees a call that was active. The answered row is not the active signal:
+ * it is set at accept, before active.
+ */
+export function nativeV4ActiveKeyIsCall(key: string, callId: unknown, sessionId: unknown): boolean {
+	const parts = String(key || '').split(':')
+	if (parts.length !== 4 || !callId || !sessionId) return false
+	return sameCallId(parts[1], callId) && sameCallId(parts[2], sessionId)
+}

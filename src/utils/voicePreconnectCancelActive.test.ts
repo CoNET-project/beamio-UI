@@ -1,11 +1,14 @@
 /**
  * @jest-environment node
  *
- * J1017 / J1025 四：the verified pre-connect cancel in the accept-to-active window, both directions.
+ * J1017 / J1025 四: the verified pre-connect cancel in the accept-to-active window, both directions.
  * - Before active (accepted, not yet media-active) the cancel of THIS call from the peer is accepted and ends the call.
  * - Once active, the same cancel is refused (an active call is only ended by authenticated media).
  * - Any other party, another call's handles, or a cancel addressed elsewhere is refused.
- * Real EIP-191 signatures; no key is stored.
+ *
+ * Production order at accept (chat.tsx forgets the incoming offer): the incoming store no longer holds the offer, and the
+ * device's own retained copy answers the lookup (voiceV4Inbox retainedV4OfferForCall). The real retained state is exercised in
+ * voiceV4Inbox.test.ts; here that copy is supplied through offerFor. Real EIP-191 signatures; no key is stored.
  */
 jest.mock('@/services/beamioTagWorkerBridge', () => ({}), { virtual: true })
 jest.mock('./cashTreesNativePwaLog', () => ({ publishNativePwaLog: () => {} }))
@@ -30,10 +33,17 @@ function offerOf(caller: string, callee: string, callId = CALL, sessionId = SESS
 	} as unknown as VoiceCallSignal
 }
 
-function retain(caller: string, callee: string): VoiceCallSignal {
+/** The page's accept: the incoming offer is remembered, then forgotten (chat.tsx accept). Returns the offer for the retained copy. */
+function acceptedOffer(caller: string, callee: string): VoiceCallSignal {
 	const offer = offerOf(caller, callee)
 	rememberIncomingVoiceOffer(offer)
+	forgetIncomingVoiceOffer(CALL, SESSION)
 	return offer
+}
+
+/** The device's retained copy for this call, as the App's batch lookup supplies it once the incoming store has forgotten it. */
+function retainedCopy(offer: VoiceCallSignal): (callId: string, sessionId: string) => VoiceCallSignal | null {
+	return (callId, sessionId) => (callId === CALL && sessionId === SESSION ? offer : null)
 }
 
 async function line(signer: Wallet, text: string, envFrom = signer.address): Promise<string> {
@@ -50,12 +60,14 @@ afterEach(() => {
 })
 
 describe('accept-to-active window: the peer cancel of this call is accepted before active', () => {
-	test('the caller hung up after accept: the callee (not active yet) accepts and ends the call', async () => {
+	test('the caller hung up after accept: the callee (not active yet) accepts the cancel after forget and ends the call', async () => {
 		const caller = Wallet.createRandom()
 		const callee = Wallet.createRandom()
-		retain(caller.address, callee.address)
+		const offer = acceptedOffer(caller.address, callee.address)
 		const raw = await line(caller, cancelText(caller.address, callee.address))
-		expect(verifiedPreconnectCancelFromLine(raw, { localAddress: callee.address, isActive: () => false })).not.toBeNull()
+		expect(verifiedPreconnectCancelFromLine(raw, {
+			localAddress: callee.address, isActive: () => false, offerFor: retainedCopy(offer),
+		})).not.toBeNull()
 	})
 
 	test('the callee hung up after accept: the caller (not active yet) accepts the cancel of its own offer', async () => {
@@ -73,15 +85,17 @@ describe('accept-to-active window: the peer cancel of this call is accepted befo
 })
 
 describe('once active, the same cancel is refused from either side', () => {
-	test('a callee-side cancel on an active call is refused', async () => {
+	test('the caller cancel on an active call is refused at the callee', async () => {
 		const caller = Wallet.createRandom()
 		const callee = Wallet.createRandom()
-		retain(caller.address, callee.address)
+		const offer = acceptedOffer(caller.address, callee.address)
 		const raw = await line(caller, cancelText(caller.address, callee.address))
-		expect(verifiedPreconnectCancelFromLine(raw, { localAddress: callee.address, isActive: () => true })).toBeNull()
+		expect(verifiedPreconnectCancelFromLine(raw, {
+			localAddress: callee.address, isActive: () => true, offerFor: retainedCopy(offer),
+		})).toBeNull()
 	})
 
-	test('a caller-side cancel on an active call is refused', async () => {
+	test('the callee cancel on an active call is refused at the caller', async () => {
 		const caller = Wallet.createRandom()
 		const callee = Wallet.createRandom()
 		const offer = offerOf(caller.address, callee.address)
@@ -97,25 +111,31 @@ describe('negative controls: parties, handles and addressing are still checked',
 		const caller = Wallet.createRandom()
 		const callee = Wallet.createRandom()
 		const other = Wallet.createRandom()
-		retain(caller.address, callee.address)
+		const offer = acceptedOffer(caller.address, callee.address)
 		const raw = await line(other, cancelText(other.address, callee.address))
-		expect(verifiedPreconnectCancelFromLine(raw, { localAddress: callee.address, isActive: () => false })).toBeNull()
+		expect(verifiedPreconnectCancelFromLine(raw, {
+			localAddress: callee.address, isActive: () => false, offerFor: retainedCopy(offer),
+		})).toBeNull()
 	})
 
 	test('a cancel from the peer for another call (other sessionId) is refused', async () => {
 		const caller = Wallet.createRandom()
 		const callee = Wallet.createRandom()
-		retain(caller.address, callee.address)
+		const offer = acceptedOffer(caller.address, callee.address)
 		const raw = await line(caller, cancelText(caller.address, callee.address, CALL, 'c'.repeat(32)))
-		expect(verifiedPreconnectCancelFromLine(raw, { localAddress: callee.address, isActive: () => false })).toBeNull()
+		expect(verifiedPreconnectCancelFromLine(raw, {
+			localAddress: callee.address, isActive: () => false, offerFor: retainedCopy(offer),
+		})).toBeNull()
 	})
 
 	test('a cancel addressed to another account, not to this call, is refused', async () => {
 		const caller = Wallet.createRandom()
 		const callee = Wallet.createRandom()
 		const elsewhere = Wallet.createRandom()
-		retain(caller.address, callee.address)
+		const offer = acceptedOffer(caller.address, callee.address)
 		const raw = await line(caller, cancelText(caller.address, elsewhere.address))
-		expect(verifiedPreconnectCancelFromLine(raw, { localAddress: callee.address, isActive: () => false })).toBeNull()
+		expect(verifiedPreconnectCancelFromLine(raw, {
+			localAddress: callee.address, isActive: () => false, offerFor: retainedCopy(offer),
+		})).toBeNull()
 	})
 })

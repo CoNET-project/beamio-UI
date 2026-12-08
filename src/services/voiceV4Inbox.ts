@@ -40,12 +40,17 @@ export function pendingBrowserV4Accept(callId?: string, sessionId?: string): V4A
 }
 
 /**
- * The caller's own retained outgoing offer for these handles (J1017 / J1025 四: the caller verifies the callee's
- * accept-to-active cancel against it). An incoming retained offer is never returned here.
+ * The offer this device retained for these handles, while this device is one of its two parties (J1017 / J1025 四: either
+ * party verifies the peer's accept-to-active cancel against it). The caller keeps its outgoing offer; the callee keeps its
+ * accepted incoming offer after the page forgets it at accept (chat.tsx), so a cancel from the caller still verifies.
+ * Both handles must match. An offer retained for another call, or for a device that is neither party, is never returned.
  */
-export function retainedOutgoingV4Offer(callId: string, sessionId: string): V4Offer | null {
-  if (!current || current.local !== current.offer.from || current.peer !== current.offer.to) return null
-  return current.offer.callId === callId && current.offer.sessionId === sessionId ? current.offer : null
+export function retainedV4OfferForCall(callId: string, sessionId: string): V4Offer | null {
+  if (!current) return null
+  const { offer, local, peer } = current
+  const oneOfParties = (local === offer.from && peer === offer.to) || (local === offer.to && peer === offer.from)
+  if (!oneOfParties) return null
+  return offer.callId === callId && offer.sessionId === sessionId ? offer : null
 }
 
 type ProtectedV4Disposition = {kind:'chat' | 'retired' | 'rejected'} | {kind:'signal'; signal:V4Accept | V4Control}

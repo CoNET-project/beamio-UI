@@ -5,11 +5,15 @@ import { Wallet, getAddress } from 'ethers'
 import { createMessage, encrypt, readKey } from 'openpgp'
 import { createBrowserVoiceEphemeralV4 } from './voiceEphemeralV4'
 import { createOfferV4, createAcceptV4, encryptForPeerTemporary } from './voiceV4Flow'
-import { retainOutgoingV4, classifyProtectedV4, forgetOutgoingV4, publishBrowserV4Accept, pendingBrowserV4Accept, VOICE_V4_SIGNAL_AVAILABLE } from './voiceV4Inbox'
+import { retainOutgoingV4, retainIncomingV4, retainedV4OfferForCall, classifyProtectedV4, forgetOutgoingV4, publishBrowserV4Accept, pendingBrowserV4Accept, VOICE_V4_SIGNAL_AVAILABLE } from './voiceV4Inbox'
+import { makePreconnectCancelSignal, verifiedPreconnectCancelFromLine, type VoiceCallSignal } from '@/utils/voiceCallSession'
 import { rememberVoiceV4Recipients, switchVoiceV4RecipientAccount } from './voiceV4RecipientKeys'
 import { nativeVoiceV4Bridge } from './nativeVoiceV4Bridge'
 import { requestNativeVoiceBridge } from './nativeVoiceV4Handoff'
 jest.mock('./nativeVoiceV4Handoff',()=>({requestNativeVoiceBridge:jest.fn()}))
+jest.mock('@/services/beamioTagWorkerBridge', () => ({}), { virtual: true })
+jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: () => {} }))
+jest.mock('@/utils/cashTreesNativeNfc', () => ({ dispatchNativeSystemCallAction: jest.fn() }))
 if(!(globalThis as {crypto?:unknown}).crypto)(globalThis as {crypto?:unknown}).crypto=webcrypto
 Object.assign(globalThis, runInThisContext('({ DOMException, structuredClone })'))
 const { IDBFactory } = require('fake-indexeddb') as typeof import('fake-indexeddb')
@@ -247,4 +251,29 @@ test('5A: a different recovered address is refused, checksum or lowercase', asyn
   expect(await classifyProtectedV4(ringArmor, getAddress(stranger), offer.from, now + 1_000)).toEqual({ kind: 'rejected' })
   expect(await classifyProtectedV4(ringArmor, stranger.toLowerCase(), offer.from, now + 1_000)).toEqual({ kind: 'rejected' })
   forgetOutgoingV4(offer.callId)
+})
+
+test('J1017 / J1025 四: the callee keeps its accepted offer after the page forgets it; the caller cancel verifies, active refuses', async () => {
+  const ca = createBrowserVoiceEphemeralV4(), cb = createBrowserVoiceEphemeralV4(), now = Date.now()
+  const offer = await createOfferV4(sign(caller), callee.address, ca, now)
+  const accept = await createAcceptV4(sign(callee), offer, cb, { ev: 'TESTRELAY3', eV: 'TESTRELAY4' }, now + 1_000)
+  const detachOriginStore = attachOriginStore()
+  try {
+    // chat.tsx forgets the incoming offer at accept (the incoming store is empty here); only the retained copy remains.
+    switchVoiceV4RecipientAccount(accept.from)
+    expect(await retainIncomingV4(offer, accept, cb)).toBe(true)
+    expect(retainedV4OfferForCall(offer.callId, offer.sessionId)).toEqual(offer)
+    expect(retainedV4OfferForCall(offer.callId, 'f'.repeat(32))).toBeNull()
+    expect(retainedV4OfferForCall('e'.repeat(32), offer.sessionId)).toBeNull()
+    const text = JSON.stringify(makePreconnectCancelSignal({
+      callId: offer.callId, sessionId: offer.sessionId, from: caller.address, to: callee.address, expiresAt: Date.now() + 900_000,
+    }))
+    const raw = JSON.stringify({ timestamp: Date.now(), text, from: caller.address, signMessage: await caller.signMessage(text) })
+    const offerFor = (callId: string, sessionId: string) => retainedV4OfferForCall(callId, sessionId) as unknown as VoiceCallSignal | null
+    expect(verifiedPreconnectCancelFromLine(raw, { localAddress: callee.address, isActive: () => false, offerFor })).not.toBeNull()
+    expect(verifiedPreconnectCancelFromLine(raw, { localAddress: callee.address, isActive: () => true, offerFor })).toBeNull()
+  } finally {
+    forgetOutgoingV4(offer.callId)
+    detachOriginStore()
+  }
 })
