@@ -389,3 +389,26 @@ describe('the G1 local home keeps its account and an address_mismatch from the i
 		expect(screen.getByText('SETTINGS-PAGE')).toBeTruthy()
 	})
 })
+
+/**
+ * S16 evidence 2 (test only, D318, R3): after an unlocked answer for another account, does the gate still send the ready event?
+ * Synthetic values only. Evidence 1 (no persisted address, the phrase still reaches the shell over pwaWalletSync) is pinned in
+ * services/s16NoKeyHandoff.test.ts: the first-home sync runs from Home, which this harness does not mount.
+ */
+describe('S16 evidence 2: an unlocked answer for another account', () => {
+	const g = globalThis as Record<string, any>
+	beforeEach(() => {
+		g.__reachArgs = []
+	})
+
+	it('S16-2 unlockedOtherAccountStillSendsReady: the local home (EOA_NATIVE) is answered unlocked for EOA_OLD and the ready event is still sent', async () => {
+		g.__idbPage = { status: 'empty' }
+		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
+		g.__reachMode = undefined
+		g.__reachUnlocked = EOA_OLD
+		renderAt('/settings')
+		await waitFor(() => expect(screen.getByText('SETTINGS-PAGE')).toBeTruthy(), { timeout: 3000 })
+		await waitFor(() => expect(g.__reachArgs).toContain(EOA_NATIVE), { timeout: 3000 })
+		await waitFor(() => expect(g.__readyEvents).toBeGreaterThanOrEqual(1), { timeout: 3000 })
+	})
+})
