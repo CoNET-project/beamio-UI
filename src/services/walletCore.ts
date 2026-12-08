@@ -21,7 +21,7 @@ import { sha256 } from '@noble/hashes/sha256'
 import { hkdf } from '@noble/hashes/hkdf'
 import { ethers } from 'ethers'
 import type { PrivateKey } from 'openpgp'
-import { buildRegiestChatRouteMessage, openLegacyPgpBlob, openPgpBlobV2, sealLegacyPgpBlob, sealPgpBlobV2 } from './pgpBlob'
+import { PgpTextError, buildRegiestChatRouteMessage, openLegacyPgpBlob, openPgpBlobV2, sealLegacyPgpBlob, sealPgpBlobV2 } from './pgpBlob'
 import { checkGossipMessage, type GossipRejectCode } from './gossipSign'
 
 /** OpenPGP is loaded on first use, so modules that never decrypt do not load it. */
@@ -257,7 +257,9 @@ export class WalletCore {
 			for (const password of legacyPasswordForms(key)) {
 				try {
 					return await openLegacyPgpBlob(blob, password)
-				} catch {
+				} catch (ex) {
+					// J832: this form opened the blob (the GCM tag checked) but the plaintext is not text. The text error is kept, not pgp_failed.
+					if (ex instanceof PgpTextError) throw ex
 					/* try the next form */
 				}
 			}
