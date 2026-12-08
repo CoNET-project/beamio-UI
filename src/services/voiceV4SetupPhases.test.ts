@@ -244,3 +244,29 @@ describe('B6 §5 step 5: ready goes only to the announced relay', () => {
     expect(s.emitTerminal.mock.calls[0][0].cause).not.toBe('connection_lost')
   })
 })
+
+describe('B6 §5 step 5 and §6: a refused send never changes the node', () => {
+  it('a refused build-time probe returns false and never switches to another node (B6 §5 step 5)', async () => {
+    const s = makeSession('caller', 'RELAY-A')
+    s.signed = async () => new Uint8Array(4)
+    const candidates = jest.spyOn(s, 'candidates')
+    s.post = jest.fn(async () => 'refused')
+    expect(await s.readyProbe('voice', liveScope())).toBe(false)
+    expect(s.post).toHaveBeenCalledTimes(1)
+    expect(s.post.mock.calls[0][1].domain).toBe('RELAY-A')
+    expect(candidates.mock.calls.some((c: unknown[]) => c[1] === '')).toBe(false)
+  })
+
+  it('an in-call send that is refused keeps the announced relay and posts the next send to it (B6 §6)', async () => {
+    const s = makeSession('caller', 'RELAY-A')
+    const relayA = s.remote.voice.relay
+    const candidates = jest.spyOn(s, 'candidates')
+    s.post = jest.fn(async () => 'refused')
+    expect(await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot, false)).toBe('refused')
+    expect(s.remote.voice.relay).toBe(relayA)
+    expect(await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot, false)).toBe('refused')
+    expect(s.post.mock.calls.length).toBe(2)
+    expect(s.post.mock.calls.every((c: unknown[]) => (c[1] as { domain: string }).domain === 'RELAY-A')).toBe(true)
+    expect(candidates.mock.calls.some((c: unknown[]) => c[1] === '')).toBe(false)
+  })
+})
