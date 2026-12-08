@@ -37,6 +37,25 @@ describe('J1017 Q2c: a caller still ringing ends on the callee cancel of that sa
 	})
 })
 
+// J1155 ⑤ (receiver, caller side): the caller whose accept was applied, not yet active, is "connected" on the page (chat.tsx connectedIds).
+// The callee's 建通中 cancel of that same call ends it; the callee side is pinned in preconnectCancelSend.test.ts (accepting Y).
+describe('J1155 ⑤: the answered caller, not yet active, takes the 建通中 cancel of its own call', () => {
+	const answeredCaller = (ids: { callId: string; sessionId: string } | null): CancelState =>
+		({ ringing: false, accepting: false, acceptingIds: null, connected: ids, dialing: null }) as CancelState
+
+	test('the answered caller takes the cancel of its own call', () => {
+		expect(incomingCancelApplies(answeredCaller(Y), Y)).toBe(true)
+	})
+
+	test('the answered caller ignores the cancel of another call', () => {
+		expect(incomingCancelApplies(answeredCaller(Y), X)).toBe(false)
+	})
+
+	test('negative control: nothing answered or connected, the cancel does not apply', () => {
+		expect(incomingCancelApplies(answeredCaller(null), Y)).toBe(false)
+	})
+})
+
 describe('J1017 d: a caller that has received the accept, not yet active, hangs up: one cancel, no row filter', () => {
 	const PEER = '0x' + '2'.repeat(40)
 	const mockSend = jest.fn<Promise<boolean>, unknown[]>()
