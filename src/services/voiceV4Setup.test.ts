@@ -215,7 +215,14 @@ test('a stalled video round keeps its original entry roster while audio refreshe
 	}
 	const unauthorizedBody = jest.fn(async () => '{"ok":true}')
 	const failed = { ok: false, status: 401, redirected: false, text: unauthorizedBody } as Response
-	// Video listens (SSE) are recorded per entry: the first one is held, later ones fail, so the round moves on.
+	// B6 §5: a listen that answers target_voice_session_not_found moves to the next entry of the same relay.
+	const notFound = () => ({ ok: true, redirected: false, body: new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode('data: {"ok":false,"error":"target_voice_session_not_found"}\r\n\r\n'))
+			controller.close()
+		},
+	}) } as Response)
+	// Video listens are recorded per entry: the first is held until the audio refresh, then answers not_found.
 	const listenEntries: string[] = []
 	let voiceFailed = false
 	let releaseListen!: (response: Response) => void
@@ -247,12 +254,13 @@ test('a stalled video round keeps its original entry roster while audio refreshe
 		for (let i = 0; i < 800 && !refreshed.mock.calls.length; i++) await wait(5)
 		// Audio refresh happened while the video round was held.
 		expect(refreshed).toHaveBeenCalled()
+		expect(voiceFailed).toBe(true)
 		await wait(30)
-		releaseListen(failed)
+		releaseListen(notFound())
 		for (let i = 0; i < 400 && listenEntries.length < 4; i++) await wait(5)
 		expect(listenEntries.length).toBeGreaterThanOrEqual(4)
-		// The in-flight round draws only from its original roster minus the relay (entrya): entryb, entryc, entryd.
-		for (const entry of listenEntries.slice(0, 3)) expect(['entryb', 'entryc', 'entryd']).toContain(entry)
+		// B6 §5: not_found on entryb moves on to the next entries of the same relay, in order: entryc, then entryd.
+		expect(listenEntries.slice(0, 3)).toEqual(['entryb', 'entryc', 'entryd'])
 		// A live re-read would offer entrye as the next untried entry; the held round must not.
 		expect(listenEntries[3]).not.toBe('entrye')
 		// Only the entry changes: the announced video relay node stays the same.
