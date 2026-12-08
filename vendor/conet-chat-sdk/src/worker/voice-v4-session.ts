@@ -43,12 +43,12 @@ const pageControl = (v:unknown, callId:string):boolean => {
 const channels = ['voice', 'video'] as const
 const transportTimeout = 12_000
 type Delivery = 'accepted' | 'missing' | 'refused' | 'unavailable'
-/** Relay answers whose outcome is unknown and retryable (J1113 F2, J1116); only voice_temp_reused refuses outright. */
+/** Relay answers whose outcome is unknown and retryable; only voice_temp_reused refuses outright. */
 const RETRYABLE_DELIVERY_ERRORS: ReadonlySet<string> = new Set([
   'unavailable', 'no_route', 'target_voice_session_closed', 'session_conflict', 'pool_full',
 ])
 
-/** The refusal code a listen answers in its body (JSON without SSE framing), or undefined. J1116. */
+/** The refusal code a listen answers in its body (JSON without SSE framing), or undefined. */
 function listenRefusal(rest: string): string | undefined {
   const text = rest.trim()
   if (!text.startsWith('{')) return undefined
@@ -249,13 +249,13 @@ export class VoiceV4Session {
     }, 1000)
     this.setupScope = null
     scope.release()
-    // J1025 一: the active signal reaches the page once, here only (never on a repeat, a terminal or a failed setup).
+    // The active signal reaches the page once, here only (never on a repeat, a terminal or a failed setup).
     this.emitActive?.({ eoa: this.cfg.self, callId: this.cfg.callId, sessionId: this.cfg.sessionId, generation: this.own.voice.wire.sid })
   }
 
   /**
    * A setup that fails after phase A ends with the setup-failure cause (PWA-internal; never connection_lost).
-   * J1116 and J1169 (a) are the exception: voice_temp_reused ends the setup at once with connection_lost.
+   * voice_temp_reused is the exception: it ends the setup at once with connection_lost.
    */
   private failSetup(cause: VoiceV4Terminal['cause'] = 'voice_accept_or_relay_failed'): void {
     if (this.stopped || this.active) return
@@ -381,12 +381,12 @@ export class VoiceV4Session {
         const body = JSON.parse(text) as { ok?: unknown; error?: unknown } | null
         if (body?.ok === true) return 'accepted'
         if (body?.ok === false && typeof body.error === 'string') {
-          // J1113 F2 / J1116: these outcomes are unknown, so the send retries at the next entry.
+          // These outcomes are unknown, so the send retries at the next entry.
           if (RETRYABLE_DELIVERY_ERRORS.has(body.error)) continue
-          // J1116: voice_temp_reused is the only explicit refusal; not_found keeps its own result.
+          // voice_temp_reused is the only explicit refusal; not_found keeps its own result.
           if (body.error === 'voice_temp_reused') return 'refused'
           if (body.error === 'target_voice_session_not_found') return 'missing'
-          // J1129: an unrecognized code is not a refusal; it waits for the setup deadline, as unavailable does.
+          // An unrecognized code is not a refusal; it waits for the setup deadline, as unavailable does.
           return 'unavailable'
         }
       } catch { /* Transport failure or malformed response is unavailable. */ }
@@ -435,7 +435,7 @@ export class VoiceV4Session {
     return false
   }
 
-  /** J1113 F1: ask the relay that may still hold this sid's listen to drop it (unsigned voice_unlisten, via entry). */
+  /** Ask the relay that may still hold this sid's listen to drop it (unsigned voice_unlisten, via entry). */
   private async unlisten(which: Kind, relay: NodeInfo, entry: NodeInfo, scope: Budget, snapshot: RouteSnapshot): Promise<boolean> {
     const url = conetNodeUrl(entry.domain)
     if (!url) return false
@@ -475,7 +475,7 @@ export class VoiceV4Session {
     try {
       const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
       if (!attempt.current() || !this.eligible(snapshot, entry) || !this.eligible(snapshot, relay)) return false
-      // J1113 F1: a listen already sent for this sid may still hold its session at the old relay (the SI answers
+      // A listen already sent for this sid may still hold its session at the old relay (the SI answers
       // session_conflict to a re-listen), so that relay gets voice_unlisten first; no listen goes out without it.
       if (channel.listenedRelay && !await this.unlisten(which, channel.listenedRelay, entry, attempt, snapshot)) return false
       channel.listenedRelay = relay
@@ -488,7 +488,7 @@ export class VoiceV4Session {
       const body = response.body
       const ok = await within(attempt.signal, () => new Promise<boolean>(resolve => {
         void this.readSse(which, body, stream, attempt, (done, refusal) => {
-          // J1116 / J1169 (a): a listen answered voice_temp_reused ends the setup at once.
+          // A listen answered voice_temp_reused ends the setup at once.
           if (refusal === 'voice_temp_reused') this.failSetup('connection_lost')
           resolve(done)
         }).catch(() => resolve(false))
@@ -612,7 +612,7 @@ export class VoiceV4Session {
       for (let attempt = 0; scope.current(); attempt++) {
         const result = await this.sendTo(which, literal, scope, true, relay)
         if (result === 'accepted') return true
-        // J1116 / J1169 (a): a refused probe ends the setup at once, without waiting for the other channel.
+        // A refused probe ends the setup at once, without waiting for the other channel.
         if (result === 'refused') { this.failSetup('connection_lost'); return false }
         await delay(Math.min(8000, 1000 * 2 ** attempt), scope)
         await this.refresh(scope)

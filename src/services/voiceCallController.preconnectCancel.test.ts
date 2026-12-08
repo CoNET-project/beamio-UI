@@ -100,7 +100,7 @@ beforeEach(() => {
 	;(browserVoiceEphemeralV4.forget as jest.Mock).mockResolvedValue(undefined)
 })
 
-describe('callee: the decline control is sent with NoPush (J1127 F5)', () => {
+describe('callee: the decline control is sent with NoPush', () => {
 	it('voice_call_reject_v1 is sent with beamioNoPush true, to the announced route', async () => {
 		;(verifyOfferV4 as jest.Mock).mockResolvedValue(true)
 		;(encryptForPeerTemporary as jest.Mock).mockResolvedValue('REJECT-ARMOR')
@@ -159,7 +159,7 @@ describe('caller: an offer ended after it reached the relay, before any accept',
 	})
 })
 
-describe('callee: a call that ends while its accept is being sent (J1155 ②, G2)', () => {
+describe('callee: a call that ends while its accept is being sent', () => {
 	function incomingOffer(): Record<string, unknown> {
 		return { ...fakeOffer(), from: PEER.toLowerCase(), to: CALLER.toLowerCase() }
 	}
@@ -234,7 +234,7 @@ describe('callee: a call that ends while its accept is being sent (J1155 ②, G2
 		expect(sendMessage).toHaveBeenCalledTimes(1)
 	})
 
-	it('receiver: the caller verifies the callee end sent during the accept, and its call ends at once (J1155 R5-1)', async () => {
+	it('receiver: the caller verifies the callee end sent during the accept, and its call ends at once', async () => {
 		// The caller is the peer of this callee: its own offer, retained, not yet active. Other ids keep this case off the claim of the cases above.
 		const callerAddr = new Wallet('0x' + '33'.repeat(32)).address.toLowerCase()
 		const callId = 'ef'.repeat(16)

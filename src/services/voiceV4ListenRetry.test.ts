@@ -186,8 +186,8 @@ function installRelays(keys:Fixture['keys']):RelayHarness{
   return h
 }
 
-describe('voice V4 listen retry (J1113 F1, J1116)',()=>{
-  test('F1: a re-listen after a dropped voice SSE sends voice_unlisten to the old relay before listening',async()=>{
+describe('voice V4 listen retry',()=>{
+  test('a re-listen after a dropped voice SSE sends voice_unlisten to the old relay before listening',async()=>{
     const f=await buildFixture()
     const relay=installRelays(f.keys)
     const session=new VoiceV4Session(f.calleeCfg,f.nodes,f.callee.address,s=>f.callee.signMessage(s),()=>{})
@@ -209,7 +209,7 @@ describe('voice V4 listen retry (J1113 F1, J1116)',()=>{
     }
   })
 
-  test('F1: no listen goes out while the voice_unlisten to the old relay keeps failing',async()=>{
+  test('no listen goes out while the voice_unlisten to the old relay keeps failing',async()=>{
     const f=await buildFixture()
     const relay=installRelays(f.keys)
     const session=new VoiceV4Session(f.calleeCfg,f.nodes,f.callee.address,s=>f.callee.signMessage(s),()=>{})
@@ -231,7 +231,7 @@ describe('voice V4 listen retry (J1113 F1, J1116)',()=>{
     }
   })
 
-  test('F2: a listen answered session_conflict is retried only after voice_unlisten',async()=>{
+  test('a listen answered session_conflict is retried only after voice_unlisten',async()=>{
     const f=await buildFixture()
     const relay=installRelays(f.keys)
     const session=new VoiceV4Session(f.calleeCfg,f.nodes,f.callee.address,s=>f.callee.signMessage(s),()=>{})
@@ -251,7 +251,7 @@ describe('voice V4 listen retry (J1113 F1, J1116)',()=>{
     }
   })
 
-  test('F2: a listen answered pool_full is retried after backoff, each retry preceded by voice_unlisten',async()=>{
+  test('a listen answered pool_full is retried after backoff, each retry preceded by voice_unlisten',async()=>{
     const f=await buildFixture()
     const relay=installRelays(f.keys)
     const session=new VoiceV4Session(f.calleeCfg,f.nodes,f.callee.address,s=>f.callee.signMessage(s),()=>{})
@@ -276,10 +276,10 @@ describe('voice V4 listen retry (J1113 F1, J1116)',()=>{
 })
 
 /**
- * J1148 ⑥ (pf3 receipt): the unlisten count is pinned per retry and per send.
+ * The unlisten count is pinned per retry and per send.
  * With nodes [keys[0], keys[1]] the announced relay keys[0] has the single entry keys[1], so the second round is a same-entry retry.
  */
-describe('voice V4 unlisten count per retry and per send (J1113 F1/F2, J1148 ⑥)',()=>{
+describe('voice V4 unlisten count per retry and per send',()=>{
   test('same-entry retry: each re-listen is preceded by exactly one voice_unlisten',async()=>{
     const f=await buildFixture()
     const relay=installRelays(f.keys)
@@ -322,7 +322,7 @@ describe('voice V4 unlisten count per retry and per send (J1113 F1/F2, J1148 ⑥
   })
 })
 
-describe('voice V4 listen refusal voice_temp_reused ends the setup at once (J1116, J1169 a)',()=>{
+describe('voice V4 listen refusal voice_temp_reused ends the setup at once',()=>{
   test('voice_temp_reused answered to a listen ends the setup with connection_lost, not at the 60 s deadline',async()=>{
     const f=await buildFixture()
     const relay=installRelays(f.keys)
@@ -346,7 +346,7 @@ describe('voice V4 listen refusal voice_temp_reused ends the setup at once (J111
   })
 })
 
-describe('voice V4 unrecognized send refusal waits for the deadline (J1129)',()=>{
+describe('voice V4 unrecognized send refusal waits for the deadline',()=>{
   test('a send answered an unrecognized code is unavailable after one POST, never an immediate refusal',async()=>{
     const f=await buildFixture()
     const session=new VoiceV4Session(f.calleeCfg,f.nodes,f.callee.address,s=>f.callee.signMessage(s),()=>{})
@@ -367,7 +367,7 @@ describe('voice V4 unrecognized send refusal waits for the deadline (J1129)',()=
   })
 })
 
-/** J1113 F2 and J1116 on the send path: only voice_temp_reused is an explicit refusal; the others retry at the next entry. */
+/** On the send path only voice_temp_reused is an explicit refusal; the others retry at the next entry. */
 const SEND_CASES:Array<[string,'accepted'|'refused'|'missing',number]>=[
   ['no_route','accepted',2],
   ['target_voice_session_closed','accepted',2],
@@ -378,7 +378,7 @@ const SEND_CASES:Array<[string,'accepted'|'refused'|'missing',number]>=[
   ['target_voice_session_not_found','missing',1],
 ]
 
-describe('voice V4 send delivery classification (J1113 F2, J1116)',()=>{
+describe('voice V4 send delivery classification',()=>{
   test.each(SEND_CASES)('send answered %s gives %s after %i POST(s)',async(code,result,posts)=>{
     const f=await buildFixture()
     const session=new VoiceV4Session(f.calleeCfg,f.nodes,f.callee.address,s=>f.callee.signMessage(s),()=>{})

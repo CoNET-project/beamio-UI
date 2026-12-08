@@ -310,7 +310,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			if (ended) return null
 			const sent=await sendMessage(options.peerPgp,armor,options.privateKey,allowedNodes,
 				{recipientRouteArmored:options.peerRoute})
-			// J1155 R5-1: the accept is already on the wire; a call ended during that send sends the plaintext pre-connect cancel (§5A), once, through the page's claim.
+			// The accept is already on the wire; a call ended during that send sends the plaintext pre-connect cancel (§5A), once, through the page's claim.
 				if (sent && ended) await sendPreconnectCancelOnce({
 					offer: { callId: verified.callId, sessionId: verified.sessionId, to: verified.from, expiresAt: verified.expiresAt },
 					privateKey: options.privateKey, chats: undefined, nodes: allowedNodes, callRows: null, shell: false,

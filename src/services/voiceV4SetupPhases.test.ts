@@ -245,7 +245,7 @@ describe('B6 §5 step 5: ready goes only to the announced relay', () => {
   })
 })
 
-describe('J1116 / J1169 (a): voice_temp_reused on the setup probe ends the setup at once', () => {
+describe('voice_temp_reused on the setup probe ends the setup at once', () => {
   it('one refused probe ends the setup with connection_lost while the other channel still retries', async () => {
     const s = makeSession('caller', 'RELAY-A')
     s.signed = async () => new Uint8Array(4)
