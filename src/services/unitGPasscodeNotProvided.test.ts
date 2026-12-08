@@ -144,7 +144,7 @@ describe('unit g: AppEntryGate pending sync (rev: a native answer, never a landi
 
 	it('local valid mnemonic: the home is entered before any native read, so a native passcode answer cannot change it', () => {
 		const home = gate.indexOf("if (first.kind === 'valid') {")
-		const homeEnter = gate.indexOf('applyLocalWallet(first.eoa, ', home)
+		const homeEnter = gate.indexOf('applyLocalWallet(mnemonicEoa(first.phrase)', home)
 		const preread = gate.indexOf('await readPrereadCapped(reqId)', home)
 		const walletStatus = gate.indexOf('queryNativeWalletStatus', home)
 		expect(home).toBeGreaterThan(0)
