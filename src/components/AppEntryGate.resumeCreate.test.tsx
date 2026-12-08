@@ -186,10 +186,6 @@ jest.mock('@/services/nativeRecovery', () => ({
 		;(globalThis as { __calls?: { walletStatus: number } }).__calls!.walletStatus += 1
 		return { status: (globalThis as { __walletStatus?: string }).__walletStatus ?? 'no_key' }
 	},
-	nativeRecoveryOpen: jest.fn(),
-	onNativeRecoveryResult: jest.fn(() => () => undefined),
-	recoveryOpenErrorKey: () => '',
-	nativeRecoveryCopyKey: () => null,
 	queryNativeWalletState: jest.fn(async () => ({ status: 'unknown' })),
 	queryNativePasscodeStatus: async () => {
 		;(globalThis as { __calls?: { passcode: number } }).__calls!.passcode += 1

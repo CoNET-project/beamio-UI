@@ -1,6 +1,6 @@
 /**
  * The unavailable screen for needs_native_recovery (spec r2.3 item 41, rule (b) 2026-11-16). The native import entry is retired:
- * the screen offers the recovery-code entry (nativeRecoveryOpen) as its only action, and no source calls openNativeKeyImport or the
+ * the screen offers the recovery-code entry as its only action, and no source calls openNativeKeyImport or the
  * nativeImportOpen command. Rewritten from the import-first guide: the earlier assertions that required the import button are superseded.
  * The copy keys are existing ones. Source guard; no key or passcode value is used.
  */

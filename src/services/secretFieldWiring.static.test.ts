@@ -77,10 +77,4 @@ describe('shell recovery path', () => {
 		expect(submit).toContain('await onRestore({')
 		expect(submit).not.toMatch(/onNativeRecoveryResult\s*\(|nativeRecoverySubmit\s*\(|location\.reload\s*\(/)
 	})
-
-	it('the open command carries only its type and reqId; the credential goes only in the submit action', () => {
-		const native = read('src/services/nativeRecovery.ts')
-		expect(native).toMatch(/requestNativeAck\(\{ type: NATIVE_RECOVERY_OPEN_COMMAND \}/)
-		expect(native).toMatch(/requestBeamioShell\('nativeRecoverySubmit', input\.path === 'code' \? \{ path: 'code', code: input\.code \}/)
-	})
 })

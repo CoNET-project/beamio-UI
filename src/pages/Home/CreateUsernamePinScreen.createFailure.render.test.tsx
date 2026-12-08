@@ -33,10 +33,7 @@ jest.mock('@/services/beamio', () => {
 })
 jest.mock('@/services/nativeRecovery', () => ({
 	nativeAccountCreateOpen: jest.fn(),
-	nativeRecoveryOpen: jest.fn(),
 	onNativeAccountCreateResult: () => () => undefined,
-	onNativeRecoveryResult: () => () => undefined,
-	recoveryOpenErrorKey: () => '',
 }))
 jest.mock('@/services/nativeWallet', () => ({ notifyNativeWalletReady: jest.fn(), reachNativeWallet: jest.fn(), rememberNativeEoa: jest.fn() }))
 jest.mock('@/services/nativeWalletEstablished', () => ({ announceNativeWalletEstablished: jest.fn() }))
@@ -212,7 +209,6 @@ describe(' the product rule: in a shell the create runs in the page (PWA self-on
 		expect(beamio.createRecover).toHaveBeenCalledTimes(1)
 		expect(beamio.createRecover).toHaveBeenCalledWith(TAG, PWD, { mustReuseKey: false })
 		expect(nativeRecovery.nativeAccountCreateOpen).not.toHaveBeenCalled()
-		expect(nativeRecovery.nativeRecoveryOpen).not.toHaveBeenCalled()
 		expect(shellChatCapability.ensureShellChatState).not.toHaveBeenCalled()
 		expect(close.mock.calls[0][0]).toMatchObject({ beamioTag: TAG, passcode: 'SYNTH-CODE' })
 	})

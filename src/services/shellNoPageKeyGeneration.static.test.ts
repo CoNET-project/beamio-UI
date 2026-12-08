@@ -63,8 +63,8 @@ describe('home-bridge-deferred-sdk key ownership', () => {
 		expect(createScreen).toMatch(/kks = await createRecover\(/)
 		expect(createScreen).not.toMatch(/await handleShellCreate\(/)
 	})
-	it('Restore screen does not call nativeRecoverySubmit', () => {
-		expect(restoreScreen).toContain('nativeRecoverySubmit = 0')
+	it('Restore screen does not call the native submit or open', () => {
+		expect(restoreScreen).not.toMatch(/nativeRecoveryCancel\(/)
 		expect(restoreScreen).not.toMatch(/nativeRecoverySubmit\(/)
 		expect(restoreScreen).not.toMatch(/nativeRecoveryOpen\(/)
 	})

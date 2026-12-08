@@ -175,8 +175,6 @@ jest.mock('@/services/nativeRecovery', () => ({
 	queryNativeWalletStatus: async () => (globalThis as any).__walletStatusOverride ?? { status: 'no_key' }, // 0.53.39 stub: the start route reads walletStatus (overridable per case)
 	queryNativePasscodeStatus: async () => ({ walletState: await (async () => (globalThis as any).__walletStateOverride ?? 'present')(), hasKey: (globalThis as any).__hasKeyOverride ?? ('not_reported' as const) }),
 	queryNativeWalletStateSafe: async () => (globalThis as any).__walletStateOverride ?? 'present',
-	nativeRecoveryOpen: jest.fn(),
-	onNativeRecoveryResult: jest.fn(),
 }))
 // C1 pre-sync read: a present, unlocked native wallet (the sync is not held by the pre-check in these cases)
 jest.mock('@/services/nativeKeyState', () => ({ ...jest.requireActual('@/services/nativeKeyState'), readNativeWalletStatus: async () => 'unlocked' }))

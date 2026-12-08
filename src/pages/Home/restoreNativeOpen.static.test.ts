@@ -2,7 +2,7 @@
  * @jest-environment node
  *
  * eng-home-bridge-deferred-sdk: Restore is PWA-owned in shell and browser.
- * nativeRecoverySubmit / nativeRecoveryOpen session = 0 on the restore page path.
+ * no native recovery session is opened or submitted on the restore page path.
  */
 import { readFileSync } from 'fs'
 import { join } from 'path'
@@ -13,13 +13,13 @@ describe('restore screen: PWA-owned restore (home-bridge-deferred-sdk)', () => {
 	const screen = read('src/pages/Home/RestoreWalletUnifiedScreen.tsx')
 	const beamio = read('src/services/beamio.ts')
 
-	it('documents PWA restore in shell (nativeRecoverySubmit = 0)', () => {
+	it('documents PWA restore in shell (no native recovery session)', () => {
 		expect(screen).toMatch(/home-bridge-deferred-sdk/)
-		expect(screen).toMatch(/nativeRecoverySubmit = 0/)
+		expect(screen).not.toMatch(/nativeRecovery(Open|Submit|Cancel)\(/)
 		expect(screen).toMatch(/restoreWithUserPin|restoreWithRedeemDetailed/)
 	})
 
-	it('login path calls restoreWithUserPin (no shellSubmit / nativeRecoverySubmit)', () => {
+	it('login path calls restoreWithUserPin (no shellSubmit / native submit)', () => {
 		const at = screen.indexOf('const handleLoginSubmit = async')
 		expect(at).toBeGreaterThan(0)
 		const body = screen.slice(at, screen.indexOf('\n\t}\n', at) + 4)
@@ -43,7 +43,7 @@ describe('restore screen: PWA-owned restore (home-bridge-deferred-sdk)', () => {
 		expect(screen).not.toMatch(/sessionOpenRef/)
 	})
 
-	it('does not listen for nativeRecoveryResult to enter home', () => {
+	it('does not listen for a native recovery result to enter home', () => {
 		expect(screen).not.toMatch(/onNativeRecoveryResult\(/)
 	})
 

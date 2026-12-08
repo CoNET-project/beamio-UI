@@ -30,7 +30,6 @@ import { queryNativeWalletStatusForPreCheck } from '@/services/syncPreCheckReads
 import { classifyPageKeyState } from '@/services/pageRecordKeyState'
 import { installPasscodeStateWatcher } from '@/services/passcodeStateWatch'
 import { decideNoKeyEntry, readNoKeyFacts } from '@/services/noKeyEntry'
-import { createAfterNativeRecovery } from '@/services/afterNativeRecovery'
 import { AppEntryNoKeyController } from './appEntryNoKeyController'
 import { NATIVE_WALLET_ESTABLISHED_EVENT } from '@/services/nativeWalletEstablished'
 import { NATIVE_FLOW_PENDING_EVENT } from '@/services/nativeFlowPending'
@@ -49,7 +48,7 @@ import { validNativeApp } from '@/services/callCapability'
 import { reportUiLocked } from '@/services/passcode/uiLockState'
 import { IDENTITY_CAPABILITY_MISSING } from '@/services/bridgeGuard'
 import { shellNotReadyWaitReason } from '@/services/shellNotReadyWait'
-import { NATIVE_WALLET_READY_EVENT, notifyNativeWalletReady, publicWalletSeed, reachNativeWallet, releaseInitLockedHold, rememberNativeEoa, takeInitRefusal, forgetNativeEoa } from '@/services/nativeWallet'
+import { NATIVE_WALLET_READY_EVENT, notifyNativeWalletReady, publicWalletSeed, reachNativeWallet, releaseInitLockedHold, takeInitRefusal, forgetNativeEoa } from '@/services/nativeWallet'
 import { readWalletEoaAddress, type WalletEoaAddressAnswer } from '@/services/walletEoaAddress'
 import { shellMnemonicSync } from '@/services/shellMnemonicSync'
 
@@ -86,8 +85,7 @@ import {
 import { isShellContext } from '@/services/shellContext'
 import { splashDeadlineAction } from '@/services/shellStoreWait'
 import { type NativeWalletStatusAnswer } from '@/services/accountPresence'
-import { nativeRecoveryCopyKey, nativeRecoveryOpen, onNativeRecoveryResult, queryNativeWalletStatus, recoveryOpenErrorKey } from '@/services/nativeRecovery'
-import { announceNativeWalletEstablished } from '@/services/nativeWalletEstablished'
+import { queryNativeWalletStatus } from '@/services/nativeRecovery'
 import { tu } from '@/locale/beamioLocale'
 import { isIosNativeShell } from '@/services/nativeIosShell'
 import { ensureEphemeralWalletForCouponClaim } from '@/utils/ephemeralCouponClaimWallet'
@@ -323,47 +321,9 @@ export default function AppEntryGate() {
 	const [bootCoNETData, setBootCoNETData] = useState<encrypt_keys_object | null>(null)
 	const [bootResolved, setBootResolved] = useState(false)
 	const [storageUnavailable, setStorageUnavailable] = useState<string | null>(null)
-	/** an error line for the native recovery exit on the unavailable screen (existing copy keys only). */
-	const [nativeRecoveryNotice, setNativeRecoveryNotice] = useState('')
 	// no effect: the hook slot stays so the hook order is unchanged
 	useEffect(() => {}, [])
 	// While deletion is paused the page sends no old-account cleanup in any state: nothing is resumed at start, and a marker an earlier version stored is left as it is.
-	// while the unavailable screen offers the native recovery exit, its result enters the app (the native side keeps the key).
-	useEffect(() => {
-		if (storageUnavailable !== 'native_recovery_needed') return
-		// one run for this showing of the exit. Leaving the exit or unmounting cancels it, and nothing of it takes effect afterwards
-		const after = createAfterNativeRecovery({
-			ask: async () => {
-				// the pre-read is asked again: after a recovery it has just verified itself, the native side may hand the phrase over, once. The page opens nothing for that; it only asks as it does at start.
-				// It is waited for as long as the pre-read itself waits (no shorter limit here), so an answer that comes late within that is not dropped
-				const pre = await queryNativeMnemonicPreread().catch((): MnemonicPreread => ({ kind: 'unknown' }))
-				publishNativePwaLog('info', `[startup] preread_after_recovery=${pre.kind}`)
-				return pre
-			},
-			// a phrase: checked against the local record, written to the page's own record and read back, as at start
-			adopt: (pre) => adoptValidPreread(pre, newStartReqId()),
-			endExit: () => setStorageUnavailable(null),
-			showCipher: (cipher) => showPrereadCipher(cipher, newStartReqId()),
-			reachWallet: () => void reachNativeWallet().then(() => notifyNativeWalletReady('')),
-			failed: () => publishNativePwaLog('warn', '[startup] after the native recovery: not completed (nothing deleted)'),
-		})
-		const off = onNativeRecoveryResult(({ code, eoa }) => {
-			if (code === 'ok') {
-				// a repeated answer changes nothing
-				if (!after.start()) return
-				setNativeRecoveryNotice('')
-				announceNativeWalletEstablished()
-				rememberNativeEoa(eoa)
-				return
-			}
-			const copyKey = nativeRecoveryCopyKey(code)
-			if (copyKey) setNativeRecoveryNotice(tu(copyKey))
-		})
-		return () => {
-			after.cancel()
-			off()
-		}
-	}, [storageUnavailable])
 	// 任一终态（进入 App / onboarding / recover）已确定；用于 Splash 兜底时安全降级。
 	const decisionMadeRef = useRef(false)
 	/** Item 7 (据已裁推定（协议第 7 条原话＋J58 12 秒计时器）): true while the gate shows the Home (enterApp). Cleared wherever the gate leaves it (gateDecided false), so a lock and unlock re-run the start normally. */

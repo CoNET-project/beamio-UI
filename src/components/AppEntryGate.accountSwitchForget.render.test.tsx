@@ -90,10 +90,6 @@ jest.mock('@/services/shellContext', () => ({ isShellContext: () => true }), { v
 jest.mock('@/services/shellStoreWait', () => ({ nativeStoreWaitDelayMs: () => 0, splashDeadlineAction: () => 'release' }), { virtual: true })
 jest.mock('@/services/nativeRecovery', () => ({
 	queryNativeWalletStatus: async () => mockNativeAnswer,
-	nativeRecoveryOpen: jest.fn(),
-	onNativeRecoveryResult: jest.fn(),
-	recoveryOpenErrorKey: () => '',
-	nativeRecoveryCopyKey: () => null,
 	queryNativeWalletState: jest.fn(async () => ({ status: 'unknown' })),
 	queryNativePasscodeStatus: async () => ({ walletState: 'not_reported', hasKey: 'not_reported' }),
 	queryNativeMnemonicPreread: async () => {

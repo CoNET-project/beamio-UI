@@ -145,10 +145,6 @@ jest.mock('@/services/nativeWallet', () => ({
 	rememberNativeEoa: jest.fn(),
 }))
 jest.mock('@/services/nativeRecovery', () => ({
-	nativeRecoveryOpen: jest.fn(),
-	onNativeRecoveryResult: jest.fn(),
-	recoveryOpenErrorKey: () => '',
-	nativeRecoveryCopyKey: () => null,
 	queryNativeWalletState: async () => 'not_reported',
 	queryNativeWalletStatus: async () => ({ status: mockNative.walletStatus }),
 	queryNativePasscodeStatus: async () => ({ walletState: mockNative.walletState, hasKey: mockNative.hasKey }),

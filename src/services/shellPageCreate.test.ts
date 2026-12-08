@@ -36,7 +36,7 @@ describe('capability account.page-create.v1', () => {
 	it('Android: only a shellCapabilities answer that lists it counts; an old shell, a timeout and no channel do not', async () => {
 		android({ ok: true })
 		expect(await hasPageCreate()).toBe(true)
-		android({ ok: true }, { ok: true, result: { capabilities: ['recovery.page-input.v1'] } })
+		android({ ok: true }, { ok: true, result: { capabilities: ['unrelated.other-page.v1'] } })
 		expect(await hasPageCreate()).toBe(false)
 		android({ ok: true }, { ok: false, error: 'unknown_command' })
 		expect(await hasPageCreate()).toBe(false)
@@ -48,7 +48,7 @@ describe('capability account.page-create.v1', () => {
 		;(globalThis as { __host?: string }).__host = 'ios'
 		;(window as unknown as { __CT_IOS_CAPS__?: unknown }).__CT_IOS_CAPS__ = { [CAP]: true }
 		expect(await hasPageCreate()).toBe(true)
-		;(window as unknown as { __CT_IOS_CAPS__?: unknown }).__CT_IOS_CAPS__ = { 'recovery.page-input.v1': true }
+		;(window as unknown as { __CT_IOS_CAPS__?: unknown }).__CT_IOS_CAPS__ = { 'unrelated.other-page.v1': true }
 		expect(await hasPageCreate()).toBe(false)
 	})
 })

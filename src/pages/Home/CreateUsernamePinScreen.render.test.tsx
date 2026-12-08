@@ -14,10 +14,7 @@ jest.mock('@/locale/beamioLocale', () => ({ ...jest.requireActual('@/locale/beam
 jest.mock('@/services/beamio', () => ({ checkBeamioAccountAPI: jest.fn(), createRecover: jest.fn(), LocalCreateError: class extends Error {} }))
 jest.mock('@/services/nativeRecovery', () => ({
 	nativeAccountCreateOpen: jest.fn(),
-	nativeRecoveryOpen: jest.fn(),
 	onNativeAccountCreateResult: () => () => undefined,
-	onNativeRecoveryResult: () => () => undefined,
-	recoveryOpenErrorKey: () => '',
 }))
 jest.mock('@/services/nativeWallet', () => ({ notifyNativeWalletReady: jest.fn(), reachNativeWallet: jest.fn(), rememberNativeEoa: jest.fn() }))
 jest.mock('@/services/nativeWalletEstablished', () => ({ announceNativeWalletEstablished: jest.fn() }))
@@ -59,7 +56,6 @@ describe('ordinary onboarding in a shell does not go through the old native entr
 		const cap = require('@/services/shellChatCapability')
 		render(<CreateUsernamePinScreen close={jest.fn()} />)
 		expect(nr.nativeAccountCreateOpen).not.toHaveBeenCalled()
-		expect(nr.nativeRecoveryOpen).not.toHaveBeenCalled()
 		expect(cap.ensureShellChatState).not.toHaveBeenCalled()
 		expect(screen.getAllByRole('button').length).toBeGreaterThan(0)
 	})

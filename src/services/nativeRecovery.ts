@@ -1,17 +1,14 @@
 /**
- * Recovery in a native shell. The recovery code, the PIN or password, the mnemonic and the derived keys
- * stay in the native layer. The page only opens the native recovery page (`nativeRecoveryOpen`: type and reqId, no data) and
- * receives short result codes (`nativeRecoveryResult`). Only `ok` carries the public address; only `backoff` carries a cooldown.
- *
- * Listening: a non-ok result keeps the page open, so the listener stays. `ok` ends the listening. A page that
- * stays open for 10 minutes without any result is treated as `cancelled` once it is visible again (the system may have reclaimed it).
+ * Native shell helpers: account creation, wallet status, the start-up pre-read, and the shell checks they share
+ * (trusted origin, top frame, iOS action and capability reads). The mnemonic and the derived keys stay in the native layer.
+ * Recovery-code entry is handled in the PWA; this file has no native recovery path.
  */
 import { ethers } from 'ethers'
 import { eventPayloadOf, NATIVE_EVENT_NAMES, withoutGlobalNoKeyLock } from './nativeKeyState'
 import { beginPrereadRound } from './prereadRound'
 import { nextReqId, probeNativeCapabilities, requestNativeAck } from './nativeChatRouteRegister'
 import { sendShellWalletSyncCommand, shellRecordTransportKind } from './shellRecordTransport'
-import { hasBeamioShell, requestBeamioShell, type BeamioShellAck } from '@/utils/beamioShellChannel'
+import { hasBeamioShell, requestBeamioShell } from '@/utils/beamioShellChannel'
 import { getCashTreesNativeNfcHost } from '@/utils/cashTreesNativeNfc'
 import { type NativeWalletState as NativeWalletStateReport } from './accountJudgement'
 import { parseWalletStatusResult } from './accountPresence'
@@ -21,241 +18,10 @@ import { nextShellTxSeq } from './shellTxSeq'
 import { diagnosticCode } from './diagnosticCodes'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 
-export const NATIVE_RECOVERY_OPEN_COMMAND = 'nativeRecoveryOpen'
-export const NATIVE_RECOVERY_RESULT_EVENT = 'nativeRecoveryResult'
 const OPEN_TIMEOUT_MS = 10_000
 /** ②: the pre-read request stays open for the 30 s reply window; a late reply matched by reqId is taken while undecided. */
 const PREREAD_REPLY_WINDOW_MS = 45_000
-/**no result in this time, and visible again, means a local `cancelled`. */
-export const NATIVE_RECOVERY_LOCAL_CANCEL_MS = 10 * 60 * 1000
 
-export const NATIVE_RECOVERY_RESULT_CODES = [
-	'ok',
-	'cancelled',
-	'invalid_format',
-	'bad_pin',
-	'backoff',
-	'not_found',
-	'network_error',
-	'already_exists',
-	'record_invalid',
-	'write_failed',
-	'readback_failed',
-	'legacy_record',
-	// (Android import/restore): unregister_refused, clear_failed, busy, main_thread. Any other code is `unknown`(generic retry copy).
-	'unregister_refused',
-	'clear_failed',
-	'busy',
-	'main_thread',
-	'not_ready',
-	'invalid_key',
-	'invalid_mnemonic',
-	'address_mismatch',
-	'unknown',
-] as const
-
-export type NativeRecoveryResultCode = (typeof NATIVE_RECOVERY_RESULT_CODES)[number]
-
-/**
- * the copy key the PWA shows for a native result code. `null`: the native page shows its own copy (existing codes).
- * `unknown` and the import-incomplete codes share the generic "import did not complete, try again" copy.
- */
-export const nativeRecoveryCopyKey = (code: string): string | null => {
-	// 0.53.49: the recovery page is the PWA page, so every result code has PWA copy (ok and cancelled show none).
-	if (code === 'bad_pin') return 'recovery.native.bad_pin'
-	if (code === 'backoff') return 'recovery.native.backoff'
-	if (code === 'not_found') return 'recovery.native.not_found'
-	if (code === 'network_error') return 'network_error'
-	if (code === 'already_exists') return 'recovery.native.already_exists'
-	if (code === 'record_invalid') return 'recovery.native.record_invalid'
-	if (code === 'write_failed' || code === 'readback_failed') return 'recovery.native.write_failed'
-	if (code === 'invalid_format') return 'invalid_recovery_code_format'
-	if (code === 'legacy_record') return 'recovery.native.legacy_record'
-	// the wallet is not ready yet (the native store or the wallet state is not ready). Placeholder copy until the formal copy flow.
-	if (code === 'not_ready') return 'recovery.native.not_ready'
-	if (code === 'unregister_refused') return 'import.unregister_refused'
-	if (code === 'busy') return 'recovery.native.busy'
-	if (code === 'clear_failed' || code === 'main_thread' || code === 'unknown') return 'recovery.native.import_incomplete'
-	return null
-}
-
-export type NativeRecoveryResult = {
-	code: NativeRecoveryResultCode
-	/** Public address (lower case), only with `ok`. */
-	eoa?: string
-	/** Seconds to wait, only with `backoff`. */
-	cooldownSec?: number
-}
-
-/**
- * Locale key for a failed open. `not_supported` and `not_available` have their own lines; any other
- * reason (bad_request, key_over_bridge_refused, a timeout) uses the generic restore failure. A failed open is never a success.
- */
-export function recoveryOpenErrorKey(reason: string): string {
-	if (reason === 'capability_missing') return 'recovery.native.capability_missing'
-	if (reason === 'busy') return 'recovery.native.busy'
-	if (reason === 'untrusted_origin' || reason === 'origin_refused') return 'recovery.native.untrusted_origin'
-	if (reason === 'not_supported') return 'recovery.native.not_supported'
-	if (reason === 'not_available') return 'recovery.native.not_available'
-	return 'something_went_wrong_while_restoring_your_wallet'
-}
-
-type Subscriber = (result: NativeRecoveryResult) => void
-
-const subscribers: Subscriber[] = []
-let listening = false
-
-/** The open page's watch: set when the shell acknowledges the open with ok, cleared when the page is done. */
-type Watch = {
-	timer: ReturnType<typeof setTimeout> | undefined
-	resultSeen: boolean
-	expired: boolean
-	onVisible: () => void
-}
-let watch: Watch | null = null
-
-const isVisible = (): boolean => typeof document === 'undefined' || document.visibilityState === 'visible'
-
-function endWatch(): void {
-	if (!watch) return
-	if (watch.timer !== undefined) clearTimeout(watch.timer)
-	if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', watch.onVisible)
-	watch = null
-}
-
-function beginWatch(): void {
-	endWatch()
-	const w: Watch = {
-		timer: undefined,
-		resultSeen: false,
-		expired: false,
-		onVisible: () => {
-			// Visible again after the window has passed with no result: the page is gone, so the outcome is cancelled.
-			if (watch !== w || !w.expired || w.resultSeen || !isVisible()) return
-			emit({ code: 'cancelled' })
-		},
-	}
-	w.timer = setTimeout(() => {
-		w.timer = undefined
-		if (watch !== w || w.resultSeen) return
-		w.expired = true
-		w.onVisible()
-	}, NATIVE_RECOVERY_LOCAL_CANCEL_MS)
-	if (typeof document !== 'undefined') document.addEventListener('visibilitychange', w.onVisible)
-	watch = w
-}
-
-/** Delivers one result. `ok` removes each listener (the page is done); `ok` and `cancelled` end the watch. */
-function emit(result: NativeRecoveryResult): void {
-	for (const sub of subscribers.slice()) {
-		sub(result)
-		if (result.code === 'ok') {
-			const at = subscribers.indexOf(sub)
-			if (at >= 0) subscribers.splice(at, 1)
-		}
-	}
-	if (result.code === 'ok' || result.code === 'cancelled') endWatch()
-}
-
-/**
- * the shell may deliver `nativeRecoveryResult` BEFORE the ack of the open request reaches the page (a fast SDK callback). Either order is accepted: a result whose reqId is the request still
- * waiting for its ack is HELD (not delivered, not dropped); the ack `ok` releases it through the same filter, any other end of the wait (refusal, timeout, no answer) discards it. A result is therefore delivered only for an open the
- * shell acknowledged with ok, as before. Held results are capped (the shell sends one per outcome).
- */
-let pendingRecoveryReqId: number | null = null
-const EARLY_RECOVERY_RESULTS_MAX = 4
-let earlyRecoveryResults: Array<Record<string, unknown>> = []
-
-function onWindowEvent(ev: Event): void {
-	const p = eventPayloadOf(ev)
-	if (!p || p.type !== NATIVE_RECOVERY_RESULT_EVENT) return
-	if (typeof p.reqId === 'number' && pendingRecoveryReqId !== null && p.reqId === pendingRecoveryReqId && p.reqId !== openedRecoveryReqId) {
-		if (earlyRecoveryResults.length < EARLY_RECOVERY_RESULTS_MAX) earlyRecoveryResults.push(p as Record<string, unknown>)
-		return
-	}
-	handleRecoveryResult(p as Record<string, unknown>)
-}
-
-function handleRecoveryResult(p: Record<string, unknown>): void {
-	const code = p.code
-	if (typeof code !== 'string') return
-	// B7: a result with a reqId that is not the open request's is discarded (fail closed).
-	// A result with no reqId is delivered with a warning during the QA candidate period only; the freeze drops it too.
-	if (typeof p.reqId === 'number') {
-		if (openedRecoveryReqId === null || p.reqId !== openedRecoveryReqId) {
-			publishNativePwaLog('warn', '[nativeRecovery] nativeRecoveryResult reqId does not match the open request: discarded (B7)')
-			return
-		}
-	} else {
-		publishNativePwaLog('warn', '[nativeRecovery] nativeRecoveryResult has no reqId: delivered in the QA candidate period only (B7)')
-	}
-	// an unrecognised code is passed on as `unknown`(generic retry copy), not dropped.
-	const known = (NATIVE_RECOVERY_RESULT_CODES as readonly string[]).includes(code)
-	if (watch) watch.resultSeen = true
-	const result: NativeRecoveryResult = { code: (known ? code : 'unknown') as NativeRecoveryResultCode }
-	if (result.code === 'ok' && typeof p.eoa === 'string') result.eoa = p.eoa
-	if (result.code === 'backoff' && typeof p.cooldownSec === 'number') result.cooldownSec = p.cooldownSec
-	emit(result)
-}
-
-function startListening(): void {
-	if (listening || typeof window === 'undefined') return
-	for (const name of NATIVE_EVENT_NAMES) window.addEventListener(name, onWindowEvent)
-	listening = true
-}
-
-function stopListeningIfIdle(): void {
-	if (!listening || subscribers.length > 0 || typeof window === 'undefined') return
-	for (const name of NATIVE_EVENT_NAMES) window.removeEventListener(name, onWindowEvent)
-	listening = false
-}
-
-/**
- * Asks the shell to open its recovery page. Resolves ok when the shell acknowledges (the page is open); the outcome comes as
- * `nativeRecoveryResult`. Nothing is a success until that event arrives.
- */
-/**
- * The reqId of the open request the host answered `ok` to. Results with another
- * reqId are discarded; a result without a reqId is delivered only during the QA candidate period.
- */
-let openedRecoveryReqId: number | null = null
-
-export async function nativeRecoveryOpen(): Promise<{ ok: true } | { ok: false; reason: string }> {
-	const probe = await probeNativeCapabilities()
-	if (!probe.answered) return { ok: false, reason: 'native_unavailable' }
-	const reqId = nextReqId()
-	pendingRecoveryReqId = reqId
-	earlyRecoveryResults = []
-	// the window listener must be up while the ack is awaited: a result that comes first is held (see pendingRecoveryReqId)
-	startListening()
-	let answer: Awaited<ReturnType<typeof requestNativeAck>>
-	try {
-		answer = await requestNativeAck({ type: NATIVE_RECOVERY_OPEN_COMMAND }, OPEN_TIMEOUT_MS, reqId)
-	} finally {
-		if (pendingRecoveryReqId === reqId) pendingRecoveryReqId = null
-	}
-	const held = earlyRecoveryResults
-	earlyRecoveryResults = []
-	if (answer.kind !== 'payload') { stopListeningIfIdle(); return { ok: false, reason: answer.kind } }
-	const p = answer.payload as { type?: unknown; ok?: unknown; error?: unknown }
-	if (p.type === 'ack' && p.ok === true) {
-		openedRecoveryReqId = reqId
-		beginWatch()
-		// results that arrived before the ack are delivered now, in arrival order, through the same filter
-		for (const r of held) handleRecoveryResult(r)
-		return { ok: true }
-	}
-	stopListeningIfIdle()
-	return { ok: false, reason: typeof p.error === 'string' && p.error ? p.error : 'bad_ack' }
-}
-
-/**
- * 0.53.49 (plan A, P1): the recovery page is the PWA page in the shell too. The recovery code, or the account name and password, go to
- * the native recovery engine through two shell actions (`nativeRecoverySubmit`, `nativeRecoveryCancel`). The page does not decrypt, does not
- * hold a mnemonic and does not write the native key store; the outcome is still the `nativeRecoveryResult` event. Nothing here logs an input.
- * The actions are sent only from a trusted origin in the top frame, and only when the shell declared `recovery.page-input.v1`.
- */
-export const PAGE_INPUT_RECOVERY_CAPABILITY = 'recovery.page-input.v1'
 const SUBMIT_TIMEOUT_MS = 20_000
 
 /** Exact origins (no prefix or substring match): the iOS shell package, the Android shell assets, the public PWA. */
@@ -308,7 +74,7 @@ export function isTrustedRecoveryOrigin(): boolean {
 }
 
 /** iOS: the capability table the shell injects (`window.__CT_IOS_CAPS__`; the SDK hello table cannot carry it). Object, array or Set. */
-function iosCapabilityDeclared(cap: string = PAGE_INPUT_RECOVERY_CAPABILITY): boolean {
+function iosCapabilityDeclared(cap: string): boolean {
 	if (typeof window === 'undefined') return false
 	const caps = (window as unknown as { __CT_IOS_CAPS__?: unknown }).__CT_IOS_CAPS__
 	if (caps instanceof Set) return caps.has(cap)
@@ -319,15 +85,6 @@ function iosCapabilityDeclared(cap: string = PAGE_INPUT_RECOVERY_CAPABILITY): bo
 
 export const isIosShell = (): boolean => getCashTreesNativeNfcHost() === 'ios'
 
-/**
- * The shell declared that the page may enter the recovery credential (`recovery.page-input.v1`). iOS: the injected capability table.
- * Android: the shell action `shellCapabilities` on window.BeamioShell (an old shell answers unknown_command, which is capability_missing; so is
- * a missing channel). The platform difference stays in this file.
- */
-export async function hasPageInputRecovery(): Promise<boolean> {
-	return shellCapabilityDeclared(PAGE_INPUT_RECOVERY_CAPABILITY)
-}
-
 /** One capability of the shell: iOS reads the injected table, Android asks shellCapabilities on window.BeamioShell. Never throws. */
 export async function shellCapabilityDeclared(cap: string): Promise<boolean> {
 	if (isIosShell()) return iosCapabilityDeclared(cap)
@@ -337,14 +94,6 @@ export async function shellCapabilityDeclared(cap: string): Promise<boolean> {
 	const caps = (ack.result as { capabilities?: unknown } | undefined)?.capabilities
 	return Array.isArray(caps) && caps.includes(cap)
 }
-
-export type NativeRecoverySubmitInput = { path: 'code'; code: string } | { path: 'account'; name: string; password: string }
-export type NativeRecoverySubmitOutcome = { ok: true } | { ok: false; reason: string }
-
-const SUBMIT_REFUSALS = new Set(['origin_refused', 'not_available', 'bad_args', 'not_supported', 'busy'])
-
-/** Only one submit is in flight at a time (the shell answers busy to a second one; the page does not send it). */
-let submitInFlight = false
 
 export type ShellActionOutcome = { ok: true; result?: unknown } | { ok: false; reason: string }
 
@@ -377,47 +126,6 @@ export function iosShellAction(action: string, args: Record<string, unknown> | n
 			done({ ok: false, reason: 'native_unavailable' })
 		}
 	})
-}
-
-function iosAction(action: 'nativeRecoverySubmit' | 'nativeRecoveryCancel', args: Record<string, unknown> | null): Promise<NativeRecoverySubmitOutcome> {
-	return iosShellAction(action, args).then((out) => (out.ok ? { ok: true } : { ok: false, reason: SUBMIT_REFUSALS.has(out.reason) || out.reason === 'timeout' || out.reason === 'capability_missing' || out.reason === 'native_unavailable' ? out.reason : 'bad_ack' }))
-}
-
-/**
- * Hands one credential to the native engine. ok means the shell accepted the request; the recovery result comes as the event.
- * The input is never logged and never kept: the command object is built here and dropped.
- */
-export async function nativeRecoverySubmit(input: NativeRecoverySubmitInput): Promise<NativeRecoverySubmitOutcome> {
-	if (!isTrustedRecoveryOrigin()) return { ok: false, reason: 'untrusted_origin' }
-	if (!(await hasPageInputRecovery())) return { ok: false, reason: 'capability_missing' }
-	if (submitInFlight) return { ok: false, reason: 'busy' }
-	submitInFlight = true
-	try {
-		if (isIosShell()) {
-			return await iosAction('nativeRecoverySubmit', input.path === 'code' ? { path: 'code', code: input.code } : { path: 'account', name: input.name, password: input.password })
-		}
-		return judgeAck(await requestBeamioShell('nativeRecoverySubmit', input.path === 'code' ? { path: 'code', code: input.code } : { path: 'account', name: input.name, password: input.password }, SUBMIT_TIMEOUT_MS))
-	} finally {
-		submitInFlight = false
-	}
-}
-
-/** Tells the engine the page is leaving (or backing out): the session ends as cancelled. Never throws, never carries data. */
-export async function nativeRecoveryCancel(): Promise<NativeRecoverySubmitOutcome> {
-	if (!isTrustedRecoveryOrigin()) return { ok: false, reason: 'untrusted_origin' }
-	try {
-		if (isIosShell()) return await iosAction('nativeRecoveryCancel', null)
-		return judgeAck(await requestBeamioShell('nativeRecoveryCancel', {}, SUBMIT_TIMEOUT_MS))
-	} catch {
-		return { ok: false, reason: 'native_unavailable' }
-	}
-}
-
-function judgeAck(ack: BeamioShellAck): NativeRecoverySubmitOutcome {
-	if (ack.ok) return { ok: true }
-	if (ack.error === 'timeout') return { ok: false, reason: 'timeout' }
-	if (ack.error === 'not_supported' || ack.error === 'bridge_missing') return { ok: false, reason: 'capability_missing' }
-	return { ok: false, reason: SUBMIT_REFUSALS.has(ack.error) ? ack.error : 'bad_ack' }
 }
 
 /**
@@ -877,20 +585,5 @@ export function onNativeAccountCreateResult(listener: (result: NativeCreateAccep
 	return () => {
 		createReplays.delete(replay)
 		for (const name of NATIVE_EVENT_NAMES) window.removeEventListener(name, handler)
-	}
-}
-
-/**
- * Subscribes to `nativeRecoveryResult`. Unknown codes are ignored. A non-ok result keeps the subscription; `ok` ends it. Returns
- * the unsubscribe function.
- */
-export function onNativeRecoveryResult(listener: (result: NativeRecoveryResult) => void): () => void {
-	if (typeof window === 'undefined') return () => undefined
-	subscribers.push(listener)
-	startListening()
-	return () => {
-		const at = subscribers.indexOf(listener)
-		if (at >= 0) subscribers.splice(at, 1)
-		stopListeningIfIdle()
 	}
 }

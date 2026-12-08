@@ -138,10 +138,6 @@ jest.mock('@/services/shellRecordTransport', () => {
 }, { virtual: true })
 jest.mock('@/services/nativeRecovery', () => ({
 	queryNativeWalletStatus: async () => (globalThis as { __walletStatusAnswer?: unknown }).__walletStatusAnswer ?? { status: 'no_key' },
-	nativeRecoveryOpen: jest.fn(),
-	onNativeRecoveryResult: jest.fn(() => () => undefined),
-	recoveryOpenErrorKey: () => '',
-	nativeRecoveryCopyKey: () => null,
 	queryNativeWalletState: jest.fn(async () => ({ status: 'unknown' })),
 	queryNativePasscodeStatus: async () => ({ walletState: 'not_reported', hasKey: 'not_reported' }),
 	queryNativeMnemonicPreread: async () => ({ kind: 'unknown' }),
