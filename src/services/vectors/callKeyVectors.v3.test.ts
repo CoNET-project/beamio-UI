@@ -12,9 +12,14 @@
 import { createHash } from 'crypto'
 import { readFileSync } from 'fs'
 import { join } from 'path'
-import { readKey } from 'openpgp'
+import { generateKey, readKey } from 'openpgp'
 import { decideTrustedRoute, refreshRecipient, type RecipientChat, type RecipientLookup } from '../../utils/recipientPublicKey'
-import { openPgpEncryptionKeyFingerprintOfArmor, openPgpFingerprintOfArmor, storedKeyFingerprint } from '../../utils/pgpFingerprint'
+import {
+	assertVerifiableKeyOfArmor,
+	openPgpEncryptionKeyFingerprintOfArmor,
+	openPgpFingerprintOfArmor,
+	storedKeyFingerprint,
+} from '../../utils/pgpFingerprint'
 
 type ChainRead = {
 	kind: 'ok'
@@ -134,7 +139,7 @@ describe('each case through the real OpenPGP functions', () => {
 				return
 			}
 			expect(await openPgpFingerprintOfArmor(armor)).toBe(c.expect.fingerprint)
-			// an encryption key that cannot be selected reads as '' (refreshRecipient maps the failure to the empty value)
+			// an encryption key that cannot be selected: refreshRecipient refuses such a key (recipient_key_invalid); this read maps it to ''
 			expect(await openPgpEncryptionKeyFingerprintOfArmor(armor).catch(() => '')).toBe(c.expect.encryptionFingerprint)
 		})
 	}
@@ -158,8 +163,40 @@ describe('the PWA decision against the v3 verdict', () => {
 		expect(c && (await pwaVerdict(c))).toBe('pass_first_contact')
 	})
 
-	it('FC-74, the RSA-2048 primary with an RSA-2048 encryption subkey, is first contact on the PWA rule (algorithm support: see rule)', async () => {
+	it('FC-74, the RSA-2048 primary with an RSA-2048 encryption subkey, is refused on the PWA rule (RSA is outside the verifiable set)', async () => {
 		const c = v3.cases.find((x) => x.id === 'FC-74')
+		expect(c && (await pwaVerdict(c))).toBe('deny_mismatch')
+	})
+})
+
+describe('the verifiable algorithm set (the same in the PWA and both SDKs)', () => {
+	const armorOfCase = (id: string): string => {
+		const c = v3.cases.find((x) => x.id === id)
+		if (!c || c.read.kind !== 'ok') throw new Error(`no armored key for ${id}`)
+		return c.read.publicArmored
+	}
+
+	it('positive control: a normal Ed25519 key with a Curve25519 ECDH encryption subkey passes the check and is first contact', async () => {
+		await expect(assertVerifiableKeyOfArmor(armorOfCase('FC-01'))).resolves.toBeUndefined()
+		const c = v3.cases.find((x) => x.id === 'FC-01')
 		expect(c && (await pwaVerdict(c))).toBe('pass_first_contact')
+	})
+
+	it('an RSA primary is refused (FC-74)', async () => {
+		await expect(assertVerifiableKeyOfArmor(armorOfCase('FC-74'))).rejects.toThrow('unverifiable primary key')
+	})
+
+	it('an ECDSA P-256 primary, a key outside the set generated here, is refused', async () => {
+		const { privateKey } = await generateKey({ type: 'ecc', curve: 'nistP256', userIDs: [{ name: 'p256 probe' }], format: 'object' })
+		await expect(assertVerifiableKeyOfArmor(privateKey.toPublic().armor())).rejects.toThrow('unverifiable primary key')
+	})
+
+	it('a key with no encryption subkey is refused by refreshRecipient as recipient_key_invalid, never read as an empty fingerprint (FC-69, FC-70)', async () => {
+		for (const id of ['FC-69', 'FC-70']) {
+			const c = v3.cases.find((x) => x.id === id)
+			if (!c) throw new Error(`no case ${id}`)
+			const chat: RecipientChat = { address: c.contactAddress, chatData: null }
+			expect(await refreshRecipient(chat, async () => lookupOf(c.read))).toEqual({ ok: false, code: 'recipient_key_invalid' })
+		}
 	})
 })
