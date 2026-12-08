@@ -34,13 +34,13 @@ describe('no persistence on page-exit events', () => {
 
 	it('the inventory of every file that registers an exit event is fixed: a new registration must be reviewed (add it here with its reason)', () => {
 		const found = walk(srcRoot).concat(walk(sdkRoot)).filter((f) => EXIT.test(code(read(f)))).map((f) => f.slice(srcRoot.length + 1)).sort()
+		// ks1 #25 (2026-12-08, J493, commit 98fa09152): CreateUsernamePinScreen.tsx lost its visibilitychange listener together with the removed
+		// recover-code branch (the diff shows the listener lived only in the shellRecoverCode effect). nativeRecovery.ts registers no exit event now (J493 二).
 		expect(found).toEqual([
 			'App.tsx', // listen teardown / resume only
 			'components/AppEntryGate.tsx', // start-judgement re-reads on visible
-			'pages/Home/CreateUsernamePinScreen.tsx', // re-read on visible
 			'pages/Home/RestoreWalletUnifiedScreen.tsx', // re-read on visible
 			'pages/chat/chat.tsx', // visible resume kicks, and the DRAFT flush (known difference)
-			'services/nativeRecovery.ts', // wait watcher on visible
 			'services/shellSessionSigner.ts', // drops the in-memory session signer on pagehide
 			'utils/cashTreesAppLifecycle.ts',
 			'utils/cashTreesPushBind.ts',
