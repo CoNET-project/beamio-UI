@@ -47,7 +47,7 @@ describe('AAD binds field and account', () => {
 		await expect(unwrapField(key, rec, 'privateKeyArmor', B)).rejects.toThrow('decrypt_failed')
 	}, 60_000)
 
-	it('a privateKeyArmor record moved between two accounts in the stored wallet fails to open once unlocked', async () => {
+	it('a privateKeyArmor record moved between two accounts is kept as it is: the mnemonic slot decides the open (D142 B1, Q7)', async () => {
 		resetWalletSession()
 		let initJson = JSON.stringify({ profiles: [{ keyID: A, privateKeyArmor: KEY_A }, { keyID: B, privateKeyArmor: KEY_B }], mnemonicPhrase: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about' })
 		const attemptDb = memoryAtomicKeyValueDb()
@@ -68,7 +68,14 @@ describe('AAD binds field and account', () => {
 		const swapped = { ...stored, profiles: [{ ...stored.profiles[0], privateKeyArmor: stored.profiles[1].privateKeyArmor }, stored.profiles[1]] }
 		initJson = JSON.stringify(swapped)
 		const res = await openWalletForStartup(stores, JSON.parse(initJson))
-		expect(res).toEqual({ status: 'error', reason: 'decrypt_failed' })
+		// Q7 (walletVault.ts openSlotsWithKey): only the mnemonic slot decides the open. The moved record is not that slot's account, so it stays as stored
+			// (not blanked, not decrypted); the start is not failed. Account A's key must not appear in the result.
+			expect(res.status).toBe('loaded')
+			const data = (res as { data: { mnemonicPhrase: string; profiles: Array<{ privateKeyArmor: unknown }> } }).data
+			expect(data.mnemonicPhrase).toBe('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about')
+			expect(data.profiles[0].privateKeyArmor).toEqual(stored.profiles[1].privateKeyArmor)
+			expect(data.profiles[1].privateKeyArmor).toBe(KEY_B)
+			expect(JSON.stringify(res)).not.toContain(KEY_A)
 	}, 120_000)
 })
 
