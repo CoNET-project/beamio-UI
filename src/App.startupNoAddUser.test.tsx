@@ -383,6 +383,126 @@ test('App dispatches V4 signaling and mailbox-ACKs without making or persisting 
 })
 
 
+/**
+ * R6-1 receiver (J1266, J1219): the peer's pre-connect cancel through the App's real inbound path: verification at App.tsx:2593, the
+ * record at :2978, and the window event `beamio-voice-incoming-cancelled` at :2986. The chat page listener (chat.tsx:4783) is not mounted
+ * by this harness, so the event is the hand-off the test observes. Every case uses its own callId and sessionId, because the remembered
+ * offer and the once-per-call claim are process-wide. Keys are synthetic (the peer is the wallet of 0x11…11).
+ */
+const r61Peer = new ethers.Wallet('0x' + '11'.repeat(32))
+const r61Stranger = new ethers.Wallet('0x' + '22'.repeat(32))
+const r61Local = EOA.toLowerCase()
+// The App's dedupe key is the sender and the envelope timestamp (App.tsx getMsgKey). Each line of a case therefore takes its own
+// timestamp; a cancel that reuses the offer's timestamp is taken for a repeat of that offer and never reaches the verifier.
+async function r61Line(signer: ethers.Wallet, claimedFrom: string, text: string, hash: string, timestamp: number): Promise<string> {
+	return JSON.stringify({ text, from: claimedFrom, signMessage: await signer.signMessage(text), timestamp, _beamioPgpArmorHash: hash })
+}
+/** The peer's offer to this account: the fixture channel material re-addressed to the account and signed by the peer (the offer signature covers the handles). */
+async function r61Offer(callId: string, sessionId: string): Promise<any> {
+	const voiceV4 = require('../vendor/conet-chat-sdk/dist/voice-v4.js')
+	const unsigned: any = { ...mockWire.offer }
+	delete unsigned.sig
+	const from = r61Peer.address.toLowerCase()
+	const cv = { ...unsigned.cv, auth: { ...unsigned.cv.auth, from } }
+	const cV = { ...unsigned.cV, auth: { ...unsigned.cV.auth, from } }
+	const body = { ...unsigned, callId, sessionId, from, to: r61Local, cv, cV }
+	const chansDigest = voiceV4.chansDigest(['cv', 'cV'], [cv, cV])
+	return { ...body, sig: await r61Peer.signMessage(voiceV4.offerV4Text({ ...body, chansDigest })) }
+}
+/** The plaintext pre-connect cancel text (the sender's own builder, so the field set is the closed one). */
+function r61CancelText(offer: any, callId: string, sessionId: string, nowMs: number): string {
+	const { makePreconnectCancelSignal } = require('@/utils/voiceCallSession')
+	return JSON.stringify(makePreconnectCancelSignal({ ...offer, callId, sessionId }, nowMs))
+}
+/** The call's phone-call rows in the committed profile (what the App records). */
+function r61CallRows(callId: string): any[] {
+	const profiles: any[] = require('@/utils/globals').CoNET_Data?.profiles ?? []
+	return profiles.flatMap((p: any) => (Array.isArray(p?.phoneCalls) ? p.phoneCalls : [])).filter((row: any) => row?.callId === callId)
+}
+/** Offer, then the cancel from `cancel`, each through the real inbound handler. Returns what the App did with the cancel. */
+async function r61Run(callId: string, sessionId: string, cancel: (offer: any, nowMs: number) => Promise<string>) {
+	const { lookupIncomingVoiceOffer, forgetIncomingVoiceOffer } = require('@/utils/voiceCallSession')
+	const nowMs = mockWire.offer.createdAt + 1000
+	const now = jest.spyOn(Date, 'now').mockReturnValue(nowMs)
+	const events: CustomEvent[] = []
+	const onCancel = (event: Event) => { events.push(event as CustomEvent) }
+	window.addEventListener('beamio-voice-incoming-cancelled', onCancel)
+	;(globalThis as unknown as { __mockRace: { shell: boolean } }).__mockRace.shell = false
+	mockOnChatLine = undefined
+	mockMakeMessage.mockClear()
+	mockDeliverAccept.mockClear()
+	mockVerifyOffer.mockResolvedValueOnce(true)
+	globalThis.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }) as Response)
+	try {
+		const offer = await r61Offer(callId, sessionId)
+		renderApp()
+		await waitFor(() => expect(mockOnChatLine).toBeDefined())
+		const offerLine = await r61Line(r61Peer, r61Peer.address.toLowerCase(), JSON.stringify(offer), 'ab'.repeat(32), nowMs)
+		await act(async () => {
+			mockOnChatLine?.(offerLine)
+		})
+		await waitFor(() => expect(lookupIncomingVoiceOffer(callId, sessionId)).toEqual(offer))
+		const cancelLine = await cancel(offer, nowMs)
+		await act(async () => {
+			mockOnChatLine?.(cancelLine)
+		})
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 1500))
+		})
+		return {
+			events,
+			rows: r61CallRows(callId),
+			remembered: lookupIncomingVoiceOffer(callId, sessionId),
+			offer,
+		}
+	} finally {
+		window.removeEventListener('beamio-voice-incoming-cancelled', onCancel)
+		now.mockRestore()
+		forgetIncomingVoiceOffer(callId, sessionId)
+	}
+}
+
+test('R6-1 receiver: the peer\'s verified pre-connect cancel ends the ringing call through the App path (App.tsx:2593 to :2986)', async () => {
+	const callId = 'd1'.repeat(16)
+	const sessionId = 'd2'.repeat(16)
+	const out = await r61Run(callId, sessionId, async (offer, nowMs) => r61Line(
+		r61Peer, r61Peer.address.toLowerCase(), r61CancelText(offer, callId, sessionId, nowMs), 'cd'.repeat(32), nowMs + 1,
+	))
+	expect(out.events).toHaveLength(1)
+	expect(out.events[0].detail).toEqual({ callId, sessionId })
+	expect(out.rows.map(row => row.status)).toContain('cancelled')
+	// The receiver ends its ring locally and sends no frame back to the peer.
+	expect(mockMakeMessage).not.toHaveBeenCalled()
+	expect(mockDeliverAccept).not.toHaveBeenCalled()
+})
+
+test('R6-1 receiver negative: a cancel whose signature is not the claimed sender leaves the ring untouched', async () => {
+	const callId = 'e1'.repeat(16)
+	const sessionId = 'e2'.repeat(16)
+	const out = await r61Run(callId, sessionId, async (offer, nowMs) => r61Line(
+		// Signed by a stranger, but the envelope claims the peer as sender: the outer signer does not match.
+		r61Stranger, r61Peer.address.toLowerCase(), r61CancelText(offer, callId, sessionId, nowMs), 'ef'.repeat(32), nowMs + 1,
+	))
+	expect(out.events).toEqual([])
+	expect(out.rows.map(row => row.status)).not.toContain('cancelled')
+	expect(out.remembered).toEqual(out.offer)
+	expect(mockMakeMessage).not.toHaveBeenCalled()
+})
+
+test('R6-1 receiver negative: a cancel with a different callId for the same session leaves the ring untouched', async () => {
+	const callId = 'f1'.repeat(16)
+	const sessionId = 'f2'.repeat(16)
+	const otherCallId = 'f3'.repeat(16)
+	const out = await r61Run(callId, sessionId, async (offer, nowMs) => r61Line(
+		// Correctly signed by the peer, but the callId is not the offer's; the session handle alone must not match.
+		r61Peer, r61Peer.address.toLowerCase(), r61CancelText(offer, otherCallId, sessionId, nowMs), 'ef'.repeat(32), nowMs + 1,
+	))
+	expect(out.events).toEqual([])
+	expect(out.rows.map(row => row.status)).not.toContain('cancelled')
+	expect(out.remembered).toEqual(out.offer)
+	expect(mockMakeMessage).not.toHaveBeenCalled()
+})
+
 test.each([
 	['raw text', false], ['JSON wire', false], ['raw text', true], ['JSON wire', true],
 ] as const)('App stores ordinary armor as %s and ACKs it (retained call: %s)', async (format, hasCall) => {
