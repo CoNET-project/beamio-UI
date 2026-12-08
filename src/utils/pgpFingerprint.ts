@@ -3,7 +3,7 @@
  * public key, as the Chat SDK reads it: lowercase hex, 40 characters for v4 and 64 for v5/v6. It is not a hash of the armor text: the same key
  * can come as armor that differs in line breaks or headers, and the armor hash would then differ.
  */
-import { enums, readKey } from 'openpgp'
+import { readKey } from 'openpgp'
 
 export async function openPgpFingerprintOfArmor(armor: string): Promise<string> {
 	const key = await readKey({ armoredKey: armor.trim() })
@@ -23,11 +23,14 @@ export async function openPgpEncryptionKeyFingerprintOfArmor(armor: string): Pro
 }
 
 // The algorithms this client verifies (the call-key rule, the same in the PWA and both SDKs). A key that uses anything else is refused.
-const PRIMARY_ALGORITHM = enums.publicKey.eddsaLegacy
-const ENCRYPTION_ALGORITHM = enums.publicKey.ecdh
+// The numbers are the OpenPGP algorithm IDs as openpgp 6.3.0 writes them for the legacy EdDSA/ECDH keys this client generates:
+// EdDSA 22 (Ed25519), ECDH 18 (Curve25519); SHA-256 8, SHA-384 9, SHA-512 10. They are written out here rather than read from openpgp's
+// `enums` at load time, so that a module which mocks openpgp without `enums` can still load this file.
+const PRIMARY_ALGORITHM = 22
+const ENCRYPTION_ALGORITHM = 18
 const ED25519 = 'ed25519Legacy'
 const CURVE25519 = 'curve25519Legacy'
-const SHA2_HASHES: ReadonlySet<number> = new Set([enums.hash.sha256, enums.hash.sha384, enums.hash.sha512])
+const SHA2_HASHES: ReadonlySet<number> = new Set([8, 9, 10])
 
 function isSha2(hash: number | null | undefined): boolean {
 	return hash !== null && hash !== undefined && SHA2_HASHES.has(hash)
