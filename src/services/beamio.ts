@@ -4349,7 +4349,7 @@ export type RestoreRedeemResult =
 	| { kind: 'unknown'; reason: string }
 
 export const restoreWithRedeemDetailed = async (recoveryCode: string, pin: string): Promise<RestoreRedeemResult> => {
-	// home-bridge-deferred-sdk: PWA restores with the recovery code even in shell; nativeRecoverySubmit is not used.
+	// home-bridge-deferred-sdk: PWA restores with the recovery code even in shell.
 	const hash = ethers.solidityPackedKeccak256(['string'], [recoveryCode])
 
 	let hashedImg: string
@@ -4463,7 +4463,7 @@ export const registrationStateVia = async (
 }
 
 export const restoreWithUserPin = async (username: string, pin: string, test = false) => {
-	// home-bridge-deferred-sdk: PWA restores with Tag+password even in shell; nativeRecoverySubmit is not used.
+	// home-bridge-deferred-sdk: PWA restores with Tag+password even in shell.
 	try {
 		const accountName = username.trim()
 		if (!accountName) return false

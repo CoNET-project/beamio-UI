@@ -4,7 +4,7 @@
  *
  *   nativeAccountCreateOpen(tag)  (existing command; headless host)  ->  accountCreateRegister {tag, password}  ->  POST /api/addUser
  *
- * `accountCreateRegister` and `secureScreen` use the same trusted adapter as nativeRecoverySubmit: Android window.BeamioShell (WebMessage),
+ * `accountCreateRegister` and `secureScreen` use the same trusted adapter as the other shell actions: Android window.BeamioShell (WebMessage),
  * iOS window.CashTreesIOS plus the `cashtreesios` answer. Both need the top frame of a trusted origin and the capability
  * `account.page-create.v1`; without it nothing is sent. Nothing here logs or keeps an input or an answer.
  */

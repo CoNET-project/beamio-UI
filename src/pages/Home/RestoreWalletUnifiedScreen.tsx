@@ -128,7 +128,7 @@ export default function RestoreWalletUnifiedScreen({
 	recoveryBusyRef.current = recoveryLoading || recoveryCode.trim().length > 0
 	/**
 	 * home-bridge-deferred-sdk: shell uses the same PWA restore path as the browser
-	 * (restoreWithUserPin / restoreWithRedeemDetailed). nativeRecoverySubmit = 0.
+	 * (restoreWithUserPin / restoreWithRedeemDetailed).
 	 * Mnemonic reaches the shell only after You’re all set → /home pwaWalletSync.
 	 */
 	const shell = isShellContext()
@@ -245,7 +245,7 @@ export default function RestoreWalletUnifiedScreen({
 			setLoginError(tu('password_must_be_at_least_6_characters'))
 			return
 		}
-		// home-bridge-deferred-sdk: PWA restores with Tag+password even in shell (nativeRecoverySubmit = 0).
+		// home-bridge-deferred-sdk: PWA restores with Tag+password even in shell.
 		setRestoreStep(0)
 		submitInFlightRef.current = true
 		setLoginLoading(true)
@@ -297,7 +297,7 @@ export default function RestoreWalletUnifiedScreen({
 		const handoffOperation = onHandoffOperationStart?.()
 		let reachedRestore = false
 		try {
-			// home-bridge-deferred-sdk: PWA restores with the recovery code even in shell (nativeRecoverySubmit = 0).
+			// home-bridge-deferred-sdk: PWA restores with the recovery code even in shell.
 			// 2026-11-17: only a wrong code says "invalid"; a failed chain read or a derivation failure is not reported as a wrong code.
 			const outcome = await restoreWithRedeemDetailed(recoveryCode, '')
 			if (outcome.kind === 'invalid_code') {
