@@ -10,6 +10,7 @@ import {
 	getPgpRestoreFailure,
 	getPgpRestoreSnapshot,
 	isPgpRestoreFailure,
+	pageRequestsRotate,
 	setPgpRestoreFailure,
 	snapshotOfRead,
 	subscribePgpRestoreFailure,
@@ -119,5 +120,38 @@ describe('codes and the store', () => {
 		expect(seen).toEqual(['pgp_backup_missing', null])
 		expect(getPgpRestoreFailure()).toBe('pgp_fingerprint_mismatch')
 		setPgpRestoreFailure(null)
+	})
+})
+
+describe('J801 P1: the page sets the worker rotate flag only for a judged unrecoverable backup (pageRequestsRotate), one case per code', () => {
+	const flag = (read: OwnChainRead, localKeyID = '', hasLocalKey = false) => pageRequestsRotate(classifyOwnPgp({ read, localKeyID, hasLocalKey }))
+
+	it('pgp_backup_missing sets the flag', () => {
+		expect(flag(ok('missing'))).toBe(true)
+	})
+	it('pgp_backup_undecryptable sets the flag', () => {
+		expect(flag(ok('undecryptable'))).toBe(true)
+	})
+	it('pgp_fingerprint_mismatch does not set the flag: it is not a first-open path (a local key differs)', () => {
+		expect(flag(ok('ok', 'FFFFFFFFFFFFFFFF'), 'ABCDEF0123456789', true)).toBe(false)
+	})
+	it('invalid_private does not set the flag: the page makes no validity judgement of a decrypted blob (known difference, ownPgpBlob.ts doRead)', () => {
+		expect(flag(ok('ok'))).toBe(false)
+	})
+	it('pgp_locked (the wallet is locked, the blob read gives error) does not set the flag and waits', () => {
+		expect(flag(ok('error'))).toBe(false)
+	})
+	it('a failed chain read (status error) does not set the flag and waits', () => {
+		expect(flag(ERR)).toBe(false)
+	})
+	it('an IPFS or chain blob read failure (blob error) does not set the flag and waits', () => {
+		expect(flag(ok('error'))).toBe(false)
+	})
+	it('a result not known yet (a read that threw) does not set the flag and waits', () => {
+		expect(flag({ status: 'error', reason: 'timeout' })).toBe(false)
+	})
+	it('a new account (no record) and a readable backup do not set the flag', () => {
+		expect(flag(EMPTY)).toBe(false)
+		expect(flag(ok('ok'))).toBe(false)
 	})
 })

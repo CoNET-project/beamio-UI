@@ -13,7 +13,14 @@ const read = (rel: string) => readFileSync(join(__dirname, '..', '..', 'src', re
 describe('wiring', () => {
 	const chat = read('services/chat.ts')
 
-	it('generatePgpKey is called once: the user click in regeneratePgpKeyByUser (plan c: the page never generates the first-open key; the worker does)', () => {
+	it('J801 P1: the failure branch of initBeamioPGPKeys asks the worker with the flag from pageRequestsRotate and never passes a code', () => {
+			expect(chat).toMatch(/return firstOpenAnswer\(profile, nodes, pageRequestsRotate\(restore\)\)/)
+			expect(chat).toMatch(/const firstOpenInWorker = async \(profile: profile, nodes: nodeInfo\[\], rotate = false\)/)
+			expect(chat).toMatch(/\.\.\.\(rotate \? \{ rotateOwnPgp: true \} : \{\}\)/)
+			expect(chat).not.toMatch(/rotateOwnPgp: restore\.code/)
+		})
+
+		it('generatePgpKey is called once: the user click in regeneratePgpKeyByUser (plan c: the page never generates the first-open key; the worker does)', () => {
 		expect((chat.match(/generatePgpKey\(/g) ?? []).length).toBe(1)
 	})
 
@@ -59,8 +66,9 @@ describe('wiring', () => {
 		expect(chat).not.toMatch(/if \(getPgpRestoreFailure\(\)\) \{[^}]*scheduleChatRetry/)
 	})
 
-	it('a failed read clears a failure shown earlier, so the normal retry applies again', () => {
-		expect(chat).toMatch(/if \(restore\.kind === 'read_error'\) setPgpRestoreFailure\(null\)/)
+	it('J801 P1: a failed read never rotates and never sets the flag: it waits on blocksNewPgpKey and retries', () => {
+		expect(chat).not.toMatch(/restore\.kind === 'read_error'\) setPgpRestoreFailure/)
+			expect(chat).toMatch(/if \(blocksNewPgpKey\(own\.read\)\) \{/)
 	})
 
 	it('the native restore code no longer reaches the store from the bridge catch (shell: no notice, J751 p2b)', () => {

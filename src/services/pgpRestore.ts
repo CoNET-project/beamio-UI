@@ -59,6 +59,14 @@ export function classifyOwnPgp(input: { read: OwnChainRead; localKeyID: string; 
 }
 
 /**
+ * J801 P1: the page asks the worker to replace the own key (rotateOwnPgp) only for a judged unrecoverable backup, that is a
+ * missing or an unopenable one. A failed read, a locked wallet, an unknown result or a fingerprint mismatch sends no flag and waits.
+ */
+export function pageRequestsRotate(restore: PgpClassification): boolean {
+	return restore.kind === 'failure' && (restore.code === 'pgp_backup_missing' || restore.code === 'pgp_backup_undecryptable')
+}
+
+/**
  * The chain state as it was when the failure was shown. "生成新 PGP 私钥" is allowed only while the chain is still in this state;
  * a different state stops it, so nothing is overwritten by surprise (decision 2026-11-13).
  */
