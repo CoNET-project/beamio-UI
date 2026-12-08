@@ -1,7 +1,6 @@
 /**
  * The restore page in a shell, real component, simulated shell replies. Rewritten for the current design: the PWA onboards itself in a shell too (restoreWithUserPin /
- * restoreWithRedeemDetailed in the page), and the shell receives the phrase only at the first /home through pwaWalletSync. The earlier tests (0.53.49 plan A: nativeRecoveryOpen,
- * nativeRecoverySubmit, result codes, cooldown, the 120 s wait, the capability gate) described a flow the page no longer has and are gone (30 cases, see PLAN-34-failing-tests-disposition).
+ * restoreWithRedeemDetailed in the page), and the shell receives the phrase only at the first /home through pwaWalletSync. The earlier native-recovery tests (the open, the submit, the result codes, the cooldown, the wait and the capability gate) described a flow the page no longer has and are gone (see PLAN-34-failing-tests-disposition).
  */
 const nodeUtil = require('util')
 Object.assign(globalThis, { TextEncoder: nodeUtil.TextEncoder, TextDecoder: nodeUtil.TextDecoder })
@@ -27,15 +26,8 @@ jest.mock('@/services/beamio', () => ({
 	restoreWithUserPin: jest.fn(),
 }))
 jest.mock('@/services/nativeRecovery', () => ({
-	nativeRecoveryCopyKey: jest.requireActual('@/services/nativeRecovery').nativeRecoveryCopyKey,
-	recoveryOpenErrorKey: jest.requireActual('@/services/nativeRecovery').recoveryOpenErrorKey,
-	nativeRecoveryOpen: jest.fn(),
-	nativeRecoverySubmit: jest.fn(),
-	nativeRecoveryCancel: jest.fn(),
-	hasPageInputRecovery: jest.fn(),
 	isTopFrameForRecovery: jest.fn(),
 	isTrustedRecoveryOrigin: jest.fn(),
-	onNativeRecoveryResult: jest.fn(),
 }))
 jest.mock('@/services/nativeWallet', () => ({ notifyNativeWalletReady: jest.fn(), rememberNativeEoa: jest.fn(), reachNativeWallet: jest.fn() }))
 jest.mock('@/services/nativeWalletEstablished', () => ({ announceNativeWalletEstablished: jest.fn() }))
@@ -51,31 +43,17 @@ jest.mock('./VerraFloatingNavChrome', () => ({ VerraFloatingNavChrome: (p: { onB
 
 const RestoreWalletUnifiedScreen = require('./RestoreWalletUnifiedScreen').default
 
-const open = nr.nativeRecoveryOpen as jest.Mock
-const submit = nr.nativeRecoverySubmit as jest.Mock
-const cancel = nr.nativeRecoveryCancel as jest.Mock
-const hasCap = nr.hasPageInputRecovery as jest.Mock
 const topFrame = nr.isTopFrameForRecovery as jest.Mock
 const trusted = nr.isTrustedRecoveryOrigin as jest.Mock
-const onResult = nr.onNativeRecoveryResult as jest.Mock
 
 const CODE = 'a1B2c3D4e5F6g7H8i9J0kL'
 const PASSWORD = 'canary-Passw0rd'
-let emit: (r: { code: string; eoa?: string; cooldownSec?: number }) => void
 
 beforeEach(() => {
 	;(globalThis as { __host?: string }).__host = 'android'
 	topFrame.mockReturnValue(true)
 	trusted.mockReturnValue(true)
-	hasCap.mockResolvedValue(true)
-	open.mockResolvedValue({ ok: true })
-	submit.mockResolvedValue({ ok: true })
-	cancel.mockResolvedValue({ ok: true })
 	;(reachNativeWallet as jest.Mock).mockResolvedValue(undefined)
-	onResult.mockImplementation((cb: typeof emit) => {
-		emit = cb
-		return () => undefined
-	})
 })
 
 const mount = async (props: Record<string, unknown> = {}) => {
@@ -108,8 +86,6 @@ describe('shell: the PWA login screen is shown directly', () => {
 		expect(screen.getByPlaceholderText('••••••••••••')).toBeTruthy()
 		goRecovery()
 		expect(codeBox()).toBeTruthy()
-		expect(open).not.toHaveBeenCalled()
-		expect(submit).not.toHaveBeenCalled()
 	})
 
 	it('prefills the BeamioTag', async () => {
@@ -124,8 +100,6 @@ describe('shell: account name and password', () => {
 		fireEvent.change(screen.getByPlaceholderText('yourtag'), { target: { value: 'synthtag' } })
 		fireEvent.change(screen.getByPlaceholderText('••••••••••••'), { target: { value: '123' } })
 		await submitLogin()
-		expect(open).not.toHaveBeenCalled()
-		expect(submit).not.toHaveBeenCalled()
 		expect(screen.getByText('password_must_be_at_least_6_characters')).toBeTruthy()
 		expect((screen.getByPlaceholderText('••••••••••••') as HTMLInputElement).value).toBe('123')
 	})
@@ -216,7 +190,6 @@ describe('shell: leaving the page', () => {
 	it('going back before any submit sends no cancel (no session was opened)', async () => {
 		await mount()
 		fireEvent.click(screen.getByRole('button', { name: 'back' }))
-		expect(cancel).not.toHaveBeenCalled()
 	})
 })
 
@@ -226,7 +199,6 @@ describe('shell: the gate (capability, origin, frame)', () => {
 		render(<RestoreWalletUnifiedScreen onClose={jest.fn()} onRestore={jest.fn()} />)
 		await waitFor(() => expect(screen.getByText('recovery.native.untrusted_origin')).toBeTruthy())
 		expect(screen.queryByPlaceholderText('yourtag')).toBeNull()
-		expect(hasCap).not.toHaveBeenCalled()
 	})
 
 	it('a child frame is refused', async () => {
@@ -240,12 +212,7 @@ describe('shell: the gate (capability, origin, frame)', () => {
 describe('shell: the page restores in the page, and never uses the native recovery functions', () => {
 	const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 	const restored = () => ({ mnemonicPhrase: PHRASE, beamio: { accountName: 'synthtag' }, profiles: [{ keyID: '0x0', privateKeyArmor: 'armor' }] })
-	const nativeUntouched = () => {
-		for (const fn of [open, submit, cancel, hasCap, onResult]) expect(fn).not.toHaveBeenCalled()
-	}
 	beforeEach(() => {
-		hasCap.mockClear()
-		onResult.mockClear()
 		;(restoreWithUserPin as jest.Mock).mockReset()
 		;(restoreWithRedeemDetailed as jest.Mock).mockReset()
 	})
@@ -261,7 +228,6 @@ describe('shell: the page restores in the page, and never uses the native recove
 		expect(restoreWithUserPin).toHaveBeenCalledWith('synthtag', PASSWORD)
 		expect(restoreWithRedeemDetailed).not.toHaveBeenCalled()
 		expect((onRestore.mock.calls[0][0] as { temp: { mnemonicPhrase: string } }).temp.mnemonicPhrase).toBe(PHRASE)
-		nativeUntouched()
 	})
 
 	it('recovery code: the shell goes through restoreWithRedeemDetailed in the page, and calls no nativeRecovery* function', async () => {
@@ -274,7 +240,6 @@ describe('shell: the page restores in the page, and never uses the native recove
 		await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(1))
 		expect(restoreWithRedeemDetailed).toHaveBeenCalledWith(CODE, '')
 		expect(restoreWithUserPin).not.toHaveBeenCalled()
-		nativeUntouched()
 	})
 
 	it('a wrong code shows the page copy and the line stays long after 4 seconds; typing in the box clears it (the page path, no native result code)', async () => {
@@ -295,7 +260,6 @@ describe('shell: the page restores in the page, and never uses the native recove
 		}
 		fireEvent.change(codeBox(), { target: { value: 'a' } })
 		expect(screen.queryByText('invalid_recovery_code')).toBeNull()
-		nativeUntouched()
 	})
 
 	it('page path, wrong BeamioTag or password: the restore answers false (or rejects), the page shows the failure copy, the form stays usable, nothing is restored and no native function is called', async () => {
@@ -314,7 +278,6 @@ describe('shell: the page restores in the page, and never uses the native recove
 			expect(onRestore).not.toHaveBeenCalled()
 			expect(screen.getByPlaceholderText('yourtag')).toBeTruthy() // the form is back and usable
 			expect(restoreWithRedeemDetailed).not.toHaveBeenCalled()
-			nativeUntouched()
 			unmount()
 		}
 	})
@@ -334,7 +297,7 @@ describe('shell: the page restores in the page, and never uses the native recove
 		expect(codeBox().value).toBe(CODE) // the gap: still there
 	})
 
-	it('the screen source has no nativeRecovery* call, no onNativeRecoveryResult and no nativeRecoverySubmit (the shell phrase handoff is pwaWalletSync at the first /home)', () => {
+	it('the screen source has no native recovery call, no result listener and no submit action (the shell phrase handoff is pwaWalletSync at the first /home)', () => {
 		const src = require('fs').readFileSync(require('path').join(__dirname, 'RestoreWalletUnifiedScreen.tsx'), 'utf8') as string
 		const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
 		expect(code).not.toMatch(/nativeRecovery(Open|Submit|Cancel|CopyKey)|onNativeRecoveryResult|hasPageInputRecovery|rememberNativeEoa|notifyNativeWalletReady/)

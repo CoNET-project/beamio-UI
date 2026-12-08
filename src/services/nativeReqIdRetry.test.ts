@@ -5,12 +5,7 @@
  * The shell de-duplicates by reqId (N-31–42), so a retry that reuses an id would be treated as the same request.
  * The fake shell answers each open with the next scripted reply and records the reqId it was sent.
  */
-import {
-	NATIVE_ACCOUNT_CREATE_OPEN_COMMAND,
-	NATIVE_RECOVERY_OPEN_COMMAND,
-	nativeAccountCreateOpen,
-	nativeRecoveryOpen,
-} from './nativeRecovery'
+import { NATIVE_ACCOUNT_CREATE_OPEN_COMMAND, nativeAccountCreateOpen } from './nativeRecovery'
 
 type Sent = Record<string, unknown>
 type Win = EventTarget & { CashTreesIOS?: unknown }
@@ -37,7 +32,7 @@ function installShell(): void {
 			const send = (payload: Record<string, unknown>) =>
 				setTimeout(() => window.dispatchEvent(new CustomEvent('cashtreesios', { detail: { action: 'chatModuleEvent', event: payload } })), 0)
 			if (cmd.type === 'hello') send({ type: 'ack', reqId: cmd.reqId, ok: true, result: { capabilities: ['identity.native-keys.v1'] } })
-			else if (cmd.type === NATIVE_RECOVERY_OPEN_COMMAND || cmd.type === NATIVE_ACCOUNT_CREATE_OPEN_COMMAND) {
+			else if (cmd.type === NATIVE_ACCOUNT_CREATE_OPEN_COMMAND) {
 				const next = replies.shift() ?? { type: 'ack', ok: true, page: 'opened' }
 				send({ ...next, reqId: cmd.reqId })
 			}
@@ -68,26 +63,6 @@ afterEach(() => {
 })
 
 describe('native open reqId is fresh on every attempt', () => {
-	it('two consecutive recovery opens send different reqIds', async () => {
-		await settle(nativeRecoveryOpen())
-		await settle(nativeRecoveryOpen())
-		const ids = openReqIds(NATIVE_RECOVERY_OPEN_COMMAND)
-		expect(ids).toHaveLength(2)
-		expect(typeof ids[0]).toBe('number')
-		expect(ids[0]).not.toBe(ids[1])
-	})
-
-	it('a recovery retry after a failed open sends a new reqId', async () => {
-		replies = [{ type: 'ack', ok: false, error: 'native_busy' }]
-		const first = await settle(nativeRecoveryOpen())
-		expect(first.ok).toBe(false)
-		const second = await settle(nativeRecoveryOpen())
-		expect(second.ok).toBe(true)
-		const ids = openReqIds(NATIVE_RECOVERY_OPEN_COMMAND)
-		expect(ids).toHaveLength(2)
-		expect(ids[0]).not.toBe(ids[1])
-	})
-
 	it('two consecutive account-create opens send different reqIds', async () => {
 		await settle(nativeAccountCreateOpen('alice'))
 		await settle(nativeAccountCreateOpen('alice'))
