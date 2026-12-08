@@ -21,7 +21,7 @@ describe('S16 evidence 1: no persisted address, the page phrase still reaches th
 
 	it('S16-1a the first-home decision for a valid page phrase is send_plain; its input has no persisted-address field', () => {
 		expect(
-			decideFirstHomeSync({ shell: true, pathA: 'idle', alreadyConfirmed: false, heldPasscode: undefined, page: { kind: 'valid', phrase: PHRASE } }),
+			decideFirstHomeSync({ shell: true, pathA: 'idle', alreadyConfirmed: false, heldPasscode: undefined, passcodeAccount: false, page: { kind: 'valid', phrase: PHRASE } }),
 		).toEqual({ kind: 'send_plain', phrase: PHRASE })
 	})
 
