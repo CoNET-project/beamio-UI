@@ -32,7 +32,7 @@ const seq = (...vals: (ChainRecordRead | Error)[]) => {
 }
 
 /** One fake environment: a store (the worker's IndexedDB stand-in), the host signer, the POST, and a clock the test moves. */
-async function harness(opts: { read: () => Promise<ChainRecordRead>; post?: jest.Mock; accountCurrent?: () => boolean }) {
+async function harness(opts: { read: () => Promise<ChainRecordRead>; post?: jest.Mock; accountCurrent?: () => boolean; signMessage?: (message: string) => Promise<string> }) {
 	const store = new Map<string, unknown>()
 	const generate = jest.fn(async () => ({ keyID: 'K-NEW', privateKey: PRIV, publicKey: ARMOR('NEWPUB') }))
 	const post = opts.post ?? jest.fn(async () => ({ status: 200, ok: true }))
@@ -41,7 +41,7 @@ async function harness(opts: { read: () => Promise<ChainRecordRead>; post?: jest
 		readRecord: opts.read,
 		isRecorded: async () => true,
 		store: { get: async (k) => store.get(k), set: async (k, v) => void store.set(k, v), delete: async (k) => void store.delete(k) },
-		signMessage: async () => '0x' + 'cd'.repeat(65),
+		signMessage: opts.signMessage ?? (async () => '0x' + 'cd'.repeat(65)),
 		sealKey: await legacySealCryptoKey(ACCOUNT_KEY),
 		post: post as FirstOpenEnv['post'],
 		generateKeys: generate as unknown as FirstOpenEnv['generateKeys'],
@@ -178,6 +178,26 @@ describe('J823 返工：REVIEW-vendor 问题 5 的反例（a–i）与 rotateOwn
 			expect(h.generate).not.toHaveBeenCalled()
 			expect(h.post).not.toHaveBeenCalled()
 		}
+	})
+})
+
+describe('D334 (b2), worker side: a refused signature writes nothing and releases the lock', () => {
+	it('signMessage throws (the page refused the signature): nothing is posted, the key is kept, and the next run is not busy', async () => {
+		let refuse = true
+		const h = await harness({
+			read: async () => RECORD('OLD', 'missing'),
+			signMessage: async () => {
+				if (refuse) throw new Error('sign_refused')
+				return '0x' + 'cd'.repeat(65)
+			},
+		})
+		await expect(h.run(true)).rejects.toThrow('sign_refused')
+		expect(h.post).not.toHaveBeenCalled()
+		refuse = false
+		const second = await h.run(true)
+		expect(second).toEqual({ status: 'registering', keyID: 'K-NEW' })
+		expect(h.generate).toHaveBeenCalledTimes(1)
+		expect(h.post).toHaveBeenCalledTimes(1)
 	})
 })
 
