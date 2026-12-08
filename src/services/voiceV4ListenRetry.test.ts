@@ -322,6 +322,30 @@ describe('voice V4 unlisten count per retry and per send (J1113 F1/F2, J1148 ⑥
   })
 })
 
+describe('voice V4 listen refusal voice_temp_reused ends the setup at once (J1116, J1169 a)',()=>{
+  test('voice_temp_reused answered to a listen ends the setup with connection_lost, not at the 60 s deadline',async()=>{
+    const f=await buildFixture()
+    const relay=installRelays(f.keys)
+    relay.injectedListenErrors.push('voice_temp_reused')
+    const terminals:Array<{cause:string}>=[]
+    const cfg={...f.calleeCfg,setupDeadline:Date.now()+8000}
+    const session=new VoiceV4Session(cfg,f.nodes,f.callee.address,s=>f.callee.signMessage(s),()=>{},ev=>{terminals.push(ev)})
+    const s=internals(session)
+    const t0=Date.now()
+    try {
+      const started=session.start()
+      await waitUntil(()=>terminals.length>0,3000)
+      expect(terminals.map(t=>t.cause)).toEqual(['connection_lost'])
+      expect(Date.now()-t0).toBeLessThan(3000)
+      expect(await started).toBe(false)
+    } finally {
+      if(s.setupTimer)clearTimeout(s.setupTimer)
+      await session.stop(false)
+      relay.restore()
+    }
+  })
+})
+
 /** J1113 F2 and J1116 on the send path: only voice_temp_reused is an explicit refusal; the others retry at the next entry. */
 const SEND_CASES:Array<[string,'accepted'|'refused'|'missing',number]>=[
   ['no_route','accepted',2],

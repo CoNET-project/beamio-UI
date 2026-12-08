@@ -245,6 +245,27 @@ describe('B6 §5 step 5: ready goes only to the announced relay', () => {
   })
 })
 
+describe('J1116 / J1169 (a): voice_temp_reused on the setup probe ends the setup at once', () => {
+  it('one refused probe ends the setup with connection_lost while the other channel still retries', async () => {
+    const s = makeSession('caller', 'RELAY-A')
+    s.signed = async () => new Uint8Array(4)
+    s.refresh = jest.fn(async () => {})
+    const ac = new AbortController()
+    s.setupScope = { signal: ac.signal, deadline: Date.now() + 8_000, current: () => !ac.signal.aborted, abort: () => ac.abort(), release: () => {} }
+    s.sendTo = jest.fn(async (which: string) => (which === 'voice' ? 'refused' : 'unavailable'))
+    const t0 = Date.now()
+    try {
+      s.beginSetup()
+      await new Promise(r => setTimeout(r, 300))
+      expect(s.emitTerminal).toHaveBeenCalledTimes(1)
+      expect(s.emitTerminal.mock.calls[0][0].cause).toBe('connection_lost')
+      expect(Date.now() - t0).toBeLessThan(2_000)
+    } finally {
+      ac.abort()
+    }
+  })
+})
+
 describe('B6 §5 step 5 and §6: a refused send never changes the node', () => {
   it('a refused build-time probe returns false and never switches to another node (B6 §5 step 5)', async () => {
     const s = makeSession('caller', 'RELAY-A')

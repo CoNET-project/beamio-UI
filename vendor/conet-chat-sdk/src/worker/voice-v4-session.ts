@@ -48,6 +48,16 @@ const RETRYABLE_DELIVERY_ERRORS: ReadonlySet<string> = new Set([
   'unavailable', 'no_route', 'target_voice_session_closed', 'session_conflict', 'pool_full',
 ])
 
+/** The refusal code a listen answers in its body (JSON without SSE framing), or undefined. J1116. */
+function listenRefusal(rest: string): string | undefined {
+  const text = rest.trim()
+  if (!text.startsWith('{')) return undefined
+  try {
+    const body = JSON.parse(text) as { ok?: unknown; error?: unknown } | null
+    return body?.ok === false && typeof body.error === 'string' ? body.error : undefined
+  } catch { return undefined }
+}
+
 /** Race non-cancellable crypto and I/O against the same authority that owns their results. */
 function within<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
   if (signal.aborted) return Promise.reject(new Error('voice_operation_cancelled'))
@@ -243,12 +253,15 @@ export class VoiceV4Session {
     this.emitActive?.({ eoa: this.cfg.self, callId: this.cfg.callId, sessionId: this.cfg.sessionId, generation: this.own.voice.wire.sid })
   }
 
-  /** A setup that fails after phase A ends with the setup-failure cause (PWA-internal; never connection_lost). */
-  private failSetup(): void {
+  /**
+   * A setup that fails after phase A ends with the setup-failure cause (PWA-internal; never connection_lost).
+   * J1116 and J1169 (a) are the exception: voice_temp_reused ends the setup at once with connection_lost.
+   */
+  private failSetup(cause: VoiceV4Terminal['cause'] = 'voice_accept_or_relay_failed'): void {
     if (this.stopped || this.active) return
     if (this.setupTimer) { clearTimeout(this.setupTimer); this.setupTimer = null }
     this.setupScope?.abort()
-    this.terminate('voice_accept_or_relay_failed')
+    this.terminate(cause)
   }
 
   private transportReady(): boolean {
@@ -471,7 +484,11 @@ export class VoiceV4Session {
       if (!attempt.current() || !response.ok || response.redirected || !response.body) return false
       const body = response.body
       const ok = await within(attempt.signal, () => new Promise<boolean>(resolve => {
-        void this.readSse(which, body, stream, attempt, resolve).catch(() => resolve(false))
+        void this.readSse(which, body, stream, attempt, (done, refusal) => {
+          // J1116 / J1169 (a): a listen answered voice_temp_reused ends the setup at once.
+          if (refusal === 'voice_temp_reused') this.failSetup('connection_lost')
+          resolve(done)
+        }).catch(() => resolve(false))
       }))
       ready = ok && attempt.current() && channel.ready && channel.abort === stream
       return ready
@@ -483,7 +500,8 @@ export class VoiceV4Session {
   }
 
   private async readSse(
-    which: Kind, body: ReadableStream<Uint8Array>, stream: AbortController, opening: Budget, ready: (ok: boolean) => void,
+    which: Kind, body: ReadableStream<Uint8Array>, stream: AbortController, opening: Budget,
+    ready: (ok: boolean, refusal?: string) => void,
   ): Promise<void> {
     const channel = this.own[which]
     const reader = body.getReader()
@@ -517,7 +535,7 @@ export class VoiceV4Session {
     finally {
       if (channel.abort === stream) channel.ready = false
       stream.abort()
-      ready(false)
+      ready(false, listenRefusal(buf))
       void reader.cancel().catch(() => {})
     }
   }
@@ -591,7 +609,8 @@ export class VoiceV4Session {
       for (let attempt = 0; scope.current(); attempt++) {
         const result = await this.sendTo(which, literal, scope, true, relay)
         if (result === 'accepted') return true
-        if (result === 'refused') return false
+        // J1116 / J1169 (a): a refused probe ends the setup at once, without waiting for the other channel.
+        if (result === 'refused') { this.failSetup('connection_lost'); return false }
         await delay(Math.min(8000, 1000 * 2 ** attempt), scope)
         await this.refresh(scope)
       }
