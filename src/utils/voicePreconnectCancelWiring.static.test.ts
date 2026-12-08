@@ -29,8 +29,23 @@ describe('caller: hang-up, ring timeout, dial and shell local hang-up send the c
 		expect(chat).toContain('if (channel) void sendPreconnectCancelRef.current(')
 		expect(chat).toContain('onEndedAfterOffer: offer => void sendPreconnectCancelRef.current(offer, true)')
 	})
-	test('the shell local hang-up event sends for an unanswered outgoing call only', () => {
-		expect(chat).toContain("detail.cause === 'local_hangup' && !voiceCallAnsweredRef.current")
+	test('the shell local hang-up and a relay-failure end (voice_accept_or_relay_failed, B6 §7) share one judgment limited to an unanswered call', () => {
+		expect(chat).toContain("(detail.cause === 'local_hangup' || detail.cause === 'voice_accept_or_relay_failed') && !voiceCallAnsweredRef.current")
+	})
+	test('an answered call never sends the pre-connect cancel on a relay failure: every voice_accept_or_relay_failed test sits in an if-condition that carries !voiceCallAnsweredRef.current', () => {
+		const literal = "'voice_accept_or_relay_failed'"
+		const sites: number[] = []
+		for (let at = chat.indexOf(literal); at > -1; at = chat.indexOf(literal, at + 1)) sites.push(at)
+		expect(sites.length).toBeGreaterThan(0)
+		for (const at of sites) {
+			const ifAt = chat.lastIndexOf('if (', at)
+			const condEnd = chat.indexOf(') {', at)
+			expect(ifAt).toBeGreaterThan(-1)
+			expect(condEnd).toBeGreaterThan(at)
+			const condition = chat.slice(ifAt, condEnd)
+			expect(condition).toContain("detail.cause === 'voice_accept_or_relay_failed'")
+			expect(condition).toContain('!voiceCallAnsweredRef.current')
+		}
 	})
 })
 

@@ -158,7 +158,7 @@ describe('frames that must stay chat', () => {
 
   test('a frame to a retained temporary key keeps the protected path', async () => {
     const { store, offer } = await fixture()
-    const accept = await createAcceptV4(sign(callee), offer, createBrowserVoiceEphemeralV4(), LATER)
+    const accept = await createAcceptV4(sign(callee), offer, createBrowserVoiceEphemeralV4(),{ev:'TESTRELAY3',eV:'TESTRELAY4'}, LATER)
     switchVoiceV4RecipientAccount(offer.from)
     expect(await retainOutgoingV4(offer, store, NOW)).toBe(true)
     try {

@@ -29,7 +29,7 @@ function attachOriginStore(): () => void {
 test('protected accept is dispatched only for the bound account, peer and retained offer',async()=>{
   const ca=createBrowserVoiceEphemeralV4(),cb=createBrowserVoiceEphemeralV4(),now=1796256000000
   const offer=await createOfferV4(sign(caller),callee.address,ca,now)
-  const accept=await createAcceptV4(sign(callee),offer,cb,now+1000)
+  const accept=await createAcceptV4(sign(callee),offer,cb,{ev:'TESTRELAY3',eV:'TESTRELAY4'},now+1000)
   await retainOutgoingV4(offer,ca,now)
   const armor=await encryptForPeerTemporary(offer.cv,JSON.stringify(accept))
   expect(await classifyProtectedV4(armor,callee.address.toLowerCase(),caller.address.toLowerCase(),now+1000)).toEqual({kind:'signal',signal:accept})
@@ -64,7 +64,7 @@ test('protected accept is dispatched only for the bound account, peer and retain
 test('native caller uses the matching generation to decrypt before host accept re-verification',async()=>{
   const ca=createBrowserVoiceEphemeralV4(),cb=createBrowserVoiceEphemeralV4(),now=1796256000000
   const offer=await createOfferV4(sign(caller),callee.address,ca,now)
-  const accept=await createAcceptV4(sign(callee),offer,cb,now+1000)
+  const accept=await createAcceptV4(sign(callee),offer,cb,{ev:'TESTRELAY3',eV:'TESTRELAY4'},now+1000)
   const generation='d'.repeat(32)
   nativeVoiceV4Bridge.noteReady({eoa:offer.from,ready:true},offer.from)
   await rememberVoiceV4Recipients(offer.from,[offer.cv,offer.cV],offer.expiresAt,now)
@@ -84,7 +84,7 @@ test('native caller uses the matching generation to decrypt before host accept r
 test('a real late accept stays out of chat after Forget and A→B→A until expiry', async () => {
   const ca=createBrowserVoiceEphemeralV4(),cb=createBrowserVoiceEphemeralV4(),now=Date.now()
   const offer=await createOfferV4(sign(caller),callee.address,ca,now)
-  const accept=await createAcceptV4(sign(callee),offer,cb,now)
+  const accept=await createAcceptV4(sign(callee),offer,cb,{ev:'TESTRELAY3',eV:'TESTRELAY4'},now)
   const armor=await encryptForPeerTemporary(offer.cv,JSON.stringify(accept))
   const fixtures=require('../../test/voiceV4Authority.cjs').load('fixtures/test-only-pgp.json')
   const longTermKey=await readKey({armoredKey:fixtures.keys[0].publicKey})
@@ -131,7 +131,7 @@ test('expired recipient metadata no longer classifies the ciphertext', async () 
 test('an account switch during trial decryption rejects the stale result but preserves the retired classification', async () => {
   const ca=createBrowserVoiceEphemeralV4(),cb=createBrowserVoiceEphemeralV4(),now=Date.now()
   const offer=await createOfferV4(sign(caller),callee.address,ca,now)
-  const accept=await createAcceptV4(sign(callee),offer,cb,now)
+  const accept=await createAcceptV4(sign(callee),offer,cb,{ev:'TESTRELAY3',eV:'TESTRELAY4'},now)
   const armor=await encryptForPeerTemporary(offer.cv,JSON.stringify(accept))
   let announce!: () => void
   let release!: () => void
@@ -222,7 +222,7 @@ test('5A: ringing/reject/timeout rejected after answered; voice_end still signal
 test('5A: checksum outer signer is compared lowercase; accept and control frames are admitted', async () => {
   const ca = createBrowserVoiceEphemeralV4(), cb = createBrowserVoiceEphemeralV4(), now = 1796256000000
   const offer = await createOfferV4(sign(caller), callee.address, ca, now)
-  const accept = await createAcceptV4(sign(callee), offer, cb, now + 1000)
+  const accept = await createAcceptV4(sign(callee), offer, cb,{ev:'TESTRELAY3',eV:'TESTRELAY4'}, now + 1000)
   await retainOutgoingV4(offer, ca, now)
   const checksumPeer = getAddress(callee.address)
   expect(checksumPeer).not.toBe(callee.address.toLowerCase())

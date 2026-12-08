@@ -64,11 +64,12 @@ test('two V4 Worker sessions use original SI listen/chunk handlers through route
   const caller=new Wallet('0x'+'11'.repeat(32)),callee=new Wallet('0x'+'22'.repeat(32))
   const callerStore=createBrowserVoiceEphemeralV4(),calleeStore=createBrowserVoiceEphemeralV4()
   const offer=await createOfferV4(caller,callee.address,callerStore)
-  const accept=await createAcceptV4(callee,offer,calleeStore)
   const keys=await Promise.all(fixtures.keys.slice(0,3).map(async f=>{
     const pub=await readKey({armoredKey:f.publicKey})
     return {domain:pub.getKeyIDs()[0].toHex().toUpperCase(),publicKey:f.publicKey,privateKey:await readPrivateKey({armoredKey:f.privateKey}),si:originalSi()}
   }))
+  // B6 §5 step 2: the accept names the relays the callee listens at (real registered node labels).
+  const accept=await createAcceptV4(callee,offer,calleeStore,{ev:keys[0].domain,eV:keys[1].domain})
   const registeredNodes=keys.map(k=>({domain:k.domain,armoredPublicKey:k.publicKey,ip_addr:'127.0.0.1',region:'test',nftNumber:0} as NodeInfo))
   const invalidNodes=['outside.example/collect?', 'ENTRY@OUTSIDE', 'ENTRY:443', 'entrée', 'ENTRY%2f', 'XN--bcher-kva']
     .map(domain => ({ ...registeredNodes[0], domain }))
@@ -180,6 +181,8 @@ test('two V4 Worker sessions use original SI listen/chunk handlers through route
     expect(requests).toEqual([])
     const [readyA,readyB]=await Promise.all([a.start(),b.start()])
     expect({readyA,readyB,trace:trace.slice(-8)}).toMatchObject({readyA:true,readyB:true})
+    // B6 §5: start() returns once the own listens are up; media waits for both sessions to be active.
+    for(let i=0;i<400&&!((a as unknown as {active:boolean}).active&&(b as unknown as {active:boolean}).active);i++)await new Promise(r=>setTimeout(r,10))
     const frame=async(cfg:VoiceCallV4Config,key:Uint8Array,data:number[],mediaKind?:'video')=>({callId:cfg.callId,
       payload:await aesEncryptV1(key,new Uint8Array(data)),...(mediaKind?{mediaKind}:{})})
     expect(await a.send(await frame(callerCfg,uiA,[1,0,2]))).toBe(true)
@@ -271,6 +274,9 @@ test('two V4 Worker sessions use original SI listen/chunk handlers through route
     expect(callerOpen).toMatchObject({sessionId:(out!.signal as never as {cv:V4Channel}).cv.sid})
     expect(calleeOpen).toMatchObject({sessionId:accepted.ev.sid,peerSessionId:(out!.signal as never as {cv:V4Channel}).cv.sid})
     const ctlFrame=async(key:Uint8Array,data:number[])=>({callId:out!.callId,payload:await aesEncryptV1(key,new Uint8Array(data))})
+    // B6 §5: start() returns once the own listens are up; control waits for both sessions to be active.
+    const activeNow=(id:string)=>(sessions.get(id) as unknown as {active?:boolean}|undefined)?.active===true
+    for(let i=0;i<400&&!(activeNow(callerOpen!.sessionId)&&activeNow(calleeOpen!.sessionId));i++)await new Promise(r=>setTimeout(r,10))
     expect(await sessions.get(callerOpen!.sessionId)!.send(await ctlFrame(callerCtl.activeSessionKey!,[11,0,12]))).toBe(true)
     expect(await sessions.get(calleeOpen!.sessionId)!.send(await ctlFrame(calleeCtl.activeSessionKey!,[13,0,14]))).toBe(true)
     for(let i=0;i<100&&(!ctlFrames.caller.length||!ctlFrames.callee.length);i++)await new Promise(r=>setTimeout(r,10))

@@ -50,7 +50,7 @@ test('original SI functions forward both PWA peers over four v:3 listen and CVC2
   const caller=new Wallet('0x'+'11'.repeat(32)),callee=new Wallet('0x'+'22'.repeat(32))
   const callerStore=createBrowserVoiceEphemeralV4(),calleeStore=createBrowserVoiceEphemeralV4()
   const offer=await createOfferV4(caller,callee.address,callerStore,fixedNow-1000)
-  const accept=await createAcceptV4(callee,offer,calleeStore,fixedNow)
+  const accept=await createAcceptV4(callee,offer,calleeStore,{ev:'TESTRELAY3',eV:'TESTRELAY4'},fixedNow)
   const relayKeyId='ABCDEF1234567890',nodeWallet=new Wallet('0x'+'77'.repeat(32))
   const channels={cv:offer.cv,cV:offer.cV,ev:accept.ev,eV:accept.eV}
   const listeners:Record<string,MemorySocket>={}
@@ -94,7 +94,7 @@ test('loopback HTTP/SSE passes original SI four-channel PWA media in both direct
   const caller=new Wallet('0x'+'11'.repeat(32)),callee=new Wallet('0x'+'22'.repeat(32))
   const callerStore=createBrowserVoiceEphemeralV4(),calleeStore=createBrowserVoiceEphemeralV4()
   const offer=await createOfferV4(caller,callee.address,callerStore,fixedNow-1000)
-  const accept=await createAcceptV4(callee,offer,calleeStore,fixedNow)
+  const accept=await createAcceptV4(callee,offer,calleeStore,{ev:'TESTRELAY3',eV:'TESTRELAY4'},fixedNow)
   const relayKeyId='ABCDEF1234567890',nodeWallet=new Wallet('0x'+'77'.repeat(32))
   const channels={cv:offer.cv,cV:offer.cV,ev:accept.ev,eV:accept.eV}
   const sockets=new Set<Socket>()

@@ -14,7 +14,7 @@ test('offer → accept → verified temporary inner callback in both directions'
   const ca=createBrowserVoiceEphemeralV4(), cb=createBrowserVoiceEphemeralV4()
   const offer=await createOfferV4(a,b.address,ca,now)
   expect(await verifyOfferV4(offer,b.address,now)).toBe(true)
-  const accept=await createAcceptV4(b,offer,cb,now+1000)
+  const accept=await createAcceptV4(b,offer,cb,{ev:'TESTRELAY3',eV:'TESTRELAY4'},now+1000)
   expect(await verifyAcceptV4(accept,offer,now+1000)).toBe(true)
   const pack=async(ch:{sid:string;key:string;wk:string},role:number,payload:number)=>sealV4Media({sid:ch.sid,key:Uint8Array.from(Buffer.from(ch.key,'base64')),wk:Uint8Array.from(Buffer.from(ch.wk,'base64')),kind:0,role,seq:0,captureMs:now+1000,frameId:1,data:new Uint8Array([payload])})
   const unpack=async(ch:{key:string;wk:string},blob:Uint8Array)=>openV4Media(blob,Uint8Array.from(Buffer.from(ch.key,'base64')),Uint8Array.from(Buffer.from(ch.wk,'base64')))

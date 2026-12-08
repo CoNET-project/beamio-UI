@@ -282,7 +282,12 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		let created: V4Accept | null = null
 		try {
 			const verified=offer as V4Offer
-			const accept=await createAcceptV4(cachedWallet(options.privateKey),verified,store)
+			// B6: accept carries this callee's receiving relay for ev and eV (node table, uppercase label).
+			// S1: an empty peerRoute must still reach createAcceptV4; missing relays give empty labels, which
+			// createAcceptV4 rejects (voice_accept_shape_invalid) and the catch below turns into a null answer.
+			const relays=pickVoiceV4Nodes(allowedNodes,getOwnMailboxRouteArmor() ?? "",options.peerRoute ?? "")
+			const accept=await createAcceptV4(cachedWallet(options.privateKey),verified,store,
+			{ev:(relays[0]?.domain ?? "").toUpperCase(),eV:(relays[1]?.domain ?? "").toUpperCase()})
 			created=accept
 			if (ended) throw new Error('voice_answer_cancelled')
 			const key=createVoiceSessionKey()
@@ -297,13 +302,14 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			if (bound === false) { await end(false); return null }
 			activeSessionId=cfg.own.voice.sid
 			if (!await retainIncomingV4(verified,accept,store) || ended) throw new Error('voice_answer_cancelled')
-			const opening=startWorkerVoiceListen(cfg.own.voice.sid,cfg)
+			// B6 §5 step 2 / §14.1: the callee's own listens are ready before the accept is sent.
+			const opened = !ended && await startWorkerVoiceListen(cfg.own.voice.sid,cfg)
+			if (!opened || ended) throw new Error('voice_accept_or_relay_failed')
 			const armor=await encryptForPeerTemporary(verified.cv,JSON.stringify(accept))
 			if (ended) return null
 			const sent=await sendMessage(options.peerPgp,armor,options.privateKey,allowedNodes,
 				{recipientRouteArmored:options.peerRoute})
-			const opened = sent && !ended && await opening
-			if (!opened || ended) throw new Error('voice_accept_or_relay_failed')
+			if (!sent || ended) throw new Error('voice_accept_or_relay_failed')
 			return {callId:verified.callId,sessionId:cfg.own.voice.sid,peerSessionId:cfg.remote.voice.sid,
 				signal:verified as VoiceCallSignal,sessionKey:key}
 		} catch {
