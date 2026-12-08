@@ -43,7 +43,7 @@ describe('chat call button on an old shell', () => {
 	it('the header gets the old-shell state, so the button stays tappable offline; the tap path is the guarded one', () => {
 		expect(chat).toMatch(/oldShell=\{callCapState === 'old_shell'\}/)
 		const header = fs.readFileSync(path.join(__dirname, 'components/ChatHeaderIOS.tsx'), 'utf8')
-		expect(header).toMatch(/callButtonView\(\{ oldShell: !!oldShell, online, nativeWakeable, callBusy \}\)/)
+		expect(header).toMatch(/callButtonView\(\{ oldShell: !!oldShell, online, nativeWakeable, callBusy, nativeCallLive \}\)/)
 		expect(header).toMatch(/disabled=\{view\.disabled\}/)
 		expect(header).not.toMatch(/disabled=\{!canPlaceCall/)
 	})

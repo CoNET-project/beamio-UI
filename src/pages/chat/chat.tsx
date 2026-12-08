@@ -157,6 +157,9 @@ import { cachedWallet, prewarmDialKeys } from '@/utils/dialKeyCache'
 import { createDialStateGate } from '@/utils/dialPathHelpers'
 import { VOICE_LINK, newVoiceLinkState, noteVoiceLinkRx, tickVoiceLink, type VoiceLinkState } from '@/utils/voiceLinkPolicy'
 import { androidShellOwnsCallAudio, dispatchNativeSystemCallAction, nativeSaveFileAvailable, getCashTreesNativeNfcHost, isCashTreesNativeWebView, nativeShellAcksDialer, notifyNativeVoiceMicReady, openExternalUrl, requestNativeCameraCapture, requestNativePhotoPicker, saveFileToNative } from '@/utils/cashTreesNativeNfc'
+import { awaitPrepareReply, awaitsPrepareReply, dialReserveDeclared, isPrepareDialerReply, prepareOutcomeProceeds } from '@/utils/nativeDialReserve'
+import type { PrepareWaiter } from '@/utils/nativeDialReserve'
+import { nativeCallLiveFromEvent, queryNativeCallLive } from '@/utils/nativeCallLive'
 import { androidMicPrewarmMaxMs, shouldPrewarmAndroidMic, shouldReleaseAndroidMicPrewarm } from '@/utils/androidMicPrewarm'
 import { NATIVE_DIALER_ACK_MS, nativeDialerAckOverdue } from '@/utils/nativeDialerAck'
 import { MessageSendReceiveCard } from "./components/messageSendReceiveCard"
@@ -2199,6 +2202,29 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		dispatchedAt: number
 	} | null>(null)
 	const nativeDialerAckTimerRef = useRef<number | null>(null)
+	// Dial reserve (contract C1, C2): the waiter for the shell's prepare answer, set at the dispatch of prepareSystemCall.
+	const prepareWaiterRef = useRef<PrepareWaiter | null>(null)
+	// Native call live (contract C3, C4): the shell says whether a call is live on this device. It disables the call button and nothing else.
+	const [nativeCallLive, setNativeCallLive] = useState(false)
+	// Cold start and every return to the foreground ask the shell (C4). An old shell's refusal or silence reads as no native call.
+	useEffect(() => {
+		if (!isCashTreesNativeWebView()) return
+		let active = true
+		const ask = () => {
+			void queryNativeCallLive().then((live) => {
+				if (active) setNativeCallLive(live)
+			})
+		}
+		ask()
+		const onVisible = () => {
+			if (document.visibilityState === 'visible') ask()
+		}
+		document.addEventListener('visibilitychange', onVisible)
+		return () => {
+			active = false
+			document.removeEventListener('visibilitychange', onVisible)
+		}
+	}, [])
 	// Browser dialer: the call window stays up while the busy tone plays, then closes.
 	const busyHoldTimerRef = useRef<number | null>(null)
 	const pageVisibleSinceRef = useRef(0)
@@ -3118,6 +3144,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				})
 			: false
 		markCallTiming('prepare-dispatched', `native=${nativePrepared ? 1 : 0}`)
+			// Dial reserve (contract C1): the waiter exists from the dispatch on, so an answer that arrives during the route lookup is kept.
+			// The shell's C7 declaration is read now and awaited only before the offer; nothing here waits on the tap.
+			const prepareWaiter = nativePrepared ? awaitPrepareReply(prepareId) : null
+			prepareWaiterRef.current = prepareWaiter
+			const reserveDeclaredRead = nativePrepared ? dialReserveDeclared() : null
 		voiceCallLiveRef.current = true
 		voiceCallStartingRef.current = true
 		const startToken = ++voiceStartTokenRef.current
@@ -3276,6 +3307,22 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			})
 			if (browserCall && !attachBrowserVoiceController(browserCall, controller)) return
 			if (!isCashTreesNativeWebView()) voiceControllerRef.current = controller
+			// Dial reserve (contract C1): with a declared reserve the offer waits for the shell's prepare answer. A refusal (busy, no key,
+			// the shell cannot place it) or no answer within NATIVE_DIALER_ACK_MS sends no offer, and the page shows the existing failure text.
+			// An undeclared shell and a browser do not wait (the old order).
+			const reserveDeclared = reserveDeclaredRead ? await reserveDeclaredRead : false
+			if (cancelledWhileStarting()) return
+			if (awaitsPrepareReply({ nativePrepared, reserveDeclared }) && prepareWaiter) {
+				const prepareOutcome = await prepareWaiter.outcome
+				if (cancelledWhileStarting()) return
+				if (!prepareOutcomeProceeds(prepareOutcome)) {
+					// A timeout leaves the shell's prepared screen up: take it down without error text. A refusal means the shell already dropped it.
+					if (prepareOutcome === 'timeout') closePreparedScreen()
+					else nativeStarted = true
+					failDial('Voice call could not start.')
+					return
+				}
+			}
 			const channel = await timeCallStep('offer-ready', () => controller.startOutgoing())
 			if (channel && !cancelledWhileStarting()) dialState.settle()
 			if (nativePrepared) window.setTimeout(prewarmAudio, 0)
@@ -3363,6 +3410,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		} finally {
 			// Any exit without startSystemCall (error, cancel) closes the prepared screen.
 			closePreparedScreen()
+			if (prepareWaiterRef.current === prepareWaiter) prepareWaiterRef.current = null
 			if (!cancelledWhileStarting()) voiceCallStartingRef.current = false
 		}
 	}, [allNodes, armVoicePlayback, beginCall, chatData, checkNativeDialerAck, clearNativeDialerAck, ensureCallTones, privateKey, toAddress, upsertPhoneCallRecord, voiceCallState])
@@ -5114,7 +5162,19 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				callId?: string
 				sessionId?: string
 			}>).detail
-			if (!detail?.action || (!detail.callId && !detail.sessionId)) return
+			// Dial reserve (contract C2): the prepare answer carries a prepareId and no callId yet, so it is read before the guard below.
+				// A reply for another prepareId is ignored; the old callDialerStarted/Failed (no prepareId) keep their path.
+				if (isPrepareDialerReply(detail)) {
+					prepareWaiterRef.current?.reply(detail)
+					return
+				}
+				// Native call live (contract C3): the event carries only `live`, so it is read here, before the guard below.
+				const liveNow = nativeCallLiveFromEvent(detail)
+				if (liveNow !== null) {
+					setNativeCallLive(liveNow)
+					return
+				}
+				if (!detail?.action || (!detail.callId && !detail.sessionId)) return
 			// The shell ended or refused the call: drop any prewarmed WebView mic.
 			if (
 				detail.action === 'callEnded' ||
@@ -8961,6 +9021,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				// While the capability probe runs the call button is disabled (decision 2026-11-21).
 				oldShell={callCapState === 'old_shell'}
 				callBusy={voiceCallState === 'outgoing' || callCapState === 'loading'}
+				nativeCallLive={nativeCallLive}
 				callLoading={(voiceCallConnecting && voiceCallState === 'outgoing') || callCapState === 'loading'}
 			/>
 			{showContactProfile && peerProfile?.address ? (

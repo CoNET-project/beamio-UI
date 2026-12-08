@@ -34,6 +34,7 @@ export function ChatHeaderIOS({
   callBusy,
   callLoading,
   oldShell,
+  nativeCallLive,
 }: {
   beamioer?: searchResult
   onBack?: () => void
@@ -46,12 +47,14 @@ export function ChatHeaderIOS({
   callLoading?: boolean
   /** An old shell: the call button stays enabled and a tap shows the update prompt (the dial flow is not started). */
   oldShell?: boolean
+  /** A native call is live on this device (shell answer C3/C4): the call button is disabled with the 'start' label. */
+  nativeCallLive?: boolean
   online: boolean
   /** Mailbox says a native shell can be woken, including while the listen session is offline. */
   nativeWakeable?: boolean
   avatarSrc: string
 }) {
-  const view = callButtonView({ oldShell: !!oldShell, online, nativeWakeable, callBusy })
+  const view = callButtonView({ oldShell: !!oldShell, online, nativeWakeable, callBusy, nativeCallLive })
   const canPlaceCall = view.canPlaceCall
   const tagText = useMemo(() => {
     if (!beamioer) return ""
