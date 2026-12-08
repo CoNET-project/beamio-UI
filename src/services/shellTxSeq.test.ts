@@ -1,4 +1,7 @@
 /**
+ * @jest-environment node
+ */
+/**
  * The shared, persistent transaction sequence (shellTxSeq). SYNTHETIC values only; the storage is an in-memory stand-in.
  */
 import { createShellTxSeq, SHELL_TX_SEQ_STORAGE_KEY, type SeqStorage } from './shellTxSeq'
@@ -17,7 +20,6 @@ function memoryStorage(initial: Record<string, string> = {}): SeqStorage & { dat
 }
 
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
-const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
 const noWait = async () => undefined
 
 describe('shared transaction sequence (pwaWalletSync and pwaEmptySignal)', () => {
@@ -84,8 +86,8 @@ describe('pwaWalletSync takes its number from the sequence; a retry keeps it', (
 			bridgeAvailable: () => true,
 			nextSeq: createShellTxSeq(storage, () => 1_000),
 		})
-		await first.sync(PHRASE, EOA)
-		await first.sync(PHRASE, EOA)
+		await first.sync(PHRASE)
+		await first.sync(PHRASE)
 		const restarted = createShellMnemonicSync({
 			send: async (_c, txId) => {
 				sent.push(txId)
@@ -97,7 +99,7 @@ describe('pwaWalletSync takes its number from the sequence; a retry keeps it', (
 			bridgeAvailable: () => true,
 			nextSeq: createShellTxSeq(storage, () => 10),
 		})
-		await restarted.sync(PHRASE, EOA)
+		await restarted.sync(PHRASE)
 		expect(sent[2]).toBeGreaterThan(sent[1])
 		expect(sent[1]).toBeGreaterThan(sent[0])
 	})
@@ -115,7 +117,7 @@ describe('pwaWalletSync takes its number from the sequence; a retry keeps it', (
 			bridgeAvailable: () => true,
 			nextSeq: createShellTxSeq(memoryStorage(), () => 7_000),
 		})
-		const out = await sync.sync(PHRASE, EOA)
+		const out = await sync.sync(PHRASE)
 		expect(out.kind).toBe('synced')
 		expect(txs.length).toBe(3)
 		expect(new Set(txs).size).toBe(1)
