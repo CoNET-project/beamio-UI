@@ -44,6 +44,7 @@ type Internals = {
   routeSnapshot: unknown
   open(which: 'voice' | 'video', scope: Scope): Promise<boolean>
   post(inner: string, relay: NodeInfo, scope: Scope, snapshot: unknown): Promise<string>
+  unlisten(which: 'voice' | 'video', relay: NodeInfo, entry: NodeInfo, scope: Scope, snapshot: unknown): Promise<boolean>
 }
 
 let siJs: string | null = null
@@ -270,6 +271,53 @@ describe('voice V4 listen retry (J1113 F1, J1116)',()=>{
       if(s.setupTimer)clearTimeout(s.setupTimer)
       await session.stop(false)
       relay.restore()
+    }
+  })
+})
+
+/**
+ * J1148 ⑥ (pf3 receipt): the unlisten count is pinned per retry and per send.
+ * With nodes [keys[0], keys[1]] the announced relay keys[0] has the single entry keys[1], so the second round is a same-entry retry.
+ */
+describe('voice V4 unlisten count per retry and per send (J1113 F1/F2, J1148 ⑥)',()=>{
+  test('same-entry retry: each re-listen is preceded by exactly one voice_unlisten',async()=>{
+    const f=await buildFixture()
+    const relay=installRelays(f.keys)
+    const session=new VoiceV4Session(f.calleeCfg,f.nodes.slice(0,2),f.callee.address,s=>f.callee.signMessage(s),()=>{})
+    const s=internals(session)
+    try {
+      expect(await session.start()).toBe(true)
+      relay.dropListen(f.calleeCfg.own.voice.sid)
+      await waitUntil(()=>!s.own.voice.ready)
+      relay.injectedListenErrors.push('pool_full')
+      const mark=relay.trace.length
+      expect(await s.open('voice',scopeFor(6000))).toBe(true)
+      expect(relay.trace.slice(mark)).toEqual(['unlisten_ok','listen_refused:pool_full','unlisten_ok','listen_ready'])
+    } finally {
+      if(s.setupTimer)clearTimeout(s.setupTimer)
+      await session.stop(false)
+      relay.restore()
+    }
+  })
+
+  test('send answered session_conflict moves to the next entry with no voice_unlisten',async()=>{
+    const f=await buildFixture()
+    const session=new VoiceV4Session(f.calleeCfg,f.nodes,f.callee.address,s=>f.callee.signMessage(s),()=>{})
+    const s=internals(session)
+    const unlisten=jest.spyOn(s,'unlisten')
+    const sent:string[]=[]
+    const originalFetch=globalThis.fetch
+    globalThis.fetch=(async(input:RequestInfo|URL)=>{
+      sent.push(String(input))
+      return jsonResponse(sent.length===1?{ok:false,error:'session_conflict'}:{ok:true})
+    }) as typeof fetch
+    try {
+      const inner=await encryptOpaqueVoiceCommand({command:'voice_unlisten',sessionId:f.calleeCfg.own.voice.sid},f.keys[0].publicKey)
+      expect(await s.post(inner,f.nodes[0],scopeFor(5000),s.routeSnapshot)).toBe('accepted')
+      expect(sent).toHaveLength(2)
+      expect(unlisten).not.toHaveBeenCalled()
+    } finally {
+      globalThis.fetch=originalFetch
     }
   })
 })
