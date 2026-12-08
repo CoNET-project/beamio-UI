@@ -52,10 +52,7 @@ describe('caller: hang-up, ring timeout, dial and shell local hang-up send the c
 describe('ih (b) carrier (J1017): the pre-active end of a shell call arrives on voiceV4Terminal', () => {
 	test('onTerminal sends the pre-active cancel for local_hangup and for voice_accept_or_relay_failed', () => {
 		expect(chat).toContain('preconnectCancelTerminalDecision({')
-		expect(chat).toContain('iOS reports its setup failure as local_hangup (VoiceV4RelayTransport.swift:61)')
-	})
-	test('the pre-active nativeCallHangup is not the carrier (VoiceV4HostCall finish emits it only when active)', () => {
-		expect(chat).toContain('this voiceV4Terminal is its carrier')
+		expect(chat).toContain('answered: voiceCallAnsweredRef.current,')
 	})
 })
 

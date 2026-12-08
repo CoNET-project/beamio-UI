@@ -240,6 +240,60 @@ describe('preconnectCancelTerminalDecision (J1127): the page end on the shell te
 	})
 })
 
+describe('preconnectCancelTerminalDecision with the page answered state (J1127 2b, pc1)', () => {
+	// The page passes callRows null when callerKnown is true (chat.tsx sendPreconnectCancelRef), otherwise the call rows.
+	const rowsFor = (callerKnown: boolean, direction: 'incoming' | 'outgoing', o: { callId: string; sessionId: string }) =>
+		callerKnown ? null : [{ callId: o.callId, sessionId: o.sessionId, direction }]
+
+	test('2b: an accepted callee (answered at accept, before active) is known, so its incoming row does not filter the cancel', async () => {
+		const d = preconnectCancelTerminalDecision({ cause: 'local_hangup', sameCall: true, activeKeyIsCall: false, answered: true })
+		expect(d).toEqual({ send: true, callerKnown: true })
+		const o = offer()
+		const ok = await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: rowsFor(d.callerKnown, 'incoming', o), shell: false, send: mockSend, resolvePeer: mockPeer })
+		expect(ok).toBe(true)
+		expect(mockSend).toHaveBeenCalledTimes(1)
+	})
+
+	test('2b: an unanswered callee is filtered by its incoming row (no outgoing row), so nothing is sent', async () => {
+		const d = preconnectCancelTerminalDecision({ cause: 'local_hangup', sameCall: true, activeKeyIsCall: false, answered: false })
+		expect(d.callerKnown).toBe(false)
+		const o = offer()
+		const ok = await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: rowsFor(d.callerKnown, 'incoming', o), shell: false, send: mockSend, resolvePeer: mockPeer })
+		expect(ok).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+	})
+
+	test('2b: the caller\'s own unanswered outgoing call sends (the outgoing row is present)', async () => {
+		const d = preconnectCancelTerminalDecision({ cause: 'local_hangup', sameCall: true, activeKeyIsCall: false, answered: false })
+		const o = offer()
+		const ok = await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: rowsFor(d.callerKnown, 'outgoing', o), shell: false, send: mockSend, resolvePeer: mockPeer })
+		expect(ok).toBe(true)
+		expect(mockSend).toHaveBeenCalledTimes(1)
+	})
+
+	test('a setup failure of an accepted callee also carries callerKnown true', () => {
+		expect(preconnectCancelTerminalDecision({ cause: 'voice_accept_or_relay_failed', sameCall: true, activeKeyIsCall: false, answered: true })).toEqual({ send: true, callerKnown: true })
+	})
+
+	test('pc1: a connection loss before active sends once (the claim makes a second terminal a no-op)', async () => {
+		const d = preconnectCancelTerminalDecision({ cause: 'connection_lost', sameCall: true, activeKeyIsCall: false, answered: true })
+		expect(d.send).toBe(true)
+		const o = offer()
+		const send = () => sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: rowsFor(d.callerKnown, 'incoming', o), shell: false, send: mockSend, resolvePeer: mockPeer })
+		expect(await send()).toBe(true)
+		expect(await send()).toBe(false)
+		expect(mockSend).toHaveBeenCalledTimes(1)
+	})
+
+	test('pc1: a connection loss after active sends nothing', () => {
+		expect(preconnectCancelTerminalDecision({ cause: 'connection_lost', sameCall: true, activeKeyIsCall: true, answered: true }).send).toBe(false)
+	})
+
+	test('an authenticated peer end sends nothing, even when the call was accepted', () => {
+		expect(preconnectCancelTerminalDecision({ cause: 'authenticated_peer_end', sameCall: true, activeKeyIsCall: false, answered: true }).send).toBe(false)
+	})
+})
+
 describe('incomingCancelApplies: the callee filters a cancel while accepting', () => {
 	const X = { callId: 'x'.repeat(32), sessionId: 'x'.repeat(32) }
 	const Y = { callId: 'y'.repeat(32), sessionId: 'y'.repeat(32) }

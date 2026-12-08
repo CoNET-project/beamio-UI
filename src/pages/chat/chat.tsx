@@ -4666,14 +4666,15 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const incoming=lookupIncomingVoiceOffer(detail.callId,detail.sessionId)
 			if ((!current || current.proto!==4 || !sameCallId(current.callId,detail.callId) || !sameCallId(current.sessionId,detail.sessionId)) &&
 				(!incoming || incoming.proto!==4)) return
-			// Pre-connect cancel (J1017, ih (b)): a local hang-up before active, and a setup failure (voice_accept_or_relay_failed, B6 §7),
-			// send it here. iOS reports its setup failure as local_hangup (VoiceV4RelayTransport.swift:61) and emits no pre-active
-			// nativeCallHangup (VoiceV4HostCall finish: only when active), so this voiceV4Terminal is its carrier. The entry.end() path
+			// Pre-connect cancel (J1017, ih (b)): a local hang-up or a connection loss before active (Android connection_lost, J1127 pc1), and a setup failure (voice_accept_or_relay_failed, B6 §7),
+			// send it here. iOS reports its setup failure as local_hangup (VoiceV4RelayTransport.swift:61). A pre-active
+			// nativeCallHangup (VoiceV4HostCall finish: only when active) may not be emitted, so onTerminal is the fallback. The entry.end() path
 			// and this path send once together (claimPreconnectCancelSend).
 			const cancel = preconnectCancelTerminalDecision({
 					cause: detail.cause,
 					sameCall: Boolean(current && current.proto === 4 && sameCallId(current.callId, detail.callId) && sameCallId(current.sessionId, detail.sessionId)),
 					activeKeyIsCall: nativeV4ActiveKeyIsCall(nativeV4ActiveAppliedRef.current, detail.callId, detail.sessionId),
+					answered: voiceCallAnsweredRef.current,
 				})
 				if (current && cancel.send) {
 				void sendPreconnectCancelRef.current(current, cancel.callerKnown)
