@@ -177,10 +177,6 @@ jest.mock('@/services/nativeWallet', () => ({
 	takeInitRefusal: () => null,
 }))
 jest.mock('@/services/nativeRecovery', () => ({
-	nativeRecoveryOpen: jest.fn(),
-	onNativeRecoveryResult: jest.fn(),
-	recoveryOpenErrorKey: () => '',
-	nativeRecoveryCopyKey: () => null,
 	queryNativeWalletState: async () => {
 		race.walletStateCalls += 1
 		return race.walletState

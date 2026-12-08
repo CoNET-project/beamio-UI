@@ -21,13 +21,13 @@ describe('AppEntryGate: native recovery exit and storage decision', () => {
 		expect(g).not.toContain('recoveryOpenErrorKey(out.reason)')  // 0.53.44: retired startup control (two-landing rule); must be absent
 	})
 
-	it('a native recovery ok enters the app through the existing wallet-ready path; legacy_record uses the existing copy', () => {
+	it('the gate has no native recovery result listener, copy mapping or ok entry (the recovery exit is removed)', () => {
 		const g = read('AppEntryGate.tsx')
-		expect(g).toContain('onNativeRecoveryResult(({ code, eoa }) => {')
-		expect(g).toContain('announceNativeWalletEstablished()')
-		expect(g).toContain('notifyNativeWalletReady(')
-		expect(g).toContain('nativeRecoveryCopyKey(code)')
-		expect(g).toContain('setNativeRecoveryNotice(tu(copyKey))')  // legacy_record keeps its copy through the mapping
+		expect(g).not.toContain('onNativeRecoveryResult(({ code, eoa }) => {')
+		expect(g).not.toMatch(/nativeRecovery(Open|Submit|Cancel|Result|CopyKey)|onNativeRecoveryResult|recoveryOpenErrorKey|createAfterNativeRecovery|afterNativeRecovery/)
+		expect(g).not.toContain('setNativeRecoveryNotice')
+		expect(g).not.toContain('rememberNativeEoa(')
+		expect(g).not.toContain('nativeRecoveryCopyKey(')  // the recovery copy mapping is removed with the exit
 	})
 
 	it('the account screen and the other profile callers read the postBeamio result (queued sync is visible in the log)', () => {

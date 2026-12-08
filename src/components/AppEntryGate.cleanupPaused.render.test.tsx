@@ -18,7 +18,6 @@ jest.mock('../services/accountCleanupOld', () => ({
 	runAccountCleanupOld: async (...a: unknown[]) => { mockSent.push(a); return { kind: 'incomplete' } },
 }))
 jest.mock('@/services/accountCleanupPending', () => jest.requireActual('../services/accountCleanupPending'), { virtual: true })
-jest.mock('@/services/afterNativeRecovery', () => jest.requireActual('../services/afterNativeRecovery'), { virtual: true })
 
 // The copy is the key itself, so the test reads which line is shown.
 jest.mock('../locale/beamioLocale', () => ({ tu: (key: string) => key }))
@@ -94,10 +93,6 @@ jest.mock('@/services/shellContext', () => ({ isShellContext: () => true }), { v
 jest.mock('@/services/shellStoreWait', () => ({ nativeStoreWaitDelayMs: () => 0, splashDeadlineAction: () => 'release' }), { virtual: true })
 jest.mock('@/services/nativeRecovery', () => ({
 	queryNativeWalletStatus: async () => mockNativeAnswer,
-	nativeRecoveryOpen: jest.fn(),
-	onNativeRecoveryResult: (listener: (r: { code: string; eoa?: string }) => void) => { mockListeners.push(listener); return () => { const i = mockListeners.indexOf(listener); if (i >= 0) mockListeners.splice(i, 1) } },
-	recoveryOpenErrorKey: () => '',
-	nativeRecoveryCopyKey: () => null,
 	queryNativeWalletState: jest.fn(async () => ({ status: 'unknown' })),
 	// 0.53.39: the start route reads passcodeStatus (walletState and hasKey) after the pre-read; the stub reports no state and no key marker
 	queryNativePasscodeStatus: async () => ({ walletState: 'not_reported', hasKey: 'not_reported' }),

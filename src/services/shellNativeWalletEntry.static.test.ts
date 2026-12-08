@@ -51,24 +51,17 @@ describe('shell wallet entry on the native wallet', () => {
 		expect(b).not.toMatch(/delete \(temp as any\)\.profiles/)
 	})
 
-	it('a native recovery success continues through the gate without reloading the page', () => {
+	it('the gate has no native recovery continuation (the exit is removed)', () => {
 		const screenCode = read('pages/Home/RestoreWalletUnifiedScreen.tsx').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
 		expect(screenCode).not.toMatch(/onNativeRecoveryResult|reachNativeWallet|notifyNativeWalletReady/)
 		const g = read('components/AppEntryGate.tsx')
-		const afterStart = g.indexOf('const after = createAfterNativeRecovery({')
-		const listenerStart = g.indexOf('const off = onNativeRecoveryResult(({ code, eoa }) => {', afterStart)
-		expect(afterStart).toBeGreaterThan(-1)
-		expect(listenerStart).toBeGreaterThan(afterStart)
+		expect(g).not.toMatch(/createAfterNativeRecovery|onNativeRecoveryResult|announceNativeWalletEstablished\(\)|setNativeRecoveryNotice/)
+		expect(g).not.toMatch(/nativeRecovery(Open|Submit|Cancel|Result|CopyKey)|recoveryOpenErrorKey/)
 
-		const continuation = g.slice(afterStart, listenerStart)
-		expect(continuation).toContain('showCipher: (cipher) => showPrereadCipher(cipher, newStartReqId())')
-		expect(continuation).toContain("reachWallet: () => void reachNativeWallet().then(() => notifyNativeWalletReady(''))")
+		expect(g).not.toContain('showCipher: (cipher) => showPrereadCipher(cipher, newStartReqId())')
+		expect(g).not.toContain("reachWallet: () => void reachNativeWallet().then(() => notifyNativeWalletReady(''))")
 
-		const success = g.slice(listenerStart, listenerStart + 700)
-		expect(success).toContain("if (code === 'ok')")
-		expect(success).toContain('if (!after.start()) return')
-		expect(success).toContain('announceNativeWalletEstablished()')
-		expect(success).not.toMatch(/(?:window\.)?location\.reload\s*\(/)
+		expect(g).not.toMatch(/nativeRecoveryResult|nativeRecoveryNotice|NATIVE_RECOVERY_RESULT_EVENT/)
 
 		const showCipherStart = g.indexOf('const showPrereadCipher = (cipher: unknown, reqId: string) => {')
 		const showCipher = g.slice(showCipherStart, showCipherStart + 700)

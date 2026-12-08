@@ -228,10 +228,6 @@ jest.mock('@/services/nativeRecovery', () => ({
 		const eoa = (globalThis as { __walletEoa?: string }).__walletEoa
 		return { status: (globalThis as { __walletStatus?: string }).__walletStatus ?? 'no_key', ...(eoa ? { eoa } : {}) }
 	},
-	nativeRecoveryOpen: jest.fn(),
-	onNativeRecoveryResult: jest.fn(() => () => undefined),
-	recoveryOpenErrorKey: () => '',
-	nativeRecoveryCopyKey: () => null,
 	queryNativeWalletState: jest.fn(async () => ({ status: 'unknown' })),
 	queryNativePasscodeStatus: async () => {
 		const g = globalThis as { __calls?: { passcode: number }; __passcode?: unknown; __passcodeAfterMs?: number }
