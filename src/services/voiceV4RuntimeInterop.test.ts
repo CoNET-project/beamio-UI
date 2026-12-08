@@ -64,7 +64,7 @@ test('two V4 Worker sessions use original SI listen/chunk handlers through route
   const caller=new Wallet('0x'+'11'.repeat(32)),callee=new Wallet('0x'+'22'.repeat(32))
   const callerStore=createBrowserVoiceEphemeralV4(),calleeStore=createBrowserVoiceEphemeralV4()
   const offer=await createOfferV4(caller,callee.address,callerStore)
-  const accept=await createAcceptV4(callee,offer,calleeStore)
+  const accept=await createAcceptV4(callee,offer,calleeStore,{ev:'TESTRELAY3',eV:'TESTRELAY4'})
   const keys=await Promise.all(fixtures.keys.slice(0,3).map(async f=>{
     const pub=await readKey({armoredKey:f.publicKey})
     return {domain:pub.getKeyIDs()[0].toHex().toUpperCase(),publicKey:f.publicKey,privateKey:await readPrivateKey({armoredKey:f.privateKey}),si:originalSi()}

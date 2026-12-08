@@ -16,6 +16,8 @@ export type V4Channel = {
 	tempPgpArmor?: string
 	/** The authorization {from, validUntil, sig} only (v111 §128). The fingerprint is the top-level `tempPgpFpr`. */
 	auth: { from: string; validUntil: number; sig: string }
+	/** B6: accept ev/eV only; the callee receiving relay label, covered by chansDigest (`relay:<label>`). */
+	relay?: string
 }
 
 /** One pay (§108.6): the callee's payment authorization for a channel. */
@@ -37,6 +39,7 @@ export function chansDigest(role: [V4Role, V4Role], channels: [V4Channel, V4Chan
 			`temp:${c.temp.toLowerCase()}`,
 			`tempPgpFpr:${c.tempPgpFpr.toLowerCase()}`,
 			`armorSha256:${armorSha256(c.tempPgpArmor)}`,
+			...(c.relay !== undefined ? [`relay:${c.relay}`] : []),
 		].join(' '),
 	)
 	return sha256Hex(lines.join('\n'))

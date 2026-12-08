@@ -35,12 +35,15 @@ export async function createOfferV4(signer:Signer,to:string,store:Store,now=Date
     return wire
   } catch(e){ if(cv) await store.forget({sid:cv.sid});if(cV) await store.forget({sid:cV.sid});throw e }
 }
-export async function createAcceptV4(signer:Signer,offer:V4Offer,store:Store,now=Date.now()):Promise<V4Accept>{
+/** relays: the callee's own receiving relay for ev and eV (B6 §1); must be node domain labels. */
+export async function createAcceptV4(signer:Signer,offer:V4Offer,store:Store,relays:{ev:string;eV:string},now=Date.now()):Promise<V4Accept>{
   if(!await verifyOfferV4(offer,signer.address,now)) throw new Error('voice_offer_invalid')
   let ev:V4Channel|undefined,eV:V4Channel|undefined
   try {
     ev=await channel(signer,store,'callee','ev',offer.callId,offer.sessionId,offer.expiresAt)
     eV=await channel(signer,store,'callee','eV',offer.callId,offer.sessionId,offer.expiresAt)
+    ev={...ev,relay:relays.ev}
+    eV={...eV,relay:relays.eV}
     const pay=async(role:'cv'|'cV'|'ev'|'eV',ch:V4Channel):Promise<V4Pay>=>{
       const f={role,temp:ch.temp,notAfter:Math.floor(offer.expiresAt/1000),maxBytes:0,maxSeconds:0}
       return {...f,sig:await signer.signMessage(voicePayText(f.temp,f.notAfter,f.maxBytes,f.maxSeconds))}
