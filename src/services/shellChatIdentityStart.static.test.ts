@@ -48,7 +48,7 @@ describe('the native public address survives a restart', () => {
 		// One implementation of the kept address: the shell identity source, used by the native wallet.
 		expect(wallet).toContain("from './shellIdentitySource'")
 		expect(wallet).toContain('persistShellEoa(nativeEoaHint)')
-		expect(wallet).toContain('const hint = nativeEoaHint ?? persistedNativeEoa()')
+		expect(wallet).toContain('const kept = nativeEoaHint ?? persistedNativeEoa()')
 		const source = read('services/shellIdentitySource.ts')
 		expect(source).toContain("const STORAGE_KEY = 'beamio.shellPublicEoa.v1'")
 		expect(wallet).not.toMatch(/localStorage\.setItem\([^)]*(privateKey|mnemonic|passcode|recovery)/i)
