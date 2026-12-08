@@ -20,7 +20,7 @@ describe('dialKeyCache', () => {
 	})
 
 	it('parses an armored key once, ignoring CR and outer whitespace', async () => {
-		const { publicKey } = await generateKey({ type: 'curve25519', userIDs: [{ name: 't' }], format: 'armored' })
+		const { publicKey } = await generateKey({ type: 'ecc', curve: 'curve25519', userIDs: [{ name: 't' }], format: 'armored' })
 		const first = cachedReadKey(publicKey)
 		expect(cachedReadKey(`\n${publicKey.replace(/\n/g, '\r\n')}  `)).toBe(first)
 		const key = await first

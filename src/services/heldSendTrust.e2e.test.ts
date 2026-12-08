@@ -20,8 +20,8 @@ let KEY_B = ''
 let FP_A = ''
 
 beforeAll(async () => {
-	KEY_A = (await generateKey({ type: 'curve25519', userIDs: [{ name: 'contact a' }], format: 'armored' })).publicKey.trim()
-	KEY_B = (await generateKey({ type: 'curve25519', userIDs: [{ name: 'contact b' }], format: 'armored' })).publicKey.trim()
+	KEY_A = (await generateKey({ type: 'ecc', curve: 'curve25519', userIDs: [{ name: 'contact a' }], format: 'armored' })).publicKey.trim()
+	KEY_B = (await generateKey({ type: 'ecc', curve: 'curve25519', userIDs: [{ name: 'contact b' }], format: 'armored' })).publicKey.trim()
 	FP_A = await fingerprintOfArmor(KEY_A)
 }, 120_000)
 

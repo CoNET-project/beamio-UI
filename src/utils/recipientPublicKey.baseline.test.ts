@@ -15,8 +15,8 @@ let KEY_NEW = ''
 let FP_OLD = ''
 
 beforeAll(async () => {
-	KEY_OLD = (await generateKey({ type: 'curve25519', userIDs: [{ name: 'old' }], format: 'armored' })).publicKey.trim()
-	KEY_NEW = (await generateKey({ type: 'curve25519', userIDs: [{ name: 'new' }], format: 'armored' })).publicKey.trim()
+	KEY_OLD = (await generateKey({ type: 'ecc', curve: 'curve25519', userIDs: [{ name: 'old' }], format: 'armored' })).publicKey.trim()
+	KEY_NEW = (await generateKey({ type: 'ecc', curve: 'curve25519', userIDs: [{ name: 'new' }], format: 'armored' })).publicKey.trim()
 	FP_OLD = await fingerprintOfArmor(KEY_OLD)
 }, 60_000)
 

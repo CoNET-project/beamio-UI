@@ -13,7 +13,7 @@ let KEY = ''
 let FP = ''
 let KID = ''
 beforeAll(async () => {
-	const k = await generateKey({ type: 'curve25519', userIDs: [{ name: 'a' }], format: 'armored' })
+	const k = await generateKey({ type: 'ecc', curve: 'curve25519', userIDs: [{ name: 'a' }], format: 'armored' })
 	KEY = k.publicKey.trim()
 	FP = await fingerprintOfArmor(KEY)
 	// the record carries the ENCRYPTION SUBKEY's key id (measured on the chain)

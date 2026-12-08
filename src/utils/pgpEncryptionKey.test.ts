@@ -20,7 +20,7 @@ beforeAll(async () => {
 	const now = Date.now()
 	const at = (ms: number) => new Date(now - ms)
 	const { publicKey } = await generateKey({
-		type: 'curve25519',
+		type: 'ecc', curve: 'curve25519',
 		userIDs: [{ name: 'multi' }],
 		format: 'armored',
 		date: at(30 * DAY),
