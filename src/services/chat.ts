@@ -193,6 +193,18 @@ export const pgpChainIdGuard = createChainIdGuard({
 	read: () => (conetDepinProvider as unknown as { send: (m: string, p: unknown[]) => Promise<unknown> }).send('eth_chainId', []),
 })
 
+/**
+ * Strict UTF-8 of a chain armor (J832, D305 p3d). The record feeds the own-key classification, so an armor that is not UTF-8 is an
+ * undecodable answer (readRecipientRecord: network_error, unknown), never a record with replacement characters. Only this reader is strict:
+ * fromBase64 (beamio.ts) also reads mnemonics and recovery payloads, and stays as it is.
+ */
+const fromBase64Strict = (b64: string): string => {
+	const bin = atob(b64)
+	const bytes = new Uint8Array(bin.length)
+	for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+	return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+}
+
 export const lookupRecipientRecord = async (walletAddress: string, opts?: { freshChain?: boolean }): Promise<RecipientLookup> => {
 	if (!ethers.isAddress(walletAddress)) return { status: 'network_error', reason: 'invalid_address' }
 	const contract = contracts.constPgpManager
@@ -211,7 +223,7 @@ export const lookupRecipientRecord = async (walletAddress: string, opts?: { fres
 			if (typeof pgp.searchKey !== 'function') throw new RecipientInternalError('abi_missing')
 			return pgp.searchKey(walletAddress)
 		},
-		fromBase64,
+		fromBase64Strict,
 	)
 	if (lookup.status === 'internal_error') chatBootLog(`recipient lookup internal error: ${lookup.reason}`, 'warn')
 	// a fetch network TypeError is a network failure; the wording KEY (a fixed vocabulary, never the message) shows which engine wording a shell produced
