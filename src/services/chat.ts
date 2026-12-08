@@ -656,6 +656,8 @@ const shellChatStartDeps = (ctx: {
 	homeHandoffContext: HomeHandoffInitContext | null
 }): ShellChatStartDeps => ({
 	readIdentity: readNativeIdentityPublic,
+	// S16 R3b (J816 1): the page's own account, read lazily (the same source as initChatBody's pageAccount); a native identity for another account starts no listen.
+	pageAccount: () => shellPageOwnerFromProfile(CoNET_Data?.profiles?.[0]?.keyID),
 	initWithPersistedEoa: SHELL_G1_INIT_ENABLED
 		? (eoa, nodes) => initShellIdentityOnly(eoa, nodes as unknown as Parameters<typeof initShellIdentityOnly>[1])
 		: undefined,

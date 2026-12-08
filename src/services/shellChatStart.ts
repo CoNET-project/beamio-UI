@@ -40,6 +40,8 @@ type nodeInfo = { domain: string; armoredPublicKey?: string }
 
 export interface ShellChatStartDeps {
 	readIdentity: () => Promise<NativeIdentityPublic>
+	/** S16 R3b (J816 1): the page's own account (any case; empty when none is known). A native identity for another account starts no listen. */
+	pageAccount?: () => string
 	getNodes: () => Promise<nodeInfo[]>
 	setAllNodes: (nodes: nodeInfo[]) => void
 	setGossip: (on: boolean) => void
@@ -112,6 +114,16 @@ async function readNodesOrUnavailable(deps: ShellChatStartDeps): Promise<nodeInf
 
 export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps): Promise<ShellStartResult> {
 	const id = await deps.readIdentity()
+	// S16 R3b (J816 1): the native identity must be this page's account. Another account is neutral: no listen, no retry, no notice; a later ready or hello re-enters.
+	if (id.kind === 'ok') {
+		const pageAccount = (deps.pageAccount?.() ?? '').trim().toLowerCase()
+		if (pageAccount && id.eoa.toLowerCase() !== pageAccount) {
+			deps.setGossip(false)
+			deps.setIdentityPending(false)
+			deps.log('warn', 'shell chat: the native identity is another account than this page; no listen is started; a later ready or hello re-enters')
+			return 'identity_pending'
+		}
+	}
 	if (id.kind === 'no_key') {
 		deps.setGossip(false)
 		deps.log('info', 'shell chat: no key on this device (G0); the import route applies')
