@@ -13,8 +13,10 @@ const gate = readFileSync(join(__dirname, 'AppEntryGate.tsx'), 'utf8')
 describe('the gate with the identity capability missing', () => {
 	it('probes the capability once per branch; the unknown page branch returns before the confirmed-read probe', () => {
 		// two probe sites, one per branch: the unknown page read (it returns after its own answer) and the confirmed page read
-			const probes: number[] = []
-			for (let at = gate.indexOf('identity = await shellIdentityState()'); at !== -1; at = gate.indexOf('identity = await shellIdentityState()', at + 1)) probes.push(at)
+			// ks1 #36 (2026-12-08): the page-read branch probes as `cadenceOwnsHello ? 'unanswered' : await shellIdentityState()` (D142 C5 (ii)); match both forms.
+				const probeRe = /identity = (?:cadenceOwnsHello \? 'unanswered' : )?await shellIdentityState\(\)/g
+				const probes: number[] = []
+			for (let m = probeRe.exec(gate); m !== null; m = probeRe.exec(gate)) probes.push(m.index)
 			expect(probes).toHaveLength(2)
 			const unknownAt = gate.indexOf("if (first.kind === 'unknown') {")
 			expect(unknownAt).toBeGreaterThan(0)
