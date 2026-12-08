@@ -27,8 +27,18 @@ describe('LK-P1…LK-P10: no release point accepts locked (only unlocked)', () =
 		expect(decision).not.toMatch(/'locked' \|\| .*'unlocked'/)
 		expect(decision).toMatch(/native\.status === 'unlocked'\) return 'enter_native'/)
 	})
-	it('LK-P9, LK-P10: the create screen notifies readiness on unlocked only', () => {
+	it('LK-P9, LK-P10: readiness is notified on the ok handoff reply, and in the gate on unlocked only', () => {
 		expect(create).not.toMatch(/st\.status === 'locked' \|\| st\.status === 'unlocked'/)
-		expect(create.match(/st\.status === 'unlocked'/g)?.length ?? 0).toBeGreaterThanOrEqual(1)
+		// ks1 #35 (2026-12-08): the create screen no longer notifies (its path A hands over; homeBridgeHandoff sends it on the ok reply).
+			const handoff = read('src/services/homeBridgeHandoff.ts')
+			const okAt = handoff.indexOf("if (code === 'ok') {")
+			const notifyAt = handoff.indexOf('notifyNativeWalletReady(p.tag, p.eoa)')
+			const failedAt = handoff.indexOf("publishHandoffView({ kind: 'failed', generation, eoa: p.eoa, seq, code, origin: p.origin })")
+			expect(okAt).toBeGreaterThan(0)
+			expect(notifyAt).toBeGreaterThan(okAt)
+			expect(failedAt).toBeGreaterThan(notifyAt)
+			const unlockedAt = gate.indexOf("native.status === 'unlocked'")
+			expect(unlockedAt).toBeGreaterThan(0)
+			expect(gate.indexOf("notifyNativeWalletReady('')")).toBeGreaterThan(unlockedAt)
 	})
 });
