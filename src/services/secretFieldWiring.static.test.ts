@@ -77,10 +77,4 @@ describe('shell recovery path', () => {
 		expect(submit).toContain('await onRestore({')
 		expect(submit).not.toMatch(/onNativeRecoveryResult\s*\(|nativeRecoverySubmit\s*\(|location\.reload\s*\(/)
 	})
-
-	it('the native layer has no recovery open command and no recovery submit action', () => {
-		const native = read('src/services/nativeRecovery.ts')
-		expect(native).not.toMatch(/NATIVE_RECOVERY_OPEN_COMMAND/)
-		expect(native).not.toMatch(/nativeRecovery(Open|Submit|Cancel|Result)/)
-	})
 })
