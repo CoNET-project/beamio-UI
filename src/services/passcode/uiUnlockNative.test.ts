@@ -35,16 +35,16 @@ describe('afterUiUnlock after passcode retirement (no passcodeStatus / passcodeU
 	})
 
 	test('shell with v3 cipher syncs cipher+passcode only', async () => {
-		const synced: Array<{ eoa: string; passcode: string }> = []
+		const synced: Array<{ passcode: string }> = []
 		const cipher = { eoa: EOA, v: 3, ct: 'x' }
 		const d = deps({
 			readCipher: async () => cipher,
-			syncCipher: async (_c, eoa, passcode) => {
-				synced.push({ eoa, passcode })
+			syncCipher: async (_c, passcode) => {
+				synced.push({ passcode })
 			},
 		})
 		expect(await afterUiUnlock({ shell: true, eoa: EOA, passcode: P }, d)).toBe('continue')
-		expect(synced).toEqual([{ eoa: EOA, passcode: P }])
+		expect(synced).toEqual([{ passcode: P }])
 		expect(d.sent).toEqual([])
 	})
 

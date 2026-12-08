@@ -27,10 +27,10 @@ describe('sync channel (pageSyncPayload): only a plaintext phrase string is ever
 	it('an envelope object given as the phrase sends nothing', () => {
 		expect(pageSyncPayload({ kind: 'valid', phrase: ENV as never, eoa: EOA })).toBeNull()
 	})
-	it('a plaintext phrase that derives the eoa is sent (control)', () => {
+	it('a plaintext phrase that derives an address is sent (control)', () => {
 		expect(pageSyncPayload({ kind: 'valid', phrase: PHRASE, eoa: '0x9858effd232b4033e47d90003d41ec34ecaeda94' })).toEqual({
 			phrase: PHRASE,
-			eoa: '0x9858effd232b4033e47d90003d41ec34ecaeda94',
+			passcodeOn: true,
 		})
 	})
 })

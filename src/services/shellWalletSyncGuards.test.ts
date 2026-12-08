@@ -6,15 +6,14 @@
  * unknown read, a confirmed empty store, or a phrase that does not derive to the EOA sends nothing. An unconfirmed reply never counts as
  * synced (the native side confirms after its read-back). P1 (the old-store migration) runs on the native side and is not tested here.
  */
-import { ethers } from 'ethers'
 import { createShellMnemonicSync, pageSyncPayload } from './shellMnemonicSync'
 
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
 
 describe('pageSyncPayload (P2: only valid page evidence is sent)', () => {
-	it('a valid phrase that derives to the reported EOA is sent (lower case EOA)', () => {
-		expect(pageSyncPayload({ kind: 'valid', phrase: PHRASE, eoa: EOA })).toEqual({ phrase: PHRASE, eoa: EOA })
+	it('a valid phrase is sent as the phrase and passcode state (the page does not check the account)', () => {
+		expect(pageSyncPayload({ kind: 'valid', phrase: PHRASE, eoa: EOA })).toEqual({ phrase: PHRASE, passcodeOn: true })
 	})
 
 	it('unknown and confirmed empty evidence send nothing', () => {
@@ -22,18 +21,16 @@ describe('pageSyncPayload (P2: only valid page evidence is sent)', () => {
 		expect(pageSyncPayload({ kind: 'confirmed_empty' })).toBeNull()
 	})
 
-	it('a valid kind whose phrase does not derive to the EOA sends nothing', () => {
-		const other = new ethers.Wallet('0x' + '22'.repeat(32)).address.toLowerCase()
-		expect(pageSyncPayload({ kind: 'valid', phrase: PHRASE, eoa: other })).toBeNull()
+	it('a valid kind whose phrase does not derive to an address sends nothing', () => {
+		expect(pageSyncPayload({ kind: 'valid', phrase: 'a b c', eoa: EOA })).toBeNull()
 	})
 
-	it('an empty phrase or an empty EOA sends nothing', () => {
+	it('an empty phrase sends nothing', () => {
 		expect(pageSyncPayload({ kind: 'valid', phrase: '   ', eoa: EOA })).toBeNull()
-		expect(pageSyncPayload({ kind: 'valid', phrase: PHRASE, eoa: '' })).toBeNull()
 	})
 })
 
-describe('the sync itself refuses an empty write and a non-address EOA before any send', () => {
+describe('the sync itself refuses an empty write and a phrase that does not derive before any send', () => {
 	const make = (send: jest.Mock<Promise<'ok' | 'write_failed'>, [string, number, string, string]>) =>
 		createShellMnemonicSync({ send, retryDelaysMs: [0], wait: async () => undefined, log: () => undefined, bridgeAvailable: () => true, nextSeq: () => 7 })
 
@@ -43,9 +40,9 @@ describe('the sync itself refuses an empty write and a non-address EOA before an
 		expect(send).not.toHaveBeenCalled()
 	})
 
-	it('an EOA that is not an address is unavailable and nothing is sent', async () => {
+	it('a phrase that does not derive to an address is unavailable and nothing is sent', async () => {
 		const send = jest.fn(async (_c: string, _t: number, _m: string, _e: string) => 'ok' as const)
-		expect(await make(send).sync(PHRASE, 'not-an-address')).toEqual({ kind: 'unavailable', tx: 7 })
+		expect(await make(send).sync('a b c')).toEqual({ kind: 'unavailable', tx: 7 })
 		expect(send).not.toHaveBeenCalled()
 	})
 
@@ -80,7 +77,7 @@ describe('static pins: the gate sends only through pageSyncPayload', () => {
 		const guard = gate.slice(guardStart, guardEnd)
 		expect(guard.indexOf('sets.inFlight.has(key)')).toBeGreaterThan(0)
 		expect(guard.indexOf('shellMnemonicSync.sync(payload.phrase')).toBeGreaterThan(guard.indexOf('sets.inFlight.has(key)'))
-		expect(guard).toContain('consumeAppEntryGateHandoffClaim(payload.eoa)')
+		expect(guard).toContain('consumeAppEntryGateHandoffClaim(account)')
 		expect(guard).toContain('isHomeHandoffOwnedByPathA()')
 		expect(block).not.toMatch(/ev\.kind === 'valid' && ev\.phrase/)
 	})
