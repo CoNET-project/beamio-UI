@@ -232,6 +232,21 @@ jest.mock('@/utils/consumerWalletGate', () => {
 jest.mock('@/services/bridgeGuard', () => ({ IDENTITY_CAPABILITY_MISSING: 'identity_capability_missing' }), { virtual: true })
 
 // Synthetic fixture page records (the IndexedDB read result shape: status loaded with the record).
+// S16 R3 fixture (2026-12-08): a valid page mnemonic takes its account from mnemonicEoa, which derives it for real. The synthetic phrases are not
+// BIP-39, so the real derivation gave '' and the page account was empty. Map them the same way as the consumerWalletGate fixtures above.
+jest.mock('@/services/shellLegacyIdbInit', () => {
+	const actual = jest.requireActual('@/services/shellLegacyIdbInit')
+	const fixtures: Record<string, string> = {
+		'local synthetic phrase one': '0x1111111111111111111111111111111111111111',
+		'mixed synthetic phrase': '0xabcdef0123456789abcdef0123456789abcdef01',
+		'lower synthetic phrase': '0xabcdef0123456789abcdef0123456789abcdef01',
+		'second synthetic phrase': '0xfedcba9876543210fedcba9876543210fedcba98',
+		'native synthetic phrase two': '0x2222222222222222222222222222222222222222',
+		'old synthetic phrase three': '0x3333333333333333333333333333333333333333',
+	}
+	return { ...actual, mnemonicEoa: (phrase: unknown) => (typeof phrase === 'string' ? fixtures[phrase.trim()] ?? '' : '') }
+}, { virtual: true })
+
 const pageLocal = () => ({ status: 'loaded', data: { mnemonicPhrase: PHRASE_LOCAL, profiles: [{ keyID: EOA_LOCAL }], beamio: {} } })
 
 function renderAt(path: string) {
