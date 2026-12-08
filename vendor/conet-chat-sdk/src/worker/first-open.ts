@@ -264,7 +264,8 @@ export async function runFirstOpenCommand(request: FirstOpenRequest, env: FirstO
 			refusedNow = refusedAtStart
 			const holdRaw = await env.store.get(HOLD_KEY(eoa)).catch(() => undefined)
 			hold = isHold(holdRaw) ? holdRaw : { failures: 0, nextAt: 0 }
-			const r = request.rotateOwnPgp ? await rotateLocked() : await runFirstOpenLocked(eoa, deps)
+			// J795/J823: only the exact boolean true rotates; a truthy non-boolean (e.g. 'false', 1) keeps the normal path.
+			const r = request.rotateOwnPgp === true ? await rotateLocked() : await runFirstOpenLocked(eoa, deps)
 			await Promise.all(writes)
 			const reason = r.status === 'error' && refusedNow && !refusedAtStart ? 'refused_4xx' : undefined
 			return { status: r.status as ChatInitStatus, keyID: r.keyID, ...(reason ? { reason } : {}) }

@@ -11,6 +11,7 @@ jest.mock('openpgp', () => ({ generateKey: async () => ({ privateKey: 'x', publi
 import { runFirstOpenCommand } from '../../vendor/conet-chat-sdk/dist/worker/first-open.js'
 import type { ChainRecordRead, FirstOpenEnv } from '../../vendor/conet-chat-sdk/dist/worker/first-open.js'
 import { legacySealCryptoKey } from './pgpBlobSealKey'
+import { ethers } from 'ethers'
 
 const ACCOUNT_KEY = '0x' + '11'.repeat(32)
 const EOA = '0x' + 'a'.repeat(40)
@@ -64,6 +65,121 @@ async function harness(opts: { read: () => Promise<ChainRecordRead>; post?: jest
 	const run = (rotateOwnPgp?: boolean) => runFirstOpenCommand(request(rotateOwnPgp) as Parameters<typeof runFirstOpenCommand>[0], env)
 	return { store, generate, post, clock, run }
 }
+
+describe('J823 返工：REVIEW-vendor 问题 5 的反例（a–i）与 rotateOwnPgp 严格布尔判断', () => {
+	it('a: a second chain read that fails, returns an unknown blob, shows no record or is a network error stops the send', async () => {
+		const seconds: ChainRecordRead[] = [
+			{ lookup: { status: 'ok', publicArmored: ARMOR('OLD'), routersArmoreds: ARMOR('ROUTE'), routePgpKeyID: 'r', userPgpKeyID: 'u' }, blob: 'unknown' },
+			NO_RECORD,
+			{ lookup: { status: 'network_error' }, blob: 'missing' },
+		]
+		for (const second of seconds) {
+			const h = await harness({ read: seq(RECORD('OLD', 'missing'), second) })
+			expect((await h.run(true)).status).toBe('unknown')
+			expect(h.post).not.toHaveBeenCalled()
+		}
+		const thrown = await harness({ read: seq(RECORD('OLD', 'missing'), new Error('rpc down')) })
+		expect((await thrown.run(true)).status).toBe('unknown')
+		expect(thrown.post).not.toHaveBeenCalled()
+	})
+
+	it('b: a rotation with no record on the chain makes and sends nothing, whatever the blob says', async () => {
+		const reads: ChainRecordRead[] = [NO_RECORD, { lookup: { status: 'no_record' }, blob: 'present' }]
+		for (const read of reads) {
+			const h = await harness({ read: async () => read })
+			expect((await h.run(true)).status).toBe('unknown')
+			expect(h.generate).not.toHaveBeenCalled()
+			expect(h.post).not.toHaveBeenCalled()
+		}
+	})
+
+	it('c: a chain record whose armor is not well formed is unknown, not a record: nothing is made or sent', async () => {
+		const bad: ChainRecordRead[] = [
+			{ lookup: { status: 'ok', publicArmored: 'not an armor', routersArmoreds: ARMOR('ROUTE'), routePgpKeyID: 'r', userPgpKeyID: 'u' }, blob: 'missing' },
+			{ lookup: { status: 'ok', publicArmored: ARMOR('OLD'), routersArmoreds: 'not an armor', routePgpKeyID: 'r', userPgpKeyID: 'u' }, blob: 'missing' },
+		]
+		for (const read of bad) {
+			const h = await harness({ read: async () => read })
+			expect((await h.run(true)).status).toBe('unknown')
+			expect(h.generate).not.toHaveBeenCalled()
+			expect(h.post).not.toHaveBeenCalled()
+		}
+	})
+
+	it('d: a kept key made for an older chain state is not used once the chain changed: unknown, no send, the kept copy stays', async () => {
+		const post = jest.fn().mockResolvedValueOnce({ status: null, ok: false })
+		const h = await harness({ read: seq(RECORD('OLD', 'missing'), RECORD('OLD', 'missing'), RECORD('OTHER', 'missing')), post })
+		expect((await h.run(true)).status).toBe('pending_confirm')
+		h.clock.now += 60_000
+		expect((await h.run(true)).status).toBe('unknown')
+		expect(h.generate).toHaveBeenCalledTimes(1)
+		expect(post).toHaveBeenCalledTimes(1)
+		const key = [...h.store.keys()].find((k) => k.startsWith('firstOpen.pending.v1:')) as string
+		expect(key).toBeDefined()
+		expect((h.store.get(key) as { rotateSeen?: string }).rotateSeen).toContain('|missing')
+	})
+
+	it('e: a failed rotation holds the next send for the backoff: an immediate second run sends nothing', async () => {
+		const post = jest.fn().mockResolvedValueOnce({ status: null, ok: false })
+		const h = await harness({ read: async () => RECORD('OLD', 'missing'), post })
+		expect((await h.run(true)).status).toBe('pending_confirm')
+		expect((await h.run(true)).status).toBe('pending_confirm')
+		expect(post).toHaveBeenCalledTimes(1)
+	})
+
+	it('f: after an accepted registration the same wallet is not sent again inside the 60 s hold', async () => {
+		const post = jest.fn().mockResolvedValue({ status: 200, ok: true })
+		const h = await harness({ read: async () => RECORD('OLD', 'missing'), post })
+		expect((await h.run(true)).status).toBe('registering')
+		h.clock.now += 30_000
+		expect((await h.run(true)).status).toBe('pending_confirm')
+		expect(post).toHaveBeenCalledTimes(1)
+	})
+
+	it('g1: an account refused on this device before the run is not rotated: error, nothing made, nothing sent', async () => {
+		const h = await harness({ read: async () => RECORD('OLD', 'missing') })
+		h.store.set(`firstOpen.refused.v1:${EOA.toLowerCase()}`, '4xx:0.53.25')
+		expect((await h.run(true)).status).toBe('error')
+		expect(h.generate).not.toHaveBeenCalled()
+		expect(h.post).not.toHaveBeenCalled()
+	})
+
+	it('g2: a 4xx other than 409 on a rotation is a refusal kept on this device (reason refused_4xx)', async () => {
+		const post = jest.fn().mockResolvedValue({ status: 403, ok: false })
+		const h = await harness({ read: async () => RECORD('OLD', 'missing'), post })
+		expect(await h.run(true)).toMatchObject({ status: 'error', reason: 'refused_4xx' })
+		expect([...h.store.keys()].some((k) => k.startsWith('firstOpen.refused.v1:'))).toBe(true)
+	})
+
+	it('h: the kept copy of a stopped rotation stays in the store with the token of the record it was made for', async () => {
+		const h = await harness({ read: seq(RECORD('OLD', 'missing'), RECORD('OTHER', 'present')) })
+		expect((await h.run(true)).status).toBe('unknown')
+		const key = [...h.store.keys()].find((k) => k.startsWith('firstOpen.pending.v1:')) as string
+		const pending = h.store.get(key) as { keyID: string; rotateSeen?: string }
+		expect(pending.keyID).toBe('K-NEW')
+		expect(pending.rotateSeen).toBe(`${ethers.id(ARMOR('OLD'))}|missing`)
+	})
+
+	it('i: a rotation posts the generated key ID with a signature, and a 409 on it waits (the replacing path, not a refusal)', async () => {
+		const post = jest.fn().mockResolvedValueOnce({ status: 409, ok: false })
+		const h = await harness({ read: async () => RECORD('OLD', 'missing'), post })
+		expect(await h.run(true)).toMatchObject({ status: 'pending_confirm', keyID: 'K-NEW' })
+		const body = post.mock.calls[0][0] as { keyID: string; signature: string }
+		expect(body.keyID).toBe('K-NEW')
+		expect(body.signature).toMatch(/^0x/)
+		expect([...h.store.keys()].some((k) => k.startsWith('firstOpen.refused.v1:'))).toBe(false)
+	})
+
+	it('J795/J823: rotateOwnPgp must be the boolean true; the string false, the string true, the number 1 and the boolean false keep the normal path', async () => {
+		for (const flag of ['false', 'true', 1, false]) {
+			const h = await harness({ read: async () => RECORD('OLD', 'missing') })
+			const result = await h.run(flag as unknown as boolean)
+			expect(result.status).toBe('ready')
+			expect(h.generate).not.toHaveBeenCalled()
+			expect(h.post).not.toHaveBeenCalled()
+		}
+	})
+})
 
 describe('the rotation of an unrecoverable own backup (page flag rotateOwnPgp; iOS recoverOrRotate, rotate)', () => {
 	it('a page-judged unrecoverable backup is replaced silently: one key is made and registered, the key ID comes back, the status is never a failure', async () => {
