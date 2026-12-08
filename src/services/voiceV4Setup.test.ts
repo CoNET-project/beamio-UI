@@ -216,14 +216,15 @@ test('a stalled video round keeps its original entry roster while audio refreshe
 	}
 	// A failed listen (401) and a closed stream are the same to openEntry: the product moves on to the next entry.
 	const failed = { ok: false, status: 401, redirected: false } as Response
-	// B6 §5: a listen that answers target_voice_session_not_found moves to the next entry of the same relay.
+	// This stream is a closed SSE body carrying a not_found frame. openEntry ignores that frame (it accepts only voice_ready),
+	// so this fixture does not separate not_found from a 401 or a closed stream; it proves only that the next entry is tried.
 	const notFound = () => ({ ok: true, redirected: false, body: new ReadableStream<Uint8Array>({
 		start(controller) {
 			controller.enqueue(new TextEncoder().encode('data: {"ok":false,"error":"target_voice_session_not_found"}\r\n\r\n'))
 			controller.close()
 		},
 	}) } as Response)
-	// Video listens are recorded per entry: the first is held until the audio refresh, then answers not_found.
+	// Video listens are recorded per entry: the first is held until the audio refresh, then closes with the frame above.
 	const listenEntries: string[] = []
 	let voiceFailed = false
 	let releaseListen!: (response: Response) => void
@@ -260,7 +261,7 @@ test('a stalled video round keeps its original entry roster while audio refreshe
 		for (let i = 0; i < 400 && listenEntries.length < 4; i++) await wait(5)
 		expect(listenEntries.length).toBeGreaterThanOrEqual(4)
 		// Relay exclusion order (not the peer's announced relay): round one walks relay entrya's entries in roster order,
-		// entryb (held, then answers not_found), entryc and entryd. Math.random is fixed, so the order is deterministic.
+		// entryb (held, then closed), entryc and entryd. Math.random is fixed, so the order is deterministic.
 		expect(listenEntries.slice(0, 3)).toEqual(['entryb', 'entryc', 'entryd'])
 		// The fourth attempt is relay entryb's first entry, entrya (relay exclusion of entryb). A live re-read of the
 		// roster would offer entrye here instead, so this exact check is what the video-refresh mutation turns red.
