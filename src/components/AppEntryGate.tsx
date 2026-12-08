@@ -759,6 +759,15 @@ export default function AppEntryGate() {
 			const native = await reachNativeWallet(localHomeEoaRef.current)
 			if (native.status === 'unlocked') {
 				const eoaKey = typeof (native as { eoa?: unknown }).eoa === 'string' ? (native as { eoa: string }).eoa.toLowerCase() : ''
+				const pageKey = localHomeEoaRef.current
+				// S16 R3 (J816 2): ready only when the native account is this page's account. An unlocked answer with no account keeps the ready event (status quo).
+				if (eoaKey && eoaKey !== pageKey) {
+					// Another account is unlocked on the device: no ready event, and this page's memory is forgotten so the next ask is not held back.
+					reachedUnlockedRef.current.delete(pageKey)
+					reachedUnlockedRef.current.delete(eoaKey)
+					publishNativePwaLog('warn', '[AppEntryGate] native unlocked for another account: ready withheld; log only')
+					return
+				}
 				if (eoaKey) reachedUnlockedRef.current.add(eoaKey)
 				notifyNativeWalletReady('')
 				return
