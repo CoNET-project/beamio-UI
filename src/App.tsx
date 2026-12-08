@@ -193,6 +193,7 @@ import { mapServerError } from '@/locale/mapServerError'
 import { installPwaLifecycleRecovery } from '@/utils/pwaLifecycleRecovery'
 import { clearConnectedCallIfMatches, installNativeCallHangupWatcher, handleShellNativeCallHangup } from '@/utils/nativeCallHangup'
 import { INCOMING_VOICE_OFFER_AVAILABLE, voiceCallOfferRingingUntil, verifiedVoiceSignalFromLine, verifiedPreconnectCancelFromLine, verifiedOffersInBatch, batchOfferLookup, exactIncomingVoiceOffer, preconnectCancelRecordStatus, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberedRingingV4Offers, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
+import { isSilentBusyLine } from '@/utils/voiceSilentBusy'
 
 /** bounds on the start path's side calls. A stalled call falls back and the start goes on (the UI is already shown). */
 const BOOT_PROVISION_TIMEOUT_MS = 8_000
@@ -2675,7 +2676,28 @@ function AppShell() {
 					// and record "Missed call · While on another call". No ring, no push.
 					const busyHere = !settledBefore && !endsInBatch && !!callerEoa
 						&& !isCashTreesNativeWebView() && browserVoiceCallBusyFor(signal)
-					if (busyHere) {
+					// Silent busy (contract I1): the shell judged this call busy and marked the offer. The page only records it: no ring, no native
+					// report, no decline. The offer is not remembered, so the accept gate has nothing to answer.
+					if (!settledBefore && isSilentBusyLine(raw)) {
+						publishNativePwaLog('info', '[voice] silent busy offer: recorded only')
+						markVoiceCallTerminal(signal.callId, signal.sessionId)
+						const silentRows = Array.isArray(profile.phoneCalls) ? profile.phoneCalls : []
+						if (!findPhoneCallByIds(silentRows, { callId: signal.callId, sessionId: signal.sessionId })) {
+							profile.phoneCalls = [
+								...silentRows,
+								{
+									callId: signal.callId,
+									sessionId: signal.sessionId,
+									peerAddress: callerEoa || claimedVoiceCallerAddress(signal),
+									direction: 'incoming',
+									status: 'busy',
+									createdAt: Number(signal.createdAt) || msg.timestamp,
+									answeredAt: undefined,
+									endedAt: Date.now(),
+								},
+							]
+						}
+					} else if (busyHere) {
 						publishNativePwaLog('info', '[voice] offer while in another call; answered busy')
 						markVoiceCallTerminal(signal.callId, signal.sessionId)
 						const callRows = Array.isArray(profile.phoneCalls) ? profile.phoneCalls : []

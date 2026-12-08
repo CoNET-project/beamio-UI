@@ -20,6 +20,7 @@ import { assertGroupChatEnabled, GROUP_CHAT_ENABLED } from './groupChatPolicy'
 import { isShellContext } from './shellContext'
 import { sharedOfferGate } from './routeOfferGate'
 import { invalidateStoredTrust } from './receiptRouteTrust'
+import { noteSilentBusyLine } from '@/utils/voiceSilentBusy'
 import { createRouteTable, applyRouteEligibility, type RouteTable, type RouteEligibility } from './nativeRouteTable'
 import { onShellPublicEoaChange, shellPublicEoaOrEmpty } from './nativeIdentityPublic'
 import { nativeSendReuseOf, sendViaNative, type NativeSendClient } from './nativeSendProtocol'
@@ -1120,6 +1121,8 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 			// so the mailbox keeps it (the envelope has no recipient field: chat.ts sendMessage).
 			const current = currentAccountGetter ? currentAccountGetter() : null
 			const forThisAccount = !env.line || inboundLineForAccount(eoaAddress.toLowerCase(), current)
+			// Silent busy (contract I1): the shell marks an offer it judged busy; the page records it without ringing (App's inbound pass).
+			if (env.line && forThisAccount && (env as unknown as { silentBusy?: unknown }).silentBusy === true) noteSilentBusyLine(env.line)
 			if (env.line && forThisAccount && env.armorHash) {
 				const set = pendingInboundAcks.get(env.line) ?? new Set<string>()
 				set.add(env.armorHash)
