@@ -95,7 +95,7 @@ describe('setting the passcode: in-memory check before the IDB write; the first 
 			},
 			nextSeq: () => 5,
 		})
-		const out = await shell.syncCipher(env as unknown as Record<string, unknown>, EOA, PASS)
+		const out = await shell.syncCipher(env as unknown as Record<string, unknown>, PASS)
 		expect(out.kind).toBe('synced')
 		expect(sent).toHaveLength(1)
 		expect(sent[0].passcode).toBe(PASS)
@@ -118,7 +118,7 @@ describe('setting the passcode: in-memory check before the IDB write; the first 
 			},
 			nextSeq: () => 6,
 		})
-		await shell.syncCipher(env as unknown as Record<string, unknown>, EOA)
+		await shell.syncCipher(env as unknown as Record<string, unknown>)
 		expect(sent).toEqual([undefined])
 	})
 
