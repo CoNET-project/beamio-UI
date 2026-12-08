@@ -127,10 +127,12 @@ test('only one authenticated media role cannot activate, and wrong role, account
 		expect(streams.size).toBe(2)
 		const control = async (which: 'voice' | 'video', signer: typeof callee, role: 0 | 1, seq: number, callId = cfg.callId) => {
 			const at = Date.now()
-			const unsigned = { type: 'voice_channel_ready_v3', callId, sessionId: cfg.sessionId, from: cfg.peer, at, seq }
+			const voiceRelay = (session as unknown as { own: Record<'voice' | 'video', { relay: { domain: string } }> }).own['voice'].relay.domain.toUpperCase(), videoRelay = (session as unknown as { own: Record<'voice' | 'video', { relay: { domain: string } }> }).own['video'].relay.domain.toUpperCase()
+			const unsigned = { type: 'voice_channel_ready_v3', callId, sessionId: cfg.sessionId, from: cfg.peer, at, seq, voiceRelay, videoRelay }
 			const text = [
 				'CoNET voice_frame_v2', 'type:' + unsigned.type, 'callId:' + callId, 'sessionId:' + cfg.sessionId,
 				'from:' + cfg.peer, 'at:' + at, 'seq:' + seq,
+				'voiceRelay:' + voiceRelay, 'videoRelay:' + videoRelay,
 			].join('\n')
 			const data = new TextEncoder().encode(JSON.stringify({ ...unsigned, sig: await signer.signMessage(text) }))
 			const { sid, wk, key: ownKey } = cfg.own[which]

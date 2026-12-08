@@ -10,17 +10,27 @@ import { conetNodeUrl, mailboxDomainsFor, normalizeArmoredKey, pickVoiceV4Nodes 
 type Kind = 'voice' | 'video'
 type Own = { wire: VoiceV4RuntimeChannel; signedRelays: NodeInfo[]; relay: NodeInfo; abort: AbortController; ready: boolean; window: VoiceV4ReceiveWindow; lastControl: number }
 type Remote = { sid: string; key: Uint8Array; wk: Uint8Array; relay: NodeInfo | null; seq: number; controlSeq: number }
+type ReadyAnnounce = { voiceRelay: string; videoRelay: string; seq: number }
 const controlText = (v: { type: string; callId: string; sessionId: string; from: string; at: number; seq: number }) =>
   ['CoNET voice_frame_v2', `type:${v.type}`, `callId:${v.callId}`, `sessionId:${v.sessionId}`, `from:${v.from}`, `at:${v.at}`, `seq:${v.seq}`].join('\n')
-const validControl = (v: unknown, cfg: VoiceCallV4Config, last: number): v is {type:'voice_channel_ready_v3'|'voice_end_v1';callId:string;sessionId:string;from:string;at:number;seq:number;sig:string} => {
+/** B6 r6: ready carries the sender's own voice and video receiving relays; both are signed (canonical lines after seq). */
+const relayLabel = (v: unknown): v is string => typeof v === 'string' && /^[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?$/.test(v)
+const controlTextFor = (v: Record<string, unknown>): string =>
+  v.type === 'voice_channel_ready_v3'
+    ? [controlText(v as never), `voiceRelay:${String(v.voiceRelay)}`, `videoRelay:${String(v.videoRelay)}`].join('\n')
+    : controlText(v as never)
+const validControl = (v: unknown, cfg: VoiceCallV4Config, last: number): v is {type:'voice_channel_ready_v3'|'voice_end_v1';callId:string;sessionId:string;from:string;at:number;seq:number;sig:string;voiceRelay?:string;videoRelay?:string} => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false
   const f = v as Record<string, unknown>
-  if (Object.keys(f).sort().join(',') !== 'at,callId,from,seq,sessionId,sig,type' ||
+  const ready = f.type === 'voice_channel_ready_v3'
+  const keys = ready ? 'at,callId,from,seq,sessionId,sig,type,videoRelay,voiceRelay' : 'at,callId,from,seq,sessionId,sig,type'
+  if (Object.keys(f).sort().join(',') !== keys ||
     (f.type !== 'voice_channel_ready_v3' && f.type !== 'voice_end_v1') || f.callId !== cfg.callId ||
+    (ready && (!relayLabel(f.voiceRelay) || !relayLabel(f.videoRelay))) ||
     f.sessionId !== cfg.sessionId || f.from !== cfg.peer.toLowerCase() || !Number.isSafeInteger(f.seq) ||
     (f.seq as number) <= last || !Number.isSafeInteger(f.at) || (f.at as number) < Date.now()-60_000 ||
     (f.at as number) > Date.now()+5_000 || typeof f.sig !== 'string') return false
-  try { return ethers.verifyMessage(controlText(f as never), f.sig).toLowerCase() === cfg.peer.toLowerCase() } catch { return false }
+  try { return ethers.verifyMessage(controlTextFor(f), f.sig).toLowerCase() === cfg.peer.toLowerCase() } catch { return false }
 }
 const pageControl = (v:unknown, callId:string):boolean => {
   if (!v || typeof v!=='object' || Array.isArray(v)) return false
@@ -118,6 +128,10 @@ export class VoiceV4Session {
   private lastRxAt = Date.now()
   private lastTxOkAt = Date.now()
   private watchdog: ReturnType<typeof setInterval> | null = null
+  /** The setup deadline scope while establishing; an announcement that cannot be placed fails it (B6 §14.3). */
+  private setupScope: Budget | null = null
+  /** Highest ready announcement seq adopted so far (B6 §6). */
+  private announcedSeq = 0
 
   constructor(
     readonly cfg: VoiceCallV4Config,
@@ -166,6 +180,7 @@ export class VoiceV4Session {
 
   private async establish(): Promise<boolean> {
     const scope = budget(this.lifetime.signal, this.deadline)
+    this.setupScope = scope
     try {
       // Start all four operations concurrently. Neither side waits to hear the first peer control.
       const open = channels.map(which => this.open(which, scope))
@@ -190,6 +205,7 @@ export class VoiceV4Session {
       return false
     } finally {
       scope.release()
+      this.setupScope = null
       if (!this.active) await this.stop(false)
     }
   }
@@ -437,8 +453,12 @@ export class VoiceV4Session {
 
   private async signed(type: 'voice_channel_ready_v3' | 'voice_end_v1', which: Kind, scope: Budget): Promise<Uint8Array> {
     const target = this.remote[which]
-    const unsigned = { type, callId:this.cfg.callId, sessionId:this.cfg.sessionId, from:this.cfg.self, at:Date.now(), seq:++target.controlSeq }
-    const sig = await within(scope.signal, () => this.sign(controlText(unsigned)))
+    const base = { type, callId:this.cfg.callId, sessionId:this.cfg.sessionId, from:this.cfg.self, at:Date.now(), seq:++target.controlSeq }
+    // B6 r6: a ready announces this side's own voice and video receiving relays (node domains, uppercase).
+    const unsigned = type === 'voice_channel_ready_v3'
+      ? { ...base, voiceRelay:this.own.voice.relay.domain.toUpperCase(), videoRelay:this.own.video.relay.domain.toUpperCase() }
+      : base
+    const sig = await within(scope.signal, () => this.sign(controlTextFor(unsigned)))
     if (!scope.current()) throw new Error('voice_operation_cancelled')
     const data = new TextEncoder().encode(JSON.stringify({ ...unsigned, sig }))
     return within(scope.signal, () => this.seal(which, 2, data))
@@ -525,7 +545,10 @@ export class VoiceV4Session {
           !own.window.accept(opened.seq)) return
       if (verifiedControlSeq!==null) own.lastControl=verifiedControlSeq
       this.lastRxAt=Date.now()
-      if ((control as {type?:string}|null)?.type==='voice_channel_ready_v3') {this.readySeen.add(which);return}
+      if ((control as {type?:string}|null)?.type==='voice_channel_ready_v3') {
+        if (await this.announce(control as ReadyAnnounce)) this.readySeen.add(which)
+        return
+      }
       if ((control as {type?:string}|null)?.type==='voice_end_v1') {
         this.terminate('authenticated_peer_end')
         return
@@ -556,6 +579,36 @@ export class VoiceV4Session {
       scope.release()
     }
   }
+  private findRelay(label: string): NodeInfo | null {
+    const key = label.toLowerCase()
+    if (this.excludedDomains.has(key)) return null
+    return this.routeSnapshot.entries.find(node => node.domain.toLowerCase() === key) ?? null
+  }
+
+  /**
+   * B6 §14.3–14.5: a verified ready announcement names the peer's receiving relays. Unknown, mailbox or
+   * unqualified labels are invalid. Invalid during setup fails the setup deadline (the same return-false
+   * path as a timeout); invalid after active is ignored and the current relays are kept.
+   * Returns false when the announcement must not count as a ready.
+   */
+  private async announce(ready: ReadyAnnounce): Promise<boolean> {
+    if (ready.seq <= this.announcedSeq) return true
+    let voice = this.findRelay(ready.voiceRelay), video = this.findRelay(ready.videoRelay)
+    if ((!voice || !video) && this.setupScope?.current()) {
+      await this.refresh(this.setupScope)
+      voice = this.findRelay(ready.voiceRelay)
+      video = this.findRelay(ready.videoRelay)
+    }
+    if (!voice || !video) {
+      if (!this.active) this.setupScope?.abort()
+      return false
+    }
+    this.announcedSeq = ready.seq
+    this.remote.voice.relay = voice
+    this.remote.video.relay = video
+    return true
+  }
+
   private terminate(cause: VoiceV4Terminal['cause']): void {
     if (this.stopped) return
     void this.stop(false)
