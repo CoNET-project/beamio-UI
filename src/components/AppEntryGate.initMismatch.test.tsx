@@ -131,6 +131,8 @@ jest.mock('@/services/nativeWallet', () => ({
 		if (g.__reachMode === 'not_ready') return Promise.resolve({ status: 'not_ready', notReadyReason: 'g1_uninitialized' })
 		if (g.__reachMode === 'no_key') return Promise.resolve({ status: 'no_key' })
 		if (g.__reachMode === 'locked') return Promise.resolve({ status: 'locked', eoa: g.__reachUnlocked })
+			// S16 R3 (J816 2): an unlocked answer that carries no account (no eoa field)
+			if (g.__reachMode === 'unlocked_no_eoa') return Promise.resolve({ status: 'unlocked' })
 		if (g.__reachUnlocked) return Promise.resolve({ status: 'unlocked', eoa: g.__reachUnlocked })
 		return g.__reachHold ? new Promise(() => undefined) : Promise.resolve({ status: 'unknown' })
 	},
@@ -391,8 +393,8 @@ describe('the G1 local home keeps its account and an address_mismatch from the i
 })
 
 /**
- * S16 evidence 2 (test only, D318, R3): after an unlocked answer for another account, does the gate still send the ready event?
- * Synthetic values only. Evidence 1 (no persisted address, the phrase still reaches the shell over pwaWalletSync) is pinned in
+ * S16 evidence 2 (R3, J816 2): an unlocked answer for another account withholds the ready event; the own account, and an unlocked answer
+ * with no account, still send it. Synthetic values only. Evidence 1 (no persisted address, the phrase still reaches the shell over pwaWalletSync) is pinned in
  * services/s16NoKeyHandoff.test.ts: the first-home sync runs from Home, which this harness does not mount.
  */
 describe('S16 evidence 2: an unlocked answer for another account', () => {
@@ -401,7 +403,7 @@ describe('S16 evidence 2: an unlocked answer for another account', () => {
 		g.__reachArgs = []
 	})
 
-	it('S16-2 unlockedOtherAccountStillSendsReady: the local home (EOA_NATIVE) is answered unlocked for EOA_OLD and the ready event is still sent', async () => {
+	it('S16-2 unlockedOtherAccountWithholdsReady: the local home (EOA_NATIVE) is answered unlocked for EOA_OLD, so no ready event is sent and the log says so', async () => {
 		g.__idbPage = { status: 'empty' }
 		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
 		g.__reachMode = undefined
@@ -409,6 +411,95 @@ describe('S16 evidence 2: an unlocked answer for another account', () => {
 		renderAt('/settings')
 		await waitFor(() => expect(screen.getByText('SETTINGS-PAGE')).toBeTruthy(), { timeout: 3000 })
 		await waitFor(() => expect(g.__reachArgs).toContain(EOA_NATIVE), { timeout: 3000 })
+		await settle(150)
+		expect(g.__readyEvents).toBe(0)
+		expect((g.__logs as string[]).some((m) => m.includes('ready withheld'))).toBe(true)
+	})
+
+	it('S16-2b withheldThenOwnAccountSendsReady: after a withheld answer, the own account answered by the next beat sends the ready event once', async () => {
+		const beats: Array<() => void> = []
+		const realSet = window.setInterval.bind(window)
+		const spy = jest.spyOn(window, 'setInterval').mockImplementation(((fn: () => void, ms?: number) => {
+			if (ms === 30_000) {
+				beats.push(fn)
+				return 0 as never
+			}
+			return realSet(fn, ms)
+		}) as never)
+		try {
+			g.__idbPage = { status: 'empty' }
+			g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
+			g.__reachMode = undefined
+			g.__reachUnlocked = EOA_OLD
+			renderAt('/settings')
+			await waitFor(() => expect(g.__reachArgs).toContain(EOA_NATIVE), { timeout: 3000 })
+			await settle(150)
+			expect(g.__readyEvents).toBe(0)
+			g.__reachUnlocked = EOA_NATIVE
+			await act(async () => {
+				beats.forEach((f) => f())
+			})
+			await settle(150)
+			expect(g.__readyEvents).toBe(1)
+			expect(screen.getByText('SETTINGS-PAGE')).toBeTruthy()
+		} finally {
+			spy.mockRestore()
+		}
+	})
+
+	it('S16-2c unlockedWithoutAccountSendsReady: an unlocked answer with no account is not a mismatch, so the ready event is still sent (status quo)', async () => {
+		g.__idbPage = { status: 'empty' }
+		g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
+		g.__reachMode = 'unlocked_no_eoa'
+		renderAt('/settings')
+		await waitFor(() => expect(screen.getByText('SETTINGS-PAGE')).toBeTruthy(), { timeout: 3000 })
+		await waitFor(() => expect(g.__reachArgs).toContain(EOA_NATIVE), { timeout: 3000 })
 		await waitFor(() => expect(g.__readyEvents).toBeGreaterThanOrEqual(1), { timeout: 3000 })
+	})
+
+	it('S16-2d unlockedSameAccountOtherCaseSendsReady: the same account answered in another letter case sends the ready event', async () => {
+		const MIXED = '0xabcdef0123456789abcdef0123456789abcdef01'
+		g.__idbPage = { status: 'empty' }
+		g.__prereadAnswers = [{ kind: 'valid', eoa: MIXED, phrase: 'mixed synthetic phrase' }]
+		g.__reachMode = undefined
+		g.__reachUnlocked = '0x' + MIXED.slice(2).toUpperCase()
+		renderAt('/settings')
+		await waitFor(() => expect(screen.getByText('SETTINGS-PAGE')).toBeTruthy(), { timeout: 3000 })
+		await waitFor(() => expect(g.__reachArgs).toContain(MIXED), { timeout: 3000 })
+		await waitFor(() => expect(g.__readyEvents).toBeGreaterThanOrEqual(1), { timeout: 3000 })
+	})
+
+	it('S16-2e staleReachedMemoryDoesNotBlockNextAsk: after a withheld answer for another account, the next entry asks the native side again', async () => {
+		const beats: Array<() => void> = []
+		const realSet = window.setInterval.bind(window)
+		const spy = jest.spyOn(window, 'setInterval').mockImplementation(((fn: () => void, ms?: number) => {
+			if (ms === 30_000) {
+				beats.push(fn)
+				return 0 as never
+			}
+			return realSet(fn, ms)
+		}) as never)
+		try {
+			g.__idbPage = { status: 'empty' }
+			g.__prereadAnswers = [{ kind: 'valid', eoa: EOA_NATIVE, phrase: PHRASE_NATIVE }]
+			g.__reachMode = undefined
+			g.__reachUnlocked = EOA_NATIVE
+			renderAt('/settings')
+			await waitFor(() => expect(g.__readyEvents).toBeGreaterThanOrEqual(1), { timeout: 3000 })
+			await settle(150)
+			const readyAfterOwn = g.__readyEvents
+			g.__reachUnlocked = EOA_OLD
+			await act(async () => {
+				beats.forEach((f) => f())
+			})
+			await settle(150)
+			expect(g.__readyEvents).toBe(readyAfterOwn)
+			const reachBefore = g.__reach
+			window.dispatchEvent(new Event('beamio:native-wallet-ready'))
+			await waitFor(() => expect(g.__reach).toBeGreaterThan(reachBefore), { timeout: 3000 })
+			expect(g.__reachArgs[g.__reachArgs.length - 1]).toBe(EOA_NATIVE)
+		} finally {
+			spy.mockRestore()
+		}
 	})
 })

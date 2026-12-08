@@ -1,8 +1,9 @@
 /**
  * @jest-environment node
  *
- * The G1 identity-only init takes its address from the caller (the local home's mnemonic account) when one is given.
- * The persisted public address only decides whether an init is sent at all. Synthetic values only.
+ * The G1 identity-only init takes its address from the caller (the local home's own account) when one is given, and sends nothing for
+ * an empty one. The persisted public address only decides whether an init is sent when the caller gives no account (S16 R1).
+ * Synthetic values only.
  */
 jest.mock('./nativeRecovery', () => ({ queryNativeWalletStatus: jest.fn() }))
 jest.mock('./chatWorkerBridge', () => ({ initShellIdentityOnly: jest.fn(), forgetInitRefusal: jest.fn() }))
@@ -53,18 +54,29 @@ describe('the G1 init address is the local home account, the persisted address o
 		expect(takeInitRefusal()).toBeNull()
 	})
 
-	it('U3 coldStartPageValidNoHintNoInit: no persisted address and a page account sends no init', async () => {
+	it('U3 coldStartPageValidNoKeyInitSent: no persisted address and a page account sends one init for the page account', async () => {
 		const { readPersistedShellEoa } = jest.requireMock('./shellIdentitySource') as { readPersistedShellEoa: jest.Mock }
 		readPersistedShellEoa.mockReturnValue('')
 		await reachNativeWallet(ADDR_PAGE)
-		expect(initShellIdentityOnly).not.toHaveBeenCalled()
+		expect(initShellIdentityOnly).toHaveBeenCalledTimes(1)
+		expect((initShellIdentityOnly as jest.Mock).mock.calls[0][0]).toBe(ADDR_PAGE)
 	})
 
-	it('U4 signOutThenColdStartNoInit: after sign-out the same process sends no init for the signed-out account', async () => {
+	it('U4 signOutThenPageAccountInit: after sign-out an empty account sends no init, and the page account sends one', async () => {
 		forgetNativeEoa()
 		const { readPersistedShellEoa } = jest.requireMock('./shellIdentitySource') as { readPersistedShellEoa: jest.Mock }
 		readPersistedShellEoa.mockReturnValue('')
+		await reachNativeWallet('')
+		expect(initShellIdentityOnly).not.toHaveBeenCalled()
 		await reachNativeWallet(ADDR_PAGE)
+		expect(initShellIdentityOnly).toHaveBeenCalledTimes(1)
+		expect((initShellIdentityOnly as jest.Mock).mock.calls[0][0]).toBe(ADDR_PAGE)
+	})
+
+	it('U7 noAccountNoKeyNoInit: a call with no account and no persisted address sends no init', async () => {
+		const { readPersistedShellEoa } = jest.requireMock('./shellIdentitySource') as { readPersistedShellEoa: jest.Mock }
+		readPersistedShellEoa.mockReturnValue('')
+		await reachNativeWallet()
 		expect(initShellIdentityOnly).not.toHaveBeenCalled()
 	})
 

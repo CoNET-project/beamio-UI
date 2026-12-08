@@ -3,8 +3,9 @@
  *
  * S16 evidence 1 (D318, test only). No persisted address, a valid page mnemonic: does the chat get its phrase over pwaWalletSync?
  * The first-home decision (coldStartSync.decideFirstHomeSync) takes no persisted-address input, and the phrase sync
- * (createShellMnemonicSync) takes no account. This path never calls the G1 identity init (initShellIdentityOnly); the init stays unsent
- * with no hint (nativeWallet.initAccount.test.ts U3). SYNTHETIC values only: the public BIP-39 test vector.
+ * (createShellMnemonicSync) takes no account. The phrase route does not call the G1 identity init (initShellIdentityOnly); the G1 init of
+ * the page account is sent by reachNativeWallet even with no persisted address (S16 R1; nativeWallet.initAccount.test.ts U3).
+ * SYNTHETIC values only: the public BIP-39 test vector.
  */
 jest.mock('./chatWorkerBridge', () => ({ initShellIdentityOnly: jest.fn(), forgetInitRefusal: jest.fn() }))
 jest.mock('./nativeRecovery', () => ({ queryNativeWalletStatus: jest.fn() }))
@@ -34,9 +35,10 @@ describe('S16 evidence 1: no persisted address, the page phrase still reaches th
 		;(probeNativeCapabilities as jest.Mock).mockReset().mockResolvedValue({ answered: true, capabilities: ['identity.native-keys.v1'] })
 	})
 
-	it('S16-1c the G1 init is not sent with no persisted address (the real reachNativeWallet): the phrase route above is the handoff', async () => {
+	it('S16-1c noKeyStillSendsG1InitOnPageAccount: with no persisted address the G1 init is sent once on the page account (the real reachNativeWallet)', async () => {
 		await reachNativeWallet(PAGE_EOA)
-		expect(initShellIdentityOnly).not.toHaveBeenCalled()
+		expect(initShellIdentityOnly).toHaveBeenCalledTimes(1)
+		expect((initShellIdentityOnly as jest.Mock).mock.calls[0][0]).toBe(PAGE_EOA)
 	})
 
 	it('S16-1a the first-home decision for a valid page phrase is send_plain; its input has no persisted-address field', () => {

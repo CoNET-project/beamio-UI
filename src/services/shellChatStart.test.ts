@@ -657,3 +657,53 @@ describe('deprecated PGP source states stay out of the retry UI', () => {
 		await startShellChatFromNativeIdentity(next.deps)
 	})
 })
+
+/**
+ * S16 R3b (J816 1): a native identity for another account than this page starts no listen. The result is neutral: no retry, no notice,
+ * and a later identity for the page account (a ready or hello re-entry) starts normally.
+ */
+describe('S16 R3b: a native identity for another account than the page starts no listen', () => {
+	const OTHER = '0x3333333333333333333333333333333333333333'
+	const OTHER_OK: NativeIdentityPublic = { ...OK, eoa: OTHER, accountKey: `${OTHER}:default` }
+	const SAME_OTHER_CASE = '0x' + EOA.slice(2).toUpperCase()
+
+	it('page account A and native identity B: no listen, identity_pending, no retry, no notice, a warn log line', async () => {
+		const { deps, calls } = fakeDeps(OTHER_OK, { pageAccount: () => EOA })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
+		expect(calls.startListen).toBeUndefined()
+		expect(calls.retry).toBeUndefined()
+		expect(calls.showChatUnavailable).toBeUndefined()
+		expect(calls.showIdentityClosed).toBeUndefined()
+		expect(calls.setGossip[calls.setGossip.length - 1]).toEqual([false])
+		expect(((calls.log ?? []) as unknown[][]).some((a) => a[0] === 'warn')).toBe(true)
+	})
+
+	it('page account A and native identity A written in another letter case: the listen starts', async () => {
+		const { deps, calls } = fakeDeps(OK, { pageAccount: () => SAME_OTHER_CASE })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('started')
+		expect(calls.startListen).toHaveLength(1)
+	})
+
+	it('without a page account (absent or empty) the start is unchanged: the native identity starts', async () => {
+		const absent = fakeDeps(OTHER_OK)
+		await expect(startShellChatFromNativeIdentity(absent.deps)).resolves.toBe('started')
+		const empty = fakeDeps(OTHER_OK, { pageAccount: () => '' })
+		await expect(startShellChatFromNativeIdentity(empty.deps)).resolves.toBe('started')
+	})
+
+	it('after the mismatch, a native identity for the page account starts on the next start', async () => {
+		let identity: NativeIdentityPublic = OTHER_OK
+		const { deps, calls } = fakeDeps(OTHER_OK, { pageAccount: () => EOA, readIdentity: async () => identity })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
+		identity = OK
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('started')
+		expect(calls.startListen).toHaveLength(1)
+	})
+
+	it('static: chat.ts passes the page account into the shell start dependencies', () => {
+		const src = fs.readFileSync(path.join(__dirname, 'chat.ts'), 'utf8')
+		const at = src.indexOf('const shellChatStartDeps')
+		expect(at).toBeGreaterThan(-1)
+		expect(src.slice(at, at + 1200)).toMatch(/pageAccount:\s*\(\)\s*=>\s*shellPageOwnerFromProfile\(CoNET_Data\?\.profiles\?\.\[0\]\?\.keyID\)/)
+	})
+})
