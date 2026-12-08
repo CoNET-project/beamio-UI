@@ -49,7 +49,7 @@ type Vectors = { schema: string; whitelist: Array<{ chainId: number; contract: s
 
 const DIR = __dirname
 const V2_SHA256 = 'eddb139cec377d00a9753b691659b3e56475eece791fd71fcce9c19405ead79e'
-const CASE_COUNT = 54
+const CASE_COUNT = 57
 const VERDICTS = ['pass_same', 'pass_first_contact', 'pass_changed', 'deny_mismatch', 'unconfirmed']
 
 const bytesOf = (name: string): Buffer => readFileSync(join(DIR, name))
@@ -62,8 +62,9 @@ const v3 = JSON.parse(v3Bytes.toString('utf8')) as Vectors
 
 // Cases whose PWA verdict (decideTrustedRoute) differs from v3 today, as "id pwa v3". Pinned at the current baseline; a later change shrinks this list to [].
 // FC-51: the PWA holds a key that replaces the pin (fingerprint_changed); v3 passes it as pass_changed (to be fixed by a later change: replacement rule).
-// FC-60, FC-62, FC-63, FC-66, FC-67, FC-68: two or more usable encryption subkeys, or a revoked, expired or sign-only newer subkey. The PWA takes the
+// FC-60, FC-62, FC-63, FC-66, FC-67: two or more usable encryption subkeys, or a revoked or expired newer subkey. The PWA takes the
 // key openpgp selects and the record names it (pass_first_contact); v3 denies every such ambiguity (to be fixed by a later change: exactly one clean encryption subkey).
+// FC-68 (a newer EdDSA signing subkey) is not in the baseline: the verifiable set refuses an EdDSA signing subkey, so the PWA denies it as v3 does.
 const BASELINE_ROWS: string[] = [
 	'FC-51 deny_mismatch pass_changed',
 	'FC-60 pass_first_contact deny_mismatch',
@@ -71,7 +72,6 @@ const BASELINE_ROWS: string[] = [
 	'FC-63 pass_first_contact deny_mismatch',
 	'FC-66 pass_first_contact deny_mismatch',
 	'FC-67 pass_first_contact deny_mismatch',
-	'FC-68 pass_first_contact deny_mismatch',
 ]
 
 function lookupOf(read: ChainRead | FailRead): RecipientLookup {
@@ -163,6 +163,12 @@ describe('the PWA decision against the v3 verdict', () => {
 		expect(c && (await pwaVerdict(c))).toBe('pass_first_contact')
 	})
 
+	it('FC-77, a pinned key with no encryption subkey, is refused on the PWA rule: an equal pin still needs one usable encryption subkey', async () => {
+		const c = v3.cases.find((x) => x.id === 'FC-77')
+		expect(c?.expect.verdict).toBe('deny_mismatch')
+		expect(c && (await pwaVerdict(c))).toBe('deny_mismatch')
+	})
+
 	it('FC-74, the RSA-2048 primary with an RSA-2048 encryption subkey, is refused on the PWA rule (RSA is outside the verifiable set)', async () => {
 		const c = v3.cases.find((x) => x.id === 'FC-74')
 		expect(c && (await pwaVerdict(c))).toBe('deny_mismatch')
@@ -189,6 +195,11 @@ describe('the verifiable algorithm set (the same in the PWA and both SDKs)', () 
 	it('an ECDSA P-256 primary, a key outside the set generated here, is refused', async () => {
 		const { privateKey } = await generateKey({ type: 'ecc', curve: 'nistP256', userIDs: [{ name: 'p256 probe' }], format: 'object' })
 		await expect(assertVerifiableKeyOfArmor(privateKey.toPublic().armor())).rejects.toThrow('unverifiable primary key')
+	})
+
+	it('an EdDSA signing subkey is outside the set: FC-68 (newest subkey signs) and FC-69 (only subkey signs) are refused for that reason', async () => {
+		await expect(assertVerifiableKeyOfArmor(armorOfCase('FC-68'))).rejects.toThrow('unverifiable subkey')
+		await expect(assertVerifiableKeyOfArmor(armorOfCase('FC-69'))).rejects.toThrow('unverifiable subkey')
 	})
 
 	it('a key with no encryption subkey is refused by refreshRecipient as recipient_key_invalid, never read as an empty fingerprint (FC-69, FC-70)', async () => {

@@ -68,7 +68,7 @@ const ENCRYPTION_ALGORITHMS = new Set(
 )
 
 // The verifiable set (the call-key rule; the PWA and both SDKs refuse the same keys): the primary key is EdDSA on Ed25519; every subkey is ECDH
-// on Curve25519 (encrypting) or EdDSA on Ed25519 (signing); every self-certification and binding signature uses SHA-2.
+// on Curve25519 (encrypting), so an EdDSA signing subkey is outside the set; every self-certification and binding signature uses SHA-2.
 const SHA2_HASHES = new Set([openpgp.enums.hash.sha256, openpgp.enums.hash.sha384, openpgp.enums.hash.sha512])
 
 function curveOf(packet) {
@@ -85,8 +85,7 @@ function verifiableKey(key) {
   for (const s of key.subkeys) {
     const sp = s.keyPacket
     const curve = curveOf(sp)
-    const allowed =
-      (sp.algorithm === openpgp.enums.publicKey.ecdh && curve === 'curve25519Legacy') || (sp.algorithm === openpgp.enums.publicKey.eddsaLegacy && curve === 'ed25519Legacy')
+    const allowed = sp.algorithm === openpgp.enums.publicKey.ecdh && curve === 'curve25519Legacy'
     if (!allowed) return false
     if (s.bindingSignatures.length === 0 || !s.bindingSignatures.every((b) => SHA2_HASHES.has(b.hashAlgorithm))) return false
   }
@@ -196,6 +195,40 @@ const APPEND_KEYS = {
         }),
       ),
   },
+  // The two keys outside the verifiable set that openpgp 6.3.0 can make in the intended form. Each builder reads its key back and refuses
+  // to write it unless the key has the intended algorithm or curve, so a key the library cannot make in that form is never written.
+  // Not built: SHA-1 self-certification and SHA-1 binding signature. openpgp signs with the strongest hash its getPreferredHashAlgo selects
+  // (the config preferredHashAlgorithm is not forced), so both came out SHA-512 (hash id 10). Recorded as a coverage gap in the receipt.
+  p256Subkey: {
+    note: 'Ed25519 primary and an ECDH encryption subkey on NIST P-256, not Curve25519 (outside the verifiable set).',
+    build: async () => {
+      const armor = armorOf(
+        await make({ type: 'ecc', curve: 'curve25519', userIDs: user('p256 subkey'), date: KEY_DATE, subkeys: [{ type: 'ecc', curve: 'nistP256', date: KEY_DATE }] }),
+      )
+      const key = await openpgp.readKey({ armoredKey: armor })
+      requireShape(
+        key.subkeys.length === 1 &&
+          key.subkeys[0].keyPacket.algorithm === openpgp.enums.publicKey.ecdh &&
+          key.subkeys[0].keyPacket.publicParams.oid.getName() !== 'curve25519Legacy',
+        'p256Subkey',
+      )
+      return armor
+    },
+  },
+  rfc9580Shape: {
+    note: 'RFC 9580 shape: Ed25519 primary (algorithm 27) and X25519 encryption subkey (algorithm 25), not the EdDSA 22 and ECDH 18 form (outside the verifiable set).',
+    build: async () => {
+      const armor = armorOf(await make({ type: 'curve25519', userIDs: user('rfc9580 shape'), date: KEY_DATE }))
+      const key = await openpgp.readKey({ armoredKey: armor })
+      requireShape(key.keyPacket.algorithm === 27 && key.subkeys.length === 1 && key.subkeys[0].keyPacket.algorithm === 25, 'rfc9580Shape')
+      return armor
+    },
+  },
+}
+
+// Throws unless a builder's key has the intended form. Nothing is written when it throws. `detail` says what was observed.
+function requireShape(ok, name, detail = '') {
+  if (!ok) fail(`builder ${name}: the generated key does not have the intended form; refused, nothing written${detail ? ` (${detail})` : ''}`)
 }
 
 // Adds one key to an existing key file. The file is serialised with stableStringify, which must reproduce the existing bytes first; every
@@ -280,6 +313,7 @@ function checkFixtures(info) {
   need(info.rsaOnly.subs.length === 0 && info.rsaOnly.encFp === '', 'rsaOnly: no subkey, and the RSA primary carries no encryption flag')
   need(info.edOnly.subs.length === 0 && info.edOnly.encFp === '', 'edOnly: no subkey, the Ed25519 primary cannot encrypt')
   need(info.signOnly.subs.length === 1 && !info.signOnly.subs[0].encryption && info.signOnly.encFp === '', 'signOnly: one subkey, sign only')
+  need(info.signOnly.verifiable === false && info.signNewest.verifiable === false, 'signOnly and signNewest: an EdDSA signing subkey is outside the verifiable set')
   need(
     info.signNewest.subs.length === 2 && !info.signNewest.subs[1].encryption && info.signNewest.subs[0].valid && info.signNewest.encFp === info.signNewest.subs[0].fp,
     'signNewest: newest subkey sign only, older one encrypts',
@@ -302,6 +336,9 @@ function checkFixtures(info) {
   need(r.clean === r.subs[0].fp && r.encFp === r.clean, 'rsaSubkey: the subkey is the key that encrypts')
   need(r.verifiable === false, 'rsaSubkey: RSA is outside the verifiable set, so the case is refused')
   for (const n of ['acctA', 'acctB', 'acctC']) need(info[n].verifiable === true, `${n}: the algorithms are in the verifiable set`)
+  for (const n of ['p256Subkey', 'rfc9580Shape']) {
+    need(info[n] !== undefined && info[n].verifiable === false, `${n}: present (add it with --append-key ${n}) and outside the verifiable set`)
+  }
 }
 
 // ---- cases ----------------------------------------------------------------------------------------------------------------
@@ -359,11 +396,14 @@ const CASES = [
   { id: 'FC-65', d: 'Encryption subkey binding signature with one byte flipped: deny', key: 'bindTampered', rec: { sub: 0 } },
   { id: 'FC-66', d: 'Newest encryption subkey revoked, record names the older valid one: deny (revoked is ambiguity)', key: 'revokedNew', rec: { sub: 0 } },
   { id: 'FC-67', d: 'Newest encryption subkey expired, record names the older valid one: deny (expired is ambiguity)', key: 'expiredNew', rec: { sub: 0 } },
-  { id: 'FC-68', d: 'Newest subkey can only sign, record names the older encryption subkey: deny (sign-only is ambiguity)', key: 'signNewest', rec: { sub: 0 } },
-  { id: 'FC-69', d: 'Only subkey can only sign (no encryption subkey): deny', key: 'signOnly', rec: { sub: 0 } },
+  { id: 'FC-68', d: 'Newest subkey is an EdDSA signing subkey (outside the verifiable set), record names the older encryption subkey: deny', key: 'signNewest', rec: { sub: 0 } },
+  { id: 'FC-69', d: 'Only subkey is an EdDSA signing subkey (outside the verifiable set), no encryption subkey: deny', key: 'signOnly', rec: { sub: 0 } },
   { id: 'FC-70', d: 'Primary only, Ed25519 primary cannot encrypt: deny', key: 'edOnly', rec: { primary: true } },
   { id: 'FC-73', d: 'Pinned, same key with two encryption subkeys: pass_same (equal pin, exception not consulted)', stored: 'multiNewer', key: 'multiNewer', rec: { sub: 1 } },
   { id: 'FC-74', d: 'RSA-2048 primary with one RSA-2048 encryption subkey: RSA is outside the verifiable set, so the key is refused (deny), even though the record names the subkey', key: 'rsaSubkey', rec: { sub: 0 } },
+  { id: 'FC-75', d: 'Encryption subkey is ECDH on NIST P-256, not Curve25519: outside the verifiable set, deny', key: 'p256Subkey', rec: { sub: 0 } },
+  { id: 'FC-76', d: 'RFC 9580 shape: Ed25519 primary (algorithm 27) with an X25519 subkey (25), not the EdDSA 22 and ECDH 18 form: outside the verifiable set, deny', key: 'rfc9580Shape', rec: { sub: 0 } },
+  { id: 'FC-77', d: 'Pinned, same primary key, and the key has no encryption subkey: deny (an equal pin still needs one usable encryption subkey)', stored: 'edOnly', key: 'edOnly', rec: { primary: true } },
 ]
 
 function sourceOf(src, addr) {
@@ -429,7 +469,7 @@ function buildCase(spec, keysDoc, info) {
   else if (spec.routers === '') verdict = VERDICT.unconfirmed
   else if (!target) verdict = VERDICT.deny
   else if (!target.verifiable) verdict = VERDICT.deny
-  else if (stored && stored === target.primaryFp) verdict = VERDICT.same
+  else if (stored && stored === target.primaryFp) verdict = target.encFp ? VERDICT.same : VERDICT.deny
   else if (!chainTrusted(read.source, addr, read.userPgpKeyID, target)) verdict = VERDICT.deny
   else verdict = stored ? VERDICT.changed : VERDICT.first
 
@@ -474,7 +514,7 @@ async function derive(keysPath, outDir) {
     decision:
       'Call-key verdict for a contact key, one rule for the PWA and both native SDKs. verdict: pass_same | pass_first_contact | pass_changed | deny_mismatch | unconfirmed. sendDecision: send | hold. No sdkStricter field: all clients expect the same verdict.',
     rule:
-      'A read that reaches a result is judged on its key. (a) A stored pin equal to the key primary fingerprint is pass_same; the record is not consulted. (b) Otherwise the key must be exactly one valid encryption subkey (not revoked, not expired, binding signature valid, no other subkey), and the record must come from the whitelisted AddressPGP contract on its chain, for this contact address, with its id naming that subkey: pass_first_contact (no pin) or pass_changed (the pin differs; replacesPin is the old pin). (c) Any other read that reached a result is deny_mismatch (no record, unreadable key, ambiguity, failed exception). A record read from a source whose chain id does not match the whitelisted chain (FC-32, FC-33, FC-36, FC-37) is deny_mismatch: the read reached a result. A read that did not reach a result (network error, timeout, runtime eth_chainId not 224422 (FC-45), internal fault, empty route) is unconfirmed. A key outside the verifiable set below is deny_mismatch, whether or not its packets parse, including an algorithm ID that is known or in the experimental range. A packet that does not parse is unreadable → deny_mismatch. Verifiable set (the same in the PWA and both SDKs): the primary key is EdDSA (22) on Ed25519; every subkey is ECDH (18) on Curve25519 (encrypting) or EdDSA (22) on Ed25519 (signing); every self-certification and binding signature uses SHA-256, SHA-384 or SHA-512. A key outside it, such as RSA (FC-74), DSA, ECDSA or SHA-1, is deny_mismatch.',
+      'A read that reaches a result is judged on its key. (a) A stored pin equal to the key primary fingerprint is pass_same, provided the key still has one usable encryption subkey; with none it is deny_mismatch (FC-77). The record is not consulted. (b) Otherwise the key must be exactly one valid encryption subkey (not revoked, not expired, binding signature valid, no other subkey), and the record must come from the whitelisted AddressPGP contract on its chain, for this contact address, with its id naming that subkey: pass_first_contact (no pin) or pass_changed (the pin differs; replacesPin is the old pin). (c) Any other read that reached a result is deny_mismatch (no record, unreadable key, ambiguity, failed exception). A record read from a source whose chain id does not match the whitelisted chain (FC-32, FC-33, FC-36, FC-37) is deny_mismatch: the read reached a result. A read that did not reach a result (network error, timeout, runtime eth_chainId not 224422 (FC-45), internal fault, empty route) is unconfirmed. A key outside the verifiable set below is deny_mismatch, whether or not its packets parse, including an algorithm ID that is known or in the experimental range. A packet that does not parse is unreadable → deny_mismatch. Verifiable set (the same in the PWA and both SDKs): the primary key is EdDSA (22) on Ed25519; every subkey is ECDH (18) on Curve25519 (encrypting); an EdDSA (22) signing subkey is outside it (FC-68, FC-69); every self-certification and binding signature uses SHA-256, SHA-384 or SHA-512. A key outside it, such as RSA (FC-74), DSA, ECDSA, a P-256 subkey (FC-75) or the RFC 9580 shape (FC-76), is deny_mismatch.',
     generator: 'scripts/gen-call-key-vectors.js',
     keysFile: KEYS_NAME,
     referenceDate: REF_DATE.toISOString(),

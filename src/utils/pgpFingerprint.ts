@@ -43,7 +43,7 @@ function curveOf(packet: unknown): string {
 
 /**
  * Throws for a public key that uses an algorithm, curve or hash outside the verifiable set: the primary key is EdDSA on Ed25519; every
- * subkey is ECDH on Curve25519 (encrypting) or EdDSA on Ed25519 (signing); every self-certification and binding signature uses SHA-2.
+ * subkey is ECDH on Curve25519 (encrypting); an EdDSA signing subkey is refused. Every self-certification and binding signature uses SHA-2.
  * The encryption subkey itself is read by openPgpEncryptionKeyFingerprintOfArmor, which refuses a key that has none.
  */
 export async function assertVerifiableKeyOfArmor(armor: string): Promise<void> {
@@ -58,7 +58,7 @@ export async function assertVerifiableKeyOfArmor(armor: string): Promise<void> {
 	for (const sub of key.subkeys) {
 		const sp = sub.keyPacket
 		const curve = curveOf(sp)
-		const allowed = (sp.algorithm === ENCRYPTION_ALGORITHM && curve === CURVE25519) || (sp.algorithm === PRIMARY_ALGORITHM && curve === ED25519)
+		const allowed = sp.algorithm === ENCRYPTION_ALGORITHM && curve === CURVE25519
 		if (!allowed) throw new Error('unverifiable subkey')
 		if (sub.bindingSignatures.length === 0 || !sub.bindingSignatures.every((s) => isSha2(s.hashAlgorithm))) {
 			throw new Error('unverifiable binding signature')
