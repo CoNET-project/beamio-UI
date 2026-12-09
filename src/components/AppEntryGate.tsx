@@ -2828,7 +2828,7 @@ export default function AppEntryGate() {
 		const removePasscodeWatcher = nativeShell ? installPasscodeStateWatcher((state) => {
 			if (state.locked) return
 			releaseInitLockedHold()
-			// C1: an unlock resumes a held sync exactly once (the take clears it).
+			// An unlock resumes a held sync exactly once (the take clears it).
 			if (takePendingSync()) syncPageMnemonicToShell()
 		}) : null
 		const removeNoKeyWatcher = nativeShell ? installNativeNoKeyWatcher(() => {

@@ -117,14 +117,14 @@ describe('initChat: the signing armor of a sealed slot comes from the pure gette
 		;(globalThis as { fetch?: unknown }).fetch = realFetch
 	})
 
-	it('C1: sealed slot, keyID matches and the derived armor is held: the guard passes and the chain is read for the derived account (continues)', async () => {
+	it('sealed slot, keyID matches and the derived armor is held: the guard passes and the chain is read for the derived account (continues)', async () => {
 		const { calls } = await startChat({ privateKeyArmor: sealedSlot(EOA), keyID: EOA, chatManager: undefined }, 'for-eoa')
 		const readAccounts = calls.filter(c => c.startsWith('searchKey:')).map(c => c.slice('searchKey:'.length))
 		expect(readAccounts).toContain(EOA.toLowerCase())
 		expect(calls.filter(c => c.startsWith('send:'))).toEqual([])
 	})
 
-	it('C2: sealed slot, no derived armor held: the guard aborts; no chain read, no worker call, no transaction, no fetch (nothing is sent)', async () => {
+	it('sealed slot, no derived armor held: the guard aborts; no chain read, no worker call, no transaction, no fetch (nothing is sent)', async () => {
 		const { calls, setGossip } = await startChat({ privateKeyArmor: sealedSlot(EOA), keyID: EOA, chatManager: undefined }, 'none')
 		expect(calls).toEqual([])
 		expect(mockRunPageFirstOpen).not.toHaveBeenCalled()

@@ -12,7 +12,7 @@ const SRC = join(__dirname, '..')
 const read = (rel: string): string => readFileSync(join(SRC, rel), 'utf8')
 
 describe('derived signing armor: static checks', () => {
-	it('T-C1: App.tsx historyKeyPresent reads the pure getter, not the raw slot', () => {
+	it('App.tsx historyKeyPresent reads the pure getter, not the raw slot', () => {
 		const app = read('App.tsx')
 		expect(app).toMatch(/const historyKeyPresent = !!getSigningPrivateKeyArmor\(profiles\?\.\[0\]\)/)
 		expect(app).not.toMatch(/historyKeyPresent = !!\(profiles\?\.\[0\]\?\.privateKeyArmor/)

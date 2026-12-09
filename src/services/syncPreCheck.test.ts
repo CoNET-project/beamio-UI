@@ -9,7 +9,7 @@ import { markPendingSync, takePendingSync, hasPendingSync } from './pendingSync'
 import * as fs from 'fs'
 import * as path from 'path'
 
-describe('C1: pre-sync decision (v10 §五)', () => {
+describe('pre-sync decision (v10 §五)', () => {
 	it('C1-1: walletState locked, corrupt, unknown or timeout is pending', () => {
 		for (const walletState of ['locked', 'corrupt', 'unknown', 'timeout'] as const) {
 			expect(syncPreCheckDecision({ walletState, walletStatus: 'unlocked' })).toBe('pending')

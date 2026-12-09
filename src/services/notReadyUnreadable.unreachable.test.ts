@@ -1,5 +1,5 @@
 /**
- * C4: the start route's `not_ready_unreadable` branch (eef9dd72's skip) is unreachable on this line. c984f16c removed the route, and this
+ * The start route's `not_ready_unreadable` branch (eef9dd72's skip) is unreachable on this line. c984f16c removed the route, and this
  * test pins that: the source files never name it, and nativeStartRoute never returns it for any input combination.
  */
 import { readFileSync } from 'fs'
@@ -10,7 +10,7 @@ const FILES = ['accountJudgement.ts', 'accountPresence.ts', 'nativeRecovery.ts']
 const APP_ENTRY = join(__dirname, '..', 'components', 'AppEntryGate.tsx')
 const ROUTES = ['restore', 'native_locked', 'onboard', 'retry', 'legacy']
 
-describe('C4: not_ready_unreadable is unreachable', () => {
+describe('not_ready_unreadable is unreachable', () => {
 	it('no source file on the start path names the removed route', () => {
 		for (const file of [...FILES, APP_ENTRY]) {
 			expect(readFileSync(file, 'utf8')).not.toContain('not_ready_unreadable')

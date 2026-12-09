@@ -7,7 +7,7 @@ import { join } from 'path'
 const CHAT = readFileSync(join(__dirname, 'chat.tsx'), 'utf8')
 
 describe('chat call signing-key guards (static)', () => {
-	it('C1: ring-timeout callback returns before building a wallet when no signing key is loaded', () => {
+	it('ring-timeout callback returns before building a wallet when no signing key is loaded', () => {
 		const start = CHAT.indexOf("if (current?.status === 'ringing') {")
 		expect(start).toBeGreaterThan(-1)
 		const slice = CHAT.slice(start, start + 1200)
@@ -18,7 +18,7 @@ describe('chat call signing-key guards (static)', () => {
 		expect(guardAt).toBeLessThan(walletAt)
 	})
 
-	it('C2: rejectVoiceCall builds the wallet inside try so finally resets incomingVoiceAction', () => {
+	it('rejectVoiceCall builds the wallet inside try so finally resets incomingVoiceAction', () => {
 		const start = CHAT.indexOf('const rejectVoiceCall = useCallback(')
 		expect(start).toBeGreaterThan(-1)
 		const end = CHAT.indexOf('}, [', start)

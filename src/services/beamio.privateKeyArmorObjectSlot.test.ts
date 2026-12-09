@@ -199,7 +199,7 @@ describe('sealed privateKeyArmor slot: derived into memory only', () => {
 		return doc?.title ? parseInitRaw(doc.title) : null
 	}
 
-	/** C4: opens a stored object slot under a passcode; resolves to the armor, rejects when the passcode is wrong. */
+	/** Opens a stored object slot under a passcode; resolves to the armor, rejects when the passcode is wrong. */
 	const openSlot = async (slot: Loose, pass: string): Promise<string> => {
 		const key = await walletWrap.passcodeWrapKey(pass, walletWrap.b64dec(slot.salt))
 		return walletWrap.unwrapField(key, slot, 'privateKeyArmor')

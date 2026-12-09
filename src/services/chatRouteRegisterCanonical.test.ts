@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 /**
- * R76 section 8, C1: the registration message the wallet signs is the layout the endpoint verifies (x402sdk chatRouteAuth.ts,
+ * R76 section 8, the registration message the wallet signs is the layout the endpoint verifies (x402sdk chatRouteAuth.ts,
  * candidate 07823354). The shared PWA vectors (PV-1..PV-4) carry the expected message and the recovered address for each positive case.
  * SYNTHETIC values only; the vector file is a copy of the public request fields.
  */
