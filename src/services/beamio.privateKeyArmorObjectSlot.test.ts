@@ -175,6 +175,8 @@ describe('sealed privateKeyArmor slot: derived into memory only', () => {
 	beforeEach(() => {
 		derived.clearDerivedSigningArmor()
 		globals.setCoNET_Data(null)
+		// A case that locks the chat must not leave the lock for the next case.
+		require('./passcode/chatAccessGuard').unlockChatAccess()
 	})
 
 	const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
@@ -387,7 +389,7 @@ describe('sealed privateKeyArmor slot: derived into memory only', () => {
 		expect(err.code).toBe('no_key')
 	})
 
-	it('F-B8 (L2): chain: lock clears, the next read derives again; the profile object stays equal to its initial JSON at every step', async () => {
+	it('F-B8 (L2): chain: lock clears; while locked the next read does not derive; after unlock it derives again; the profile object stays equal to its initial JSON at every step', async () => {
 		const guard = require('./passcode/chatAccessGuard')
 		const f = fresh()
 		const w = await sealed(f)
@@ -400,6 +402,11 @@ describe('sealed privateKeyArmor slot: derived into memory only', () => {
 		guard.lockChatAccess()
 		expect(derived.getSigningPrivateKeyArmor(profile)).toBe('')
 		expect(JSON.stringify(profile)).toBe(initial)
+		// locked: the next read does not derive again (lock gate)
+		mod.ensureProfilePrivateKeyArmorFromMnemonic(data)
+		expect(derived.getSigningPrivateKeyArmor(profile)).toBe('')
+		expect(JSON.stringify(profile)).toBe(initial)
+		guard.unlockChatAccess()
 		mod.ensureProfilePrivateKeyArmorFromMnemonic(data)
 		expect(derived.getSigningPrivateKeyArmor(profile)).toBe(f.privateKeyArmor)
 		expect(JSON.stringify(profile)).toBe(initial)
@@ -476,6 +483,81 @@ describe('sealed privateKeyArmor slot: derived into memory only', () => {
 		expect(derived.derivedSigningArmorFor(f.keyID)).toBe('')
 		expect(resolver.resolveSigningPrivateKeyArmor(profile)).toBe('')
 		expect(derived.derivedSigningArmorFor(f.keyID)).toBe('')
+	})
+
+	it('lock gate (locked): ensure returns the object slot unchanged and derives nothing into memory', async () => {
+		const guard = require('./passcode/chatAccessGuard')
+		const f = fresh()
+		const w = await sealed(f)
+		const profile = { keyID: f.keyID, privateKeyArmor: w }
+		const data: Loose = { mnemonicPhrase: f.phrase, isReady: true, profiles: [profile] }
+		guard.lockChatAccess()
+		try {
+			expect(mod.ensureProfilePrivateKeyArmorFromMnemonic(data)).toBe(data)
+			expect(derived.derivedSigningArmorFor(f.keyID)).toBe('')
+			expect(derived.getSigningPrivateKeyArmor(profile)).toBe('')
+			expect(profile.privateKeyArmor).toBe(w)
+		} finally {
+			guard.unlockChatAccess()
+		}
+	})
+
+	it('lock gate (locked): a profile without a slot gets no plaintext armor from the mnemonic', () => {
+		const guard = require('./passcode/chatAccessGuard')
+		const f = fresh()
+		const data: Loose = { mnemonicPhrase: f.phrase, isReady: true, profiles: [{ keyID: f.keyID }] }
+		guard.lockChatAccess()
+		try {
+			const out = mod.ensureProfilePrivateKeyArmorFromMnemonic(data)
+			expect(out).toBe(data)
+			expect(out.profiles[0].privateKeyArmor).toBeUndefined()
+		} finally {
+			guard.unlockChatAccess()
+		}
+	})
+
+	it('unlock: locked refuses the refill; the first derivation after unlockChatAccess succeeds', async () => {
+		const guard = require('./passcode/chatAccessGuard')
+		const f = fresh()
+		const w = await sealed(f)
+		const profile = { keyID: f.keyID, privateKeyArmor: w }
+		const data: Loose = { mnemonicPhrase: f.phrase, isReady: true, profiles: [profile] }
+		guard.lockChatAccess()
+		mod.ensureProfilePrivateKeyArmorFromMnemonic(data)
+		expect(derived.derivedSigningArmorFor(f.keyID)).toBe('')
+		guard.unlockChatAccess()
+		expect(mod.ensureProfilePrivateKeyArmorFromMnemonic(data)).toBe(data)
+		expect(derived.getSigningPrivateKeyArmor(profile)).toBe(f.privateKeyArmor)
+	})
+
+	it('entry ephemeralCouponClaimWallet.ts:26: locked returns the reused wallet with no derived armor; unlocked returns it with the derived armor', async () => {
+		const guard = require('./passcode/chatAccessGuard')
+		const { ensureEphemeralWalletForCouponClaim } = require('@/utils/ephemeralCouponClaimWallet')
+		const g = globalThis as Loose
+		const f = fresh()
+		const w = await sealed(f)
+		const stored: Loose = {
+			mnemonicPhrase: f.phrase,
+			isReady: true,
+			beamio: { accountName: 'synthetic' },
+			profiles: [{ keyID: f.keyID, privateKeyArmor: w }],
+		}
+		const savedHref = g.window.location.href
+		g.window.location.href = `https://beamio.ca/?beamiocard=${f.keyID}&couponId=synthetic-1&claim=open`
+		const spy = jest.spyOn(mod, 'checkStorage').mockResolvedValue(stored)
+		try {
+			guard.lockChatAccess()
+			const locked: Loose = await ensureEphemeralWalletForCouponClaim()
+			expect(locked).not.toBeNull()
+			expect(derived.getSigningPrivateKeyArmor(locked.profiles[0])).toBe('')
+			guard.unlockChatAccess()
+			const open: Loose = await ensureEphemeralWalletForCouponClaim()
+			expect(derived.getSigningPrivateKeyArmor(open.profiles[0])).toBe(f.privateKeyArmor)
+		} finally {
+			spy.mockRestore()
+			guard.unlockChatAccess()
+			g.window.location.href = savedHref
+		}
 	})
 
 	it('T-W3: changeWalletVaultPasscode reads the stored original; the derived armor is never written into the slot', async () => {

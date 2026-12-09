@@ -355,6 +355,8 @@ function AppShell() {
   const [couponClaimShowPayOpen, setCouponClaimShowPayOpen] = useState(false)
   // Call capability (the decision): one hello probe in a shell; an old shell gets the upgrade copy and no Accept.
   const callCapState = useSyncExternalStore(subscribeCallCapabilityState, getCallCapabilityState, getCallCapabilityState)
+  // Chat lock (chatAccessGuard): App stays mounted under the lock screen, so the lock is read here. A change re-renders App, and the effects that read the signing key run again after the unlock.
+  const chatLockedNow = useSyncExternalStore(subscribeChatAccess, () => getChatAccessState().locked)
   // One startup probe, after the start has had time to settle (2026-11-21): it never runs concurrently with the start's own reads.
   useEffect(() => {
     const t = window.setTimeout(() => startCallCapabilityProbe(isCashTreesNativeWebView()), 4000)
@@ -568,7 +570,7 @@ function AppShell() {
       referrerEoa: couponClaimIntent.referrerEoa ?? readDiscoverShareReferrer(couponClaimIntent.cardAddress),
       couponId: couponClaimIntent.couponId,
     })
-  }, [isInitialLoading, couponClaimIntent, profiles?.[0]])
+  }, [isInitialLoading, couponClaimIntent, profiles?.[0], chatLockedNow])
 
   useEffect(() => {
     if (!couponClaimIntent) {
@@ -2281,7 +2283,7 @@ function AppShell() {
 			epoch: workerEpoch + shellStartedTick,
 			pageReady: !!profiles?.[0],
 		})
-	}, [historyKeyPresent, workerEpoch, shellStartedTick, nativeEoaTick, profiles, corpusAccountOf])
+	}, [historyKeyPresent, workerEpoch, shellStartedTick, nativeEoaTick, profiles, corpusAccountOf, chatLockedNow])
 	// shell: when the native chat has started its route table is empty, so the page's table is sent again and the routes of the recent conversations (at most 64)
 	// are fetched in the background, one at a time (a contact's route is offered to the native module for the delivered receipt)
 	useEffect(() => {
@@ -2321,7 +2323,7 @@ function AppShell() {
 		// The worker client may be created after this effect (gossip flag first); run again once it is ready.
 		window.addEventListener('beamio:chat-worker-ready', run)
 		return () => window.removeEventListener('beamio:chat-worker-ready', run)
-	}, [gossip, historyEoa])
+	}, [gossip, historyEoa, chatLockedNow])
 
 	const autoReplayMessage = async (text: string, chatData: chatData) => {
 		const profile = profiles?.[0]

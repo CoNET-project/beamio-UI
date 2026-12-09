@@ -50,7 +50,7 @@ import {
   type WalletMeta,
   type WalletStores,
 } from './passcode/walletVault'
-import { clearChatAccessState } from './passcode/chatAccessGuard'
+import { clearChatAccessState, getChatAccessState } from './passcode/chatAccessGuard'
 import { applyBeamioUiLanguageFromProfile } from '@/locale/i18n'
 import {
 	buildBrowserLocaleCurrencyDefaults,
@@ -1207,6 +1207,9 @@ export const ensureProfilePrivateKeyArmorFromMnemonic = (
   const profiles = ensureFlatProfiles(data.profiles)
   const p0 = profiles[0]
   if (!p0) return data
+  // Single gate: while the chat is locked (chatAccessGuard) nothing is derived here, neither into memory nor into the returned profile.
+  // The input comes back unchanged, the same no-op value the function returns when there is nothing to derive.
+  if (getChatAccessState().locked) return data
   // A wrap object in the stored slot (sealed by the passcode): derive into memory only. The profile is returned unchanged, never written back.
   const slot: unknown = p0.privateKeyArmor
   if (slot !== null && slot !== undefined && typeof slot !== 'string') {

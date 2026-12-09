@@ -4,7 +4,7 @@
  * that a valid account does make these calls, so the zero-call result is not a broken harness. The home footer and its search stay
  * visible. The real hook runs; only the write functions and the browser fetch are mocked. SYNTHETIC values only.
  */
-import { render, renderHook, screen } from '@testing-library/react'
+import { act, render, renderHook, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { useAccountBindEffects } from './useAccountBindEffects'
 import { ensureConetAaForProfileAndPersist } from '@/utils/ensureConetAa'
@@ -17,8 +17,27 @@ jest.mock('@/utils/agentInviteReferrerBind', () => ({ bindStashedAgentInviteRefe
 jest.mock('@/utils/discoverShareClickEvent', () => ({ bindStashedShareRefereesIfNeeded: jest.fn(async () => undefined) }))
 jest.mock('@/utils/discoverShareReferrerStash', () => ({ DISCOVER_SHARE_REFERRER_STASHED_EVENT: 'test:discover-share-referrer-stashed' }))
 jest.mock('@/utils/agentInviteIntroducerStash', () => ({ AGENT_INVITE_INTRODUCER_STASHED_EVENT: 'test:agent-invite-stashed' }))
+// The chat lock is a mock with a settable state, so the lock-dependent effects can be run through lock and unlock.
+jest.mock('@/services/passcode/chatAccessGuard', () => {
+	let locked = false
+	const listeners = new Set<() => void>()
+	return {
+		getChatAccessState: () => ({ locked }),
+		subscribeChatAccess: (cb: () => void) => {
+			listeners.add(cb)
+			return () => {
+				listeners.delete(cb)
+			}
+		},
+		__setLocked: (next: boolean) => {
+			locked = next
+			for (const cb of [...listeners]) cb()
+		},
+	}
+})
 jest.mock('@/utils/resolveSigningPrivateKeyArmor', () => ({
-	resolveSigningPrivateKeyArmor: (p?: { privateKeyArmor?: string }) => (p?.privateKeyArmor ?? '').trim(),
+	resolveSigningPrivateKeyArmor: (p?: { privateKeyArmor?: string }) =>
+		require('@/services/passcode/chatAccessGuard').getChatAccessState().locked ? '' : (p?.privateKeyArmor ?? '').trim(),
 }))
 jest.mock('@/providers/DaemonProvider', () => ({
 	useDaemonContext: () => ({
@@ -50,6 +69,7 @@ const accountWithAaProfile = () => [{ keyID: EOA, aaAccount: AA, mnemonicPhrase:
 const ensureAa = ensureConetAaForProfileAndPersist as unknown as jest.Mock
 const bindInvite = bindStashedAgentInviteReferrerIfNeeded as unknown as jest.Mock
 const bindShare = bindStashedShareRefereesIfNeeded as unknown as jest.Mock
+const chatLockGuard = () => require('@/services/passcode/chatAccessGuard') as { __setLocked: (next: boolean) => void }
 
 function runHook(profiles: unknown[]) {
 	return renderHook(() =>
@@ -60,6 +80,27 @@ function runHook(profiles: unknown[]) {
 		}),
 	)
 }
+
+describe('the account effects after the chat unlocks', () => {
+	beforeEach(() => {
+		jest.clearAllMocks()
+		chatLockGuard().__setLocked(false)
+	})
+
+	afterEach(() => {
+		chatLockGuard().__setLocked(false)
+	})
+
+	it('locked at entry: no invite or share bind runs; the unlock reruns them for the entered account', () => {
+		chatLockGuard().__setLocked(true)
+		runHook(accountWithAaProfile())
+		expect(bindInvite).not.toHaveBeenCalled()
+		expect(bindShare).not.toHaveBeenCalled()
+		act(() => chatLockGuard().__setLocked(false))
+		expect(bindInvite).toHaveBeenCalledWith(EOA)
+		expect(bindShare).toHaveBeenCalledWith(KEY)
+	})
+})
 
 describe('the account effects of an entered account (a′)', () => {
 	let fetchSpy: jest.Mock
