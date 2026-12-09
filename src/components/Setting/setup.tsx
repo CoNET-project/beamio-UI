@@ -12,6 +12,7 @@ import {
   FileText,
 } from "lucide-react";
 import BeamioNavBack from './BeamioNavBack'
+import { getSigningPrivateKeyArmor } from '../../services/derivedSigningArmor'
 import {motion, AnimatePresence } from "framer-motion"
 import React, { useState, useEffect } from 'react'
 import BeamioAccountScreen from "./BeamioAccountScreen"
@@ -50,8 +51,10 @@ export default function BeamioSettingsScreen({
 
 	const getPrivatekey = (): string => {
 		const profile = profiles[0]
-		if (!profile || !profile?.privateKeyArmor) return ''
-		const ret = profile.privateKeyArmor.replace(/^0x/i, '')
+		// fx25d H2: a sealed slot is never a string; the pure getter gives the string or ''
+		const armor = getSigningPrivateKeyArmor(profile)
+		if (!armor) return ''
+		const ret = armor.replace(/^0x/i, '')
 		return ret
 	}
 

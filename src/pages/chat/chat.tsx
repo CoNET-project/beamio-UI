@@ -6585,8 +6585,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	useEffect(() => {
 		const addr = (chatData.address || '').trim().toLowerCase()
 		const route = chatData.chatData?.routersArmoreds?.trim() || ''
-		// Used as the signer of the signed probes below, so it reads the pure getter (a sealed slot is never cast to a string here).
-		const key = (privateKey || getSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0])).trim()
+		// Signer of the signed probes below. The page key comes from index.tsx through the pure getter; no self-fallback to the stored slot here (fx25d H1).
+		const key = (privateKey || '').trim()
 		// (a), a shell has no page key; its probe goes through mailboxProbeSign, not the page.
 		if (!addr || !route || !probeHasSigner(isShellContext(), key)) return
 		claimChatOnlineQuery(addr)
@@ -6817,8 +6817,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				thumbnail,
 				mediaDimensions,
 			)
-			const fragmentHash = await uploadEncryptedChatFileDataUrl(
-				profiles[0]?.privateKeyArmor || '',
+			// fx25e H1: the pure getter. No key throws here inside this try, before any request; the catch below sets the job to failed (the existing path).
+				const fileKey = getSigningPrivateKeyArmor(profiles[0])
+				if (!fileKey) throw new Error('signing key unavailable')
+				const fragmentHash = await uploadEncryptedChatFileDataUrl(
+				fileKey,
 				encrypted.dataUrl,
 				progress => setFileJobs(previous => previous.map(item => item.id === id ? { ...item, progress } : item)),
 				controller.signal,
@@ -7137,8 +7140,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}, [draftWallet, draftPeer])
 
 	const sendVoiceDraft = useCallback(async () => {
-		if (!profiles?.[0]?.privateKeyArmor) return
-		const key = profiles[0].privateKeyArmor
+		// fx25e H1: the pure getter; no key returns before any send (the existing guard of this function)
+		const key = getSigningPrivateKeyArmor(profiles?.[0])
+		if (!key) return
+		// (key read above through the getter)
 		setVoiceError(null)
 		// counted as unsent from the click until accepted or discarded; the recording stays in the holder until then
 		const result = await sendHeldVoice<Awaited<ReturnType<typeof encryptVoiceBlob>>, ChatMessage>(draftWallet, draftPeer, {

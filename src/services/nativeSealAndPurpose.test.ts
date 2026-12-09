@@ -87,6 +87,8 @@ describe('wiring in the sources', () => {
 
 	it('Cashcode seals through in a shell; the page key seal is only in the browser branch', () => {
 		const cashcode = read('src/pages/Pay/Cashcode/index.tsx')
-		expect(cashcode).toMatch(/isShellContext\(\)\s*\?\s*await nativeSealOrEmpty\('cashcode', JSON\.stringify\(data\)\)\s*:\s*await aesGcmEncrypt\(JSON\.stringify\(data\), profile\.privateKeyArmor\)/)
+		// fx25d H3 / fx25e (rewrite pending supervisor confirmation): the browser seal takes the getter result; no key gives '' (the existing failure prompt).
+		expect(cashcode).toMatch(/const signingArmor = getSigningPrivateKeyArmor\(profile\)/)
+		expect(cashcode).toMatch(/isShellContext\(\)\s*\?\s*await nativeSealOrEmpty\('cashcode', JSON\.stringify\(data\)\)\s*:\s*\(signingArmor \? await aesGcmEncrypt\(JSON\.stringify\(data\), signingArmor\) : ''\)/)
 	})
 })

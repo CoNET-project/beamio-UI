@@ -314,6 +314,145 @@ describe('sealed privateKeyArmor slot: derived into memory only (J1291 plan Y)',
 		expect(derived.derivedSigningArmorFor(A.keyID)).toBe(A.privateKeyArmor)
 	})
 
+	// ---- D432 fx25d（J1291 方案 Y 收口）行为用例。每例一个随机助记词账户（唯一 keyID），缓存在 beforeEach 清空。
+	const fresh = () => {
+		const w = E0.Wallet.createRandom()
+		return { phrase: String(w.mnemonic.phrase), keyID: String(w.address).toLowerCase(), privateKeyArmor: String(w.privateKey) }
+	}
+
+	it('F-B1 (①): lockChatAccess drops the derived armor; the same keyID then reads "" and the slot stays an object (red when the clear is removed)', async () => {
+		const guard = require('./passcode/chatAccessGuard')
+		const f = fresh()
+		const w = await sealed(f)
+		const profile = { keyID: f.keyID, privateKeyArmor: w }
+		mod.ensureProfilePrivateKeyArmorFromMnemonic({ mnemonicPhrase: f.phrase, isReady: true, profiles: [profile] })
+		expect(derived.getSigningPrivateKeyArmor(profile)).toBe(f.privateKeyArmor)
+		guard.lockChatAccess()
+		expect(derived.derivedSigningArmorFor(f.keyID)).toBe('')
+		expect(derived.getSigningPrivateKeyArmor(profile)).toBe('')
+		expect(profile.privateKeyArmor).toBe(w)
+	})
+
+	it('F-B3 (H1): a sealed profile reads as a string through the getter; cache missing gives "" without a throw (the existing no-key branch)', async () => {
+		const f = fresh()
+		const w = await sealed(f)
+		const profile = { keyID: f.keyID, privateKeyArmor: w }
+		expect(() => derived.getSigningPrivateKeyArmor(profile)).not.toThrow()
+		expect(derived.getSigningPrivateKeyArmor(profile)).toBe('')
+		mod.ensureProfilePrivateKeyArmorFromMnemonic({ mnemonicPhrase: f.phrase, isReady: true, profiles: [profile] })
+		const got = derived.getSigningPrivateKeyArmor(profile)
+		expect(typeof got).toBe('string')
+		expect(got).toBe(f.privateKeyArmor)
+	})
+
+	it('F-B6 (H4): sendMerchantGiftRedeemChat never writes the key into the sealed profile slot (red when the write-back line is restored)', async () => {
+		const chatMod = require('@/services/chat')
+		const { sendMerchantGiftRedeemChat } = require('@/utils/sendMerchantGiftRedeemChat')
+		const f = fresh()
+		const w = await sealed(f)
+		const profile = { keyID: f.keyID, privateKeyArmor: w, chats: [] as unknown[] }
+		const spy = jest.spyOn(chatMod, 'initMessage').mockResolvedValue(null as never)
+		try {
+			const out = await sendMerchantGiftRedeemChat({
+				profiles: [profile], setProfiles: () => undefined, allNodes: [{}], friend: { address: B.keyID },
+				privateKeyArmor: f.privateKeyArmor, amount: 1, currency: 'USD', merchantTitle: 'm', claimUrl: 'https://beamio.ca/claim/x',
+			})
+			expect(out.ok).toBe(false)
+			expect(typeof profile.privateKeyArmor).toBe('object')
+			expect(profile.privateKeyArmor).toEqual(w)
+		} finally {
+			spy.mockRestore()
+		}
+	})
+
+	it('F-B7 (M5): AuthorizationSign with a sealed profile signs with the derived key; with no cache it refuses no_key, never a TypeError', async () => {
+		const f = fresh()
+		const w = await sealed(f)
+		const profile = { keyID: f.keyID, privateKeyArmor: w }
+		globals.setCoNET_Data({ mnemonicPhrase: f.phrase, isReady: true, profiles: [profile] })
+		mod.ensureProfilePrivateKeyArmorFromMnemonic(globals.CoNET_Data)
+		const sig = await mod.AuthorizationSign(1n, B.keyID)
+		expect(typeof sig).toBe('string')
+		expect(sig.length).toBeGreaterThan(0)
+		derived.clearDerivedSigningArmor()
+		const err: any = await mod.AuthorizationSign(1n, B.keyID).then(() => null, (e: unknown) => e)
+		expect(err).toBeInstanceOf(Error)
+		expect(err instanceof TypeError).toBe(false)
+		expect(err.code).toBe('no_key')
+	})
+
+	it('F-B8 (L2): chain: lock clears, the next read derives again; the profile object stays equal to its initial JSON at every step', async () => {
+		const guard = require('./passcode/chatAccessGuard')
+		const f = fresh()
+		const w = await sealed(f)
+		const profile = { keyID: f.keyID, privateKeyArmor: w }
+		const initial = JSON.stringify(profile)
+		const data: Loose = { mnemonicPhrase: f.phrase, isReady: true, profiles: [profile] }
+		mod.ensureProfilePrivateKeyArmorFromMnemonic(data)
+		expect(derived.getSigningPrivateKeyArmor(profile)).toBe(f.privateKeyArmor)
+		expect(JSON.stringify(profile)).toBe(initial)
+		guard.lockChatAccess()
+		expect(derived.getSigningPrivateKeyArmor(profile)).toBe('')
+		expect(JSON.stringify(profile)).toBe(initial)
+		mod.ensureProfilePrivateKeyArmorFromMnemonic(data)
+		expect(derived.getSigningPrivateKeyArmor(profile)).toBe(f.privateKeyArmor)
+		expect(JSON.stringify(profile)).toBe(initial)
+		expect(typeof profile.privateKeyArmor).toBe('object')
+	})
+
+	it('F-B9a (⑤): the settings change path (disable, then set) from an unlocked session (memory holds the opened string) leaves a fresh sealed slot, no stale copy', async () => {
+		const f = fresh()
+		await mod.flushShellNativeSync()
+		pouchDbs.clear()
+		globals.setCoNET_Data(clone({ mnemonicPhrase: f.phrase, isReady: true, profiles: [{ keyID: f.keyID, privateKeyArmor: f.privateKeyArmor }] }))
+		expect((await mod.setWalletVaultPasscode(PASS)).ok).toBe(true)
+		await mod.persistInitRecord(clone(globals.CoNET_Data))
+		const slotBefore = rawBrowser()?.profiles?.[0]?.privateKeyArmor
+		expect(typeof slotBefore).toBe('object')
+		globals.setCoNET_Data({ mnemonicPhrase: f.phrase, isReady: true, profiles: [{ keyID: f.keyID, privateKeyArmor: f.privateKeyArmor }] })
+		expect(await mod.disableWalletVaultPasscode(PASS)).toEqual({ ok: true })
+		expect(rawBrowser()?.profiles?.[0]?.privateKeyArmor).toBe(f.privateKeyArmor)
+		expect((await mod.setWalletVaultPasscode('703162')).ok).toBe(true)
+		const slotAfter = rawBrowser()?.profiles?.[0]?.privateKeyArmor
+		expect(typeof slotAfter).toBe('object')
+		expect(slotAfter).not.toEqual(slotBefore)
+	})
+
+	it('F-B9b (⑤): the same change path with a stale sealed object still in memory (not the normal unlocked state): the stored slot must not become the old copy', async () => {
+		const f = fresh()
+		await mod.flushShellNativeSync()
+		pouchDbs.clear()
+		globals.setCoNET_Data(clone({ mnemonicPhrase: f.phrase, isReady: true, profiles: [{ keyID: f.keyID, privateKeyArmor: f.privateKeyArmor }] }))
+		expect((await mod.setWalletVaultPasscode(PASS)).ok).toBe(true)
+		await mod.persistInitRecord(clone(globals.CoNET_Data))
+		const slotBefore = rawBrowser()?.profiles?.[0]?.privateKeyArmor
+		globals.setCoNET_Data({ mnemonicPhrase: f.phrase, isReady: true, profiles: [{ keyID: f.keyID, privateKeyArmor: clone(slotBefore) }] })
+		// the production hydrate step (the storage read derives the armor for the same keyID) before the change screen runs
+		const hydrated = mod.ensureProfilePrivateKeyArmorFromMnemonic(globals.CoNET_Data)
+		if (hydrated && hydrated !== globals.CoNET_Data) globals.setCoNET_Data(hydrated)
+		const dis = await mod.disableWalletVaultPasscode(PASS)
+		expect(dis).toEqual({ ok: true })
+		const set = await mod.setWalletVaultPasscode('703162')
+		expect(set.ok).toBe(true)
+		expect(rawBrowser()?.profiles?.[0]?.privateKeyArmor).not.toEqual(slotBefore)
+		expect(typeof rawBrowser()?.profiles?.[0]?.privateKeyArmor).toBe('object')
+	})
+
+	it('F-B10 (⑤): an object slot in memory with no derived armor: the set refuses and the stored record stays as it is (fail closed)', async () => {
+		const f = fresh()
+		await mod.flushShellNativeSync()
+		pouchDbs.clear()
+		globals.setCoNET_Data(clone({ mnemonicPhrase: f.phrase, isReady: true, profiles: [{ keyID: f.keyID, privateKeyArmor: f.privateKeyArmor }] }))
+		expect((await mod.setWalletVaultPasscode(PASS)).ok).toBe(true)
+		await mod.persistInitRecord(clone(globals.CoNET_Data))
+		const slotBefore = rawBrowser()?.profiles?.[0]?.privateKeyArmor
+		const before = rawBrowser()
+		derived.clearDerivedSigningArmor()
+		globals.setCoNET_Data({ mnemonicPhrase: f.phrase, isReady: true, profiles: [{ keyID: f.keyID, privateKeyArmor: clone(slotBefore) }] })
+		expect(await mod.setWalletVaultPasscode('703162')).toEqual({ ok: false, reason: 'error' })
+		expect(rawBrowser()).toEqual(before)
+	})
+
 	it('T-W3: changeWalletVaultPasscode reads the stored original; the derived armor is never written into the slot', async () => {
 		const PASS2 = '703162'
 		await mod.flushShellNativeSync()

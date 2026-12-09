@@ -27,15 +27,15 @@ describe('initChat in a shell', () => {
 	it('the shell branch comes before the browser page-key check and every page-key step', () => {
 		const shell = body.indexOf('if (isShellContext()) {')
 		const keyCheck = body.indexOf('initChat abort: privateKeyArmor invalid or missing')
-		const ownChain = body.indexOf('getOwnKeysFromCoNETPGPSC(profile.privateKeyArmor)')
-		const register = body.indexOf('regiestChatRouteOutcome(profile.privateKeyArmor')
+		const ownChain = body.indexOf('getOwnKeysFromCoNETPGPSC(signingArmor)') // fx25e #28 (rewrite pending supervisor confirmation)
+		const register = body.indexOf('regiestChatRouteOutcome(signingArmor')
 		expect(keyCheck).toBeGreaterThan(shell)
 		expect(ownChain).toBeGreaterThan(shell)
 		expect(register).toBeGreaterThan(shell)
 	})
 
 	it('the browser path keeps its key check (no change outside a shell)', () => {
-		expect(body).toMatch(/if \(!profile\.privateKeyArmor \|\| !isValidEthersPrivateKey\(profile\.privateKeyArmor\)\)/)
+		expect(body).toMatch(/if \(!signingArmor \|\| !isValidEthersPrivateKey\(signingArmor\)\)/)
 	})
 
 	it('the shell start passes no private field to the listen', () => {

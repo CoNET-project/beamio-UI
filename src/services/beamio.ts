@@ -10,7 +10,7 @@ import { isShellContext } from './shellContext'
 import { loadOwnPgpPublicMaterial, shellPgpForServerRequest } from './ownPgpPublic'
 import { completePendingServerSync, enqueuePendingServerSync, ensurePendingServerSync, pendingServerSyncGeneration, type FlushOutcome } from './pendingServerSync'
 import { diagnosticCode } from './diagnosticCodes'
-import { clearDerivedSigningArmor, rememberDerivedSigningArmor } from './derivedSigningArmor'
+import { clearDerivedSigningArmor, getSigningPrivateKeyArmor, rememberDerivedSigningArmor } from './derivedSigningArmor'
 
 import { isExactRecordWrite, libraryPersistModeFor } from './chatLocalPurge'
 import { isChatAuxDocId, resetPrefixes, wipeChatAuxDocs } from './chatAuxDocs'
@@ -565,7 +565,8 @@ export async function AuthorizationSign(
 		identityBlocked: shellChatBlockedNow(),
 		explicitKey: typeof privateKeyArmorOverride === 'string' ? privateKeyArmorOverride : '',
 		isShell: isShellContext(),
-		profileKey: CoNET_Data?.profiles?.[0]?.privateKeyArmor ?? '',
+		// fx25d M5: the pure getter (a sealed slot is never a string; '' when no key), so the trim in authorizationSign never sees an object
+		profileKey: getSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0]),
 		readBlob: async () => (await checkStorage())?.walletCredentialBlob ?? null,
 		signWithKey: (privateKey, value, payee) => signAuthorizationPayload(new ethers.Wallet(privateKey), value, payee),
 	})
@@ -1971,9 +1972,31 @@ const handOffPendingSet = (cipher: Loose, passcode: string): void => {
   })
 }
 
+/**
+ * fx25d ⑤: the set seals the key it is given. A sealed slot in memory is an old wrap record, not the key; sealing it again would store that old
+ * wrap over the disabled plaintext. The key goes in as the mnemonic-derived armor, on a copy (CoNET_Data is not changed). An object slot with no
+ * derived armor returns null: the set refuses and writes nothing (fail closed).
+ */
+const setPlainWithSigningArmor = (data: Loose): Loose | null => {
+  const profiles: Loose[] = Array.isArray(data?.profiles) ? data.profiles : []
+  const out: Loose[] = []
+  for (const p of profiles) {
+    if (p?.privateKeyArmor == null || typeof p.privateKeyArmor === 'string') {
+      out.push(p)
+      continue
+    }
+    const armor = getSigningPrivateKeyArmor(p)
+    if (!armor) return null
+    out.push({ ...p, privateKeyArmor: armor })
+  }
+  return { ...data, profiles: out }
+}
+
 export const setWalletVaultPasscode = async (passcode: string): Promise<SetResult> => {
   if (!CoNET_Data?.profiles?.length) return { ok: false, reason: 'error' }
-  const res = await setWalletPasscode(walletStores(), passcode, CoNET_Data as unknown as Loose, firstSyncWithPasscode)
+  const plain = setPlainWithSigningArmor(CoNET_Data as unknown as Loose)
+  if (!plain) return { ok: false, reason: 'error' }
+  const res = await setWalletPasscode(walletStores(), passcode, plain, firstSyncWithPasscode)
   if (!res.ok && res.reason === 'sync_pending') handOffPendingSet(res.cipher, passcode)
   checkStorageInFlight = null
   if (res.ok) {

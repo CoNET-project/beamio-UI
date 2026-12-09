@@ -72,7 +72,7 @@ export async function sendMerchantGiftRedeemChat(
 
 	const profile = profiles[0]
 	const pk = privateKeyArmor.trim()
-	profile.privateKeyArmor = pk
+	// fx25d H4: no write-back into the profile slot (a sealed slot stays sealed); pk is passed on as a parameter below
 
 	const chat = await initMessage(profile, friend)
 	const recipientKey = await resolveRecipientForSend(chat, lookupRecipientRecord)

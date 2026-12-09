@@ -47,6 +47,7 @@ import { createReceiptRouteTrust, createStoredTrustReader } from '@/services/rec
 import { gossipStartDecision, listenParamsFitAccount } from '@/services/historyClientBinding'
 import { readRecipientRecord, isRecipientReadError, RecipientReadError, RecipientInternalError, type RecipientLookup } from './recipientRecord'
 import { resolveSigningPrivateKeyArmor } from '@/utils/resolveSigningPrivateKeyArmor'
+import { getSigningPrivateKeyArmor } from './derivedSigningArmor'
 import { setShellIdentityPending } from './shellIdentitySource'
 import { setShellOfflineNotice } from './shellOfflineNotice'
 import { identityClosedSource, setIdentityClosed } from './shellIdentityClosed'
@@ -773,7 +774,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 	// a live client bound to ANOTHER account is stopped and the start goes on; a gossip flag does not keep it.
 	const pageAccount = isShellContext()
 		? shellPageOwnerFromProfile(CoNET_Data?.profiles?.[0]?.keyID)
-		: (accountEoaFor(resolveSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0])) || '').toLowerCase()
+		: (accountEoaFor(getSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0])) || '').toLowerCase()
 	const decision = gossipStartDecision({ gossip, bound: boundAccountOfActiveClient(), account: pageAccount, shell: isShellContext() })
 	if (decision === 'skip') {
 		chatBootLog('initChat skipped: gossip already active', 'info')
@@ -875,7 +876,9 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 			setGossip(false)
 			return
 		}
-		if (!profile.privateKeyArmor || !isValidEthersPrivateKey(profile.privateKeyArmor)) {
+		// fx25e #28: the signing armor comes from the pure getter (a sealed slot is never a string; '' when there is no key or no matching derived armor)
+			const signingArmor = getSigningPrivateKeyArmor(profile)
+			if (!signingArmor || !isValidEthersPrivateKey(signingArmor)) {
 			chatBootLog('initChat abort: privateKeyArmor invalid or missing', 'warn')
 			setGossip(false)
 			return
@@ -916,14 +919,14 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 
 		// ✅ 如果没有 routes，从链上/SC 找；再不行就随机注册一个
 		//	寻找链上信息
-		const rr = await getOwnKeysFromCoNETPGPSC(profile.privateKeyArmor)
+		const rr = await getOwnKeysFromCoNETPGPSC(signingArmor)
 		routes = rr?.routersArmoreds||''
 		// Own mailbox (chatOwnRoutePlan.ts). A failed chain read keeps the current
 		// mailbox and never registers. Only a successful read that shows no record,
 		// another key or no route registers the local key, on the mailbox the
 		// account already has; a random mailbox is only for a new account.
 		const localKeyID = await getPublicKeyArmoredKeyID(activeChat.pgpKey.publicKey || '').catch(() => '')
-		const ownChain = await readOwnChatChain(rr, profile.privateKeyArmor)
+		const ownChain = await readOwnChatChain(rr, signingArmor)
 		const pgpState = classifyOwnPgp({ read: ownChain.read, localKeyID, hasLocalKey: !!activeChat.pgpKey?.privateKey })
 		if (pgpState.kind === 'failure' && pageRequestsRotate(pgpState)) {
 			// J823 行为 1: the chain user key differs from the local key. Silent rotation: the page sets rotateOwnPgp and the worker
@@ -932,7 +935,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 			chatBootLog(`initChat: ${pgpState.code}; silent rotation by the worker (rotateOwnPgp), no notice`, 'warn')
 			profile.chatManager = undefined
 			setGossip(false)
-			await firstOpenAnswer(profile, allNodes ?? [], true, await ownKeySnapshotOf(new ethers.Wallet(profile.privateKeyArmor).address, ownChain.read, ownChain.publicArmored))
+			await firstOpenAnswer(profile, allNodes ?? [], true, await ownKeySnapshotOf(new ethers.Wallet(signingArmor).address, ownChain.read, ownChain.publicArmored))
 			scheduleChatRetryForInit('own chain key rotated; chat continues on the next start', [setProfiles, setAllNodes, setGossip, false, newMessage], undefined)
 			return
 		}
@@ -952,7 +955,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 		const ownRouteRetryArgs: Parameters<typeof initChat> = [setProfiles, setAllNodes, setGossip, false, newMessage]
 		// True once a working chain read confirmed the mailbox we are about to listen on.
 		let routeConfirmed = false
-		const ownWallet = new ethers.Wallet(profile.privateKeyArmor).address
+		const ownWallet = new ethers.Wallet(signingArmor).address
 		if (plan.action === 'use-chain') {
 			ownRegisterBackoff.reset()
 			noteOwnMailboxVerified(ownWallet, plan.mailbox.routeKeyID, plan.mailbox.routeArmor)
@@ -1016,7 +1019,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 					// A busy lock is not a failure (no backoff); a 4xx is a permanent refusal for this wallet (R80 M3).
 					const firstOpenSend = await registerUnderFirstOpenLock(ownWallet, {
 						lookup: () => lookupRecipientRecord(ownWallet),
-						send: async () => classifyRegisterSend(await regiestChatRouteOutcome(profile.privateKeyArmor, activeChat.pgpKey.publicKey, localKeyID || activeChat.pgpKey.keyID, activeChat.pgpKey.privateKey, target.routeKeyID)),
+						send: async () => classifyRegisterSend(await regiestChatRouteOutcome(signingArmor, activeChat.pgpKey.publicKey, localKeyID || activeChat.pgpKey.keyID, activeChat.pgpKey.privateKey, target.routeKeyID)),
 					})
 					if (firstOpenSend === 'refused') markFirstOpenRefused(ownWallet)
 					if (firstOpenSend === 'busy') {
@@ -1032,7 +1035,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 					const { record: verified, reads } = await verifyRegistration({
 						sleep: (ms) => new Promise<boolean>(resolve => setTimeout(() => resolve(true), ms)),
 						read: async () => {
-							const v = await getOwnKeysFromCoNETPGPSC(profile.privateKeyArmor)
+							const v = await getOwnKeysFromCoNETPGPSC(signingArmor)
 							if (!v?.privateArmored?.trim() || !v.routersArmoreds || !localKeyID) return null
 							if ((v.userPgpKeyID || '').toUpperCase() !== localKeyID) return null
 							if (wantRoute && mailboxKeyId(v.routePgpKeyID || '') !== wantRoute) return null
@@ -1107,7 +1110,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 		chatBootLog(`connectToGossipNode starting (route=${routeIdForLog(activeChat.router, allNodes)} confirmed=${routeConfirmed})`)
 		const started = await connectToGossipNode(
 			activeChat.router,
-			profile.privateKeyArmor,
+			signingArmor,
 			allNodes,
 			process.env.REACT_APP_SHELL_BUILD === 'true' ? '' : activeChat.pgpKey.privateKey,
 			activeChat.pgpKey.publicKey ?? '',
@@ -1121,7 +1124,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 		} else {
 			clearChatRetry(true)
 			if (!routeConfirmed) {
-				startOwnRouteRecheck(activeChat.router, profile.privateKeyArmor, localKeyID, allNodes, ownRouteRetryArgs)
+				startOwnRouteRecheck(activeChat.router, signingArmor, localKeyID, allNodes, ownRouteRetryArgs)
 			}
 		}
 	} catch (error) {
@@ -1139,7 +1142,10 @@ export const initBeamioPGPKeys = async (profile: profile, nodes: nodeInfo[] = []
 	// Shell: PGP keys are native (identity.native-keys); the page generates none.
 	if (isShellContext()) return null
 	
-	const keyInfo = await getOwnKeysFromCoNETPGPSC(profile.privateKeyArmor)
+	// fx25e #28: the pure getter; '' (no key) returns before any read or write
+		const signingArmor = getSigningPrivateKeyArmor(profile)
+		if (!signingArmor) return null
+		const keyInfo = await getOwnKeysFromCoNETPGPSC(signingArmor)
 	if (keyInfo?.privateArmored) {
 		// J823 行为 3: only a usable private key is returned as pgpKey. Its public armor is derived when the chain lacks it (行为 2).
 		const derivedPublic = await publicArmorOfPrivateKey(keyInfo.privateArmored)
@@ -1159,7 +1165,7 @@ export const initBeamioPGPKeys = async (profile: profile, nodes: nodeInfo[] = []
 	// the chain holds nothing we could ever load (no record, no blob, or a blob
 	// our key cannot open). A failed read returns null so initChat retries;
 	// a new key here would overwrite the user's key on chain.
-	const own = await readOwnChatChain(keyInfo, profile.privateKeyArmor)
+	const own = await readOwnChatChain(keyInfo, signingArmor)
 	// J801 P1: a judged unrecoverable backup (missing or not openable) goes to the worker's rotation; the page makes no key.
 	// A failed read is retried and never rotates.
 	// J823 行为 3: the decrypted backup is checked as a private key before it can be a restore (the check is the page's own, not the classifier's).
@@ -1172,7 +1178,7 @@ export const initBeamioPGPKeys = async (profile: profile, nodes: nodeInfo[] = []
 			return 'no_history'
 		}
 		chatBootLog(`initBeamioPGPKeys: ${restore.code}; the worker replaces the key`, 'warn')
-		return firstOpenAnswer(profile, nodes, pageRequestsRotate(restore), await ownKeySnapshotOf(new ethers.Wallet(profile.privateKeyArmor).address, own.read, own.publicArmored))
+		return firstOpenAnswer(profile, nodes, pageRequestsRotate(restore), await ownKeySnapshotOf(new ethers.Wallet(signingArmor).address, own.read, own.publicArmored))
 	}
 	// An unreadable record (or a blob that cannot be opened) blocks a new key: a new key would overwrite it on chain.
 	if (blocksNewPgpKey(own.read)) {
@@ -1217,7 +1223,7 @@ export const initBeamioPGPKeys = async (profile: profile, nodes: nodeInfo[] = []
 	}
 	// Plan (c), the rule: the first open runs in the chat worker (firstOpen.ts runFirstOpen). The page generates no key and
 	// receives none: the worker answers a status. A registration is read back by the normal chain path on the next start (initChat retries).
-	return firstOpenAnswer(profile, nodes, false, await ownKeySnapshotOf(new ethers.Wallet(profile.privateKeyArmor).address, own.read, own.publicArmored))
+	return firstOpenAnswer(profile, nodes, false, await ownKeySnapshotOf(new ethers.Wallet(signingArmor).address, own.read, own.publicArmored))
 }
 
 /**
@@ -1258,9 +1264,12 @@ const firstOpenAnswer = async (profile: profile, nodes: nodeInfo[], rotate: bool
 /** The chat worker's first open for this profile's wallet. The page passes only the encrypt-only sealing key and public inputs. */
 const firstOpenInWorker = async (profile: profile, nodes: nodeInfo[], rotate: boolean, snapshot: OwnKeySnapshot): Promise<FirstOpenResult | null> => {
 	if (isShellContext()) return null
-	const eoa = new ethers.Wallet(profile.privateKeyArmor).address
+	// fx25e #28: the pure getter; '' (no key) returns before the worker is asked (no send)
+	const signingArmor = getSigningPrivateKeyArmor(profile)
+	if (!signingArmor) return null
+	const eoa = new ethers.Wallet(signingArmor).address
 	// the legacy backup layout keys AES-GCM with SHA-256 of the account key string (walletCore's password form: 0x + lower-case hex)
-	const sealKey = await legacySealCryptoKey('0x' + profile.privateKeyArmor.replace(/^0x/i, '').toLowerCase())
+	const sealKey = await legacySealCryptoKey('0x' + signingArmor.replace(/^0x/i, '').toLowerCase())
 	const request: FirstOpenRequest = {
 		eoa,
 		sealKey,
@@ -1278,9 +1287,9 @@ const firstOpenInWorker = async (profile: profile, nodes: nodeInfo[], rotate: bo
 	// D334 (b2): the page checks the account and the chain at the moment of each signature; a refusal signs nothing and posts nothing.
 	const guardedSigner = guardFirstOpenSigner<Parameters<AccountSignFn>[0]>({
 		snapshot,
-		isCurrentAccount: () => (accountEoaFor(resolveSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0])) || '').toLowerCase() === eoa.toLowerCase(),
-		readNow: () => ownKeySnapshotNow(profile.privateKeyArmor, eoa),
-		sign: pageAccountSigner(profile.privateKeyArmor),
+		isCurrentAccount: () => (accountEoaFor(getSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0])) || '').toLowerCase() === eoa.toLowerCase(),
+		readNow: () => ownKeySnapshotNow(signingArmor, eoa),
+		sign: pageAccountSigner(signingArmor),
 		log: (line) => chatBootLog(line, 'warn'),
 	})
 	return runPageFirstOpen(request, guardedSigner)

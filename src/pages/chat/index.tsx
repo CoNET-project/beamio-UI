@@ -15,6 +15,7 @@ import { normalizeAddressKey } from '@/utils/beamioAddressProfileRegistry'
 import { useBeamioTagDatabase } from '@/providers/BeamioTagDatabaseProvider'
 import { tu } from '@/locale/beamioLocale'
 import { decideMountedAcceptHandoff } from '@/pages/chat/incomingVoiceAcceptGuards'
+import { getSigningPrivateKeyArmor } from '@/services/derivedSigningArmor'
 
 type ChatRouteLocationState = {
 	chatBackToDiscoverMerchantCard?: string
@@ -63,7 +64,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 		setAutoVoiceCallOffer(undefined)
 		setThreadHidden(false)
 		setBackgroundReject(false)
-		setPrivate(String(profiles?.[0]?.privateKeyArmor || ''))
+		setPrivate(getSigningPrivateKeyArmor(profiles?.[0]))
 	}, [chatAccount, profiles])
 	const {
 		onScroll: onCapsuleScroll,
@@ -89,7 +90,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 		if (!profile) return
 		if (didInitRef.current) return
 		didInitRef.current = true
-		setPrivate(profile.privateKeyArmor)
+		setPrivate(getSigningPrivateKeyArmor(profile))
 	}, [profiles])
 
 	useEffect(() => {
@@ -159,7 +160,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 			const chats = Array.isArray(profile.chats) ? profile.chats : []
 			const openPeerThread = async (): Promise<chatData | null> =>
 				chats.find((chat) => chat?.address && normalizeAddressKey(chat.address) === peer)
-				?? await createInboundChatSession(item11.address, profile.privateKeyArmor, item11, { skipKeyFetch: true })
+				?? await createInboundChatSession(item11.address, getSigningPrivateKeyArmor(profile), item11, { skipKeyFetch: true })
 
 			if (!offerStillRinging(routeOffer)) {
 				// S2 latent: offer ended before handoff — open thread and show existing inline alert.

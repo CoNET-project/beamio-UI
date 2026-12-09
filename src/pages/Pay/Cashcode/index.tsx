@@ -3,6 +3,7 @@ import React, {useRef, useState, useEffect, useMemo} from "react"
 import {AuthorizationSign, aesGcmEncrypt, generateCODE, postToIPFS, storeSystemData} from '@/services/beamio'
 import { nativeSealOrEmpty } from '@/services/nativeSigning'
 import { isShellContext } from '@/services/shellContext'
+import { getSigningPrivateKeyArmor } from '@/services/derivedSigningArmor'
 import AmountCurrency from '@/components/input/AmountCurrency'
 import { AppButton } from "@/components/button/AppButton"
 import { useDaemonContext } from "@/providers/DaemonProvider"
@@ -305,11 +306,13 @@ export default function PaymentLink ({close}: Props) {
 		
 		const profile: profile = profiles[0]
 
+		// fx25d H3: a sealed slot is never encrypted with. No key gives '' and the existing failure prompt below runs.
+		const signingArmor = getSigningPrivateKeyArmor(profile)
 		const data = {secureCode: secureCode.code, securityCodeDigits}
 		// Shell: the native layer seals (matrix v2). A browser seals with the page's account key, as before.
 		const encryText = isShellContext()
 			? await nativeSealOrEmpty('cashcode', JSON.stringify(data))
-			: await aesGcmEncrypt(JSON.stringify(data), profile.privateKeyArmor)
+			: (signingArmor ? await aesGcmEncrypt(JSON.stringify(data), signingArmor) : '')
 		let sendNote = note||defaultNodeText
 		
 

@@ -15,6 +15,7 @@ import PasscodeDotInput from './passcode/PasscodeDotInput'
 import { afterUiUnlock, type UiUnlockNativeDeps } from '../services/passcode/uiUnlockNative'
 import { probeNativeCapabilities, requestNativeAck } from '../services/nativeChatRouteRegister'
 import { lockWalletSession } from '../services/passcode/walletVault'
+import { clearDerivedSigningArmor } from '../services/derivedSigningArmor'
 import { afterCipherSync, shouldHandOverCipher } from '../services/coldStartSync'
 import { handOffSyncPending } from '../services/passcode/syncPendingHandoff'
 import { unlockChatAccess } from '../services/passcode/chatAccessGuard'
@@ -113,6 +114,8 @@ export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onForgot
 				// the decrypted data it reads is discarded and not kept (the function returns ok only). lockWalletSession() drops that key,
 				// so the wallet is locked again. The lock stays on screen (fail closed); the next unlock runs the whole check again.
 				lockWalletSession()
+				// fx25d ①: the hold drops the mnemonic-derived signing armor as well (the lock stays on screen)
+				clearDerivedSigningArmor()
 				setNotice(ERROR_TEXT)
 				setSnap(startFlow('unlock'))
 				return

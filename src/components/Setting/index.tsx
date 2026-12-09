@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom'
 import { useDaemonContext } from '@/providers/DaemonProvider'
 import { Popup } from 'antd-mobile'
 import { CoNET_Data } from '../../utils/globals'
+import { getSigningPrivateKeyArmor } from '../../services/derivedSigningArmor'
 import Privatekey from './PrivateKey/PrivateKey'
 import { Copy, Check, Bell, Settings, Sun, Moon, X } from 'lucide-react'
 import { ProfileWalletPanels } from './ProfileWalletPanels'
@@ -376,8 +377,10 @@ export default function BeamioMeMainScreen() {
 
 	const getPrivatekey = (): string => {
 		const profile = CoNET_Data?.profiles?.[0]
-		if (!profile || !profile?.privateKeyArmor) return ''
-		const ret = profile.privateKeyArmor.replace(/^0x/i, '')
+		// fx25d H2: a sealed slot is never a string; the pure getter gives the string or ''
+			const armor = getSigningPrivateKeyArmor(profile)
+			if (!armor) return ''
+		const ret = armor.replace(/^0x/i, '')
 		return ret
 	}
 
