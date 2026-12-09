@@ -215,11 +215,6 @@ describe('isUnknownVoiceProtocolChatType', () => {
 		expect(isUnknownVoiceProtocolChatType(inner)).toBe(true)
 	})
 
-	// Shared non-offer admission vectors are produced by the Android review and copied byte-for-byte, with their sha256
-	// pinned, in a later dispatch once that review passes. The copy has not landed in this change, so the case is skipped.
-	it.skip('matches every shared non-offer admission vector (skipped: the shared vector file is not copied yet)', () => {
-		// Placeholder for the loader: read the copied vector file, run each case through the guard, compare the expected discard.
-	})
 })
 
 describe('the whole-line start is wired at each call site (static)', () => {
