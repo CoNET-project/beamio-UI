@@ -290,6 +290,8 @@ test('a stalled video round keeps its original entry roster while audio refreshe
 
 test('a canonical replacement aborts the entire routing epoch and cannot roll back to either old hash or height', async () => {
 	const { cfg, caller } = material(2500)
+	// D540 R7 (0.53.84): a send reaches only the announced relay, so the in-flight send needs one (entrya here).
+	cfg.remote.voice.relay = 'entrya'
 	const c = { ...nodes[0], domain:'entryc' }
 	const d = { ...nodes[0], domain:'entryd' }
 	const hash = (value: string) => '0x' + value.repeat(64)

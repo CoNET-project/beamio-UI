@@ -578,8 +578,9 @@ export class VoiceV4Session {
     which: Kind, literal: Uint8Array, scope: Budget, snapshot: RouteSnapshot, probe: boolean, only?: NodeInfo,
   ): Promise<Delivery> {
     const target = this.remote[which]
-    const candidates = only ? [only] : target.relay && !probe && this.eligible(snapshot, target.relay)
-      ? [target.relay] : this.candidates(snapshot, '')
+    // D540 R7 (0.53.84): without `only`, a send goes to the announced relay and nowhere else. A missing or no longer
+    // eligible relay sends nothing and returns 'unavailable'; there is no blind trial over the route snapshot.
+    const candidates = only ? [only] : target.relay && this.eligible(snapshot, target.relay) ? [target.relay] : []
     let outcome: Delivery = 'unavailable'
     for (const relay of candidates) {
       if (!scope.current()) return 'unavailable'
@@ -591,7 +592,8 @@ export class VoiceV4Session {
       if (!scope.current()) return 'unavailable'
       if (result === 'accepted') {
         if (!this.stopped) {
-          target.relay = relay
+          // Without `only`, relay is target.relay itself, so it is not rewritten. The readyProbe path (`only`) keeps its write.
+          if (only) target.relay = relay
           this.lastTxOkAt = Date.now()
         }
         return result
