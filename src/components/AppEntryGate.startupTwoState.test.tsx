@@ -926,6 +926,21 @@ describe('drop paths: a late answer after a decision, and a late status read, ar
 	beforeAll(() => setNativeReadCapMsForTest(200))
 	afterAll(() => setNativeReadCapMsForTest(null))
 
+	it('F1 a return to the foreground while the start waits re-reads at once: foreground_reread is logged inside the first 2 s retry schedule, and the start concludes from the page', async () => {
+		g.__idbPage = { status: 'empty' }
+		g.__prereadAnswers = [{ deferred: true }]
+		renderAt('/home')
+		// the native pre-read ran out of its limit and the start is waiting, with its retry scheduled
+		await waitFor(() => expect(g.__logs.some((l: string) => /native_read_timeout reqId=s[a-z0-9]+/.test(l))).toBe(true), { timeout: 4000 })
+		await waitFor(() => expect(g.__logs.some((l: string) => /startup retry: attempt/.test(l))).toBe(true), { timeout: 4000 })
+		g.__idbPage = pageLocal()
+		Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+		document.dispatchEvent(new Event('visibilitychange'))
+		// the re-read is logged within 1 s of real time: the first scheduled retry is 2 s after the wait began
+		await waitFor(() => expect(g.__logs.some((l: string) => /foreground_reread/.test(l))).toBe(true), { timeout: 1000 })
+		await waitFor(() => expect(screen.getByText('HOME-PAGE')).toBeTruthy(), { timeout: 4000 })
+	}, 20_000)
+
 	it('D1 a late preread answer that arrives after the start has concluded (home from the page) is discarded (cause=decided); nothing is written', async () => {
 		g.__idbPage = { status: 'empty' }
 		g.__prereadAnswers = [{ deferred: true }]

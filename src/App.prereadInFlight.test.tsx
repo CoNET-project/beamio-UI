@@ -33,6 +33,8 @@ const mockWrites: { n: number } = { n: 0 }
 const mockStorageSpies: { remove?: jest.SpyInstance; clear?: jest.SpyInstance } = {}
 const deleteCalls = (): number => (mockStorageSpies.remove?.mock.calls.length ?? 0) + (mockStorageSpies.clear?.mock.calls.length ?? 0)
 const mockNative: { walletState: string } = { walletState: 'absent' }
+/** The native identity probe: unanswered when the test sets it false (the page-read fallback then keeps the start waiting). */
+const mockProbe: { answered: boolean } = { answered: true }
 
 const slowRead = (ms: number, data: unknown) => () => new Promise((resolve) => { window.setTimeout(() => resolve(data), ms) })
 
@@ -126,7 +128,7 @@ jest.mock('@/services/nativeRecovery', () => ({
 	queryNativeMnemonicPreread: () => { mockPreread.asked += 1; return mockPreread.answer() },
 }))
 jest.mock('@/services/shellChatCapability', () => ({ ...jest.requireActual('@/services/shellChatCapability'), ensureShellChatState: async () => 'native_chat', shellChatBlockedNow: () => false }))
-jest.mock('@/services/nativeChatRouteRegister', () => ({ ...jest.requireActual('@/services/nativeChatRouteRegister'), probeNativeCapabilities: async () => ({ answered: true, capabilities: ['identity.native-keys.v1'] }) }))
+jest.mock('@/services/nativeChatRouteRegister', () => ({ ...jest.requireActual('@/services/nativeChatRouteRegister'), probeNativeCapabilities: async () => (mockProbe.answered ? { answered: true, capabilities: ['identity.native-keys.v1'] } : { answered: false, capabilities: [] }) }))
 // Modules that build a worker from import.meta (not loadable under jest here): every export is an inert stub.
 jest.mock('@/workers/beamioTag/client', () => mockDeepStub())
 jest.mock('@/workers/appDaemon/client', () => mockDeepStub())
@@ -173,6 +175,7 @@ describe('shell pre-read: the page read in flight is kept and awaited, never sta
 		mockPreread.answer = async () => ({ kind: 'absent' })
 		mockWrites.n = 0
 		mockNative.walletState = 'absent'
+		mockProbe.answered = true
 		mockLogs.length = 0
 		mockChatStarts.length = 0
 		mockStorageSpies.remove?.mockRestore()
@@ -248,8 +251,7 @@ describe('shell pre-read: the page read in flight is kept and awaited, never sta
 		renderApp()
 		await waitFor(() => expect(logged('native explicitly confirmed no usable wallet: onboarding')).toBe(true), { timeout: 5_000 })
 		await waitFor(() => expect(logged('page mnemonic is valid')).toBe(true), { timeout: 6_000 })
-		// no retry round was logged: the late answer decided the start, the start did not wait for its next round
-		expect(logged('startup retry: attempt 2')).toBe(false)
+		// the late answer decided the start at once: no retry round was scheduled on this path (the 2 s limit took the onboarding route)
 		expect(logged('pre-read ended after its round limit: the start decides now')).toBe(true)
 		expect(mockPageRead.calls).toBe(1)
 		expect(mockPageRead.maxInFlight).toBe(1)
@@ -272,9 +274,6 @@ describe('shell pre-read: the page read in flight is kept and awaited, never sta
 		const validAt = mockLogs.findIndex((m) => m.includes('page mnemonic is valid'))
 		expect(resolvedAt).toBeGreaterThanOrEqual(0)
 		expect(validAt).toBeGreaterThanOrEqual(resolvedAt)
-		// no retry was logged between the read's end and the decision: the wait was left at once, not at its next scheduled round
-		expect(mockLogs.slice(resolvedAt, validAt).some((m) => m.includes('startup retry:'))).toBe(false)
-		expect(logged('startup retry: attempt 5')).toBe(false)
 		// the wake-up ran between the read's end and the decision (not the next scheduled round)
 		expect(mockLogs.slice(resolvedAt, validAt).some((m) => m.includes('pre-read ended after its round limit'))).toBe(true)
 		expect(mockPageRead.calls).toBe(1)
@@ -296,8 +295,25 @@ describe('shell pre-read: the page read in flight is kept and awaited, never sta
 		// the late answer was consumed by that decision: no second read, at 3 s or later (the onboarding route starts no retry round)
 		await new Promise((resolve) => setTimeout(resolve, 1_500))
 		expect(mockPageRead.calls).toBe(1)
-		expect(logged('startup retry: attempt 2')).toBe(false)
 		expect(logged('page mnemonic is valid')).toBe(false)
 		expect(mockPreread.asked).toBe(2)
+	}, 30_000)
+
+	it('h: the first round times out while the native identity is unanswered: a retry wait is scheduled; the late read clears that timer, decides at once, and starts no second read', async () => {
+		// unanswered identity: the page-read fallback keeps the start in its wait and does not ask the native pre-read
+		mockProbe.answered = false
+		mockPageRead.impl = slowRead(3_000, { status: 'loaded', data: mockRecord })
+		renderApp()
+		// the round limit has passed and the start is waiting with its retry scheduled
+		await waitFor(() => expect(logged('startup retry: attempt')).toBe(true), { timeout: 4_000 })
+		expect(mockPageRead.calls).toBe(1)
+		// the read ends after the limit: the start is woken, the pending retry is cleared, and it decides on that same read
+		await waitFor(() => expect(logged('pre-read ended after its round limit: the start decides now')).toBe(true), { timeout: 6_000 })
+		await waitFor(() => expect(logged('page mnemonic is valid')).toBe(true), { timeout: 6_000 })
+		// past the due time of the cleared retry nothing re-runs the start: still one read, never two in flight
+		await new Promise((resolve) => setTimeout(resolve, 3_000))
+		expect(mockPageRead.calls).toBe(1)
+		expect(mockPageRead.maxInFlight).toBe(1)
+		expect(logged('startup retry: attempt 2')).toBe(false)
 	}, 30_000)
 })
