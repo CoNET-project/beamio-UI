@@ -8,7 +8,7 @@ jest.mock('./cashTreesNativePwaLog', () => ({ publishNativePwaLog: () => {} }))
 
 import * as fs from 'fs'
 import * as path from 'path'
-import { createHash } from 'crypto'
+import { createHash, webcrypto } from 'crypto'
 import {
 	admitIncomingVoiceOffer,
 	offerReplacesLiveCall,
@@ -20,6 +20,10 @@ import {
 } from './voiceCallSession'
 import { offerV4SchemaOk } from '@/services/voiceV4Schema'
 import { voiceOfferDedup } from './voiceOfferDedup'
+import { Wallet } from 'ethers'
+import { createBrowserVoiceEphemeralV4 } from '@/services/voiceEphemeralV4'
+import { createOfferV4 } from '@/services/voiceV4Flow'
+if (!(globalThis as { crypto?: unknown }).crypto) (globalThis as { crypto?: unknown }).crypto = webcrypto
 
 const SHARED = path.join(
 	__dirname,
@@ -127,11 +131,27 @@ describe('admitIncomingVoiceOffer — proto 3 removed', () => {
 })
 
 // D439 rvd1 U-05 (late window at admission) and U-06 (an offer without createdAt never rings), restored by J1324
+// J1324 rvdb2 (U-05): a unique, signed offer built by the production createOfferV4 with a synthetic test key.
+// It is not one of the shared vectors, so its verdict does not depend on which vectors were registered first.
+const LATE_CALLER = new Wallet('0x' + '11'.repeat(32))
+const LATE_CALLEE = '0x1563915e194d8cfba1943570603f7606a3115508'
+const LATE_CALLER_SIGNER = { address: LATE_CALLER.address, signMessage: (s: string) => LATE_CALLER.signMessage(s) }
+async function uniqueSignedOffer(now: number): Promise<VoiceCallSignal> {
+	const store = createBrowserVoiceEphemeralV4()
+	return (await createOfferV4(LATE_CALLER_SIGNER, LATE_CALLEE, store, now)) as unknown as VoiceCallSignal
+}
+
 describe('admission late window and ringing (U-05, U-06)', () => {
-	it('an expired V4 offer (now > expiresAt) is refused as late_window at admission', () => {
-		const offer = shared.cases.find((c) => c.id === 'positive_v4_offer')!.offer
+	it('an expired V4 offer (now > expiresAt) is refused as late_window at admission', async () => {
+		const offer = await uniqueSignedOffer(shared.nowMs)
 		const expiresAtMs = Number((offer as { expiresAt?: unknown }).expiresAt)
+		expect(expiresAtMs).toBe(shared.nowMs + 900_000)
 		expect(admitIncomingVoiceOffer(offer, expiresAtMs + 1)).toEqual({ ok: false, reason: 'late_window' })
+	})
+
+	it('control: the same kind of unique offer is admitted inside its window', async () => {
+		const offer = await uniqueSignedOffer(shared.nowMs)
+		expect(admitIncomingVoiceOffer(offer, shared.nowMs)).toEqual({ ok: true, callerEoa: LATE_CALLER.address.toLowerCase() })
 	})
 
 	it('an offer without createdAt (only timestamp, or neither) never rings', () => {
