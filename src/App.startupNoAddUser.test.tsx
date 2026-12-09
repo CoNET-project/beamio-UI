@@ -3,7 +3,7 @@
  * profile via the shared endpoint. The mount init and wallet-ready event both run startup so duplicate requests are observable.
  * The App and entry gate are real; chain, storage, chat transport and the native bridge are stubbed. All records are synthetic.
  */
-import { act, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { ethers } from 'ethers'
 // A callable, constructible, property-returning stub for the worker modules (their methods are called at start-up).
@@ -72,6 +72,10 @@ const mockProfileCommits: string[] = []
 const mockClassifyVoice = jest.fn()
 const mockVerifyOffer = jest.fn()
 const mockDeliverAccept = jest.fn()
+/** Frames the page sends through `@/services/chat` sendMessage (plain recorder, so jest resets cannot clear it). */
+const mockSendCalls: unknown[][] = []
+/** Per-case overrides for the voice controller seam (H2); empty means the real implementation runs. */
+const mockVoiceOverrides: { resolvePeer?: (...args: any[]) => any; create?: (...args: any[]) => any } = {}
 const mockWire = require('../test/voiceV4Authority.cjs').load('vectors/wire/offer-accept.json')
 
 
@@ -82,6 +86,14 @@ jest.mock('@/utils/cashTreesNativeNfc', () => ({
 	getCashTreesNativeNfcBridge: () => null,
 	getCashTreesNativeNfcHost: () => null,
 	dispatchNativeSystemCallAction: jest.fn(),
+	// Browser defaults for the page's other native hooks (chat.tsx:159 imports them; all are off outside a shell).
+	androidShellOwnsCallAudio: () => false,
+	nativeSaveFileAvailable: () => false,
+	nativeShellAcksDialer: () => false,
+	notifyNativeVoiceMicReady: () => undefined,
+	requestNativeCameraCapture: async () => null,
+	requestNativePhotoPicker: async () => null,
+	saveFileToNative: async () => false,
 	openExternalUrl: jest.fn(),
 }))
 jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: jest.fn() }))
@@ -156,6 +168,8 @@ jest.mock('@/workers/beamioTag/client', () => mockDeepStub())
 jest.mock('@/workers/appDaemon/client', () => mockDeepStub())
 jest.mock('@/services/chatWorkerBridge', () => new Proxy({
 	__esModule: true,
+	// S1 (fx6f, boundary stub): real signature chatWorkerBridge.ts:772, `() => Promise<string | null>`; 'none' is one of the states listed at :771. Chat reads it with readLibraryStateBounded (senderCopy.ts:41), which needs a real Promise.
+	localChatMigrationState: async (): Promise<string | null> => 'none',
 	isInboundLineMarked: () => false,
 	inboundAckIsBrowser: () => true,
 	nativeAckAfterAppendActive: () => false,
@@ -205,7 +219,20 @@ jest.mock('@/services/chat', () => new Proxy({ initChat: async (_p: unknown, _a:
 		try { return require('ethers').verifyMessage(text, proof).toLowerCase() } catch { return null }
 	},
 	makeMessage: (...args: unknown[]) => mockMakeMessage(...args),
+	// H1 (page harness): the list builds its rows through dedupeChatsByAddress; without it the rows never render. sendMessage is the page's send.
+	dedupeChatsByAddress: (chats: unknown) => chats,
+	refreshChatRoutes: async () => undefined,
+	sendMessage: (...args: unknown[]) => { mockSendCalls.push(args); return Promise.resolve(true) },
 	retryShellChatNow: () => undefined }, { get: (t: any, k: string) => (k in t ? t[k] : mockDeepStub()) }), { virtual: true })
+// H2 (page harness): the thread's peer-material and controller calls go through this seam. With no override the real code runs.
+jest.mock('@/services/voiceCallController', () => {
+	const actual = jest.requireActual('@/services/voiceCallController')
+	return {
+		...actual,
+		resolvePeerVoiceMaterialAsync: (...args: any[]) => (mockVoiceOverrides.resolvePeer ? mockVoiceOverrides.resolvePeer(...args) : actual.resolvePeerVoiceMaterialAsync(...args)),
+		createVoiceCallController: (...args: any[]) => (mockVoiceOverrides.create ? mockVoiceOverrides.create(...args) : actual.createVoiceCallController(...args)),
+	}
+})
 jest.mock('@/utils/ensureConetAa', () => ({ ensureConetAaForProfileAndPersist: (...a: unknown[]) => { mockAaEnsures.push(a); return Promise.resolve() } }))
 jest.mock('@/utils/cashTreesPushBind', () => new Proxy({ ensureNativePushBoundForWallet: (...a: unknown[]) => { mockPushBinds.push(a); return true } }, { get: (t: any, k: string) => (k in t ? t[k] : mockDeepStub()) }))
 jest.mock('@/services/ownPgpPublic', () => ({
@@ -217,10 +244,10 @@ jest.mock('@/components/PasscodeLockScreen', () => () => null)
 jest.mock('@/components/EmbeddedPwaUpdateBanner', () => ({ EmbeddedPwaUpdateBanner: () => null }))
 jest.mock('@/pages/Home/LoadingPage', () => () => null)
 
-function renderApp() {
+function renderApp(path = '/home') {
 	return render(
 		<DaemonProvider>
-			<MemoryRouter initialEntries={['/home']}>
+			<MemoryRouter initialEntries={[path]}>
 				<App />
 			</MemoryRouter>
 		</DaemonProvider>,
@@ -501,6 +528,226 @@ test('R6-1 receiver negative: a cancel with a different callId for the same sess
 	expect(out.rows.map(row => row.status)).not.toContain('cancelled')
 	expect(out.remembered).toEqual(out.offer)
 	expect(mockMakeMessage).not.toHaveBeenCalled()
+})
+
+describe('R6-1 page harness (chat thread mounted)', () => {
+	// fx6f boundary stubs for jsdom gaps only, installed per test and restored after:
+	// Element.scrollTo (chat.tsx:7348 scrollToBottom); URL.createObjectURL / revokeObjectURL and HTMLMediaElement play / pause
+	// (voiceCallMedia.ts:595–599 the speaker unlock that accept runs; :785 resume expects play() to return a promise).
+	const scrollToDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTo')
+	const createUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+	const revokeUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+	const playDescriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'play')
+	const pauseDescriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'pause')
+	const stubOwn = (target: object, key: string, value: unknown) => Object.defineProperty(target, key, { configurable: true, writable: true, value })
+	const restoreOwn = (target: object, key: string, descriptor: PropertyDescriptor | undefined) => {
+		if (descriptor) Object.defineProperty(target, key, descriptor)
+		else delete (target as Record<string, unknown>)[key]
+	}
+	beforeEach(() => {
+		stubOwn(Element.prototype, 'scrollTo', () => undefined)
+		stubOwn(URL, 'createObjectURL', () => 'blob:page-harness')
+		stubOwn(URL, 'revokeObjectURL', () => undefined)
+		stubOwn(HTMLMediaElement.prototype, 'play', () => Promise.resolve())
+		stubOwn(HTMLMediaElement.prototype, 'pause', () => undefined)
+	})
+	afterEach(() => {
+		restoreOwn(Element.prototype, 'scrollTo', scrollToDescriptor)
+		restoreOwn(URL, 'createObjectURL', createUrlDescriptor)
+		restoreOwn(URL, 'revokeObjectURL', revokeUrlDescriptor)
+		restoreOwn(HTMLMediaElement.prototype, 'play', playDescriptor)
+		restoreOwn(HTMLMediaElement.prototype, 'pause', pauseDescriptor)
+		delete mockVoiceOverrides.resolvePeer
+		delete mockVoiceOverrides.create
+	})
+
+	/** H4 fake controller: acceptIncoming holds until end releases it (end is the page's own end, as the real one settles the pending accept). */
+	function makeFakeCall() {
+		const gate: { release?: (value: null) => void } = {}
+		const ctl = {
+			startOutgoing: jest.fn(async () => null),
+			acceptIncoming: jest.fn(() => new Promise<null>(resolve => { gate.release = resolve })),
+			applyAccept: jest.fn(async () => false),
+			rejectIncoming: jest.fn(async () => false),
+			ringingIncoming: jest.fn(async () => false),
+			timeoutIncoming: jest.fn(async () => false),
+			notifyRingTimeout: jest.fn(async () => false),
+			reconnect: jest.fn(async () => null),
+			end: jest.fn(async (_notify?: boolean) => { gate.release?.(null) }),
+			activeSessionId: null as string | null,
+			activeSessionKey: null as Uint8Array | null,
+		}
+		return { ctl, gate }
+	}
+
+	/**
+	 * Admitted offer on the list, the peer's thread opened (S0, S1). The returned teardown must run in finally; on a failed set-up it has already run.
+	 */
+	async function openRingingThread(callId: string, sessionId: string) {
+		const { lookupIncomingVoiceOffer, forgetIncomingVoiceOffer, rememberedRingingV4Offers } = require('@/utils/voiceCallSession')
+		const { closeBrowserVoiceCall } = require('@/services/browserVoiceCallLifecycle')
+		const peer = r61Peer.address.toLowerCase()
+		const nowMs = mockWire.offer.createdAt + 1000
+		const now = jest.spyOn(Date, 'now').mockReturnValue(nowMs)
+		const oldChats = mockRecord.profiles[0].chats
+		const fake = makeFakeCall()
+		mockRecord.profiles[0].chats = [{ address: peer, messages: [] }] as never[]
+		;(globalThis as unknown as { __mockRace: { shell: boolean } }).__mockRace.shell = false
+		mockOnChatLine = undefined
+		mockVerifyOffer.mockResolvedValueOnce(true)
+		globalThis.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }) as Response)
+		mockVoiceOverrides.resolvePeer = async () => ({ peerPgp: 'PGP-ARMOR', peerRoute: 'ROUTE-ARMOR' })
+		mockVoiceOverrides.create = () => fake.ctl
+		const view = renderApp('/chat')
+		const teardown = () => {
+			closeBrowserVoiceCall('page_reload')
+			view.unmount()
+			mockRecord.profiles[0].chats = oldChats
+			now.mockRestore()
+			forgetIncomingVoiceOffer(callId, sessionId)
+			delete mockVoiceOverrides.resolvePeer
+			delete mockVoiceOverrides.create
+		}
+		try {
+			const offer = await r61Offer(callId, sessionId)
+			await waitFor(() => expect(mockOnChatLine).toBeDefined())
+			const offerLine = await r61Line(r61Peer, peer, JSON.stringify(offer), 'ab'.repeat(32), nowMs)
+			await act(async () => {
+				mockOnChatLine?.(offerLine)
+			})
+			await waitFor(() => expect(lookupIncomingVoiceOffer(callId, sessionId)).toEqual(offer))
+			await waitFor(() => expect(rememberedRingingV4Offers(EOA, peer).map(signal => signal.callId)).toEqual([callId]), { timeout: 4000 })
+			const rowOf = () => view.container.querySelectorAll('div.max-w-\\[820px\\] button.touch-manipulation')
+			await waitFor(() => expect(rowOf().length).toBe(1), { timeout: 4000 })
+			await act(async () => {
+				fireEvent.click(rowOf()[0])
+			})
+			await waitFor(() => {
+				if (!screen.queryByLabelText('Record voice message')) throw new Error(`S1 no record button; body[0:1500]=${(document.body.textContent ?? '').slice(0, 1500)}`)
+			}, { timeout: 4000 })
+			await waitFor(() => {
+				if (!screen.queryByRole('dialog', { name: 'Incoming voice call' })) throw new Error(`S1 no ring dialog; body[0:1500]=${(document.body.textContent ?? '').slice(0, 1500)}`)
+			}, { timeout: 4000 })
+			return { view, offer, peer, nowMs, fake, teardown }
+		} catch (error) {
+			teardown()
+			throw error
+		}
+	}
+
+	/** Accept is pressed; the page holds in `accepting` with the controller's acceptIncoming pending. */
+	async function acceptAndHold(ctx: Awaited<ReturnType<typeof openRingingThread>>) {
+		await act(async () => {
+			fireEvent.click(screen.getByRole('button', { name: 'Accept incoming voice call' }))
+		})
+		await waitFor(() => expect(ctx.fake.ctl.acceptIncoming).toHaveBeenCalledTimes(1), { timeout: 4000 })
+	}
+
+	// PA (plan §3.3): the peer's verified cancel while this callee is accepting. The page owns the release (chat.tsx:4783 → 4398 → 4409), and it does not echo.
+	test('PA: the peer ends the call while the callee is accepting; the page releases the browser call and ends it without an echo (chat.tsx:4783, 4398)', async () => {
+		const { hasBrowserVoiceCall } = require('@/services/browserVoiceCallLifecycle')
+		const callId = 'a3'.repeat(16)
+		const sessionId = 'a4'.repeat(16)
+		const ctx = await openRingingThread(callId, sessionId)
+		try {
+			await acceptAndHold(ctx)
+			expect(hasBrowserVoiceCall()).toBe(true)
+			const sentBefore = mockSendCalls.length
+			const deliverBefore = mockDeliverAccept.mock.calls.length
+			const makeBefore = mockMakeMessage.mock.calls.length
+			const cancelLine = await r61Line(r61Peer, ctx.peer, r61CancelText(ctx.offer, callId, sessionId, ctx.nowMs), 'cd'.repeat(32), ctx.nowMs + 1)
+			await act(async () => {
+				mockOnChatLine?.(cancelLine)
+			})
+			await waitFor(() => expect(hasBrowserVoiceCall()).toBe(false))
+			expect(ctx.fake.ctl.end).toHaveBeenCalledTimes(1)
+			expect(ctx.fake.ctl.end).toHaveBeenCalledWith(false)
+			const frames = mockSendCalls.slice(sentBefore).map(call => {
+				try {
+					return JSON.parse(String(call[1])) as { type?: unknown }
+				} catch {
+					return null
+				}
+			})
+			expect(frames.filter(frame => frame?.type === 'voice_end_v1')).toEqual([])
+			expect(mockDeliverAccept.mock.calls.length).toBe(deliverBefore)
+			expect(mockMakeMessage.mock.calls.length).toBe(makeBefore)
+		} finally {
+			ctx.teardown()
+		}
+	})
+
+	// PA-N (plan §3.3, negative control): a cancel naming another call does not end this accepting call. Its own ids, since the once-per-call claim is process-wide.
+	test('PA-N: a cancel naming another call leaves the accepting call alone (chat.tsx:4798)', async () => {
+		const { hasBrowserVoiceCall } = require('@/services/browserVoiceCallLifecycle')
+		const callId = 'b3'.repeat(16)
+		const sessionId = 'b4'.repeat(16)
+		const ctx = await openRingingThread(callId, sessionId)
+		try {
+			await acceptAndHold(ctx)
+			expect(hasBrowserVoiceCall()).toBe(true)
+			await act(async () => {
+				window.dispatchEvent(new CustomEvent('beamio-voice-incoming-cancelled', { detail: { callId: 'a0'.repeat(16), sessionId } }))
+			})
+			await act(async () => {})
+			expect(hasBrowserVoiceCall()).toBe(true)
+			expect(ctx.fake.ctl.end).not.toHaveBeenCalled()
+		} finally {
+			ctx.teardown()
+		}
+	})
+
+	/**
+	 * R6-1 page (chat.tsx:4783): the same cancel with the peer's chat thread mounted. The thread is opened from its list row; the ring banner
+	 * (chat.tsx:9303, role dialog "Incoming voice call") then shows the admitted offer. The peer's verified cancel must clear that banner
+	 * (the page listener's own result) and end the call as cancelled (the phone-call row).
+	 */
+	test('R6-1 page: the open chat thread clears its incoming ring on the peer\'s verified cancel and ends the call as cancelled (chat.tsx:4783)', async () => {
+		const { lookupIncomingVoiceOffer, forgetIncomingVoiceOffer, rememberedRingingV4Offers } = require('@/utils/voiceCallSession')
+		const callId = '91'.repeat(16)
+		const sessionId = '92'.repeat(16)
+		const peer = r61Peer.address.toLowerCase()
+		const nowMs = mockWire.offer.createdAt + 1000
+		const now = jest.spyOn(Date, 'now').mockReturnValue(nowMs)
+		const oldChats = mockRecord.profiles[0].chats
+		mockRecord.profiles[0].chats = [{ address: peer, messages: [] }] as never[]
+		;(globalThis as unknown as { __mockRace: { shell: boolean } }).__mockRace.shell = false
+		mockOnChatLine = undefined
+		mockVerifyOffer.mockResolvedValueOnce(true)
+		globalThis.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }) as Response)
+		const view = renderApp('/chat')
+		try {
+			const offer = await r61Offer(callId, sessionId)
+			await waitFor(() => expect(mockOnChatLine).toBeDefined())
+			const offerLine = await r61Line(r61Peer, peer, JSON.stringify(offer), 'ab'.repeat(32), nowMs)
+			await act(async () => {
+				mockOnChatLine?.(offerLine)
+			})
+			await waitFor(() => expect(lookupIncomingVoiceOffer(callId, sessionId)).toEqual(offer))
+			// Admitted and ringing: the thread's refresh on mount reads exactly this set (rememberedRingingV4Offers), so the banner needs it first.
+			await waitFor(() => expect(rememberedRingingV4Offers(EOA, peer).map(signal => signal.callId)).toEqual([callId]), { timeout: 4000 })
+			const rowOf = () => view.container.querySelectorAll('div.max-w-\\[820px\\] button.touch-manipulation')
+			// S0: exactly one row, scoped to the list container (the Footer tabs are portalled outside it).
+			await waitFor(() => expect(rowOf().length).toBe(1), { timeout: 4000 })
+			await act(async () => {
+				fireEvent.click(rowOf()[0])
+			})
+			// S1: opening the row mounts the thread; the thread's refresh on mount shows the admitted ring (its record button is the thread's marker).
+			// fx6f: a miss throws with the first 1500 characters of the body text, so the failure itself shows what rendered.
+			const bodyHead = () => (document.body.textContent ?? '').slice(0, 1500)
+			await waitFor(() => {
+				if (!screen.queryByLabelText('Record voice message')) throw new Error(`S1 no record button; body[0:1500]=${bodyHead()}`)
+			}, { timeout: 4000 })
+			await waitFor(() => {
+				if (!screen.queryByRole('dialog', { name: 'Incoming voice call' })) throw new Error(`S1 no ring dialog; body[0:1500]=${bodyHead()}`)
+			}, { timeout: 4000 })
+		} finally {
+			view.unmount()
+			mockRecord.profiles[0].chats = oldChats
+			now.mockRestore()
+			forgetIncomingVoiceOffer(callId, sessionId)
+		}
+	})
 })
 
 test.each([
