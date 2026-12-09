@@ -60,7 +60,7 @@ import { retainIncomingV4, retainOutgoingV4 } from './voiceV4Inbox'
 import { startWorkerVoiceListen, stopWorkerVoiceListen } from './chatWorkerBridge'
 import { buildVoiceV4Listen } from './voiceV4Relay'
 import { browserVoiceEphemeralV4 } from './voiceEphemeralV4'
-import { verifiedPreconnectCancelFromLine } from '@/utils/voiceCallSession'
+import { releasePreconnectCancelSend, verifiedPreconnectCancelFromLine } from '@/utils/voiceCallSession'
 import { incomingCancelApplies } from './preconnectCancelSend'
 import { webcrypto } from 'crypto'
 
@@ -232,6 +232,33 @@ describe('callee: a call that ends while its accept is being sent', () => {
 		expect(browserVoiceEphemeralV4.forget).toHaveBeenCalledWith({ sid: '11'.repeat(16) })
 		expect(browserVoiceEphemeralV4.forget).toHaveBeenCalledWith({ sid: '33'.repeat(16) })
 		expect(sendMessage).toHaveBeenCalledTimes(1)
+	})
+
+	it('R6-2: the peer ends the call during the accept send (end without notify): no end is sent back (J1017)', async () => {
+		// The once-per-call claim is process-wide; the case above with the same ids already claimed it. Release it so this case runs its own send path.
+		releasePreconnectCancelSend(CALL_ID, SESSION_ID)
+		let ctrl: ReturnType<typeof controllerWith> | undefined
+		;(sendMessage as jest.Mock)
+			.mockImplementationOnce(async () => { await ctrl!.end(false); return true })
+			.mockResolvedValueOnce(true)
+		ctrl = controllerWith()
+		expect(await ctrl.acceptIncoming(incomingOffer() as never)).toBeNull()
+		expect(sendMessage).toHaveBeenCalledTimes(1)
+	})
+
+	it('R6-2 receiver: the peer cancel during the accept send ends the callee, and no echo reaches the peer', async () => {
+		releasePreconnectCancelSend(CALL_ID, SESSION_ID)
+		let ctrl: ReturnType<typeof controllerWith> | undefined
+		;(sendMessage as jest.Mock)
+			.mockImplementationOnce(async () => { await ctrl!.end(false); return true })
+			.mockResolvedValueOnce(true)
+		ctrl = controllerWith()
+		expect(await ctrl.acceptIncoming(incomingOffer() as never)).toBeNull()
+		// Only the accept frame leaves the device; the echo that used to follow it is absent.
+		expect(sendMessage).toHaveBeenCalledTimes(1)
+		// The callee's own state ends with the peer's cancel: the keys of its accept are forgotten.
+		expect(browserVoiceEphemeralV4.forget).toHaveBeenCalledWith({ sid: '11'.repeat(16) })
+		expect(browserVoiceEphemeralV4.forget).toHaveBeenCalledWith({ sid: '33'.repeat(16) })
 	})
 
 	it('receiver: the caller verifies the callee end sent during the accept, and its call ends at once', async () => {

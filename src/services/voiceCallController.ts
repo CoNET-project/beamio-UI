@@ -180,6 +180,8 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 	let activeSignal: VoiceCallSignal | null = null
 	let activeAccept: V4Accept | null = null
 	let ended = false
+	// R6-2 (J1017): whether the end that set `ended` notifies the peer. Only a local end (end(true)) echoes the cancel; a peer-first end (end(false)) does not.
+	let endWithNotify = false
 	const store = browserVoiceEphemeralV4
 	const allowedNodes = options.allNodes.filter(node => conetNodeUrl(node.domain))
 	const toB64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
@@ -311,7 +313,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			const sent=await sendMessage(options.peerPgp,armor,options.privateKey,allowedNodes,
 				{recipientRouteArmored:options.peerRoute})
 			// The accept is already on the wire; a call ended during that send sends the plaintext pre-connect cancel (§5A), once, through the page's claim.
-				if (sent && ended) await sendPreconnectCancelOnce({
+				if (sent && ended && endWithNotify) await sendPreconnectCancelOnce({
 					offer: { callId: verified.callId, sessionId: verified.sessionId, to: verified.from, expiresAt: verified.expiresAt },
 					privateKey: options.privateKey, chats: undefined, nodes: allowedNodes, callRows: null, shell: false,
 					send: sendMessage,
@@ -369,6 +371,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 	const end = async (notifyPeer = true): Promise<void> => {
 		if (ended) return
 		ended = true
+		endWithNotify = notifyPeer
 		const signal = activeSignal
 		const accept = activeAccept
 		const ownSid=activeSessionId
