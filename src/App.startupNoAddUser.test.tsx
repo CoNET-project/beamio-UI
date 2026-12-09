@@ -577,13 +577,13 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 			activeSessionId: null as string | null,
 			activeSessionKey: null as Uint8Array | null,
 		}
-		return { ctl, gate }
+		return { ctl, gate, bind: undefined as ((identity: any) => boolean) | undefined }
 	}
 
 	/**
 	 * Admitted offer on the list, the peer's thread opened (S0, S1). The returned teardown must run in finally; on a failed set-up it has already run.
 	 */
-	async function openRingingThread(callId: string, sessionId: string) {
+	async function openRingingThread(callId: string, sessionId: string, mode: 'hold' | 'complete' = 'hold') {
 		const { lookupIncomingVoiceOffer, forgetIncomingVoiceOffer, rememberedRingingV4Offers } = require('@/utils/voiceCallSession')
 		const { closeBrowserVoiceCall } = require('@/services/browserVoiceCallLifecycle')
 		const peer = r61Peer.address.toLowerCase()
@@ -597,7 +597,11 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 		mockVerifyOffer.mockResolvedValueOnce(true)
 		globalThis.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }) as Response)
 		mockVoiceOverrides.resolvePeer = async () => ({ peerPgp: 'PGP-ARMOR', peerRoute: 'ROUTE-ARMOR' })
-		mockVoiceOverrides.create = () => fake.ctl
+		mockVoiceOverrides.create = (opts: { bindBrowserCall?: (identity: any) => boolean }) => {
+			fake.bind = opts.bindBrowserCall
+			return fake.ctl
+		}
+		if (mode === 'complete') completeAccept(fake)
 		const view = renderApp('/chat')
 		const teardown = () => {
 			closeBrowserVoiceCall('page_reload')
@@ -642,6 +646,36 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 		})
 		await waitFor(() => expect(ctx.fake.ctl.acceptIncoming).toHaveBeenCalledTimes(1), { timeout: 4000 })
 	}
+
+	/** The accept completes: the identity is bound the way the real controller binds it (voiceCallController.ts:302–305), then a channel is returned. */
+	function completeAccept(fake: ReturnType<typeof makeFakeCall>) {
+		(fake.ctl.acceptIncoming as unknown as jest.Mock).mockImplementation(async (offer: { callId: string; sessionId: string }) => {
+			const bound = fake.bind?.({ eoa: EOA.toLowerCase(), callId: offer.callId, sessionId: offer.sessionId, generation: 'g1' })
+			if (bound === false) return null
+			return { callId: offer.callId, sessionId: 'own-sid', peerSessionId: 'peer-sid', signal: offer, sessionKey: new Uint8Array(32) }
+		})
+	}
+
+	/** Accept is pressed and the page completes it: the banner is gone (incomingVoiceOffer cleared, chat.tsx:4135) and the lease is held. */
+	async function acceptAndComplete(ctx: Awaited<ReturnType<typeof openRingingThread>>) {
+		const { hasBrowserVoiceCall } = require('@/services/browserVoiceCallLifecycle')
+		await act(async () => {
+			fireEvent.click(screen.getByRole('button', { name: 'Accept incoming voice call' }))
+		})
+		await waitFor(() => expect(ctx.fake.ctl.acceptIncoming).toHaveBeenCalledTimes(1), { timeout: 4000 })
+		await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Incoming voice call' })).toBeNull(), { timeout: 4000 })
+		await waitFor(() => expect(hasBrowserVoiceCall()).toBe(true), { timeout: 4000 })
+		await act(async () => {})
+	}
+
+	/** The calls whose frame is a voice_end_v1 (the page's pre-connect cancel sends it through sendMessage, arguments [peer, frame, key, nodes, opts]). */
+	const voiceEndCallsSince = (from: number) => mockSendCalls.slice(from).filter(call => {
+		try {
+			return (JSON.parse(String(call[1])) as { type?: unknown }).type === 'voice_end_v1'
+		} catch {
+			return false
+		}
+	})
 
 	// PA (plan §3.3): the peer's verified cancel while this callee is accepting. The page owns the release (chat.tsx:4783 → 4398 → 4409), and it does not echo.
 	test('PA: the peer ends the call while the callee is accepting; the page releases the browser call and ends it without an echo (chat.tsx:4783, 4398)', async () => {
@@ -692,6 +726,78 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 			await act(async () => {})
 			expect(hasBrowserVoiceCall()).toBe(true)
 			expect(ctx.fake.ctl.end).not.toHaveBeenCalled()
+		} finally {
+			ctx.teardown()
+		}
+	})
+
+	// PB (plan §3.4): the peer's cancel while this callee is connecting (accepted, channel made, not active). Only the connected judgment (chat.tsx:4790) applies.
+	// The cancel is the window hand-off the App emits (App.tsx:2986). A line cancel is not used: after the channel the accept forgets the remembered
+	// offer (chat.tsx:4159), so the App's own verification drops a line cancel (voiceCallSession.ts:371 and :789). The App's verification has its own cases.
+	test('PB: the peer ends the call while it is connecting; the page releases the browser call and ends it without an echo (chat.tsx:4790, 4798)', async () => {
+		const { hasBrowserVoiceCall, isBrowserVoiceCallActive } = require('@/services/browserVoiceCallLifecycle')
+		const callId = 'a5'.repeat(16)
+		const sessionId = 'a6'.repeat(16)
+		const ctx = await openRingingThread(callId, sessionId, 'complete')
+		try {
+			await acceptAndComplete(ctx)
+			expect(isBrowserVoiceCallActive(callId, sessionId)).toBe(false)
+			const sentBefore = mockSendCalls.length
+			await act(async () => {
+				window.dispatchEvent(new CustomEvent('beamio-voice-incoming-cancelled', { detail: { callId, sessionId } }))
+			})
+			await waitFor(() => expect(hasBrowserVoiceCall()).toBe(false), { timeout: 4000 })
+			expect(ctx.fake.ctl.end).toHaveBeenCalledTimes(1)
+			expect(ctx.fake.ctl.end).toHaveBeenCalledWith(false)
+			expect(voiceEndCallsSince(sentBefore)).toEqual([])
+		} finally {
+			ctx.teardown()
+		}
+	})
+
+	// F2-a (plan §3.5): a connection lost before the call is active sends the pre-connect cancel from the page's own end path (chat.tsx:4518, :4559).
+	test('F2-a: a connection lost before the call is active sends one pre-connect cancel (chat.tsx:4518, 4559)', async () => {
+		const { hasBrowserVoiceCall, acceptBrowserVoiceTerminal } = require('@/services/browserVoiceCallLifecycle')
+		const callId = 'a7'.repeat(16)
+		const sessionId = 'a8'.repeat(16)
+		const ctx = await openRingingThread(callId, sessionId, 'complete')
+		try {
+			await acceptAndComplete(ctx)
+			const sentBefore = mockSendCalls.length
+			await act(async () => {
+				acceptBrowserVoiceTerminal({ cause: 'connection_lost', eoa: EOA.toLowerCase(), callId, sessionId, generation: 'g1' } as never)
+			})
+			await waitFor(() => expect(hasBrowserVoiceCall()).toBe(false), { timeout: 4000 })
+			await waitFor(() => expect(voiceEndCallsSince(sentBefore)).toHaveLength(1), { timeout: 4000 })
+			const [call] = voiceEndCallsSince(sentBefore)
+			expect(JSON.parse(String(call[1]))).toMatchObject({ type: 'voice_end_v1', callId, sessionId })
+			expect(call[4]).toMatchObject({ beamioNoPush: true, pageDirect: true, recipientRouteArmored: 'ROUTE-ARMOR' })
+		} finally {
+			ctx.teardown()
+		}
+	})
+
+	// F2-b (plan §3.5): the same loss after the call is active sends nothing (chat.tsx:4518 reads wasActive, not the answer).
+	test('F2-b: a connection lost after the call is active sends no pre-connect cancel (chat.tsx:4518)', async () => {
+		const { hasBrowserVoiceCall, acceptBrowserVoiceActive, acceptBrowserVoiceTerminal } = require('@/services/browserVoiceCallLifecycle')
+		const callId = 'a9'.repeat(16)
+		const sessionId = 'aa'.repeat(16)
+		const ctx = await openRingingThread(callId, sessionId, 'complete')
+		try {
+			await acceptAndComplete(ctx)
+			const sentBefore = mockSendCalls.length
+			await act(async () => {
+				acceptBrowserVoiceActive({ eoa: EOA.toLowerCase(), callId, sessionId, generation: 'g1' } as never)
+			})
+			await act(async () => {
+				acceptBrowserVoiceTerminal({ cause: 'connection_lost', eoa: EOA.toLowerCase(), callId, sessionId, generation: 'g1' } as never)
+			})
+			await waitFor(() => expect(hasBrowserVoiceCall()).toBe(false), { timeout: 4000 })
+			// A due cancel would be sent within the same turn; the wait only lets such a send reach the record before it is judged absent.
+			await act(async () => {
+				await new Promise(resolve => setTimeout(resolve, 50))
+			})
+			expect(voiceEndCallsSince(sentBefore)).toEqual([])
 		} finally {
 			ctx.teardown()
 		}
