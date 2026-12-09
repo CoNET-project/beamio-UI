@@ -234,7 +234,7 @@ describe('callee: a call that ends while its accept is being sent', () => {
 		expect(sendMessage).toHaveBeenCalledTimes(1)
 	})
 
-	it('R6-2: the peer ends the call during the accept send (end without notify): no end is sent back (J1017)', async () => {
+	it('the peer ends the call during the accept send (end without notify): no end is sent back', async () => {
 		// The once-per-call claim is process-wide; the case above with the same ids already claimed it. Release it so this case runs its own send path.
 		releasePreconnectCancelSend(CALL_ID, SESSION_ID)
 		let ctrl: ReturnType<typeof controllerWith> | undefined
@@ -246,7 +246,7 @@ describe('callee: a call that ends while its accept is being sent', () => {
 		expect(sendMessage).toHaveBeenCalledTimes(1)
 	})
 
-	it('R6-2 receiver: the peer cancel during the accept send ends the callee, and no echo reaches the peer', async () => {
+	it('receiver: the peer cancel during the accept send ends the callee, and no echo reaches the peer', async () => {
 		releasePreconnectCancelSend(CALL_ID, SESSION_ID)
 		let ctrl: ReturnType<typeof controllerWith> | undefined
 		;(sendMessage as jest.Mock)

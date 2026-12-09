@@ -180,7 +180,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 	let activeSignal: VoiceCallSignal | null = null
 	let activeAccept: V4Accept | null = null
 	let ended = false
-	// R6-2 (J1017): whether the end that set `ended` notifies the peer. Only a local end (end(true)) echoes the cancel; a peer-first end (end(false)) does not.
+	// Whether the end that set `ended` notifies the peer. Only a local end (end(true)) echoes the cancel; a peer-first end (end(false)) does not.
 	let endWithNotify = false
 	const store = browserVoiceEphemeralV4
 	const allowedNodes = options.allNodes.filter(node => conetNodeUrl(node.domain))

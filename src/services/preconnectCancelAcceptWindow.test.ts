@@ -3,7 +3,7 @@
  *
  * Pre-connect cancel in the accept-to-active window (Chat call protocol §5A, B6 §7,守则 §2.7 J1017 / J1019), decision level:
  * - a setup failure before active notifies the peer (browser end);
- * - an active call, a peer end and a connection loss never send back;
+ * - an active call and a peer end never send back, and a connection lost after active never sends back;
  * - a hang-up in the accept-to-active window sends through the page path (callRows gating lifted for an accepted call);
  * - the receiving page ends the accepted call it names, and only that call.
  */
@@ -52,7 +52,7 @@ describe('J1017 failSetup: a setup failure before active notifies the peer', () 
 	})
 })
 
-describe('J1019: a call the peer ended, or a lost connection, never sends back', () => {
+describe('J1019: a call the peer ended never sends back, and a connection lost after active never sends back', () => {
 	test('the peer ended the call: this side does not send', () => {
 		expect(preconnectCancelDue({
 			browserEnd: { cause: 'authenticated_peer_end', notifyPeer: false },

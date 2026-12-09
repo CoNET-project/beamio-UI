@@ -90,7 +90,7 @@ describe('preconnectCancelDue: the caller decides when to send', () => {
 	})
 })
 
-describe('R6-1 (J1017, J1129, J1169 (a)): a browser connection lost before active notifies the peer', () => {
+describe('a browser connection lost before active notifies the peer', () => {
 	const lostBeforeActive = { cause: 'connection_lost', notifyPeer: false, status: 'ended' }
 
 	test('a connection lost before active is due from the browser end (voice_temp_reused ends the setup as connection_lost)', () => {
@@ -109,7 +109,7 @@ describe('R6-1 (J1017, J1129, J1169 (a)): a browser connection lost before activ
 		expect(JSON.parse(text as string)).toMatchObject({ type: 'voice_end_v1', callId: o.callId, sessionId: o.sessionId })
 	})
 
-	test('receiving side (J1219): the peer verifies the caller\'s cancel, which applies to its accepted call that is not active yet', async () => {
+	test('receiving side: the peer verifies the caller\'s cancel, which applies to its accepted call that is not active yet', async () => {
 		const o = offer()
 		expect(preconnectCancelDue({ browserEnd: lostBeforeActive, proto: 4, wasConnected: false, notifyPeer: false })).toBe(true)
 		expect(await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })).toBe(true)
@@ -130,7 +130,7 @@ describe('R6-1 (J1017, J1129, J1169 (a)): a browser connection lost before activ
 		)).toBe(true)
 	})
 
-	test('negative control (J1059): a peer whose relay is not announced gets nothing, and a later attempt with the route may send', async () => {
+	test('negative control: a peer whose relay is not announced gets nothing, and a later attempt with the route may send', async () => {
 		mockPeer.mockResolvedValueOnce({ peerPgp: PEER_PGP, peerRoute: '' })
 		const o = offer()
 		const args = { offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer }
