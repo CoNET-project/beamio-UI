@@ -48,6 +48,6 @@ describe('App: the history read gate is evaluated again when the native EOA is k
 	it('the effect depends on a tick bumped by onShellPublicEoaChange', () => {
 		const app = fs.readFileSync(path.join(__dirname, '..', 'App.tsx'), 'utf8')
 		expect(app).toContain('useEffect(() => onShellPublicEoaChange(() => setNativeEoaTick((n) => n + 1)), [])')
-		expect(app).toContain('[historyKeyPresent, workerEpoch, shellStartedTick, nativeEoaTick, profiles, corpusAccountOf]')
+		expect(app).toContain('[historyKeyPresent, workerEpoch, shellStartedTick, nativeEoaTick, profiles, corpusAccountOf, chatLockedNow]')
 	})
 })

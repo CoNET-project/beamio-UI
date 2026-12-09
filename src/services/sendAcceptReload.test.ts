@@ -19,7 +19,28 @@ const EOA = '0xaaaa000000000000000000000000000000000001'
 const PEER = '0xbbbb000000000000000000000000000000000002'
 const KEY = `0x${'33'.repeat(32)}`
 const TEXT = 'synthetic message typed right before a reload'
-const tick = async () => { for (let i = 0; i < 60; i++) await new Promise((r) => setImmediate(r)) }
+// The codec's AES-GCM (importKey, encrypt, decrypt) runs on the thread pool, so the next storage write can land after any fixed number of event-loop turns, and later under load.
+// The harness counts those calls and keeps yielding until none is in flight; the turns before that stay as they were.
+let cryptoInFlight = 0
+const SUBTLE_OPS = ['encrypt', 'decrypt', 'importKey'] as const
+type SubtleOp = (typeof SUBTLE_OPS)[number]
+let restoreSubtle: () => void = () => undefined
+beforeAll(() => {
+	const subtle = (globalThis as unknown as { crypto: { subtle: Record<SubtleOp, (...args: unknown[]) => Promise<unknown>> } }).crypto.subtle
+	const originals = SUBTLE_OPS.map((name) => subtle[name])
+	SUBTLE_OPS.forEach((name, i) => {
+		subtle[name] = (...args: unknown[]) => {
+			cryptoInFlight += 1
+			return originals[i].apply(subtle, args).finally(() => { cryptoInFlight -= 1 })
+		}
+	})
+	restoreSubtle = () => SUBTLE_OPS.forEach((name, i) => { subtle[name] = originals[i] })
+})
+afterAll(() => restoreSubtle())
+const tick = async () => {
+	for (let i = 0; i < 60; i++) await new Promise((r) => setImmediate(r))
+	while (cryptoInFlight > 0) await new Promise((r) => setImmediate(r))
+}
 const never = () => new Promise<never>(() => undefined)
 
 /** storage that stops at the k-th writing operation: `applied` says whether that operation itself reached the disk. After that the page is dead: nothing more is written. */
