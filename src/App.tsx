@@ -101,6 +101,7 @@ import { isShellContext } from "@/services/shellContext"
 import { autoBUnitClaimGated } from "@/services/firstOpenClaimGateNow"
 import { withoutPeerPublicArmor } from "@/services/shellRecordSanitizer"
 import { resolveSigningPrivateKeyArmor } from "@/utils/resolveSigningPrivateKeyArmor"
+import { getSigningPrivateKeyArmor } from "@/services/derivedSigningArmor"
 import { searchResultFromProfileRecord } from "@/utils/beamioTagDatabase"
 import { recordDiscoverShareClickIfNeeded } from '@/utils/discoverShareClickEvent'
 import { stashAgentInviteIntroducerFromCurrentUrl } from '@/utils/agentInviteIntroducerStash'
@@ -2248,7 +2249,8 @@ function AppShell() {
 	useEffect(() => onHistoryLoadOutcome(() => corpusReadRef.current?.loadOutcomeChanged()), [])
 	// the list's retry button: the history is loaded again and the full read starts over
 	useEffect(() => connectHistoryRetry(() => loadWorkerHistory(undefined, 'foreground_resume'), () => corpusReadRef.current?.retry()), [])
-	const historyKeyPresent = !!(profiles?.[0]?.privateKeyArmor || '').trim()
+	// Pure read (string slot, or the derived entry of the same keyID). Never resolves here: resolve writes CoNET_Data and must not run during render.
+	const historyKeyPresent = !!getSigningPrivateKeyArmor(profiles?.[0])
 	// shell: the read runs again when the chat start succeeds (identity ready, listen started)
 	const [shellStartedTick, setShellStartedTick] = useState(0)
 	const lastHistoryGateLogRef = useRef('')

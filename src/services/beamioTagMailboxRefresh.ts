@@ -24,6 +24,7 @@ import {
 import type { BeamioAddressProfileRecord } from '@/utils/beamioAddressProfileRegistry'
 import { isShellContext } from './shellContext'
 import { probeHasSigner } from './mailboxProbeSigning'
+import { getSigningPrivateKeyArmor } from './derivedSigningArmor'
 import { browserNetworkSource, recoveryJitterMs, type NetworkSource } from './chatNetworkGate'
 
 export const BEAMIO_TAG_RECORD_FRESH_MS = 180_000
@@ -91,7 +92,9 @@ type ChatRow = {
 }
 
 type ProfileSnap = {
-	privateKeyArmor?: string
+	/** A string key, or a sealed wrap object (the page profile may hold one). Read only through getSigningPrivateKeyArmor. */
+	privateKeyArmor?: unknown
+	keyID?: string
 	chats?: ChatRow[]
 }
 
@@ -136,7 +139,7 @@ export function startBeamioTagMailboxRefresh(
 		let pausedForNetwork = false
 		try {
 			const profile = getProfile()
-			const key = (profile?.privateKeyArmor || '').trim()
+			const key = getSigningPrivateKeyArmor(profile)
 			const chats = profile && Array.isArray(profile.chats) ? profile.chats : []
 			const startedAt = now()
 			const batchStart = cursor < chats.length ? cursor : 0

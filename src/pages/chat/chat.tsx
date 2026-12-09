@@ -11,6 +11,7 @@ import { formatFingerprintForCompare, readStoredKeyFingerprint, storedKeyFingerp
 import { oneTimeVerifyPromptDue } from "@/services/verifyPrompt"
 import React, { useEffect, useMemo, useRef, useState, useLayoutEffect, useCallback, startTransition, useSyncExternalStore } from "react"
 import { isShellContext } from '@/services/shellContext'
+import { getSigningPrivateKeyArmor } from '@/services/derivedSigningArmor'
 import { incomingCancelApplies, nativeV4ActiveKeyIsCall, preconnectCancelDue, preconnectCancelTerminalDecision, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
 import { probeHasSigner } from '@/services/mailboxProbeSigning'
 import { CHAT_WINDOW_INITIAL, anchoredScrollTop, hiddenCount, nextWindowCount, shouldExpandWindow, viewportForScroller, windowTail } from "@/utils/chatWindow"
@@ -6584,7 +6585,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	useEffect(() => {
 		const addr = (chatData.address || '').trim().toLowerCase()
 		const route = chatData.chatData?.routersArmoreds?.trim() || ''
-		const key = (privateKey || CoNET_Data?.profiles?.[0]?.privateKeyArmor || '').trim()
+		// Used as the signer of the signed probes below, so it reads the pure getter (a sealed slot is never cast to a string here).
+		const key = (privateKey || getSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0])).trim()
 		// (a), a shell has no page key; its probe goes through mailboxProbeSign, not the page.
 		if (!addr || !route || !probeHasSigner(isShellContext(), key)) return
 		claimChatOnlineQuery(addr)

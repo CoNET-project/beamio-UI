@@ -10,6 +10,7 @@ import { isShellContext } from './shellContext'
 import { loadOwnPgpPublicMaterial, shellPgpForServerRequest } from './ownPgpPublic'
 import { completePendingServerSync, enqueuePendingServerSync, ensurePendingServerSync, pendingServerSyncGeneration, type FlushOutcome } from './pendingServerSync'
 import { diagnosticCode } from './diagnosticCodes'
+import { clearDerivedSigningArmor, rememberDerivedSigningArmor } from './derivedSigningArmor'
 
 import { isExactRecordWrite, libraryPersistModeFor } from './chatLocalPurge'
 import { isChatAuxDocId, resetPrefixes, wipeChatAuxDocs } from './chatAuxDocs'
@@ -1175,6 +1176,24 @@ const createKeyHDWallets = (secretPhrase: string | null) => {
 }
 
 /**
+ * Derives the first profile's key from the mnemonic into the memory cache only (derivedSigningArmor.ts).
+ * Writes nothing to the profile or storage. Holds the key only when the derived address equals the stored keyID.
+ */
+const rememberDerivedFromMnemonic = (data: encrypt_keys_object, keyID: string | undefined): void => {
+  const phrase = typeof data.mnemonicPhrase === 'string' ? data.mnemonicPhrase.trim() : ''
+  if (!phrase) return
+  const id = keyID?.trim() ?? ''
+  if (!id || !ethers.isAddress(id)) return
+  const acc = createKeyHDWallets(phrase)
+  if (!acc) return
+  if (acc.address.toLowerCase() !== id.toLowerCase()) {
+    console.warn('[ensureProfilePrivateKeyArmor] mnemonic does not match stored keyID')
+    return
+  }
+  rememberDerivedSigningArmor(id, acc.signingKey.privateKey)
+}
+
+/**
  * Ensure `profiles[0].privateKeyArmor` exists in session `CoNET_Data`.
  * When IndexedDB has `mnemonicPhrase` but profile lost `privateKeyArmor`, re-derive from the 12-word phrase.
  * If both are missing, user must `restoreWithUserPin` (BeamioTag + password, CoNET recover) — see
@@ -1187,7 +1206,13 @@ export const ensureProfilePrivateKeyArmorFromMnemonic = (
   const profiles = ensureFlatProfiles(data.profiles)
   const p0 = profiles[0]
   if (!p0) return data
-  const existing = p0.privateKeyArmor?.trim() ?? ''
+  // A wrap object in the stored slot (sealed by the passcode): derive into memory only. The profile is returned unchanged, never written back.
+  const slot: unknown = p0.privateKeyArmor
+  if (slot !== null && slot !== undefined && typeof slot !== 'string') {
+    rememberDerivedFromMnemonic(data, p0.keyID)
+    return data
+  }
+  const existing = typeof slot === 'string' ? slot.trim() : ''
   if (existing) {
     if (profiles === data.profiles) return data
     return { ...data, profiles }
@@ -1283,7 +1308,7 @@ export const createOrGetWallet = async (secretPhrase: string | null, initAccount
 		await checkStorageWithTimeout()
 	}
 
-  if (secretPhrase|| initAccount ) setCoNET_Data(null)
+  if (secretPhrase|| initAccount ) { setCoNET_Data(null); clearDerivedSigningArmor() }
 
   if (CoNET_Data?.profiles?.length) {
     const hydrated = ensureProfilePrivateKeyArmorFromMnemonic(CoNET_Data)
@@ -1999,7 +2024,8 @@ const withoutSecretsInMemory = (data: encrypt_keys_object): encrypt_keys_object 
 export const lockWalletVaultOnLogout = async (): Promise<boolean> => {
   const pc = await walletVaultHasPasscode()
   lockWalletSession()
-  // unit e: sign-out drops the previous account's chat unlock record; the chat lock is shown again only when a passcode is on.
+  clearDerivedSigningArmor()
+	// unit e: sign-out drops the previous account's chat unlock record; the chat lock is shown again only when a passcode is on.
   clearChatAccessState(pc)
   if (pc && CoNET_Data) {
     setCoNET_Data(withoutSecretsInMemory(CoNET_Data))
@@ -2037,6 +2063,7 @@ export const wipeLocalWalletForRestore = async (options?: { includeUnsent?: bool
   }
   resetWalletSession()
   setCoNET_Data(null)
+  clearDerivedSigningArmor()
   checkStorageInFlight = null
   notifyPasscodeStateChanged()
 }
