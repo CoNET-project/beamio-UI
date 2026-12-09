@@ -430,7 +430,7 @@ describe('sealed privateKeyArmor slot: derived into memory only', () => {
 		expect(typeof slotAfter).toBe('object')
 		expect(slotAfter).not.toEqual(slotBefore)
 		expect(await openSlot(slotAfter, '703162')).toBe(f.privateKeyArmor)
-		await expect(openSlot(slotAfter, PASS)).rejects.toBeTruthy()
+		await expect(openSlot(slotAfter, PASS)).rejects.toMatchObject({ name: 'VaultError', code: 'decrypt_failed' })
 	})
 
 	it('F-B9b (⑤): the same change path with a stale sealed object still in memory (not the normal unlocked state): the stored slot must not become the old copy', async () => {
@@ -453,7 +453,7 @@ describe('sealed privateKeyArmor slot: derived into memory only', () => {
 		expect(typeof rawBrowser()?.profiles?.[0]?.privateKeyArmor).toBe('object')
 		const slotNew = rawBrowser()?.profiles?.[0]?.privateKeyArmor
 		expect(await openSlot(slotNew, '703162')).toBe(f.privateKeyArmor)
-		await expect(openSlot(slotNew, PASS)).rejects.toBeTruthy()
+		await expect(openSlot(slotNew, PASS)).rejects.toMatchObject({ name: 'VaultError', code: 'decrypt_failed' })
 	})
 
 	it('F-B10 (⑤): an object slot in memory with no derived armor: the set refuses and the stored record stays as it is (fail closed)', async () => {
