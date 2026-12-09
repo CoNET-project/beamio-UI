@@ -464,6 +464,20 @@ describe('sealed privateKeyArmor slot: derived into memory only (J1291 plan Y)',
 		expect(rawBrowser()).toEqual(before)
 	})
 
+	it('C3 (evidence): after lockChatAccess, resolveSigningPrivateKeyArmor on the same object slot does not refill the derived armor from the mnemonic still in memory', async () => {
+		const guard = require('./passcode/chatAccessGuard')
+		const f = fresh()
+		const w = await sealed(f)
+		const profile = { keyID: f.keyID, privateKeyArmor: w }
+		globals.setCoNET_Data({ mnemonicPhrase: f.phrase, isReady: true, profiles: [profile] })
+		mod.ensureProfilePrivateKeyArmorFromMnemonic(globals.CoNET_Data)
+		expect(derived.derivedSigningArmorFor(f.keyID)).toBe(f.privateKeyArmor)
+		guard.lockChatAccess()
+		expect(derived.derivedSigningArmorFor(f.keyID)).toBe('')
+		expect(resolver.resolveSigningPrivateKeyArmor(profile)).toBe('')
+		expect(derived.derivedSigningArmorFor(f.keyID)).toBe('')
+	})
+
 	it('T-W3: changeWalletVaultPasscode reads the stored original; the derived armor is never written into the slot', async () => {
 		const PASS2 = '703162'
 		await mod.flushShellNativeSync()

@@ -57,5 +57,9 @@ describe('derived signing armor: static checks (J1291 plan Y)', () => {
 		const beamio = read('services/beamio.ts')
 		expect(beamio).not.toMatch(/derivedSigningArmorFor/)
 		expect(beamio.match(/getSigningPrivateKeyArmor\(/g) ?? []).toHaveLength(2)
+		// ⑤ pin: setWalletVaultPasscode seals through setPlainWithSigningArmor. Only that function body is cut out, not the whole file.
+		const setAt = beamio.indexOf('export const setWalletVaultPasscode')
+		expect(setAt).toBeGreaterThan(-1)
+		expect(beamio.slice(setAt, beamio.indexOf('\n}', setAt))).toMatch(/setPlainWithSigningArmor\(/)
 	})
 })
