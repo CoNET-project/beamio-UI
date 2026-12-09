@@ -36,7 +36,7 @@ const PASS = '482913'
 const ACCOUNT = '0xd49251e1e9f4d4d5bac808861fa4ce23053c986f'
 
 type Reply = { ok: boolean; result?: Record<string, unknown>; error?: string; reason?: string } | 'throw'
-type BridgeState = { script: Reply[]; fallback: Reply; sends: Array<{ at: number; seq: number; hasPasscode: boolean; ct: string }>; t0: number }
+type BridgeState = { script: Reply[]; fallback: Reply; sends: Array<{ at: number; seq: number; hasPasscode: boolean; pass: string; ct: string }>; t0: number }
 
 const OK_CONFIRMED: Reply = { ok: true, result: { code: 'ok', stored: true, readback: 'match', decrypted: false } }
 
@@ -167,7 +167,7 @@ jest.mock('@/services/shellRecordTransport', () => {
 		sendShellWalletSyncCommand: async (cmd: { type?: string; seq?: number; cipher?: { ct?: unknown }; passcode?: unknown }) => {
 			const b = (globalThis as { __bridge?: BridgeState }).__bridge!
 			if (cmd.type !== 'pwaWalletSync') return { kind: 'none' }
-			b.sends.push({ at: Date.now() - b.t0, seq: Number(cmd.seq), hasPasscode: 'passcode' in cmd, ct: String(cmd.cipher?.ct) })
+			b.sends.push({ at: Date.now() - b.t0, seq: Number(cmd.seq), hasPasscode: 'passcode' in cmd, pass: typeof cmd.passcode === 'string' ? cmd.passcode : '', ct: String(cmd.cipher?.ct) })
 			const next = b.script.length > 0 ? b.script.shift()! : b.fallback
 			if (next === 'throw') throw new Error('synthetic bridge: no answer')
 			return { kind: 'payload', payload: next }
@@ -314,6 +314,26 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		expect(confirmedLogged()).toBe(true)
 	})
 
+	// J1343 (D439 U-02 close-out): the outer schedule of a passcode cipher on the real gate. The module sends it once (no inner retry);
+	// the gate resends it with the passcode on startupRetryDelayMs (2, 4, 8, 16 s, then 30 s), so the sends are at 0, 2, 6, 14 and 30 s.
+	async function passcodeOuterScheduleCase(fallback: Reply) {
+		bridge().script = []
+		bridge().fallback = fallback
+		renderGate()
+		expect(handOffSyncPending(SEALED, PASS)).toBe(true)
+		await runFor(31000)
+		expect(sentAt()).toEqual([0, 2000, 6000, 14000, 30000])
+		expect(bridge().sends.every((s) => s.hasPasscode && s.pass === PASS && s.ct === SEALED.ct)).toBe(true)
+		expect(confirmedLogged()).toBe(false)
+		expect(logs().join('\n')).not.toContain(PASS)
+	}
+	it('a passcode cipher that never gets an answer is resent by the gate at 0, 2, 6, 14, 30 s, each time with the passcode (no_answer)', async () => {
+		await passcodeOuterScheduleCase('throw')
+	})
+	it('a passcode cipher that is always write_failed is resent by the gate at 0, 2, 6, 14, 30 s, each time with the passcode', async () => {
+		await passcodeOuterScheduleCase({ ok: false, error: 'write_failed', reason: 'storage_write' })
+	})
+
 	it('卸载 AppEntryGate 后注销：之后 handOffSyncPending 返回 false，不发送', async () => {
 		const { unmount } = renderGate()
 		await runFor(1000)
@@ -332,6 +352,10 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		expect(bridge().sends).toHaveLength(0)
 	})
 
+	// J1343 (D439 U-02 close-out): the old schedule [0, 2000, 12000, 42000, 44000] is withdrawn. It was written by 850f6850 for a cipher handed
+	// off WITHOUT a passcode, whose inner schedule (2 s, 10 s, 30 s) belongs to that no-passcode path only. That path no longer sends:
+	// SPEC v5 §1.1 and src/services/pwaWalletSyncTransport.ts:126 refuse a cipher with no passcode before the bridge (bad_request, nothing sent).
+	// The passcode path's outer schedule (2, 4, 8, 16, 30 s) is covered by the passcode cases above. The case below is kept unchanged.
 	it('the backoff schedule does not run for a cipher with no passcode: nothing is sent, nothing is confirmed; the entry is unchanged', async () => {
 		bridge().script = ['throw', 'throw', 'throw', 'throw', OK_CONFIRMED]
 		renderGate()
