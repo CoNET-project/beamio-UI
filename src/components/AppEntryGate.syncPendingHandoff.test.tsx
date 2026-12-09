@@ -6,8 +6,10 @@
  * 原生桥 sendShellWalletSyncCommand、IndexedDB 读取及其余原生服务。时间由 fake timers 确定性推进。
  * 合成数据：无真实口令、助记词或地址。
  *
- * 退避节奏：单次 syncCipher 内层重试 2 s / 10 s / 30 s；gate 外层未确认后按 startupRetryDelayMs 2 s、4 s…重试。
+ * 退避节奏：带口令的请求只发一次（syncCipher 不做内层重试）；gate 外层未确认后按 startupRetryDelayMs 2 s、4 s…重试。
  * C20（决定 12）：原生桥回 ok 即完成（读回字段不参与判定）；write_failed 等非 ok 答复仍按排期重发；完成后不再发送。
+ * D439 rvd1 U-02（J1324）：口令交接的发送语义恢复（发送一次、ok 完成、write_failed 重发、终态拒绝只发一次、同密文去重）。
+ * 解密（openMnemonicV3）与合成短语的地址派生（mnemonicEoa）为合成桩；其余发送链路真实。
  * 环境与 harness 参照 AppEntryGate.unitGPasscode.test.tsx。
  */
 import { act, render, screen } from '@testing-library/react'
@@ -19,6 +21,19 @@ import { getShellSyncState, resetShellSyncStatus } from '@/services/shellSyncSta
 
 // D142 B2 (D-07): the hand-off is (cipher, passcode?). These cases pass no passcode: the cipher is held without one.
 const CIPHER = { v: 3, mode: 'passcode', alg: 'AES-256-GCM', kdf: 'pbkdf2', salt: 'synthetic-salt', iv: 'synthetic-iv', ct: 'synthetic-ct-A' }
+// the MCF3-01 synthetic v3 envelope (the same one AppEntryGate.s25Invalid.test.tsx uses); it is sent only with its passcode
+const SEALED = {
+	v: 3,
+	mode: 'passcode',
+	eoa: '0xd49251e1e9f4d4d5bac808861fa4ce23053c986f',
+	kdf: 'argon2id/m=32768/t=3/p=1/dkLen=32',
+	salt: 'AAECAwQFBgcICQoLDA0ODw==',
+	iv: 'AAECAwQFBgcICQoL',
+	alg: 'AES-256-GCM',
+	ct: 'diJrzOt3Kj4OV+2RgkYviy/MVT7Zv9/sEdeDl58hRg1GChr8OLJv/xs5AEXM9cvzWIZVCHKjDsW1UB8AqBKhqhVUpOImaTLkmq816W0abAHJvt5SzkAnyYQEys0=',
+}
+const PASS = '482913'
+const ACCOUNT = '0xd49251e1e9f4d4d5bac808861fa4ce23053c986f'
 
 type Reply = { ok: boolean; result?: Record<string, unknown>; error?: string; reason?: string } | 'throw'
 type BridgeState = { script: Reply[]; fallback: Reply; sends: Array<{ at: number; seq: number; hasPasscode: boolean; ct: string }>; t0: number }
@@ -44,6 +59,8 @@ jest.mock('@/services/beamio', () => ({
 	checkStorageWithStatus: jest.fn(async () => ({ status: 'empty' })),
 	checkStorageWithStatusWithTimeout: jest.fn(async () => ({ status: 'empty' })),
 	checkStorageWithTransientRetry: async () => (globalThis as { __idbPage?: unknown }).__idbPage,
+	// the page record's current cipher (D439 U-02): a passcode hand-off is sent only while the page still holds the same envelope
+	readPageCipherEnvelope: async () => (globalThis as { __pageCipher?: unknown }).__pageCipher ?? null,
 	persistPageIdbMnemonic: async () => 'verified',
 	readStoredRecordForVerify: jest.fn(async () => null),
 	storeSystemDataAndWait: jest.fn(async () => true),
@@ -60,6 +77,27 @@ jest.mock('@/services/pendingSync', () => ({
 }), { virtual: true })
 jest.mock('@/services/pendingServerSync', () => ({ registerPendingSender: jest.fn() }), { virtual: true })
 jest.mock('@/services/shellRecordStore', () => ({ resumeDeferredWrite: jest.fn(), allowFirstNativeWrite: jest.fn(), retryDeferredWriteNow: jest.fn(), retryDeferredWriteNow2: jest.fn() }), { virtual: true })
+// D439 U-02: the session's account for the page cipher (an unlocked passcode session); the test sets it per case, null by default
+jest.mock('@/services/passcode/walletVault', () => ({
+	...jest.requireActual('@/services/passcode/walletVault'),
+	sessionAccountOf: async () => (globalThis as { __sessionAccount?: string | null }).__sessionAccount ?? null,
+}), { virtual: true })
+// D439 U-02 decrypt boundary: the synthetic envelope opens with its passcode to the synthetic phrase (Argon2id is not run in this harness)
+jest.mock('@/services/passcode/mnemonicCipherV3', () => ({
+	...jest.requireActual('@/services/passcode/mnemonicCipherV3'),
+	openMnemonicV3: async (_cipher: unknown, passcode: string) =>
+		passcode === '482913'
+			? { code: 'ok', phrase: 'fog spot notable regret pizza coffee harvest ensure fog spot notable reflect', eoa: '0xd49251e1e9f4d4d5bac808861fa4ce23053c986f' }
+			: { code: 'unlock_failed' },
+}), { virtual: true })
+// D439 U-02: the phrase-to-address derivation of that one synthetic phrase (ethers cannot derive under jsdom); any other phrase derives nothing
+jest.mock('@/services/shellLegacyIdbInit', () => ({
+	...jest.requireActual('@/services/shellLegacyIdbInit'),
+	mnemonicEoa: (phrase: unknown) =>
+		typeof phrase === 'string' && phrase.trim() === 'fog spot notable regret pizza coffee harvest ensure fog spot notable reflect'
+			? '0xd49251e1e9f4d4d5bac808861fa4ce23053c986f'
+			: '',
+}), { virtual: true })
 jest.mock('@/services/nativeKeyState', () => ({ installNativeNoKeyWatcher: () => null, NO_KEY_ERROR: 'no_key' }), { virtual: true })
 jest.mock('@/services/nativeWalletEstablished', () => ({ NATIVE_WALLET_ESTABLISHED_EVENT: 'beamio:native-wallet-established', announceNativeWalletEstablished: jest.fn() }), { virtual: true })
 jest.mock('@/services/nativeFlowPending', () => ({ NATIVE_FLOW_PENDING_EVENT: 'beamio:native-flow-pending' }), { virtual: true })
@@ -164,7 +202,7 @@ jest.mock('@/services/bridgeGuard', () => ({ IDENTITY_CAPABILITY_MISSING: 'ident
 
 /** Lets the async sync chain run between fake-timer steps (Jest 27: no advanceTimersByTimeAsync). */
 const flush = async () => {
-	for (let i = 0; i < 100; i++) await Promise.resolve()
+	for (let i = 0; i < 300; i++) await Promise.resolve()
 }
 
 /** Advances the fake clock in 1 s steps; each step lets the chain set its next timer at the right time. */
@@ -209,6 +247,8 @@ beforeEach(() => {
 	g.__pendingMarks = []
 	g.__order = []
 	g.__chatNever = false
+	g.__pageCipher = SEALED
+	g.__sessionAccount = null
 	g.__persistCalls = { n: 0 }
 	g.__calls = { preread: 0, walletStatus: 0, passcode: 0 }
 	jest.clearAllMocks()
@@ -241,6 +281,39 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		expect(screen.queryByText('SETTINGS-PAGE') !== null).toBe(entered)
 	})
 
+	it('a cipher handed off with its passcode is sent once, with the passcode on the request', async () => {
+		bridge().script = [OK_CONFIRMED]
+		renderGate()
+		expect(handOffSyncPending(SEALED, PASS)).toBe(true)
+		await runFor(1000)
+		expect(bridge().sends).toHaveLength(1)
+		expect(bridge().sends[0]).toMatchObject({ hasPasscode: true, ct: SEALED.ct })
+	})
+
+	it('the shell ok completes the cipher sync: synced, confirmed, first native write for the session account, deferred write retried; never resent', async () => {
+		;(globalThis as { __sessionAccount?: string | null }).__sessionAccount = ACCOUNT
+		bridge().script = [OK_CONFIRMED]
+		renderGate()
+		handOffSyncPending(SEALED, PASS)
+		await runFor(1000)
+		expect(getShellSyncState().kind).toBe('synced')
+		expect(confirmedLogged()).toBe(true)
+		expect(allowFirstNativeWrite).toHaveBeenCalledWith(ACCOUNT)
+		expect(retryDeferredWriteNow).toHaveBeenCalled()
+		await runFor(43000)
+		expect(sentAt()).toEqual([0])
+	})
+
+	it('a write_failed is resent once after 2 s with the passcode; the ok then completes it', async () => {
+		bridge().script = [{ ok: false, error: 'write_failed', reason: 'storage_write' }, OK_CONFIRMED]
+		renderGate()
+		handOffSyncPending(SEALED, PASS)
+		await runFor(3000)
+		expect(sentAt()).toEqual([0, 2000])
+		expect(bridge().sends.every((s) => s.hasPasscode)).toBe(true)
+		expect(confirmedLogged()).toBe(true)
+	})
+
 	it('卸载 AppEntryGate 后注销：之后 handOffSyncPending 返回 false，不发送', async () => {
 		const { unmount } = renderGate()
 		await runFor(1000)
@@ -259,31 +332,6 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		expect(bridge().sends).toHaveLength(0)
 	})
 
-	// C20 (decision 12) changed this rule: the shell's ok completes the cipher sync; the read-back fields are not used.
-	// The earlier expectation (a read-back mismatch keeps the sync open) is rewritten below.
-	it('a cipher with no passcode is not sent, so no ok reply can complete it; the entry is unchanged', async () => {
-		bridge().script = [{ ok: true, result: { code: 'ok', stored: false, readback: 'mismatch', decrypted: true } }]
-		renderGate()
-		const entered = screen.queryByText('SETTINGS-PAGE') !== null
-		handOffSyncPending(CIPHER)
-		await runFor(43000)
-		expect(sentAt()).toEqual([])
-		expect(confirmedLogged()).toBe(false)
-		expect(getShellSyncState().kind).not.toBe('synced')
-		expect(screen.queryByText('SETTINGS-PAGE') !== null).toBe(entered)
-	})
-
-	it('a write_failed is not resent for a cipher with no passcode: nothing is sent; the entry is unchanged', async () => {
-		bridge().script = [{ ok: false, error: 'write_failed', reason: 'storage_write' }, OK_CONFIRMED]
-		renderGate()
-		const entered = screen.queryByText('SETTINGS-PAGE') !== null
-		handOffSyncPending(CIPHER)
-		await runFor(3000)
-		expect(sentAt()).toEqual([])
-		expect(getShellSyncState().kind).not.toBe('synced')
-		expect(screen.queryByText('SETTINGS-PAGE') !== null).toBe(entered)
-	})
-
 	it('the backoff schedule does not run for a cipher with no passcode: nothing is sent, nothing is confirmed; the entry is unchanged', async () => {
 		bridge().script = ['throw', 'throw', 'throw', 'throw', OK_CONFIRMED]
 		renderGate()
@@ -296,7 +344,7 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 		expect(screen.queryByText('SETTINGS-PAGE') !== null).toBe(entered)
 	})
 
-	it('a cipher with no passcode is not sent, so no refusal code is reached: nothing is sent, and no log carries the cipher text', async () => {
+	it('a terminal refusal with its passcode is sent once, never resent, and the log carries the code only', async () => {
 		for (const error of ['bad_request', 'verify_failed', 'unlock_failed', 'key_over_bridge_refused']) {
 			resetShellSyncStatus()
 			setSyncPendingHandler(null)
@@ -305,19 +353,21 @@ describe('AppEntryGate sync_pending 交接（原生壳，真实 handOff 与 send
 			bridge().script = [{ ok: false, error }]
 			bridge().fallback = { ok: false, error }
 			const { unmount } = renderGate()
-			handOffSyncPending({ ...CIPHER, ct: `ct-${error}` })
+			handOffSyncPending(SEALED, PASS)
 			await runFor(120000)
-			expect(bridge().sends).toHaveLength(0)
-			expect(logs().join('\n')).not.toContain(CIPHER.ct)
+			expect(sentAt()).toHaveLength(1)
+			expect(logs().some((l) => l.includes(`cipher sync refused (code=${error})`))).toBe(true)
+			expect(logs().join('\n')).not.toContain(SEALED.ct)
 			unmount()
 		}
 	})
 
-	it('two hand-offs of a cipher with no passcode send nothing (no send, so no in-flight duplicate)', async () => {
+	it('two hand-offs of the same cipher with its passcode while the first is in flight send once', async () => {
+		bridge().script = [OK_CONFIRMED]
 		renderGate()
-		handOffSyncPending(CIPHER)
-		handOffSyncPending(CIPHER)
+		handOffSyncPending(SEALED, PASS)
+		handOffSyncPending(SEALED, PASS)
 		await runFor(1000)
-		expect(bridge().sends).toHaveLength(0)
+		expect(sentAt()).toEqual([0])
 	})
 })
