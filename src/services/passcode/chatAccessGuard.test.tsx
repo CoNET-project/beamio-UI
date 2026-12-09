@@ -9,7 +9,6 @@ const mockLockWalletSession = jest.fn()
 jest.mock('./walletVault', () => ({ lockWalletSession: (...a: unknown[]) => mockLockWalletSession(...a) }))
 
 const ACCT_A = '0x1111111111111111111111111111111111111111'
-const ACCT_B = '0x2222222222222222222222222222222222222222'
 
 import * as guard from './chatAccessGuard'
 import { ChatAccessBoundary } from './chatAccessBoundary'
@@ -66,7 +65,7 @@ describe('chat access guard: state', () => {
 		expect(g.getChatAccessState()).toEqual({ locked: true })
 		expect(mockLockWalletSession).toHaveBeenCalledTimes(1)
 		expect(g.chatAccessRefused('send')).toBe(true)
-		g.unlockChatAccess(ACCT_B)
+		g.unlockChatAccess()
 		expect(g.getChatAccessState().locked).toBe(false)
 		expect(g.chatAccessRefused('send')).toBe(false)
 	})

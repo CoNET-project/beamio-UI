@@ -112,6 +112,14 @@ describe('MCF3 向量（mnemonic-cipher-format.v3.json）', () => {
 	})
 })
 
+describe('第 3 步：解出文本不是合格助记词 → verify_failed（单元）', () => {
+	it('MCF3-03b 第 2 步解开后文本不是合格助记词 → verify_failed（不是 ok，也不是 unlock_failed）', async () => {
+		const sealed = await sealMnemonicV3('not a qualified mnemonic phrase for step three', EOA, '482913')
+		if ('code' in sealed) throw new Error('seal failed')
+		expect(await openMnemonicV3(sealed, '482913')).toEqual({ code: 'verify_failed' })
+	}, 60_000) // one seal and one open: two derives at about 15.5 s each in Jest
+})
+
 describe('MCF305 显式构造（mnemonic-cipher-format.v3-mcf305-explicit.json）', () => {
 	it('MCF3-05 显式构造 → ok（不比对账户，派生地址为 EOA）', async () => {
 		const c = MCF305.construction['MCF3-05-verify_failed']
