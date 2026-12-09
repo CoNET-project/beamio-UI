@@ -74,7 +74,7 @@ const mockVerifyOffer = jest.fn()
 const mockDeliverAccept = jest.fn()
 /** Frames the page sends through `@/services/chat` sendMessage (plain recorder, so jest resets cannot clear it). */
 const mockSendCalls: unknown[][] = []
-/** Per-case overrides for the voice controller seam (H2); empty means the real implementation runs. */
+/** Per-case overrides for the voice controller seam; empty means the real implementation runs. */
 const mockVoiceOverrides: { resolvePeer?: (...args: any[]) => any; create?: (...args: any[]) => any } = {}
 const mockWire = require('../test/voiceV4Authority.cjs').load('vectors/wire/offer-accept.json')
 
@@ -90,10 +90,10 @@ jest.mock('@/utils/cashTreesNativeNfc', () => ({
 	androidShellOwnsCallAudio: () => false,
 	nativeSaveFileAvailable: () => false,
 	nativeShellAcksDialer: () => false,
-	notifyNativeVoiceMicReady: () => undefined,
-	requestNativeCameraCapture: async () => null,
-	requestNativePhotoPicker: async () => null,
-	saveFileToNative: async () => false,
+	notifyNativeVoiceMicReady: () => false,
+	requestNativeCameraCapture: () => false,
+	requestNativePhotoPicker: () => false,
+	saveFileToNative: () => false,
 	openExternalUrl: jest.fn(),
 }))
 jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: jest.fn() }))
@@ -168,7 +168,7 @@ jest.mock('@/workers/beamioTag/client', () => mockDeepStub())
 jest.mock('@/workers/appDaemon/client', () => mockDeepStub())
 jest.mock('@/services/chatWorkerBridge', () => new Proxy({
 	__esModule: true,
-	// S1 (fx6f, boundary stub): real signature chatWorkerBridge.ts:772, `() => Promise<string | null>`; 'none' is one of the states listed at :771. Chat reads it with readLibraryStateBounded (senderCopy.ts:41), which needs a real Promise.
+	// Boundary stub: real signature chatWorkerBridge.ts:772, `() => Promise<string | null>`; 'none' is one of the states listed at :771. Chat reads it with readLibraryStateBounded (senderCopy.ts:41), which needs a real Promise.
 	localChatMigrationState: async (): Promise<string | null> => 'none',
 	isInboundLineMarked: () => false,
 	inboundAckIsBrowser: () => true,
@@ -219,12 +219,12 @@ jest.mock('@/services/chat', () => new Proxy({ initChat: async (_p: unknown, _a:
 		try { return require('ethers').verifyMessage(text, proof).toLowerCase() } catch { return null }
 	},
 	makeMessage: (...args: unknown[]) => mockMakeMessage(...args),
-	// H1 (page harness): the list builds its rows through dedupeChatsByAddress; without it the rows never render. sendMessage is the page's send.
+	// The list builds its rows through dedupeChatsByAddress; without it the rows never render. sendMessage is the page's send.
 	dedupeChatsByAddress: (chats: unknown) => chats,
 	refreshChatRoutes: async () => undefined,
 	sendMessage: (...args: unknown[]) => { mockSendCalls.push(args); return Promise.resolve(true) },
 	retryShellChatNow: () => undefined }, { get: (t: any, k: string) => (k in t ? t[k] : mockDeepStub()) }), { virtual: true })
-// H2 (page harness): the thread's peer-material and controller calls go through this seam. With no override the real code runs.
+// The thread's peer-material and controller calls go through this seam. With no override the real code runs.
 jest.mock('@/services/voiceCallController', () => {
 	const actual = jest.requireActual('@/services/voiceCallController')
 	return {
@@ -411,9 +411,9 @@ test('App dispatches V4 signaling and mailbox-ACKs without making or persisting 
 
 
 /**
- * R6-1 receiver (J1266, J1219): the peer's pre-connect cancel through the App's real inbound path: verification at App.tsx:2593, the
+ * Receiver path: the peer's pre-connect cancel through the App's real inbound path: verification at App.tsx:2593, the
  * record at :2978, and the window event `beamio-voice-incoming-cancelled` at :2986. The cases here observe the App side only: the event is
- * the hand-off they check. The chat page listener (chat.tsx:4783) is mounted by the page harness below (R6-1 page, PA, PA-N, PB, F2-a, F2-b). Every case uses its own callId and sessionId, because the remembered
+ * the hand-off they check. The chat page listener (chat.tsx:4783) is driven by the page-harness cases in the describe below (accepting, connecting, lost connection); the ringing outcome has an end-to-end case that does not pin the listener branch. Every case uses its own callId and sessionId, because the remembered
  * offer and the once-per-call claim are process-wide. Keys are synthetic (the peer is the wallet of 0x11…11).
  */
 const r61Peer = new ethers.Wallet('0x' + '11'.repeat(32))
@@ -452,6 +452,8 @@ async function r61Run(callId: string, sessionId: string, cancel: (offer: any, no
 	const nowMs = mockWire.offer.createdAt + 1000
 	const now = jest.spyOn(Date, 'now').mockReturnValue(nowMs)
 	const events: CustomEvent[] = []
+	const savedFetch = globalThis.fetch
+	const savedShell = (globalThis as unknown as { __mockRace: { shell: boolean } }).__mockRace.shell
 	const onCancel = (event: Event) => { events.push(event as CustomEvent) }
 	window.addEventListener('beamio-voice-incoming-cancelled', onCancel)
 	;(globalThis as unknown as { __mockRace: { shell: boolean } }).__mockRace.shell = false
@@ -484,12 +486,14 @@ async function r61Run(callId: string, sessionId: string, cancel: (offer: any, no
 		}
 	} finally {
 		window.removeEventListener('beamio-voice-incoming-cancelled', onCancel)
+		globalThis.fetch = savedFetch
+		;(globalThis as unknown as { __mockRace: { shell: boolean } }).__mockRace.shell = savedShell
 		now.mockRestore()
 		forgetIncomingVoiceOffer(callId, sessionId)
 	}
 }
 
-test('R6-1 receiver: the peer\'s verified pre-connect cancel ends the ringing call through the App path (App.tsx:2593 to :2986)', async () => {
+test('the peer\'s verified pre-connect cancel ends the ringing call through the App path (App.tsx:2593 to :2986)', async () => {
 	const callId = 'd1'.repeat(16)
 	const sessionId = 'd2'.repeat(16)
 	const out = await r61Run(callId, sessionId, async (offer, nowMs) => r61Line(
@@ -503,7 +507,7 @@ test('R6-1 receiver: the peer\'s verified pre-connect cancel ends the ringing ca
 	expect(mockDeliverAccept).not.toHaveBeenCalled()
 })
 
-test('R6-1 receiver negative: a cancel whose signature is not the claimed sender leaves the ring untouched', async () => {
+test('a cancel whose signature is not the claimed sender leaves the ring untouched', async () => {
 	const callId = 'e1'.repeat(16)
 	const sessionId = 'e2'.repeat(16)
 	const out = await r61Run(callId, sessionId, async (offer, nowMs) => r61Line(
@@ -516,7 +520,7 @@ test('R6-1 receiver negative: a cancel whose signature is not the claimed sender
 	expect(mockMakeMessage).not.toHaveBeenCalled()
 })
 
-test('R6-1 receiver negative: a cancel with a different callId for the same session leaves the ring untouched', async () => {
+test('a cancel with a different callId for the same session leaves the ring untouched', async () => {
 	const callId = 'f1'.repeat(16)
 	const sessionId = 'f2'.repeat(16)
 	const otherCallId = 'f3'.repeat(16)
@@ -530,8 +534,8 @@ test('R6-1 receiver negative: a cancel with a different callId for the same sess
 	expect(mockMakeMessage).not.toHaveBeenCalled()
 })
 
-describe('R6-1 page harness (chat thread mounted)', () => {
-	// fx6f boundary stubs for jsdom gaps only, installed per test and restored after:
+describe('page harness: the chat thread mounted', () => {
+	// Boundary stubs for jsdom gaps only, installed per test and restored after:
 	// Element.scrollTo (chat.tsx:7348 scrollToBottom); URL.createObjectURL / revokeObjectURL and HTMLMediaElement play / pause
 	// (voiceCallMedia.ts:595–599 the speaker unlock that accept runs; :785 resume expects play() to return a promise).
 	const scrollToDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTo')
@@ -561,7 +565,19 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 		delete mockVoiceOverrides.create
 	})
 
-	/** H4 fake controller: acceptIncoming holds until end releases it (end is the page's own end, as the real one settles the pending accept). */
+	// openRingingThread sets the page's fetch and the shell flag; each case puts both back here.
+	let savedFetch: typeof globalThis.fetch
+	let savedShell = false
+	beforeEach(() => {
+		savedFetch = globalThis.fetch
+		savedShell = (globalThis as unknown as { __mockRace: { shell: boolean } }).__mockRace.shell
+	})
+	afterEach(() => {
+		globalThis.fetch = savedFetch
+		;(globalThis as unknown as { __mockRace: { shell: boolean } }).__mockRace.shell = savedShell
+	})
+
+	/** Fake controller: acceptIncoming holds until end releases it (end is the page's own end, as the real one settles the pending accept). */
 	function makeFakeCall() {
 		const gate: { release?: (value: null) => void } = {}
 		const ctl = {
@@ -572,7 +588,7 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 			ringingIncoming: jest.fn(async () => false),
 			timeoutIncoming: jest.fn(async () => false),
 			notifyRingTimeout: jest.fn(async () => false),
-			reconnect: jest.fn(async () => null),
+			reconnect: jest.fn(async () => false),
 			end: jest.fn(async (_notify?: boolean) => { gate.release?.(null) }),
 			activeSessionId: null as string | null,
 			activeSessionKey: null as Uint8Array | null,
@@ -581,7 +597,7 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 	}
 
 	/**
-	 * Admitted offer on the list, the peer's thread opened (S0, S1). The returned teardown must run in finally; on a failed set-up it has already run.
+	 * Admitted offer on the list, the peer's thread opened (one row; the thread shows the ring). The returned teardown must run in finally; on a failed set-up it has already run.
 	 */
 	async function openRingingThread(callId: string, sessionId: string, mode: 'hold' | 'complete' = 'hold') {
 		const { lookupIncomingVoiceOffer, forgetIncomingVoiceOffer, rememberedRingingV4Offers } = require('@/utils/voiceCallSession')
@@ -627,10 +643,10 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 				fireEvent.click(rowOf()[0])
 			})
 			await waitFor(() => {
-				if (!screen.queryByLabelText('Record voice message')) throw new Error(`S1 no record button; body[0:1500]=${(document.body.textContent ?? '').slice(0, 1500)}`)
+				if (!screen.queryByLabelText('Record voice message')) throw new Error(`thread not mounted (no record button); body[0:1500]=${(document.body.textContent ?? '').slice(0, 1500)}`)
 			}, { timeout: 4000 })
 			await waitFor(() => {
-				if (!screen.queryByRole('dialog', { name: 'Incoming voice call' })) throw new Error(`S1 no ring dialog; body[0:1500]=${(document.body.textContent ?? '').slice(0, 1500)}`)
+				if (!screen.queryByRole('dialog', { name: 'Incoming voice call' })) throw new Error(`thread shows no ring dialog; body[0:1500]=${(document.body.textContent ?? '').slice(0, 1500)}`)
 			}, { timeout: 4000 })
 			return { view, offer, peer, nowMs, fake, teardown }
 		} catch (error) {
@@ -677,8 +693,8 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 		}
 	})
 
-	// PA (plan §3.3): the peer's verified cancel while this callee is accepting. The page owns the release (chat.tsx:4783 → 4398 → 4409), and it does not echo.
-	test('PA: the peer ends the call while the callee is accepting; the page releases the browser call and ends it without an echo (chat.tsx:4783, 4398)', async () => {
+	// Accepting: the peer's verified cancel while this callee is accepting. The page owns the release (chat.tsx:4783 → 4398 → 4409), and it does not echo.
+	test('accepting: the peer ends the call while the callee is accepting; the page releases the browser call and ends it without an echo (chat.tsx:4783, 4398)', async () => {
 		const { hasBrowserVoiceCall } = require('@/services/browserVoiceCallLifecycle')
 		const callId = 'a3'.repeat(16)
 		const sessionId = 'a4'.repeat(16)
@@ -711,8 +727,8 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 		}
 	})
 
-	// PA-N (plan §3.3, negative control): a cancel naming another call does not end this accepting call. Its own ids, since the once-per-call claim is process-wide.
-	test('PA-N: a cancel naming another call leaves the accepting call alone (chat.tsx:4798)', async () => {
+	// Accepting, negative control: a cancel naming another call does not end this accepting call. Its own ids, since the once-per-call claim is process-wide.
+	test('accepting, negative control: a cancel naming another call leaves the accepting call alone (chat.tsx:4798)', async () => {
 		const { hasBrowserVoiceCall } = require('@/services/browserVoiceCallLifecycle')
 		const callId = 'b3'.repeat(16)
 		const sessionId = 'b4'.repeat(16)
@@ -731,10 +747,9 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 		}
 	})
 
-	// PB (plan §3.4): the peer's cancel while this callee is connecting (accepted, channel made, not active). Only the connected judgment (chat.tsx:4790) applies.
-	// The cancel is the window hand-off the App emits (App.tsx:2986). A line cancel is not used: after the channel the accept forgets the remembered
-	// offer (chat.tsx:4159), so the App's own verification drops a line cancel (voiceCallSession.ts:371 and :789). The App's verification has its own cases.
-	test('PB: the peer ends the call while it is connecting; the page releases the browser call and ends it without an echo (chat.tsx:4790, 4798)', async () => {
+	// Connecting: the peer's cancel while this callee is connecting (accepted, channel made, not active). The connected judgment (chat.tsx:4790) applies.
+	// The cancel is the window event the App emits (App.tsx:2986). 假控制器不调用 retainIncomingV4，所以 App 的 batchOfferFor 取不到留存 offer；生产经 retainedV4OfferForCall（App.tsx:2493–2494、voiceV4Inbox.ts:48–54）取得，由 voiceV4Inbox.test.ts:256 覆盖。
+	test('connecting: the peer ends the call while it is connecting; the page releases the browser call and ends it without an echo (chat.tsx:4790, 4798)', async () => {
 		const { hasBrowserVoiceCall, isBrowserVoiceCallActive } = require('@/services/browserVoiceCallLifecycle')
 		const callId = 'a5'.repeat(16)
 		const sessionId = 'a6'.repeat(16)
@@ -755,8 +770,8 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 		}
 	})
 
-	// F2-a (plan §3.5): a connection lost before the call is active sends the pre-connect cancel from the page's own end path (chat.tsx:4518, :4559).
-	test('F2-a: a connection lost before the call is active sends one pre-connect cancel (chat.tsx:4518, 4559)', async () => {
+	// Lost before active: a connection lost before the call is active sends the pre-connect cancel from the page's own end path (chat.tsx:4518, :4559).
+	test('a connection lost before the call is active sends one pre-connect cancel (chat.tsx:4518, 4559)', async () => {
 		const { hasBrowserVoiceCall, acceptBrowserVoiceTerminal } = require('@/services/browserVoiceCallLifecycle')
 		const callId = 'a7'.repeat(16)
 		const sessionId = 'a8'.repeat(16)
@@ -777,8 +792,8 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 		}
 	})
 
-	// F2-b (plan §3.5): the same loss after the call is active sends nothing (chat.tsx:4518 reads wasActive, not the answer).
-	test('F2-b: a connection lost after the call is active sends no pre-connect cancel (chat.tsx:4518)', async () => {
+	// Lost after active: the same loss after the call is active sends nothing (chat.tsx:4518 reads wasActive, not the answer).
+	test('a connection lost after the call is active sends no pre-connect cancel (chat.tsx:4518)', async () => {
 		const { hasBrowserVoiceCall, acceptBrowserVoiceActive, acceptBrowserVoiceTerminal } = require('@/services/browserVoiceCallLifecycle')
 		const callId = 'a9'.repeat(16)
 		const sessionId = 'aa'.repeat(16)
@@ -804,11 +819,11 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 	})
 
 	/**
-	 * R6-1 page (chat.tsx:4783): the same cancel with the peer's chat thread mounted. The thread is opened from its list row; the ring banner
-	 * (chat.tsx:9303, role dialog "Incoming voice call") then shows the admitted offer. The peer's verified cancel must clear that banner
-	 * (the page listener's own result) and end the call as cancelled (the phone-call row).
+	 * Harness probe: the opened chat thread shows the admitted ring. No cancel is injected here. The thread is opened from its list row; the ring banner
+	 * (chat.tsx:9303, role dialog "Incoming voice call") then shows the admitted offer.
+	 * The probe checks only the opened thread and its ring banner.
 	 */
-	test('R6-1 page: the open chat thread clears its incoming ring on the peer\'s verified cancel and ends the call as cancelled (chat.tsx:4783)', async () => {
+	test('harness 探针：打开的线程显示已准入的响铃', async () => {
 		const { lookupIncomingVoiceOffer, forgetIncomingVoiceOffer, rememberedRingingV4Offers } = require('@/utils/voiceCallSession')
 		const callId = '91'.repeat(16)
 		const sessionId = '92'.repeat(16)
@@ -833,25 +848,48 @@ describe('R6-1 page harness (chat thread mounted)', () => {
 			// Admitted and ringing: the thread's refresh on mount reads exactly this set (rememberedRingingV4Offers), so the banner needs it first.
 			await waitFor(() => expect(rememberedRingingV4Offers(EOA, peer).map(signal => signal.callId)).toEqual([callId]), { timeout: 4000 })
 			const rowOf = () => view.container.querySelectorAll('div.max-w-\\[820px\\] button.touch-manipulation')
-			// S0: exactly one row, scoped to the list container (the Footer tabs are portalled outside it).
+			// Exactly one row, scoped to the list container (the footer tabs are portalled outside it).
 			await waitFor(() => expect(rowOf().length).toBe(1), { timeout: 4000 })
 			await act(async () => {
 				fireEvent.click(rowOf()[0])
 			})
-			// S1: opening the row mounts the thread; the thread's refresh on mount shows the admitted ring (its record button is the thread's marker).
-			// fx6f: a miss throws with the first 1500 characters of the body text, so the failure itself shows what rendered.
+			// Opening the row mounts the thread; the thread's refresh on mount shows the admitted ring (its record button is the thread's marker).
+			// A miss throws with the first 1500 characters of the body text, so the failure itself shows what rendered.
 			const bodyHead = () => (document.body.textContent ?? '').slice(0, 1500)
 			await waitFor(() => {
-				if (!screen.queryByLabelText('Record voice message')) throw new Error(`S1 no record button; body[0:1500]=${bodyHead()}`)
+				if (!screen.queryByLabelText('Record voice message')) throw new Error(`thread not mounted (no record button); body[0:1500]=${bodyHead()}`)
 			}, { timeout: 4000 })
 			await waitFor(() => {
-				if (!screen.queryByRole('dialog', { name: 'Incoming voice call' })) throw new Error(`S1 no ring dialog; body[0:1500]=${bodyHead()}`)
+				if (!screen.queryByRole('dialog', { name: 'Incoming voice call' })) throw new Error(`thread shows no ring dialog; body[0:1500]=${bodyHead()}`)
 			}, { timeout: 4000 })
 		} finally {
 			view.unmount()
 			mockRecord.profiles[0].chats = oldChats
 			now.mockRestore()
 			forgetIncomingVoiceOffer(callId, sessionId)
+		}
+	})
+
+	// Outcome only: the ring clears through the page listener or through the refresh that follows the App's record; this case does not pin which.
+	test('a verified peer cancel clears the ring of the open thread, records the call as cancelled, and sends no echo', async () => {
+		const callId = '94'.repeat(16)
+		const sessionId = '95'.repeat(16)
+		const ctx = await openRingingThread(callId, sessionId)
+		try {
+			const sentBefore = mockSendCalls.length
+			const deliverBefore = mockDeliverAccept.mock.calls.length
+			const makeBefore = mockMakeMessage.mock.calls.length
+			const cancelLine = await r61Line(r61Peer, ctx.peer, r61CancelText(ctx.offer, callId, sessionId, ctx.nowMs), 'cd'.repeat(32), ctx.nowMs + 1)
+			await act(async () => {
+				mockOnChatLine?.(cancelLine)
+			})
+			await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Incoming voice call' })).toBeNull(), { timeout: 4000 })
+			await waitFor(() => expect(r61CallRows(callId).map(row => row.status)).toContain('cancelled'), { timeout: 4000 })
+			expect(voiceEndCallsSince(sentBefore)).toEqual([])
+			expect(mockDeliverAccept.mock.calls.length).toBe(deliverBefore)
+			expect(mockMakeMessage.mock.calls.length).toBe(makeBefore)
+		} finally {
+			ctx.teardown()
 		}
 	})
 })
