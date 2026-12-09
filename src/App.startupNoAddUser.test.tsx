@@ -412,8 +412,8 @@ test('App dispatches V4 signaling and mailbox-ACKs without making or persisting 
 
 /**
  * R6-1 receiver (J1266, J1219): the peer's pre-connect cancel through the App's real inbound path: verification at App.tsx:2593, the
- * record at :2978, and the window event `beamio-voice-incoming-cancelled` at :2986. The chat page listener (chat.tsx:4783) is not mounted
- * by this harness, so the event is the hand-off the test observes. Every case uses its own callId and sessionId, because the remembered
+ * record at :2978, and the window event `beamio-voice-incoming-cancelled` at :2986. The cases here observe the App side only: the event is
+ * the hand-off they check. The chat page listener (chat.tsx:4783) is mounted by the page harness below (R6-1 page, PA, PA-N, PB, F2-a, F2-b). Every case uses its own callId and sessionId, because the remembered
  * offer and the once-per-call claim are process-wide. Keys are synthetic (the peer is the wallet of 0x11…11).
  */
 const r61Peer = new ethers.Wallet('0x' + '11'.repeat(32))
