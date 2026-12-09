@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 /**
- * D432（J1291 方案 Y）静态断言。组件整体渲染难以单测，故断言源码行的形态（T-C1、T-D1、T-E），
+ * 静态断言。组件整体渲染难以单测，故断言源码行的形态（T-C1、T-D1、T-E），
  * 并断言持久化与日志模块不引用派生缓存（T-S1）。仅读源码文本，不加载业务模块。
  */
 import { readFileSync } from 'fs'
@@ -11,7 +11,7 @@ import { join } from 'path'
 const SRC = join(__dirname, '..')
 const read = (rel: string): string => readFileSync(join(SRC, rel), 'utf8')
 
-describe('derived signing armor: static checks (J1291 plan Y)', () => {
+describe('derived signing armor: static checks', () => {
 	it('T-C1: App.tsx historyKeyPresent reads the pure getter, not the raw slot', () => {
 		const app = read('App.tsx')
 		expect(app).toMatch(/const historyKeyPresent = !!getSigningPrivateKeyArmor\(profiles\?\.\[0\]\)/)

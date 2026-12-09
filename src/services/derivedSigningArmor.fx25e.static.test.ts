@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 /**
- * D432 静态断言：initChat 守卫与下游（chat.ts）、chat.tsx 两处、App 的回执外发箱实参（H5）改为经纯取值函数。
+ * 静态断言：initChat 守卫与下游（chat.ts）、chat.tsx 两处、App 的回执外发箱实参（H5）改为经纯取值函数。
  * 每条各对应一个改点，改回直读槽即变红（变异验证）。仅读源码文本，不加载业务模块。
  */
 import { readFileSync } from 'fs'
@@ -18,14 +18,14 @@ const section = (src: string, start: string, end: string): string => {
 	return a < 0 || b < 0 ? '' : src.slice(a, b)
 }
 
-describe('fx25e change points (static)', () => {
-	it('E-1 (#28 guard): initChatBody takes the signing armor from the pure getter and guards on it', () => {
+describe('change points (static)', () => {
+	it('E-1 (guard): initChatBody takes the signing armor from the pure getter and guards on it', () => {
 		const chat = read('services/chat.ts')
 		expect(chat).toMatch(/const signingArmor = getSigningPrivateKeyArmor\(profile\)\s*\n\s*if \(!signingArmor \|\| !isValidEthersPrivateKey\(signingArmor\)\)/)
 		expect(chat).not.toMatch(/if \(!profile\.privateKeyArmor \|\| !isValidEthersPrivateKey/)
 	})
 
-	it('E-2 (#28 downstream): initChatBody uses the local signing armor; no direct profile slot read is left in the chat start path', () => {
+	it('E-2 (downstream): initChatBody uses the local signing armor; no direct profile slot read is left in the chat start path', () => {
 		const chat = read('services/chat.ts')
 		const body = section(chat, 'const initChatBody = async', '\nexport const initBeamioPGPKeys')
 		expect(body).not.toMatch(/profile\.privateKeyArmor/)
@@ -34,7 +34,7 @@ describe('fx25e change points (static)', () => {
 		expect(body).toMatch(/connectToGossipNode\(\s*activeChat\.router,\s*signingArmor,/)
 	})
 
-	it('E-3 (#28 downstream): initBeamioPGPKeys and firstOpenInWorker read the armor once through the getter and return before any read or send when it is empty', () => {
+	it('E-3 (downstream): initBeamioPGPKeys and firstOpenInWorker read the armor once through the getter and return before any read or send when it is empty', () => {
 		const chat = read('services/chat.ts')
 		const pgp = section(chat, 'export const initBeamioPGPKeys = async', '\nconst ownKeySnapshotOf')
 		expect(pgp).toMatch(/const signingArmor = getSigningPrivateKeyArmor\(profile\)\s*\n\s*if \(!signingArmor\) return null/)
@@ -45,7 +45,7 @@ describe('fx25e change points (static)', () => {
 		expect(worker).not.toMatch(/resolveSigningPrivateKeyArmor/)
 	})
 
-	it('E-4 (#28 scope): the remaining direct profile slot read in chat.ts is refreshChatRoutes only (listed, not changed)', () => {
+	it('E-4 (scope): the remaining direct profile slot read in chat.ts is refreshChatRoutes only (listed, not changed)', () => {
 		const chat = read('services/chat.ts')
 		expect(chat.match(/profile\.privateKeyArmor/g) ?? []).toHaveLength(1)
 		expect(chat).toMatch(/const refreshChatRoutes = async \(profile: profile\): Promise<profile> => \{\s*\n\s*if \(!profile\?\.chats\?\.length \|\| !profile\.privateKeyArmor\) return profile/)

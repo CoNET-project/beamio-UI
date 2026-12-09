@@ -44,7 +44,7 @@ export const subscribeChatAccess = (cb: () => void): (() => void) => {
 /** A UI lock is shown. Drops the passcode session key and any unlock record. */
 export function lockChatAccess(): void {
 	lockWalletSession()
-	// J1291 plan Y: a UI lock drops the mnemonic-derived signing armor too; the next storage read derives it again.
+	// A UI lock drops the mnemonic-derived signing armor too; the next storage read derives it again.
 	clearDerivedSigningArmor()
 	publish({ locked: true })
 }

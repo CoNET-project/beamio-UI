@@ -3,7 +3,7 @@
  */
 /* eslint-disable @typescript-eslint/no-var-requires */
 /**
- * D432（J1291 方案 Y）：口令封装的 `privateKeyArmor` 对象槽（wrap 对象）不是私钥字符串。
+ * 口令封装的 `privateKeyArmor` 对象槽（wrap 对象）不是私钥字符串。
  * 签名用钥由助记词派生，只进模块内存缓存（derivedSigningArmor.ts）；档案与存储保持对象槽原样，不写回。
  * 合成数据：公开 BIP-39 测试助记词，无真实账户、设备或凭据。
  * 替身沿用 persistRegression.test.ts 的 I/O 替身（内存 PouchDB、设备密钥 shim、KDF 注入）。
@@ -133,7 +133,7 @@ const PHRASE_A = 'abandon abandon abandon abandon abandon abandon abandon abando
 const PHRASE_B = 'legal winner thank year wave sausage worth useful legal winner thank yellow'
 const PASS = '482159'
 
-describe('sealed privateKeyArmor slot: derived into memory only (J1291 plan Y)', () => {
+describe('sealed privateKeyArmor slot: derived into memory only', () => {
 	let mod: Loose
 	let globals: Loose
 	let derived: Loose
@@ -320,7 +320,7 @@ describe('sealed privateKeyArmor slot: derived into memory only (J1291 plan Y)',
 		expect(derived.derivedSigningArmorFor(A.keyID)).toBe(A.privateKeyArmor)
 	})
 
-	// ---- D432（J1291 方案 Y 收口）行为用例。每例一个随机助记词账户（唯一 keyID），缓存在 beforeEach 清空。
+	// ---- 行为用例。每例一个随机助记词账户（唯一 keyID），缓存在 beforeEach 清空。
 	const fresh = () => {
 		const w = E0.Wallet.createRandom()
 		return { phrase: String(w.mnemonic.phrase), keyID: String(w.address).toLowerCase(), privateKeyArmor: String(w.privateKey) }

@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 /**
- * D432（#28）：initChat 守卫与其下游的签名钥经纯取值函数 getSigningPrivateKeyArmor 取得。
+ * initChat 守卫与其下游的签名钥经纯取值函数 getSigningPrivateKeyArmor 取得。
  * C1：对象槽（口令封装）账户，keyID 相符且派生缓存在 → 守卫放行，链上读取以派生钥的地址发出（继续）。
  * C2：同一对象槽，缓存缺失 → 守卫中止：不读链、不调工作线程、不发交易（不外发）。
  * C3：缓存为另一账户（keyID 不符）→ 同 C2，中止且不外发。
@@ -94,7 +94,7 @@ async function startChat(profile: Record<string, unknown>, cache: 'none' | 'for-
 	return { calls, setGossip }
 }
 
-describe('initChat: the signing armor of a sealed slot comes from the pure getter (fx25e #28)', () => {
+describe('initChat: the signing armor of a sealed slot comes from the pure getter', () => {
 	const realFetch = (globalThis as { fetch?: unknown }).fetch
 	let fetchMock: jest.Mock
 	let timerSpy: jest.SpyInstance | undefined
@@ -132,7 +132,7 @@ describe('initChat: the signing armor of a sealed slot comes from the pure gette
 		expect(setGossip).toHaveBeenLastCalledWith(false)
 	})
 
-	it('C4 (first open, fx25e #28): sealed slot, keyID matches, derived armor held, the chain holds no usable private key: the derived account is handed to the worker, nothing is sent', async () => {
+	it('C4 (first open): sealed slot, keyID matches, derived armor held, the chain holds no usable private key: the derived account is handed to the worker, nothing is sent', async () => {
 		const { calls } = await startChat({ privateKeyArmor: sealedSlot(EOA), keyID: EOA, chatManager: undefined }, 'for-eoa')
 		expect(mockRunPageFirstOpen).toHaveBeenCalled()
 		const request = mockRunPageFirstOpen.mock.calls[0]?.[0] as { eoa?: string } | undefined

@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 /**
- * D432（H5）：App 的回执外发箱以纯取值函数得到签名钥（App.tsx createReceiptOutbox 的 privateKey 实参）。
+ * App 的回执外发箱以纯取值函数得到签名钥（App.tsx createReceiptOutbox 的 privateKey 实参）。
  * 缓存缺失（对象槽）时取值得 ''，外发箱为 null：不读文档、不写文档、不调用 send（不外发）。
  * 缓存在且 keyID 相符时，外发箱照常创建。合成数据：合成钥与 EOA、内存文档替身。
  * App 层表达式本身无法在 Jest 中渲染，其改回直读槽的变异由 derivedSigningArmor.fx25e.static.test.ts 的 F-7 变红。
@@ -25,7 +25,7 @@ function makeDoc() {
 	}
 }
 
-describe('receipt outbox: no key from the getter means no outbox (fx25e H5)', () => {
+describe('receipt outbox: no key from the getter means no outbox', () => {
 	beforeEach(() => {
 		clearDerivedSigningArmor()
 	})

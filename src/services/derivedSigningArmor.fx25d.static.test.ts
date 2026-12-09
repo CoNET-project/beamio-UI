@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 /**
- * D432（J1291 方案 Y）改点静态断言。每个改点各一条，回退到直接读槽位即变红（变异验证）。
+ * 改点静态断言。每个改点各一条，回退到直接读槽位即变红（变异验证）。
  * 仅读源码文本，不加载业务模块。行为类断言见 beamio.privateKeyArmorObjectSlot.test.ts。
  */
 import { readFileSync } from 'fs'
@@ -11,7 +11,7 @@ import { join } from 'path'
 const SRC = join(__dirname, '..')
 const read = (rel: string): string => readFileSync(join(SRC, rel), 'utf8')
 
-describe('derived signing armor: fx25d change points (static)', () => {
+describe('derived signing armor: change points (static)', () => {
 	it('F-1 (①): lockChatAccess drops the derived armor right after the passcode session key', () => {
 		const guard = read('services/passcode/chatAccessGuard.ts')
 		expect(guard).toMatch(/function lockChatAccess\(\): void \{[\s\S]*?lockWalletSession\(\)[\s\S]*?clearDerivedSigningArmor\(\)[\s\S]*?publish\(\{ locked: true \}\)/)
