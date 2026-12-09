@@ -12,6 +12,8 @@ import { createHash } from 'crypto'
 import {
 	admitIncomingVoiceOffer,
 	offerReplacesLiveCall,
+	isVoiceCallOfferRinging,
+	voiceCallOfferRingingUntil,
 	recoverVoiceCallOfferSigner,
 	setIncomingOfferTagLookup,
 	type VoiceCallSignal,
@@ -121,6 +123,41 @@ describe('admitIncomingVoiceOffer — proto 3 removed', () => {
 			).ok,
 		).toBe(false)
 		expect(voiceOfferDedup.isAdmitted(callId, sessionId)).toBe(false)
+	})
+})
+
+// D439 rvd1 U-05 (late window at admission) and U-06 (an offer without createdAt never rings), restored by J1324
+describe('admission late window and ringing (U-05, U-06)', () => {
+	it('an expired V4 offer (now > expiresAt) is refused as late_window at admission', () => {
+		const offer = shared.cases.find((c) => c.id === 'positive_v4_offer')!.offer
+		const expiresAtMs = Number((offer as { expiresAt?: unknown }).expiresAt)
+		expect(admitIncomingVoiceOffer(offer, expiresAtMs + 1)).toEqual({ ok: false, reason: 'late_window' })
+	})
+
+	it('an offer without createdAt (only timestamp, or neither) never rings', () => {
+		const now = Date.now()
+		const base = {
+			callId: 'ring-no-created-aaaaaaaaaaaaaaaaaaaa',
+			sessionId: 'ring-no-created-bbbbbbbbbbbbbbbbbbbb',
+			expiresAt: now + 900_000,
+		}
+		expect(voiceCallOfferRingingUntil({ ...base, timestamp: now })).toBe(0)
+		expect(voiceCallOfferRingingUntil(base)).toBe(0)
+		expect(isVoiceCallOfferRinging({ ...base, timestamp: now })).toBe(false)
+		expect(isVoiceCallOfferRinging(base)).toBe(false)
+	})
+
+	it('control: the same offer with createdAt rings until it expires', () => {
+		const now = Date.now()
+		const offer = {
+			callId: 'ring-with-created-aaaaaaaaaaaaaaaaaaaa',
+			sessionId: 'ring-with-created-bbbbbbbbbbbbbbbbbbbb',
+			createdAt: now,
+			timestamp: now,
+			expiresAt: now + 900_000,
+		}
+		expect(voiceCallOfferRingingUntil(offer)).toBeGreaterThan(0)
+		expect(isVoiceCallOfferRinging(offer)).toBe(true)
 	})
 })
 
