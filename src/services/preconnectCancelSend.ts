@@ -42,7 +42,8 @@ export type PreconnectCancelSend<N> = (
 /**
  * Whether the caller's end path sends the cancel (chat.tsx endVoiceCall).
  * Fixed: a browser end is no longer excluded outright. A page hang-up that notifies the peer, or a ring timeout
- * (status timed_out), sends. Account change and other local detaches (no notify, no status) still send nothing.
+ * (status timed_out), sends. A connection loss before active (R6-1, J1017 / J1129 / J1169 (a)) sends too, as the shell path does.
+ * Account change and other local detaches (no notify, no status) still send nothing.
  */
 export function preconnectCancelDue(input: {
 	browserEnd?: PreconnectCancelBrowserEnd | null
@@ -55,6 +56,10 @@ export function preconnectCancelDue(input: {
 	if (input.browserEnd) {
 		// J1017 failSetup: a browser setup failure before active notifies the peer. wasConnected above keeps active calls out.
 		if (input.browserEnd.cause === 'voice_accept_or_relay_failed') return true
+		// R6-1 (J1017 / J1129 / J1169 (a)): a connection loss before active, including voice_temp_reused ending the setup as
+		// connection_lost, notifies the peer, as the shell path does (preconnectCancelTerminalDecision). wasConnected above is
+		// the voiceV4Active judgment (browserEnd.wasActive), so active calls stay out. An unannounced relay still sends nothing (J1059).
+		if (input.browserEnd.cause === 'connection_lost') return true
 		return input.browserEnd.cause === 'local_hangup'
 			&& (input.browserEnd.notifyPeer === true || input.browserEnd.status === 'timed_out')
 	}

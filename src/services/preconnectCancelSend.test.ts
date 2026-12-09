@@ -13,7 +13,7 @@ jest.mock('./nativeIdentityPublic', () => ({ shellPublicEoaOrEmpty: jest.fn(() =
 import { Wallet } from 'ethers'
 import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
 import { incomingCancelApplies, nativeV4ActiveKeyIsCall, preconnectCancelDue, preconnectCancelTerminalDecision, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from './preconnectCancelSend'
-import { claimPreconnectCancelSend, releasePreconnectCancelSend } from '@/utils/voiceCallSession'
+import { claimPreconnectCancelSend, releasePreconnectCancelSend, verifiedPreconnectCancelFromLine } from '@/utils/voiceCallSession'
 
 const CALL = 'c'.repeat(32)
 const SESSION = 'd'.repeat(32)
@@ -87,6 +87,63 @@ describe('preconnectCancelDue: the caller decides when to send', () => {
 		expect(preconnectCancelDue({ proto: 4, wasConnected: false, notifyPeer: true })).toBe(true)
 		expect(preconnectCancelDue({ proto: 4, wasConnected: false, notifyPeer: false, requestedStatus: 'timed_out' })).toBe(true)
 		expect(preconnectCancelDue({ proto: 4, wasConnected: false, notifyPeer: false })).toBe(false)
+	})
+})
+
+describe('R6-1 (J1017, J1129, J1169 (a)): a browser connection lost before active notifies the peer', () => {
+	const lostBeforeActive = { cause: 'connection_lost', notifyPeer: false, status: 'ended' }
+
+	test('a connection lost before active is due from the browser end (voice_temp_reused ends the setup as connection_lost)', () => {
+		expect(preconnectCancelDue({ browserEnd: lostBeforeActive, proto: 4, wasConnected: false, notifyPeer: false })).toBe(true)
+	})
+
+	test('the send is one voice_end_v1 with NoPush, once per call', async () => {
+		const o = offer()
+		const args = { offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer }
+		expect(preconnectCancelDue({ browserEnd: lostBeforeActive, proto: 4, wasConnected: false, notifyPeer: false })).toBe(true)
+		expect(await sendPreconnectCancelOnce(args)).toBe(true)
+		expect(await sendPreconnectCancelOnce(args)).toBe(false)
+		expect(mockSend).toHaveBeenCalledTimes(1)
+		const [, text, , , opts] = mockSend.mock.calls[0]
+		expect(opts).toEqual({ beamioNoPush: true, pageDirect: true, recipientRouteArmored: PEER_ROUTE })
+		expect(JSON.parse(text as string)).toMatchObject({ type: 'voice_end_v1', callId: o.callId, sessionId: o.sessionId })
+	})
+
+	test('receiving side (J1219): the peer verifies the caller\'s cancel, which applies to its accepted call that is not active yet', async () => {
+		const o = offer()
+		expect(preconnectCancelDue({ browserEnd: lostBeforeActive, proto: 4, wasConnected: false, notifyPeer: false })).toBe(true)
+		expect(await sendPreconnectCancelOnce({ offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer })).toBe(true)
+		const text = mockSend.mock.calls[0][1] as string
+		const wire = JSON.stringify({
+			timestamp: Date.now(), text, from: callerAddress.toLowerCase(), signMessage: await new Wallet(key).signMessage(text),
+		})
+		const callerOffer = { type: 'voice_call_offer_v1', callId: o.callId, sessionId: o.sessionId, from: callerAddress.toLowerCase(), to: PEER.toLowerCase() }
+		const cancel = verifiedPreconnectCancelFromLine(wire, {
+			localAddress: PEER,
+			offerFor: (c, s) => (c === o.callId && s === o.sessionId ? (callerOffer as never) : null),
+			isActive: () => false,
+		})
+		expect(cancel).not.toBeNull()
+		expect(incomingCancelApplies(
+			{ ringing: false, accepting: false, acceptingIds: null, connected: { callId: o.callId, sessionId: o.sessionId }, dialing: null },
+			{ callId: o.callId, sessionId: o.sessionId },
+		)).toBe(true)
+	})
+
+	test('negative control (J1059): a peer whose relay is not announced gets nothing, and a later attempt with the route may send', async () => {
+		mockPeer.mockResolvedValueOnce({ peerPgp: PEER_PGP, peerRoute: '' })
+		const o = offer()
+		const args = { offer: o, privateKey: key, chats: [], nodes: NODES, callRows: null, shell: false, send: mockSend, resolvePeer: mockPeer }
+		expect(preconnectCancelDue({ browserEnd: lostBeforeActive, proto: 4, wasConnected: false, notifyPeer: false })).toBe(true)
+		expect(await sendPreconnectCancelOnce(args)).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
+		expect(await sendPreconnectCancelOnce(args)).toBe(true)
+		expect(mockSend).toHaveBeenCalledTimes(1)
+	})
+
+	test('negative control: the same connection loss after active sends nothing', () => {
+		expect(preconnectCancelDue({ browserEnd: lostBeforeActive, proto: 4, wasConnected: true, notifyPeer: false })).toBe(false)
+		expect(mockSend).not.toHaveBeenCalled()
 	})
 })
 
