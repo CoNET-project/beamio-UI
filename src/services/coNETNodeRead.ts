@@ -14,7 +14,8 @@ const VOICE_NODE_PAGE_SIZE = 400
 /** Fresh Guardian state for a single browser call. Never fall back to a cached chat roster. */
 export async function readVoiceV4NodeSnapshot(deadline: number, signal: AbortSignal): Promise<VoiceV4NodeSnapshot | null> {
 	const stopAt = Math.min(deadline, Date.now() + 12_000)
-	const current = () => !signal.aborted && Date.now() < stopAt
+	let expired = false
+	const current = () => !expired && !signal.aborted && Date.now() < stopAt
 	if (!current()) return null
 
 	let timer: ReturnType<typeof setTimeout> | undefined
@@ -63,7 +64,10 @@ export async function readVoiceV4NodeSnapshot(deadline: number, signal: AbortSig
 				return null
 			})(),
 			new Promise<null>(resolve => {
-				cancel = () => resolve(null)
+				cancel = () => {
+					expired = true
+					resolve(null)
+				}
 				timer = setTimeout(cancel, stopAt - Date.now())
 				signal.addEventListener('abort', cancel, { once: true })
 			}),

@@ -151,6 +151,27 @@ test('Voice does not accept a registry result after its caller budget expires', 
 	expect(rpc).not.toHaveBeenCalled()
 })
 
+test('Voice does not query the registry once the budget timer has fired, even while the wall clock still reads before the deadline', async () => {
+	const blocks = jest.mocked(conetDepinProvider.getBlock)
+	const rpc = jest.mocked(conetDepinProvider.send)
+	let resolveBlock!: (value: Awaited<ReturnType<typeof conetDepinProvider.getBlock>>) => void
+	blocks.mockReset().mockImplementation(() => new Promise(resolve => { resolveBlock = resolve }))
+	rpc.mockReset()
+	const timers = jest.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void) => {
+		queueMicrotask(callback)
+		return 0
+	}) as never)
+	try {
+		expect(await readVoiceV4NodeSnapshot(Date.now() + 60_000, new AbortController().signal)).toBeNull()
+		expect(timers).toHaveBeenCalled()
+		resolveBlock({ number: 42, hash: '0x' + 'a'.repeat(64) } as never)
+		await new Promise(resolve => setImmediate(resolve))
+		expect(rpc).not.toHaveBeenCalled()
+	} finally {
+		timers.mockRestore()
+	}
+})
+
 test('Voice adopts a fresh block containing the matching encryption route and rejects a mailbox key under an alias', async () => {
 	const { publicKey } = await generateKey({
 		type: 'ecc', curve: 'curve25519Legacy', userIDs: [{ name: 'Voice fixture' }],
