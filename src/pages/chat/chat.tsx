@@ -1,6 +1,7 @@
 import { finishVoiceCallLocally } from '@/services/voiceCallTeardown'
 import { pendingBrowserV4Accept, VOICE_V4_SIGNAL_AVAILABLE } from '@/services/voiceV4Inbox'
 import { V4_RELAY_INTEROP_READY } from '@/services/voiceV4Media'
+import { VoiceRxReorderBuffer, VoiceRxSerialQueue } from '@/services/voiceRxReorder'
 import { nativeV4DialPayload, nativeV4HostRuntimeReady } from '@/services/nativeVoiceV4Handoff'
 import { nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
 import { shellPublicEoaOrEmpty } from '@/services/nativeIdentityPublic'
@@ -2338,8 +2339,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const voiceFrameSeqRef = useRef(0)
 	const voiceFrameSendFailuresRef = useRef(0)
 	const voiceReceiveSessionRef = useRef<string | null>(null)
-	const voiceReceivedSeqRef = useRef(-1)
-	const voiceReceivedSeqsRef = useRef<Set<number>>(new Set())
+	const voiceRxReorderRef = useRef<VoiceRxReorderBuffer<() => Promise<void>> | null>(null)
+	const voiceRxQueueRef = useRef<VoiceRxSerialQueue | null>(null)
+	const resetVoiceRx = () => {
+		voiceRxReorderRef.current?.reset()
+		voiceRxQueueRef.current?.clear()
+	}
 	const nativeV4ActiveAppliedRef = useRef('')
 	const voiceControllerRef = useRef<VoiceCallController | null>(null)
 	const browserCallRef = useRef<BrowserVoiceCall | null>(null)
@@ -2978,8 +2983,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					const receiveSessionId = voiceCallPeerSessionRef.current
 					if (!sameCallId(voiceReceiveSessionRef.current, receiveSessionId)) {
 						voiceReceiveSessionRef.current = receiveSessionId
-						voiceReceivedSeqRef.current = -1
-						voiceReceivedSeqsRef.current.clear()
+						resetVoiceRx()
 					}
 					return
 				}
@@ -3041,8 +3045,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const receiveSessionId = voiceCallPeerSessionRef.current
 			if (!sameCallId(voiceReceiveSessionRef.current, receiveSessionId)) {
 				voiceReceiveSessionRef.current = receiveSessionId
-				voiceReceivedSeqRef.current = -1
-				voiceReceivedSeqsRef.current.clear()
+				resetVoiceRx()
 			}
 			const stopCapture = await startVoiceCapture(
 				stream,
@@ -3358,8 +3361,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			voiceCallSessionRef.current = sessionId
 			voiceCallPeerSessionRef.current = null
 			voiceCallKeyRef.current = key
-			voiceReceivedSeqRef.current = -1
-			voiceReceivedSeqsRef.current.clear()
+			resetVoiceRx()
 			setVoiceCallMuted(false)
 			setVoiceLevelSamples([])
 			const signal = channel.signal
@@ -3826,8 +3828,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		voicePeerRouteRef.current = ''
 		voicePeerWalletRef.current = ''
 		voiceReceiveSessionRef.current = null
-		voiceReceivedSeqRef.current = -1
-		voiceReceivedSeqsRef.current.clear()
+		resetVoiceRx()
 		voiceMediaStartingRef.current = false
 		peerVideoCapsRef.current = 0
 		peerVideoGateRef.current = newPeerVideoGate()
@@ -4538,8 +4539,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			voicePeerRouteRef.current = ''
 			voicePeerWalletRef.current = ''
 			voiceReceiveSessionRef.current = null
-			voiceReceivedSeqRef.current = -1
-			voiceReceivedSeqsRef.current.clear()
+			resetVoiceRx()
 			if (!nativeV4Call && wasConnectedHangup && offerForHangup?.callId && offerForHangup.sessionId) {
 				dispatchNativeSystemCallAction('endSystemCall', {
 					callId: offerForHangup.callId,
@@ -5603,8 +5603,14 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		voicePlaybackRef.current = playback
 		remoteVoiceAudioContextRef.current = playback.context
 		remoteVoiceAnalyserRef.current = playback.analyser
+		const rxQueue = new VoiceRxSerialQueue()
+		voiceRxQueueRef.current = rxQueue
+		voiceRxReorderRef.current = new VoiceRxReorderBuffer<() => Promise<void>>((_seq, job) => {
+			rxQueue.push(job)
+		})
 		return () => {
 			playback.destroy()
+			resetVoiceRx()
 			if (voicePlaybackRef.current === playback) voicePlaybackRef.current = null
 			remoteVoiceAnalyserRef.current = null
 			remoteVoiceAudioContextRef.current = null
@@ -5655,6 +5661,22 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const host = window as Window & { __voicePeerRx?: Record<string, unknown> }
 			host.__voicePeerRx = { ...(host.__voicePeerRx || {}), ...patch, at: Date.now() }
 		}
+		const rxCounters = () => {
+			const rx = voiceRxReorderRef.current
+			return {
+				rxLateBeyondWindow: rx?.stats.lateBeyondWindow ?? 0,
+				rxDuplicate: rx?.stats.duplicate ?? 0,
+				rxSkippedHole: rx?.stats.skippedHoles ?? 0,
+				rxGen: rx?.generation ?? -1,
+			}
+		}
+		const reportVoiceRxFail = (error: unknown, seqForNote: unknown) => {
+			const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+			;(window as Window & { __voiceDecodeFail?: string }).__voiceDecodeFail = message
+			notePeerRx({ decodeFail: message, seq: seqForNote })
+			console.warn('[voice-rx] decode_fail', message)
+			setVoiceError('Incoming voice audio could not be decoded.')
+		}
 		void (async () => {
 			try {
 				const key = voiceCallKeyRef.current
@@ -5689,7 +5711,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 						// Audio frames are binary; only JSON payloads are control frames.
 					}
 				}
-				if (control?.type === 'voice_end_v1') {
+				if (control && typeof control.type === 'string') voiceRxReorderRef.current?.markNonAudio(Number(frame.seq))
+					if (control?.type === 'voice_end_v1') {
 					// The V4 Worker sends a dedicated authenticated terminal to the App lifecycle.
 					if (voiceCallOfferRef.current?.proto === 4) return
 					const endedCallId = String(control.callId || '')
@@ -5777,85 +5800,86 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					softVideoStatsRef.current = flushSoftVideoStats(stats, peerVideoCapsRef.current)
 					return
 				}
-				// Fan-out through multiple entry nodes can deliver the same frame more
-				// than once. Never enqueue duplicates or old frames into the PCM player.
-				if (
-					voiceReceivedSeqsRef.current.has(seq) ||
-					seq <= voiceReceivedSeqRef.current
-				) return
-				voiceReceivedSeqsRef.current.add(seq)
-				voiceReceivedSeqRef.current = seq
-				if (voiceReceivedSeqsRef.current.size > 256) {
-					const floor = seq - 128
-					for (const seen of voiceReceivedSeqsRef.current) {
-						if (seen < floor) voiceReceivedSeqsRef.current.delete(seen)
-					}
-				}
-				const frameMediaKind = String(
-					(frame as { mediaKind?: string }).mediaKind || '',
-				).toLowerCase()
-				// BJPG / voice video — before PCM. Independent of __voicePeerRx audio gate.
-				if (hasBjpgMagic(plain) || frameMediaKind === 'video') {
-					const decoded = decodeBjpgFrame(plain)
-					const host = window as Window & { __voicePeerVideo?: Record<string, unknown> }
-					if (!decoded) {
-						host.__voicePeerVideo = {
-							...(host.__voicePeerVideo || {}),
-							rxFail: 'bjpg_decode',
-							seq,
-							plainBytes: plain.length,
-							at: Date.now(),
+				// Bounded reorder window: frames are released in seq order to the PCM
+				// player through a serial queue; duplicates and frames behind the window
+				// are counted, never enqueued.
+				const rx = voiceRxReorderRef.current
+				if (!rx) return
+				const gen = rx.generation
+				const deliver = async (): Promise<void> => {
+					if (gen !== voiceRxReorderRef.current?.generation) return
+					try {
+						const frameMediaKind = String(
+							(frame as { mediaKind?: string }).mediaKind || '',
+						).toLowerCase()
+						// BJPG / voice video — before PCM. Independent of __voicePeerRx audio gate.
+						if (hasBjpgMagic(plain) || frameMediaKind === 'video') {
+							const decoded = decodeBjpgFrame(plain)
+							const host = window as Window & { __voicePeerVideo?: Record<string, unknown> }
+							if (!decoded) {
+								host.__voicePeerVideo = {
+									...(host.__voicePeerVideo || {}),
+									rxFail: 'bjpg_decode',
+									seq,
+									plainBytes: plain.length,
+									at: Date.now(),
+								}
+								return
+							}
+							softVideoStatsRef.current.rxIn += 1
+							softVideoStatsRef.current.rxBytes += plain.length
+							showRemoteVideoFrame(decoded)
+							softVideoStatsRef.current = flushSoftVideoStats(softVideoStatsRef.current, peerVideoCapsRef.current)
+							host.__voicePeerVideo = {
+								...(host.__voicePeerVideo || {}),
+								rxOk: true,
+								seq,
+								frameId: decoded.frameId,
+								w: decoded.width,
+								h: decoded.height,
+								jpegBytes: decoded.jpeg.length,
+								source: 'wire_bjpg',
+								at: Date.now(),
+							}
+							return
 						}
-						return
+						const level = voiceLevelFromPcmBytes(plain)
+						if (level !== null) {
+							setRemoteVoiceLevelSamples(previous => [...previous.slice(-119), level])
+						}
+						notePeerRx({
+							...rxCounters(),
+							seq,
+							decode: level === null ? 'level_null' : 'ok',
+							level,
+							peerSession: livePeer,
+							inbound: 'peer',
+							plainBytes: plain.length,
+							rxDroppedLate: voicePlaybackRef.current?.droppedLate,
+						})
+						const playback = voicePlaybackRef.current
+						playback?.setKey(voiceCallKeyRef.current || new Uint8Array())
+						// Soft resume before push — Dial armed the graph; Accept must not remount.
+						void playback?.resume()
+						await playback?.push(frame.payload as string)
+						const playFail = (window as Window & { __voicePlayFail?: Record<string, unknown> }).__voicePlayFail
+						notePeerRx({
+							...rxCounters(),
+							seq,
+							play: playFail && Number(playFail.at || 0) > Date.now() - 2000 ? 'fail' : 'queued',
+							level,
+							playFail: playFail || null,
+							rxDroppedLate: voicePlaybackRef.current?.droppedLate,
+						})
+						setVoiceError(null)
+					} catch (error) {
+						reportVoiceRxFail(error, seq)
 					}
-					softVideoStatsRef.current.rxIn += 1
-					softVideoStatsRef.current.rxBytes += plain.length
-					showRemoteVideoFrame(decoded)
-					softVideoStatsRef.current = flushSoftVideoStats(softVideoStatsRef.current, peerVideoCapsRef.current)
-					host.__voicePeerVideo = {
-						...(host.__voicePeerVideo || {}),
-						rxOk: true,
-						seq,
-						frameId: decoded.frameId,
-						w: decoded.width,
-						h: decoded.height,
-						jpegBytes: decoded.jpeg.length,
-						source: 'wire_bjpg',
-						at: Date.now(),
-					}
-					return
 				}
-				const level = voiceLevelFromPcmBytes(plain)
-				if (level !== null) {
-					setRemoteVoiceLevelSamples(previous => [...previous.slice(-119), level])
-				}
-				notePeerRx({
-					seq,
-					decode: level === null ? 'level_null' : 'ok',
-					level,
-					peerSession: livePeer,
-					inbound: 'peer',
-					plainBytes: plain.length,
-				})
-				const playback = voicePlaybackRef.current
-				playback?.setKey(voiceCallKeyRef.current || new Uint8Array())
-				// Soft resume before push — Dial armed the graph; Accept must not remount.
-				void playback?.resume()
-				await playback?.push(frame.payload as string)
-				const playFail = (window as Window & { __voicePlayFail?: Record<string, unknown> }).__voicePlayFail
-				notePeerRx({
-					seq,
-					play: playFail && Number(playFail.at || 0) > Date.now() - 2000 ? 'fail' : 'queued',
-					level,
-					playFail: playFail || null,
-				})
-				setVoiceError(null)
+				const verdict = rx.accept(seq, deliver)
+				if (verdict === 'duplicate' || verdict === 'late' || verdict === 'invalid') notePeerRx(rxCounters())
 			} catch (error) {
-				const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
-				;(window as Window & { __voiceDecodeFail?: string }).__voiceDecodeFail = message
-				notePeerRx({ decodeFail: message, seq: frame.seq })
-				console.warn('[voice-rx] decode_fail', message)
-				setVoiceError('Incoming voice audio could not be decoded.')
+				reportVoiceRxFail(error, frame.seq)
 			}
 		})()
 	}), [clearSoftRemoteVideo, endVoiceCall, showRemoteVideoFrame, voiceCallState])
