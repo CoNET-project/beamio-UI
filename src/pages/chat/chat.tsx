@@ -4273,8 +4273,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		if (!offer || incomingVoiceAction !== 'idle') return
 		stopAndroidIncomingMicPrewarm(String(offer.sessionId || ''))
 		setIncomingVoiceAction('declining')
-		const localWallet = new ethers.Wallet(privateKey).address
 		try {
+			const localWallet = new ethers.Wallet(privateKey).address
 			// Always resolve materials for offer.from — never the open Chat thread.
 			const chats = (profiles?.[0]?.chats || []) as Array<{
 				address?: string
@@ -5549,6 +5549,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				const current = (Array.isArray(profiles?.[0]?.phoneCalls) ? profiles[0].phoneCalls : [])
 					.find((item: PhoneCallRecord) => sameCallId(item.sessionId, incoming.sessionId))
 				if (current?.status === 'ringing') {
+					if (!privateKey) return
 					const localWallet = new ethers.Wallet(privateKey).address
 					void (async () => {
 						const chats = (profiles?.[0]?.chats || []) as Array<{

@@ -197,6 +197,12 @@ describe('sealed privateKeyArmor slot: derived into memory only (J1291 plan Y)',
 		return doc?.title ? parseInitRaw(doc.title) : null
 	}
 
+	/** C4: opens a stored object slot under a passcode; resolves to the armor, rejects when the passcode is wrong. */
+	const openSlot = async (slot: Loose, pass: string): Promise<string> => {
+		const key = await walletWrap.passcodeWrapKey(pass, walletWrap.b64dec(slot.salt))
+		return walletWrap.unwrapField(key, slot, 'privateKeyArmor')
+	}
+
 	it('T-B1: a sealed slot is derived into memory; the profile and its slot object are returned unchanged', async () => {
 		const w = await sealed(A)
 		const data: Loose = { mnemonicPhrase: PHRASE_A, isReady: true, profiles: [{ keyID: A.keyID, privateKeyArmor: w }] }
@@ -416,6 +422,8 @@ describe('sealed privateKeyArmor slot: derived into memory only (J1291 plan Y)',
 		const slotAfter = rawBrowser()?.profiles?.[0]?.privateKeyArmor
 		expect(typeof slotAfter).toBe('object')
 		expect(slotAfter).not.toEqual(slotBefore)
+		expect(await openSlot(slotAfter, '703162')).toBe(f.privateKeyArmor)
+		await expect(openSlot(slotAfter, PASS)).rejects.toBeTruthy()
 	})
 
 	it('F-B9b (⑤): the same change path with a stale sealed object still in memory (not the normal unlocked state): the stored slot must not become the old copy', async () => {
@@ -436,6 +444,9 @@ describe('sealed privateKeyArmor slot: derived into memory only (J1291 plan Y)',
 		expect(set.ok).toBe(true)
 		expect(rawBrowser()?.profiles?.[0]?.privateKeyArmor).not.toEqual(slotBefore)
 		expect(typeof rawBrowser()?.profiles?.[0]?.privateKeyArmor).toBe('object')
+		const slotNew = rawBrowser()?.profiles?.[0]?.privateKeyArmor
+		expect(await openSlot(slotNew, '703162')).toBe(f.privateKeyArmor)
+		await expect(openSlot(slotNew, PASS)).rejects.toBeTruthy()
 	})
 
 	it('F-B10 (⑤): an object slot in memory with no derived armor: the set refuses and the stored record stays as it is (fail closed)', async () => {
