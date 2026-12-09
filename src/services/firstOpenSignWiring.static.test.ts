@@ -21,7 +21,7 @@ describe('D334 (b2) wiring: the page guard around the first-open signature', () 
 		const at = chat.indexOf('const firstOpenInWorker = async')
 		const body = chat.slice(at, chat.indexOf('/** Our own encrypted PGP private key', at))
 		expect(body).toContain('guardFirstOpenSigner<Parameters<AccountSignFn>[0]>({')
-		// fx25e #28 (rewrite pending supervisor confirmation): the signer comes from the pure getter result (signingArmor), not the raw slot.
+		// The signer comes from the pure getter result (signingArmor), not the raw slot.
 		expect(body).toContain('sign: pageAccountSigner(signingArmor),')
 		expect(body).toContain('return runPageFirstOpen(request, guardedSigner)')
 		expect(body).not.toMatch(/runPageFirstOpen\(request, pageAccountSigner\(/)

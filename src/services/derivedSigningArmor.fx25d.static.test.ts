@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 /**
- * D432 fx25d（J1291 方案 Y）改点静态断言。每个改点各一条，回退到直接读槽位即变红（变异验证）。
+ * D432（J1291 方案 Y）改点静态断言。每个改点各一条，回退到直接读槽位即变红（变异验证）。
  * 仅读源码文本，不加载业务模块。行为类断言见 beamio.privateKeyArmorObjectSlot.test.ts。
  */
 import { readFileSync } from 'fs'

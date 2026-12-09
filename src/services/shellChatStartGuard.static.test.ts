@@ -27,7 +27,7 @@ describe('initChat in a shell', () => {
 	it('the shell branch comes before the browser page-key check and every page-key step', () => {
 		const shell = body.indexOf('if (isShellContext()) {')
 		const keyCheck = body.indexOf('initChat abort: privateKeyArmor invalid or missing')
-		const ownChain = body.indexOf('getOwnKeysFromCoNETPGPSC(signingArmor)') // fx25e #28 (rewrite pending supervisor confirmation)
+		const ownChain = body.indexOf('getOwnKeysFromCoNETPGPSC(signingArmor)')
 		const register = body.indexOf('regiestChatRouteOutcome(signingArmor')
 		expect(keyCheck).toBeGreaterThan(shell)
 		expect(ownChain).toBeGreaterThan(shell)

@@ -6586,7 +6586,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	useEffect(() => {
 		const addr = (chatData.address || '').trim().toLowerCase()
 		const route = chatData.chatData?.routersArmoreds?.trim() || ''
-		// Signer of the signed probes below. The page key comes from index.tsx through the pure getter; no self-fallback to the stored slot here (fx25d H1).
+		// Signer of the signed probes below. The page key comes from index.tsx through the pure getter; no self-fallback to the stored slot here.
 		const key = (privateKey || '').trim()
 		// (a), a shell has no page key; its probe goes through mailboxProbeSign, not the page.
 		if (!addr || !route || !probeHasSigner(isShellContext(), key)) return
@@ -6818,7 +6818,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				thumbnail,
 				mediaDimensions,
 			)
-			// fx25e H1: the pure getter. No key throws here inside this try, before any request; the catch below sets the job to failed (the existing path).
+			// The pure getter. No key throws here inside this try, before any request; the catch below sets the job to failed (the existing path).
 				const fileKey = getSigningPrivateKeyArmor(profiles[0])
 				if (!fileKey) throw new Error('signing key unavailable')
 				const fragmentHash = await uploadEncryptedChatFileDataUrl(
@@ -7141,7 +7141,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}, [draftWallet, draftPeer])
 
 	const sendVoiceDraft = useCallback(async () => {
-		// fx25e H1: the pure getter; no key returns before any send (the existing guard of this function)
+		// The pure getter; no key returns before any send (the existing guard of this function)
 		const key = getSigningPrivateKeyArmor(profiles?.[0])
 		if (!key) return
 		// (key read above through the getter)

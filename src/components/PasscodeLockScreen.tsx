@@ -114,7 +114,7 @@ export default function PasscodeLockScreen({ onUnlocked, lock = 'page', onForgot
 				// the decrypted data it reads is discarded and not kept (the function returns ok only). lockWalletSession() drops that key,
 				// so the wallet is locked again. The lock stays on screen (fail closed); the next unlock runs the whole check again.
 				lockWalletSession()
-				// fx25d ①: the hold drops the mnemonic-derived signing armor as well (the lock stays on screen)
+				// The hold drops the mnemonic-derived signing armor as well (the lock stays on screen)
 				clearDerivedSigningArmor()
 				setNotice(ERROR_TEXT)
 				setSnap(startFlow('unlock'))

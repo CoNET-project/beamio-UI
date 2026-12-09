@@ -876,7 +876,7 @@ const initChatBody = async (setProfiles: (val: profile[]) => void, setAllNodes: 
 			setGossip(false)
 			return
 		}
-		// fx25e #28: the signing armor comes from the pure getter (a sealed slot is never a string; '' when there is no key or no matching derived armor)
+		// The signing armor comes from the pure getter (a sealed slot is never a string; '' when there is no key or no matching derived armor)
 			const signingArmor = getSigningPrivateKeyArmor(profile)
 			if (!signingArmor || !isValidEthersPrivateKey(signingArmor)) {
 			chatBootLog('initChat abort: privateKeyArmor invalid or missing', 'warn')
@@ -1142,7 +1142,7 @@ export const initBeamioPGPKeys = async (profile: profile, nodes: nodeInfo[] = []
 	// Shell: PGP keys are native (identity.native-keys); the page generates none.
 	if (isShellContext()) return null
 	
-	// fx25e #28: the pure getter; '' (no key) returns before any read or write
+	// The pure getter; '' (no key) returns before any read or write
 		const signingArmor = getSigningPrivateKeyArmor(profile)
 		if (!signingArmor) return null
 		const keyInfo = await getOwnKeysFromCoNETPGPSC(signingArmor)
@@ -1264,7 +1264,7 @@ const firstOpenAnswer = async (profile: profile, nodes: nodeInfo[], rotate: bool
 /** The chat worker's first open for this profile's wallet. The page passes only the encrypt-only sealing key and public inputs. */
 const firstOpenInWorker = async (profile: profile, nodes: nodeInfo[], rotate: boolean, snapshot: OwnKeySnapshot): Promise<FirstOpenResult | null> => {
 	if (isShellContext()) return null
-	// fx25e #28: the pure getter; '' (no key) returns before the worker is asked (no send)
+	// The pure getter; '' (no key) returns before the worker is asked (no send)
 	const signingArmor = getSigningPrivateKeyArmor(profile)
 	if (!signingArmor) return null
 	const eoa = new ethers.Wallet(signingArmor).address

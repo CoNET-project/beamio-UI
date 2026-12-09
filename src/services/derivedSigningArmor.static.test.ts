@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 /**
- * D432 fx25c（J1291 方案 Y）静态断言。组件整体渲染难以单测，故断言源码行的形态（T-C1、T-D1、T-E），
+ * D432（J1291 方案 Y）静态断言。组件整体渲染难以单测，故断言源码行的形态（T-C1、T-D1、T-E），
  * 并断言持久化与日志模块不引用派生缓存（T-S1）。仅读源码文本，不加载业务模块。
  */
 import { readFileSync } from 'fs'
@@ -18,11 +18,11 @@ describe('derived signing armor: static checks (J1291 plan Y)', () => {
 		expect(app).not.toMatch(/historyKeyPresent = !!\(profiles\?\.\[0\]\?\.privateKeyArmor/)
 	})
 
-	// fx25d H1: the probe signer comes from the page key only (index.tsx sets it through the getter); no self-fallback to the stored slot.
+	// The probe signer comes from the page key only (index.tsx sets it through the getter); no self-fallback to the stored slot.
 	it('T-D1: chat.tsx probe key is the page key only (no self-fallback, no raw slot)', () => {
 		const chat = read('pages/chat/chat.tsx')
 		expect(chat).toMatch(/const key = \(privateKey \|\| ''\)\.trim\(\)/)
-		// fx25e #28 (rewrite pending supervisor confirmation): the getter is used at exactly the two named fx25e sites, never in the probe.
+		// The getter is used at exactly the two named sites, never in the probe.
 		expect(chat.match(/getSigningPrivateKeyArmor\(/g) ?? []).toHaveLength(2)
 		expect(chat).toMatch(/const fileKey = getSigningPrivateKeyArmor\(profiles\[0\]\)/)
 		expect(chat).toMatch(/const key = getSigningPrivateKeyArmor\(profiles\?\.\[0\]\)/)
@@ -52,7 +52,7 @@ describe('derived signing armor: static checks (J1291 plan Y)', () => {
 		// the cache module itself: no logging, no bridge, no network
 		const cache = read('services/derivedSigningArmor.ts')
 		expect(cache).not.toMatch(/console\.|publishNativePwaLog|shellRecord|fetch\(|postMessage|localStorage|indexedDB/)
-		// beamio.ts derives and clears; its only readers are the pure getter, at AuthorizationSign (fx25d M5) and in setPlainWithSigningArmor (fx25d ⑤).
+		// beamio.ts derives and clears; its only readers are the pure getter, at AuthorizationSign and in setPlainWithSigningArmor.
 		// The internal helper is never used there.
 		const beamio = read('services/beamio.ts')
 		expect(beamio).not.toMatch(/derivedSigningArmorFor/)

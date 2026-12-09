@@ -377,7 +377,7 @@ export default function BeamioMeMainScreen() {
 
 	const getPrivatekey = (): string => {
 		const profile = CoNET_Data?.profiles?.[0]
-		// fx25d H2: a sealed slot is never a string; the pure getter gives the string or ''
+		// A sealed slot is never a string; the pure getter gives the string or ''
 			const armor = getSigningPrivateKeyArmor(profile)
 			if (!armor) return ''
 		const ret = armor.replace(/^0x/i, '')

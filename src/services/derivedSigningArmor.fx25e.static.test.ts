@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 /**
- * D432 fx25e 静态断言：initChat 守卫与下游（chat.ts）、chat.tsx 两处、App 的回执外发箱实参（H5）改为经纯取值函数。
+ * D432 静态断言：initChat 守卫与下游（chat.ts）、chat.tsx 两处、App 的回执外发箱实参（H5）改为经纯取值函数。
  * 每条各对应一个改点，改回直读槽即变红（变异验证）。仅读源码文本，不加载业务模块。
  */
 import { readFileSync } from 'fs'

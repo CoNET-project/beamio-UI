@@ -306,7 +306,7 @@ export default function PaymentLink ({close}: Props) {
 		
 		const profile: profile = profiles[0]
 
-		// fx25d H3: a sealed slot is never encrypted with. No key gives '' and the existing failure prompt below runs.
+		// A sealed slot is never encrypted with. No key gives '' and the existing failure prompt below runs.
 		const signingArmor = getSigningPrivateKeyArmor(profile)
 		const data = {secureCode: secureCode.code, securityCodeDigits}
 		// Shell: the native layer seals (matrix v2). A browser seals with the page's account key, as before.

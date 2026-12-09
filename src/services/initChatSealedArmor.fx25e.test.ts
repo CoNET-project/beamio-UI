@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 /**
- * D432 fx25e（#28）：initChat 守卫与其下游的签名钥经纯取值函数 getSigningPrivateKeyArmor 取得。
+ * D432（#28）：initChat 守卫与其下游的签名钥经纯取值函数 getSigningPrivateKeyArmor 取得。
  * C1：对象槽（口令封装）账户，keyID 相符且派生缓存在 → 守卫放行，链上读取以派生钥的地址发出（继续）。
  * C2：同一对象槽，缓存缺失 → 守卫中止：不读链、不调工作线程、不发交易（不外发）。
  * C3：缓存为另一账户（keyID 不符）→ 同 C2，中止且不外发。

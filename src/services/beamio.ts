@@ -565,7 +565,7 @@ export async function AuthorizationSign(
 		identityBlocked: shellChatBlockedNow(),
 		explicitKey: typeof privateKeyArmorOverride === 'string' ? privateKeyArmorOverride : '',
 		isShell: isShellContext(),
-		// fx25d M5: the pure getter (a sealed slot is never a string; '' when no key), so the trim in authorizationSign never sees an object
+		// The pure getter (a sealed slot is never a string; '' when no key), so the trim in authorizationSign never sees an object
 		profileKey: getSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0]),
 		readBlob: async () => (await checkStorage())?.walletCredentialBlob ?? null,
 		signWithKey: (privateKey, value, payee) => signAuthorizationPayload(new ethers.Wallet(privateKey), value, payee),
@@ -1973,7 +1973,7 @@ const handOffPendingSet = (cipher: Loose, passcode: string): void => {
 }
 
 /**
- * fx25d ⑤: the set seals the key it is given. A sealed slot in memory is an old wrap record, not the key; sealing it again would store that old
+ * The set seals the key it is given. A sealed slot in memory is an old wrap record, not the key; sealing it again would store that old
  * wrap over the disabled plaintext. The key goes in as the mnemonic-derived armor, on a copy (CoNET_Data is not changed). An object slot with no
  * derived armor returns null: the set refuses and writes nothing (fail closed).
  */

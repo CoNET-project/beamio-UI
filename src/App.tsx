@@ -3295,7 +3295,7 @@ function AppShell() {
 					const eoaNow = String((CoNET_Data as { profiles?: Array<{ keyID?: string }> } | undefined)?.profiles?.[0]?.keyID || '').toLowerCase()
 					// a batch that carries receipts but has no account to bind them to is NOT "nothing to write": every receipt line is held, not ACKed, and comes again
 					if (!eoaNow) return { heldLines: receiptLines }
-					// fx25d H5: the armor comes from the pure getter ('' when none); the sealed slot is never passed on as a string
+					// The armor comes from the pure getter ('' when none); the sealed slot is never passed on as a string
 		const armorNow = getSigningPrivateKeyArmor((CoNET_Data as { profiles?: Array<{ privateKeyArmor?: unknown; keyID?: string }> } | undefined)?.profiles?.[0])
 					const codecNow = queueCodecFor(armorNow)
 					const tagsNow = docTaggerFor(armorNow, eoaNow)
