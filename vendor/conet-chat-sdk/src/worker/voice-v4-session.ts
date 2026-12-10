@@ -149,6 +149,10 @@ export class VoiceV4Session {
   /** B6 §5: phase B (own ready probes, peer readiness, 60 s deadline) starts once. */
   private setupStarted = false
   private setupTimer: ReturnType<typeof setTimeout> | null = null
+  /** D546: true while a caller pre-listen waits for the accept's remote material (attach). Absent or false = remote known. */
+  private remotePending = false
+  /** D546: both own listens are open (phase A complete); the remote may then be attached. */
+  private listening = false
 
   constructor(
     readonly cfg: VoiceCallV4Config,
@@ -161,7 +165,7 @@ export class VoiceV4Session {
     private readonly emitActive?: (event: VoiceV4Active) => void,
   ) {
     if (cfg.v !== 4 || cfg.self !== ownAddress.toLowerCase() || cfg.peer === ownAddress.toLowerCase() ||
-        (cfg.role !== 'caller' && cfg.role !== 'callee') ||
+        (cfg.role !== 'caller' && cfg.role !== 'callee') || (cfg.prelisten && cfg.role !== 'caller') ||
         !Number.isSafeInteger(cfg.setupDeadline) || cfg.setupDeadline <= Date.now() ||
         !/^[0-9a-f]{32}$/.test(cfg.sessionId) ||
         !/^[0-9a-f]{32}$/.test(cfg.callId) || cfg.uiKey.length > 80) throw new Error('bad_v4_config')
@@ -183,14 +187,21 @@ export class VoiceV4Session {
       if (key.length !== 32 || wk.length !== 32 || !/^[0-9a-f]{32}$/.test(c.sid)) throw new Error('bad_v4_remote')
       return { sid:c.sid, key, wk, relay:null, seq:0, controlSeq:0 }
     }
-    this.remote = { voice:remote(cfg.remote.voice), video:remote(cfg.remote.video) }
     this.routeSnapshot = Object.freeze({
       entries:relays, blockNumber:-1, blockHash:'', revoked:this.routeEpoch.signal,
     })
-    // B6 §5 step 3: the peer's accept announces the relay our ready must reach.
-    for (const which of channels) {
-      const label = cfg.remote[which].relay
-      if (label) this.remote[which].relay = this.findRelay(label)
+    // D546: a pre-listen has no remote yet; attach() supplies it from the accept.
+    this.remotePending = !!cfg.prelisten
+    if (cfg.prelisten) {
+      const empty = (): Remote => ({ sid:'', key:new Uint8Array(0), wk:new Uint8Array(0), relay:null, seq:0, controlSeq:0 })
+      this.remote = { voice: empty(), video: empty() }
+    } else {
+      this.remote = { voice:remote(cfg.remote.voice), video:remote(cfg.remote.video) }
+      // B6 §5 step 3: the peer's accept announces the relay our ready must reach.
+      for (const which of channels) {
+        const label = cfg.remote[which].relay
+        if (label) this.remote[which].relay = this.findRelay(label)
+      }
     }
   }
 
@@ -218,15 +229,51 @@ export class VoiceV4Session {
     }
     // The 60 s setup deadline keeps its start (B6 §6); it covers phase B as well.
     this.setupTimer = setTimeout(() => this.failSetup(), Math.max(0, this.deadline - Date.now()))
-    // The caller already holds the callee's accept, so its ready can go out now (B6 §5 step 3).
+    this.listening = true
+    // The caller already holds the callee's accept, so its ready can go out now (B6 §5 step 3). A pre-listen waits for attach().
     if (this.cfg.role === 'caller') this.beginSetup()
+    return true
+  }
+
+  /** D546: true while a caller pre-listen holds only its own listens and waits for attach(). */
+  get awaitingRemote(): boolean { return this.remotePending === true }
+
+  /**
+   * D546: the accept's remote material completes a caller pre-listen. The own listens and their keys stay as they were
+   * opened (no listen is sent again); the remote channels and the callee's receiving relays (accept ev/eV labels) are
+   * added, then phase B starts. False for a call or own-material mismatch (no effect). An unknown relay label fails the setup.
+   */
+  attach(cfg: VoiceCallV4Config): boolean {
+    if (this.stopped || this.active || !this.remotePending || !this.listening || cfg.prelisten || cfg.v !== 4 ||
+        cfg.callId !== this.cfg.callId || cfg.sessionId !== this.cfg.sessionId || cfg.self !== this.cfg.self ||
+        cfg.peer !== this.cfg.peer || cfg.role !== this.cfg.role || cfg.uiKey !== this.cfg.uiKey ||
+        channels.some(which => cfg.own[which].sid !== this.own[which].wire.sid ||
+          cfg.own[which].key !== this.own[which].wire.key || cfg.own[which].wk !== this.own[which].wire.wk)) return false
+    const parsed = channels.map(which => {
+      const c = cfg.remote[which]
+      const key = base64ToBytes(c.key), wk = base64ToBytes(c.wk)
+      const relay = c.relay ? this.findRelay(c.relay) : null
+      if (key.length !== 32 || wk.length !== 32 || !/^[0-9a-f]{32}$/.test(c.sid) || !relay) return null
+      return { which, sid: c.sid, key, wk, relay }
+    })
+    if (parsed.some(entry => entry === null)) { this.failSetup(); return false }
+    for (const entry of parsed) {
+      if (!entry) continue
+      const target = this.remote[entry.which]
+      target.sid = entry.sid
+      target.key = entry.key
+      target.wk = entry.wk
+      target.relay = entry.relay
+    }
+    this.remotePending = false
+    this.beginSetup()
     return true
   }
 
   /** B6 §5 phase B: own ready probes, then peer readiness; starts once, on the first verified peer ready for callee. */
   private beginSetup(): void {
     const scope = this.setupScope
-    if (this.setupStarted || this.stopped || this.active || !scope) return
+    if (this.setupStarted || this.stopped || this.active || !scope || this.remotePending) return
     this.setupStarted = true
     void (async () => {
       const results = await Promise.all(channels.map(which => this.readyProbe(which, scope)))
@@ -567,15 +614,15 @@ export class VoiceV4Session {
       seq:target.seq++, captureMs:Date.now(), frameId:0, data })
   }
 
-  private async sendTo(which: Kind, literal: Uint8Array, scope: Budget, probe = false, only?: NodeInfo): Promise<Delivery> {
+  private async sendTo(which: Kind, literal: Uint8Array, scope: Budget, only?: NodeInfo): Promise<Delivery> {
     const snapshot = this.routeSnapshot
     const round = budget(scope.signal, scope.deadline, undefined, snapshot.revoked)
-    try { return await this.sendRound(which, literal, round, snapshot, probe, only) }
+    try { return await this.sendRound(which, literal, round, snapshot, only) }
     finally { round.release() }
   }
 
   private async sendRound(
-    which: Kind, literal: Uint8Array, scope: Budget, snapshot: RouteSnapshot, probe: boolean, only?: NodeInfo,
+    which: Kind, literal: Uint8Array, scope: Budget, snapshot: RouteSnapshot, only?: NodeInfo,
   ): Promise<Delivery> {
     const target = this.remote[which]
     // D540 R7 (0.53.84): without `only`, a send goes to the announced relay and nowhere else. A missing or no longer
@@ -591,11 +638,8 @@ export class VoiceV4Session {
       } catch { continue }
       if (!scope.current()) return 'unavailable'
       if (result === 'accepted') {
-        if (!this.stopped) {
-          // Without `only`, relay is target.relay itself, so it is not rewritten. The readyProbe path (`only`) keeps its write.
-          if (only) target.relay = relay
-          this.lastTxOkAt = Date.now()
-        }
+        // D546 (F7): the handle is never rewritten inside a call; a send only reads target.relay.
+        if (!this.stopped) this.lastTxOkAt = Date.now()
         return result
       }
       // B6 §6: a failed send changes only the entry (inside post); the relay is kept, and no other node is tried.
@@ -612,7 +656,7 @@ export class VoiceV4Session {
     try {
       const literal = await this.signed('voice_channel_ready_v3', which, scope)
       for (let attempt = 0; scope.current(); attempt++) {
-        const result = await this.sendTo(which, literal, scope, true, relay)
+        const result = await this.sendTo(which, literal, scope, relay)
         if (result === 'accepted') return true
         // A refused probe ends the setup at once, without waiting for the other channel.
         if (result === 'refused') { this.failSetup('connection_lost'); return false }
@@ -695,6 +739,8 @@ export class VoiceV4Session {
    * Returns false when the announcement must not count as a ready.
    */
   private async announce(ready: ReadyAnnounce): Promise<boolean> {
+    // D546: a pre-listen has no remote to announce into; such an announcement does not count as a ready.
+    if (this.remotePending) return false
     if (ready.seq <= this.announcedSeq) return true
     let voice = this.findRelay(ready.voiceRelay), video = this.findRelay(ready.videoRelay)
     if ((!voice || !video) && this.setupScope?.current()) {
@@ -707,8 +753,9 @@ export class VoiceV4Session {
       return false
     }
     this.announcedSeq = ready.seq
-    this.remote.voice.relay = voice
-    this.remote.video.relay = video
+    // D546 (F7, B6 §6): the announcement is adopted once, during setup. A later announcement is ignored, never rewrites the handle.
+    if (!this.remote.voice.relay) this.remote.voice.relay = voice
+    if (!this.remote.video.relay) this.remote.video.relay = video
     return true
   }
 

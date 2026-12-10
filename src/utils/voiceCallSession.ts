@@ -745,15 +745,15 @@ export function releasePreconnectCancelSend(callId: string, sessionId: string): 
 }
 
 /**
- * The verified pre-connect cancel carried by a chat line, or null (silent drop). Every check precedes any effect.
+ * The plaintext voice_end_v1 line checked for this call: the closed key set, proto 4, the four party/handle/window
+ * conditions (Chat call protocol §5A, F7) and the retained offer. Shared by the pre-connect cancel and the after-connect end.
+ * Every check precedes any effect; a null result is a silent drop.
  */
-export function verifiedPreconnectCancelFromLine(
+function verifiedPlaintextVoiceEndFromLine(
 	raw: string,
 	options: {
 		localAddress: string
 		offerFor?: (callId: string, sessionId: string) => VoiceCallSignal | null
-		/** True once the call's setup is complete (voiceV4Active). An active call takes no pre-connect cancel. */
-		isActive?: (callId: string, sessionId: string) => boolean
 		nowMs?: number
 	},
 ): VoiceCallSignal | null {
@@ -785,11 +785,11 @@ export function verifiedPreconnectCancelFromLine(
 	if (typeof inner.createdAt !== 'number' || !Number.isFinite(inner.createdAt) || inner.createdAt > now + PRECONNECT_CANCEL_WINDOW_MS) return null
 	if (typeof inner.expiresAt !== 'number' || !Number.isFinite(inner.expiresAt) || now > inner.expiresAt) return null
 	if (typeof inner.timestamp !== 'number' || !Number.isFinite(inner.timestamp)) return null
-	if (options.isActive?.(callId, sessionId)) return null
 	const offer = (options.offerFor ?? exactIncomingVoiceOffer)(callId, sessionId)
 	if (!offer || offer.type !== 'voice_call_offer_v1') return null
+	// Condition: callId and sessionId are those of the retained offer.
 	if (!sameCallId(offer.callId, callId) || !sameCallId(offer.sessionId, sessionId)) return null
-	// The signer and this account are the two parties of the offer, in either direction (J1025 一: caller or callee may cancel).
+	// Condition: the signer is the peer. The signer and this account are the two parties of the offer, in either direction (J1025 一).
 	if (outerSigner === local) return null
 	const offerFrom = String(offer.from || '').toLowerCase()
 	const offerTo = String(offer.to || '').toLowerCase()
@@ -797,6 +797,44 @@ export function verifiedPreconnectCancelFromLine(
 	const calleeSigned = offerFrom === local && offerTo === outerSigner
 	if (!callerSigned && !calleeSigned) return null
 	return inner as unknown as VoiceCallSignal
+}
+
+/**
+ * The verified pre-connect cancel carried by a chat line, or null (silent drop). Every check precedes any effect.
+ */
+export function verifiedPreconnectCancelFromLine(
+	raw: string,
+	options: {
+		localAddress: string
+		offerFor?: (callId: string, sessionId: string) => VoiceCallSignal | null
+		/** True once the call's setup is complete (voiceV4Active). An active call takes no pre-connect cancel. */
+		isActive?: (callId: string, sessionId: string) => boolean
+		nowMs?: number
+	},
+): VoiceCallSignal | null {
+	const signal = verifiedPlaintextVoiceEndFromLine(raw, options)
+	if (!signal) return null
+	if (options.isActive?.(signal.callId as string, signal.sessionId as string)) return null
+	return signal
+}
+
+/**
+ * D546 (F7, Chat call protocol §5A): the verified plaintext voice_end_v1 that ends an ACTIVE call on the browser. The same
+ * four conditions as the cancel: the signer is the peer, callId and sessionId match, `to` is this account, and the time
+ * window holds. Null for a call that is not active (the pre-connect verifier covers that case).
+ */
+export function verifiedAfterConnectEndFromLine(
+	raw: string,
+	options: {
+		localAddress: string
+		offerFor?: (callId: string, sessionId: string) => VoiceCallSignal | null
+		isActive: (callId: string, sessionId: string) => boolean
+		nowMs?: number
+	},
+): VoiceCallSignal | null {
+	const signal = verifiedPlaintextVoiceEndFromLine(raw, options)
+	if (!signal || !options.isActive(signal.callId as string, signal.sessionId as string)) return null
+	return signal
 }
 
 export function applyNativeIncomingVoiceOfferFromLine(_raw: string): boolean {

@@ -106,6 +106,17 @@ describe('B6 ready relay announcement (§14.3–14.5)', () => {
     expect(h.s.emitTerminal).not.toHaveBeenCalled()
   })
 
+  test('b6_valid_reannounce_never_rewrites_the_handle (D546 F7): a later valid announcement keeps the adopted relays', async () => {
+    const h = makeSession(true)
+    await deliver(h, 'voice', 'RELAY-A', 'RELAY-B', 1)
+    expect(h.s.remote.voice.relay.domain).toBe('RELAY-A')
+    expect(h.s.remote.video.relay.domain).toBe('RELAY-B')
+    await deliver(h, 'voice', 'RELAY-B', 'RELAY-A', 2)
+    expect(h.s.remote.voice.relay.domain).toBe('RELAY-A')
+    expect(h.s.remote.video.relay.domain).toBe('RELAY-B')
+    expect(h.s.emitTerminal).not.toHaveBeenCalled()
+  })
+
   test('b6_refresh_once_counts_in_setup_deadline: one refresh inside the setup scope, then the relay is accepted', async () => {
     const h = makeSession(false)
     h.refresh.mockImplementation(async () => {

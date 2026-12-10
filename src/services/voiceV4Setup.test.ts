@@ -304,7 +304,7 @@ test('a canonical replacement aborts the entire routing epoch and cannot roll ba
 	const internal = session as unknown as {
 		routeSnapshot:{ entries:readonly NodeInfo[]; blockNumber:number; blockHash:string; revoked:AbortSignal }
 		refresh(scope:{ signal:AbortSignal; deadline:number; current:() => boolean }):Promise<void>
-		sendTo(which:'voice', literal:Uint8Array, scope:unknown, probe:boolean):Promise<string>
+		sendTo(which:'voice', literal:Uint8Array, scope:unknown):Promise<string>
 	}
 	const callerBudget = new AbortController()
 	const scope = { signal:callerBudget.signal, deadline:cfg.setupDeadline, current:() => !callerBudget.signal.aborted }
@@ -319,7 +319,7 @@ test('a canonical replacement aborts the entire routing epoch and cannot roll ba
 	try {
 		await internal.refresh(scope)
 		const former = internal.routeSnapshot
-		const sending = internal.sendTo('voice', new Uint8Array(12), scope, true)
+		const sending = internal.sendTo('voice', new Uint8Array(12), scope)
 		for (let i = 0; i < 50 && !postSignal; i++) await wait(5)
 		expect(postSignal.aborted).toBe(false)
 		await internal.refresh(scope)

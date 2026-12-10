@@ -22,6 +22,8 @@ export type VoiceCallV4Config = {
   own: { voice: VoiceV4RuntimeChannel; video: VoiceV4RuntimeChannel }
   remote: { voice: V4Channel; video: V4Channel }
   avoidRoutes: string[]
+  /** D546: a caller pre-listen opens the own listens only; `remote` is a placeholder until the accept attaches it. */
+  prelisten?: true
 }
 
 /** Browser-local identity. The fresh local audio sid doubles as the generation. */

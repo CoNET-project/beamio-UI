@@ -20,6 +20,7 @@ import { sendPreconnectCancelOnce } from './preconnectCancelSend'
 import type { V4Offer, V4Accept } from './voiceV4Schema'
 import type { VoiceCallV4Config, VoiceV4RuntimeChannel, VoiceV4CallIdentity } from '../../vendor/conet-chat-sdk/dist/voice-v4-runtime.js'
 import type { V4Channel, V4Pay } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
+import { voicePayText } from '../../vendor/conet-chat-sdk/dist/voice-v3.js'
 
 export type VoiceCallControllerOptions = {
 	privateKey: string
@@ -179,24 +180,40 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 	let activeSessionKey: Uint8Array | null = null
 	let activeSignal: VoiceCallSignal | null = null
 	let activeAccept: V4Accept | null = null
+	/** D546: the caller pre-listen config (own cv/cV listens); the accept attaches the remote to it. */
+	let preListen: VoiceCallV4Config | null = null
 	let ended = false
 	// Whether the end that set `ended` notifies the peer. Only a local end (end(true)) echoes the cancel; a peer-first end (end(false)) does not.
 	let endWithNotify = false
 	const store = browserVoiceEphemeralV4
 	const allowedNodes = options.allNodes.filter(node => conetNodeUrl(node.domain))
 	const toB64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
-	const voiceConfig = async (offer: V4Offer, accept: V4Accept, role: 'caller' | 'callee', uiKey: Uint8Array): Promise<VoiceCallV4Config> => {
+	const unknownRemote = (): V4Channel => ({ sid: '', key: '', wk: '', temp: '', tempPgpFpr: '', auth: { from: '', validUntil: 0, sig: '' } })
+	/** D546: the caller's own pay for one of its channels, signed by its own identity (createOfferV4 carries no pay). */
+	const selfPayV4 = async (role: 'cv' | 'cV', ch: V4Channel, expiresAt: number): Promise<V4Pay> => {
+		const f = { role, temp: ch.temp, notAfter: Math.floor(expiresAt / 1000), maxBytes: 0, maxSeconds: 0 }
+		return { ...f, sig: await cachedWallet(options.privateKey).signMessage(voicePayText(f.temp, f.notAfter, f.maxBytes, f.maxSeconds)) }
+	}
+	const voiceConfig = async (offer: V4Offer, accept: V4Accept | null, role: 'caller' | 'callee', uiKey: Uint8Array, prelisten = false): Promise<VoiceCallV4Config> => {
 		const ownRoute = getOwnMailboxRouteArmor()
 		if (!ownRoute || !options.peerRoute) throw new Error('voice_route_missing')
 		const relays = pickVoiceV4Nodes(allowedNodes, ownRoute, options.peerRoute)
 		if (relays.length < 2) throw new Error('voice_relay_missing')
-		const own = role === 'caller' ? {voice:offer.cv,video:offer.cV} : {voice:accept.ev,video:accept.eV}
-		const remote = role === 'caller' ? {voice:accept.ev,video:accept.eV} : {voice:offer.cv,video:offer.cV}
-		const pay = role === 'caller' ? {voice:accept.cv_pay,video:accept.cV_pay} : {voice:accept.ev_pay,video:accept.eV_pay}
+		if (role === 'callee' && !accept) throw new Error('voice_accept_missing')
+		if (role === 'caller' && !prelisten && !accept) throw new Error('voice_accept_missing')
+		// D546: the caller's listens are authorized by the caller itself; the callee authorizes its own ev and eV.
+		const self = (role === 'caller' ? offer.from : accept!.from).toLowerCase()
+		const peer = (role === 'caller' ? offer.to : offer.from).toLowerCase()
+		const own = role === 'caller' ? {voice:offer.cv,video:offer.cV} : {voice:accept!.ev,video:accept!.eV}
+		const pay = role === 'caller'
+			? {voice:await selfPayV4('cv',offer.cv,offer.expiresAt),video:await selfPayV4('cV',offer.cV,offer.expiresAt)}
+			: {voice:accept!.ev_pay,video:accept!.eV_pay}
+		const remote = prelisten ? {voice:unknownRemote(),video:unknownRemote()}
+			: role === 'caller' ? {voice:accept!.ev,video:accept!.eV} : {voice:offer.cv,video:offer.cV}
 		const withListens = async (ch:V4Channel, authorization:V4Pay):Promise<VoiceV4RuntimeChannel> => {
 			const listens: VoiceV4RuntimeChannel['listens']={}
 			for (const relay of relays) {
-				try { listens[relay.domain] = await buildVoiceV4Listen(ch,authorization,accept.from,relay.domain,store) }
+				try { listens[relay.domain] = await buildVoiceV4Listen(ch,authorization,self,relay.domain,store) }
 				catch { /* A missing signature cannot authorize this relay. */ }
 			}
 			if (!Object.keys(listens).length) throw new Error('voice_listen_sign_failed')
@@ -204,9 +221,18 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		}
 		return {v:4,callId:offer.callId,sessionId:offer.sessionId,
 			setupDeadline:Math.min(offer.expiresAt,role==='caller'?offer.createdAt+60_000:Date.now()+60_000),role,
-			self:(role==='caller'?offer.from:accept.from).toLowerCase(),peer:(role==='caller'?accept.from:offer.from).toLowerCase(),
-			uiKey:toB64(uiKey),own:{voice:await withListens(own.voice,pay.voice),video:await withListens(own.video,pay.video)},
-			remote,avoidRoutes:[ownRoute,options.peerRoute]}
+			self,peer,uiKey:toB64(uiKey),own:{voice:await withListens(own.voice,pay.voice),video:await withListens(own.video,pay.video)},
+			remote,avoidRoutes:[ownRoute,options.peerRoute],...(prelisten ? {prelisten:true as const} : {})}
+	}
+
+	/** D546 caller pre-listen: the own cv and cV listens open before the offer is sent (the caller's own relays and pay). */
+	const prelistenCaller = async (offer: V4Offer, uiKey: Uint8Array): Promise<boolean> => {
+		let cfg: VoiceCallV4Config
+		try { cfg = await voiceConfig(offer, null, 'caller', uiKey, true) } catch { return false }
+		preListen = cfg
+		// end() releases the session through activeSessionId: a failed send, bind or cancel releases both listens.
+		activeSessionId = cfg.own.voice.sid
+		try { return await startWorkerVoiceListen(cfg.own.voice.sid, cfg) } catch { return false }
 	}
 
 	/** V4 caller prepares its own cv/cV before sending a signed chat offer. */
@@ -232,7 +258,11 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			return null
 		}
 		activeSignal = offer
+		// D546: the browser uiKey is made now (the pre-listen config carries it) and becomes the active key once the offer is sent.
+		const uiKey = createVoiceSessionKey()
 		if (!native) {
+			// D546: both own listens are ready before the bind, the retain and the send; each later failure releases them through end().
+			if (!await prelistenCaller(offer, uiKey) || ended) { await end(false); return null }
 			const bound = options.bindBrowserCall?.({
 				eoa: offer.from, callId: offer.callId, sessionId: offer.sessionId, generation: offer.cv.sid,
 			})
@@ -252,7 +282,6 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			return null
 		}
 		options.onOfferHanded?.()
-		const uiKey = createVoiceSessionKey()
 		activeSessionKey = uiKey
 		return { callId: offer.callId, sessionId: offer.sessionId, signal: offer, sessionKey: uiKey }
 	}
@@ -264,14 +293,15 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		if (!await verifyAcceptV4(accept, offer) || activeSignal !== offer) return null
 		try {
 			const verified = accept as unknown as V4Accept
-			const key=activeSessionKey
-			if (!key) return null
-			const cfg=await voiceConfig(offer,verified,'caller',key)
+			const pre = preListen
+			if (!pre || !activeSessionKey) return null
+			// D546: the accept supplies only the callee's remote channels and receiving relays; the caller's own listens stay as pre-listened.
+			const cfg: VoiceCallV4Config = {v:4,callId:pre.callId,sessionId:pre.sessionId,setupDeadline:pre.setupDeadline,role:pre.role,
+				self:pre.self,peer:pre.peer,uiKey:pre.uiKey,own:pre.own,remote:{voice:verified.ev,video:verified.eV},avoidRoutes:pre.avoidRoutes}
 			if (activeSignal !== offer) return null
 			activeAccept=verified
-			activeSessionId=cfg.own.voice.sid
 			if (!await startWorkerVoiceListen(cfg.own.voice.sid,cfg) || activeSignal !== offer) return null
-			return {sessionId:cfg.own.voice.sid,peerSessionId:cfg.remote.voice.sid}
+			return {sessionId:cfg.own.voice.sid,peerSessionId:verified.ev.sid}
 		} catch {return null}
 	}
 
@@ -379,6 +409,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		activeAccept = null
 		activeSessionId = null
 		activeSessionKey = null
+		preListen = null
 		const delivery = ownSid ? stopWorkerVoiceListen(ownSid, notifyPeer) : undefined
 		if (ownSid) forgetWorkerVoiceCall(ownSid)
 		if (signal && offerV4SchemaOk(signal)) {

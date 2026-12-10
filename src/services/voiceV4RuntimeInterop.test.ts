@@ -241,6 +241,9 @@ test('two V4 Worker sessions use original SI listen/chunk handlers through route
     const ctlFrames:Record<string,VoiceFrame[]>={caller:[],callee:[]}
     jest.mocked(startWorkerVoiceListen).mockImplementation(async(sid,cfg)=>{
       if(!cfg || !('v' in cfg))return false
+      // D546: mirrors gossip-core: a full config for a pending caller pre-listen attaches to its open session.
+      const pending=sessions.get(sid)
+      if(pending && pending.awaitingRemote) return pending.attach(cfg)
       for (const channel of [cfg.own.voice, cfg.own.video]) {
         expect(Object.keys(channel.listens)).toEqual(registeredNodes.map(node => node.domain))
       }

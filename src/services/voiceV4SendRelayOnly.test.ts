@@ -56,7 +56,7 @@ function material() {
 
 type Internal = {
 	remote: Record<'voice' | 'video', { relay: NodeInfo | null }>
-	sendTo(which: 'voice', literal: Uint8Array, scope: unknown, probe: boolean, only?: NodeInfo): Promise<string>
+	sendTo(which: 'voice', literal: Uint8Array, scope: unknown, only?: NodeInfo): Promise<string>
 }
 
 function open() {
@@ -73,15 +73,15 @@ const scopeOf = () => {
 const replyWith = (body: string) => jest.fn(async () => ({ ok: true, redirected: false, text: async () => body }) as unknown as Response)
 
 describe('voice v4 send path: only the announced relay (D540 R7)', () => {
-	test.each([false, true])('target.relay outside the snapshot or empty (probe=%s): nothing is sent, unavailable', async probe => {
+	test('target.relay outside the snapshot or empty: nothing is sent, unavailable', async () => {
 		const { session, internal } = open()
 		const fetch = replyWith('{"ok":true}')
 		globalThis.fetch = fetch as unknown as typeof globalThis.fetch
 		try {
 			internal.remote.voice.relay = { domain: 'entryz', armoredPublicKey: keyFor('entryz') }
-			expect(await internal.sendTo('voice', new Uint8Array(12), scopeOf(), probe)).toBe('unavailable')
+			expect(await internal.sendTo('voice', new Uint8Array(12), scopeOf())).toBe('unavailable')
 			internal.remote.voice.relay = null
-			expect(await internal.sendTo('voice', new Uint8Array(12), scopeOf(), probe)).toBe('unavailable')
+			expect(await internal.sendTo('voice', new Uint8Array(12), scopeOf())).toBe('unavailable')
 			expect(mockSealedFor).toEqual([])
 			expect(fetch).not.toHaveBeenCalled()
 		} finally { await session.stop(false) }
@@ -94,7 +94,7 @@ describe('voice v4 send path: only the announced relay (D540 R7)', () => {
 		try {
 			const relay = nodes[1]
 			internal.remote.voice.relay = relay
-			expect(await internal.sendTo('voice', new Uint8Array(12), scopeOf(), false)).toBe('accepted')
+			expect(await internal.sendTo('voice', new Uint8Array(12), scopeOf())).toBe('accepted')
 			expect(mockSealedFor).toEqual([keyFor('entryb')])
 			expect(internal.remote.voice.relay).toBe(relay)
 			expect(fetch).toHaveBeenCalledTimes(1)
@@ -108,7 +108,7 @@ describe('voice v4 send path: only the announced relay (D540 R7)', () => {
 		try {
 			const relay = nodes[0]
 			internal.remote.voice.relay = relay
-			expect(await internal.sendTo('voice', new Uint8Array(12), scopeOf(), false)).toBe('unavailable')
+			expect(await internal.sendTo('voice', new Uint8Array(12), scopeOf())).toBe('unavailable')
 			expect(mockSealedFor).toEqual([keyFor('entrya')])
 			expect(internal.remote.voice.relay).toBe(relay)
 		} finally { await session.stop(false) }
@@ -119,7 +119,7 @@ describe('voice v4 send path: only the announced relay (D540 R7)', () => {
 		globalThis.fetch = replyWith('{"ok":false,"error":"voice_temp_reused"}') as unknown as typeof globalThis.fetch
 		try {
 			internal.remote.voice.relay = nodes[2]
-			expect(await internal.sendTo('voice', new Uint8Array(12), scopeOf(), false)).toBe('refused')
+			expect(await internal.sendTo('voice', new Uint8Array(12), scopeOf())).toBe('refused')
 			expect(mockSealedFor).toEqual([keyFor('entryc')])
 		} finally { await session.stop(false) }
 	})
@@ -130,8 +130,10 @@ describe('voice v4 send path: only the announced relay (D540 R7)', () => {
 		globalThis.fetch = fetch as unknown as typeof globalThis.fetch
 		try {
 			internal.remote.voice.relay = null
-			expect(await internal.sendTo('voice', new Uint8Array(12), scopeOf(), true, nodes[2])).toBe('accepted')
+			expect(await internal.sendTo('voice', new Uint8Array(12), scopeOf(), nodes[2])).toBe('accepted')
 			expect(mockSealedFor).toEqual([keyFor('entryc')])
+			// D546 (F7): a successful send to an explicit relay never rewrites the handle (target.relay stays as it was).
+			expect(internal.remote.voice.relay).toBeNull()
 			expect(fetch).toHaveBeenCalledTimes(1)
 		} finally { await session.stop(false) }
 	})

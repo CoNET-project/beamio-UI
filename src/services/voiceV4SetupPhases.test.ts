@@ -149,14 +149,14 @@ describe('B6 §5 step 5: ready goes only to the announced relay', () => {
     const relayA = s.remote.voice.relay
     s.sendTo = jest.fn(async () => 'accepted')
     expect(await s.readyProbe('voice', liveScope())).toBe(true)
-    expect(s.sendTo.mock.calls[0][4]).toBe(relayA)
+    expect(s.sendTo.mock.calls[0][3]).toBe(relayA)
   })
 
   it('sendRound offers the ready to the given relay only, never the blind node list', async () => {
     const s = makeSession('caller', 'RELAY-A')
     const relayA = s.remote.voice.relay
     s.post = jest.fn(async () => 'missing')
-    expect(await s.sendTo('voice', new Uint8Array(4), liveScope(), true, relayA)).toBe('missing')
+    expect(await s.sendTo('voice', new Uint8Array(4), liveScope(), relayA)).toBe('missing')
     expect(s.post).toHaveBeenCalledTimes(1)
     expect(s.post.mock.calls[0][1]).toBe(relayA)
   })
@@ -179,14 +179,14 @@ describe('B6 §5 step 5: ready goes only to the announced relay', () => {
       .mockResolvedValueOnce('accepted')
     expect(await s.readyProbe('voice', liveScope())).toBe(true)
     expect(s.sendTo).toHaveBeenCalledTimes(2)
-    expect(s.sendTo.mock.calls.every((c: unknown[]) => c[4] === relayA)).toBe(true)
+    expect(s.sendTo.mock.calls.every((c: unknown[]) => c[3] === relayA)).toBe(true)
   })
 
   it('a send with the peer relay known is posted only to that relay, never another node (B6 §6)', async () => {
     const s = makeSession('caller', 'RELAY-A')
     const relayA = s.remote.voice.relay
     s.post = jest.fn(async () => 'missing')
-    const outcome = await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot, false)
+    const outcome = await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot)
     expect(outcome).toBe('missing')
     expect(s.post.mock.calls.length).toBeGreaterThan(0)
     expect(s.post.mock.calls.every((c: unknown[]) => (c[1] as { domain: string }).domain === relayA.domain)).toBe(true)
@@ -200,7 +200,7 @@ describe('B6 §5 step 5: ready goes only to the announced relay', () => {
       .mockResolvedValueOnce('missing')
       .mockResolvedValueOnce('missing')
       .mockResolvedValueOnce('accepted')
-    for (let i = 0; i < 3; i++) await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot, false)
+    for (let i = 0; i < 3; i++) await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot)
     expect(s.post.mock.calls.length).toBe(3)
     expect(s.post.mock.calls.every((c: unknown[]) => (c[1] as { domain: string }).domain === relayA.domain)).toBe(true)
     expect(s.remote.voice.relay.domain).toBe(relayA.domain)
@@ -229,8 +229,8 @@ describe('B6 §5 step 5: ready goes only to the announced relay', () => {
     s.post = jest.fn()
       .mockResolvedValueOnce('unavailable')
       .mockResolvedValueOnce('accepted')
-    await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot, false)
-    await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot, false)
+    await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot)
+    await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot)
     expect(s.post.mock.calls.every((c: unknown[]) => (c[1] as { domain: string }).domain === relayA.domain)).toBe(true)
     expect(s.remote.voice.relay.domain).toBe(relayA.domain)
     expect(candidates.mock.calls.some((c: unknown[]) => c[1] === '')).toBe(false)
@@ -283,9 +283,9 @@ describe('B6 §5 step 5 and §6: a refused send never changes the node', () => {
     const relayA = s.remote.voice.relay
     const candidates = jest.spyOn(s, 'candidates')
     s.post = jest.fn(async () => 'refused')
-    expect(await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot, false)).toBe('refused')
+    expect(await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot)).toBe('refused')
     expect(s.remote.voice.relay).toBe(relayA)
-    expect(await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot, false)).toBe('refused')
+    expect(await s.sendRound('voice', new Uint8Array(4), liveScope(), s.routeSnapshot)).toBe('refused')
     expect(s.post.mock.calls.length).toBe(2)
     expect(s.post.mock.calls.every((c: unknown[]) => (c[1] as { domain: string }).domain === 'RELAY-A')).toBe(true)
     expect(candidates.mock.calls.some((c: unknown[]) => c[1] === '')).toBe(false)

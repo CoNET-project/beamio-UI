@@ -88,6 +88,17 @@ export function acceptBrowserVoiceTerminal(event: VoiceV4Terminal): boolean {
 }
 
 /**
+ * D546 (F7): the page has verified an after-connect peer end (four conditions, voiceCallSession). It ends the bound browser
+ * call as an authenticated peer end. The shell never reaches this path (its host owns the terminal). False for any other call.
+ */
+export function endBrowserVoiceCallByPeerEnd(callId: string, sessionId: string): boolean {
+	const call = current
+	const id = call?.identity
+	if (!call || !id || id.callId !== callId || id.sessionId !== sessionId) return false
+	return finishBrowserVoiceCall(call.lease, {cause: 'authenticated_peer_end', notifyPeer: false, status: 'ended'})
+}
+
+/**
  * J1025 一: records the worker's voiceV4Active for the bound call only (same identity checks as the terminal path).
  * Returns false, and records nothing, for any other call or generation.
  */

@@ -1,5 +1,5 @@
 import { BrowserChatHost, BrowserChatOutlet } from '@/components/BrowserChatHost'
-import { closeBrowserVoiceCall, isBrowserVoiceCallActive, switchBrowserVoiceAccount } from '@/services/browserVoiceCallLifecycle'
+import { closeBrowserVoiceCall, endBrowserVoiceCallByPeerEnd, isBrowserVoiceCallActive, switchBrowserVoiceAccount } from '@/services/browserVoiceCallLifecycle'
 import { accountPgpKeyIds, switchVoiceV4RecipientAccount } from '@/services/voiceV4RecipientKeys'
 import { cachedOwnPgpPublic } from '@/services/ownPgpPublic'
 import { isUnknownVoiceProtocolChatType, isV4VoiceSignalText } from '@/utils/voiceCallSignal'
@@ -193,7 +193,7 @@ import { callAllowed } from '@/services/callCapability'
 import { mapServerError } from '@/locale/mapServerError'
 import { installPwaLifecycleRecovery } from '@/utils/pwaLifecycleRecovery'
 import { clearConnectedCallIfMatches, installNativeCallHangupWatcher, handleShellNativeCallHangup } from '@/utils/nativeCallHangup'
-import { INCOMING_VOICE_OFFER_AVAILABLE, voiceCallOfferRingingUntil, verifiedVoiceSignalFromLine, verifiedPreconnectCancelFromLine, verifiedOffersInBatch, batchOfferLookup, exactIncomingVoiceOffer, preconnectCancelRecordStatus, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberedRingingV4Offers, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
+import { INCOMING_VOICE_OFFER_AVAILABLE, voiceCallOfferRingingUntil, verifiedVoiceSignalFromLine, verifiedPreconnectCancelFromLine, verifiedAfterConnectEndFromLine, verifiedOffersInBatch, batchOfferLookup, exactIncomingVoiceOffer, preconnectCancelRecordStatus, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberedRingingV4Offers, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
 import { isSilentBusyLine } from '@/utils/voiceSilentBusy'
 
 /** bounds on the start path's side calls. A stalled call falls back and the start goes on (the UI is already shown). */
@@ -2601,10 +2601,19 @@ function AppShell() {
 					isActive: (callId, sessionId) => connectedForCancel(callId, sessionId, findPhoneCallByIds(Array.isArray(profile.phoneCalls) ? profile.phoneCalls : [], { callId, sessionId })),
 				})
 				: null
+			// D546 (F7, Chat call protocol §5A): on the browser an ACTIVE call also ends on the four-condition plaintext voice_end_v1.
+			// The shell never takes this path; its host owns the terminal.
+			const afterConnectEnd = !protectedVoice && looksLikeVoiceSignal && !isCashTreesNativeWebView()
+				? verifiedAfterConnectEndFromLine(JSON.stringify({ text: msg.text, signMessage: msg.signMessage, from: msg.from }), {
+					localAddress: corpusAccountOf(profile),
+					offerFor: batchOfferFor,
+					isActive: (callId, sessionId) => isBrowserVoiceCallActive(callId, sessionId),
+				})
+				: null
 			const verifiedVoice = protectedVoice
 				? protectedVoice as unknown as VoiceCallSignal
 				: looksLikeVoiceSignal
-					? (preconnectCancel ?? verifiedVoiceSignalFromLine(JSON.stringify({ text: msg.text, signMessage: msg.signMessage, from: msg.from })))
+					? (preconnectCancel ?? afterConnectEnd ?? verifiedVoiceSignalFromLine(JSON.stringify({ text: msg.text, signMessage: msg.signMessage, from: msg.from })))
 					: null
 			// An offer must pass its channel auth and temporary PGP fingerprint checks before a ring or UI identity appears.
 			const voiceV4OfferValid = verifiedVoice?.type !== 'voice_call_offer_v1' ||
@@ -2617,7 +2626,7 @@ function AppShell() {
 				}
 			}
 			const isV4Voice = verifiedVoice?.proto === 4
-			const unprotectedV4Callback = isV4Voice && verifiedVoice.type !== 'voice_call_offer_v1' && !protectedVoice && !preconnectCancel
+			const unprotectedV4Callback = isV4Voice && verifiedVoice.type !== 'voice_call_offer_v1' && !protectedVoice && !preconnectCancel && !afterConnectEnd
 			if (protectedV4?.kind === 'rejected' || ((looksLikeVoiceSignal || protectedVoice) &&
 				(!verifiedVoice || !voiceV4OfferValid || unprotectedV4Callback || !V4_RELAY_INTEROP_READY))) {
 				console.warn('[addNewMessage] voice signal dropped: no verified chat envelope')
@@ -2943,15 +2952,17 @@ function AppShell() {
 				) {
 					// The retained offer is read before any effect below can forget it (Chat call protocol §5A record class).
 					const retainedCancelOffer = preconnectCancel ? batchOfferFor(signal.callId, signal.sessionId) : null
-					// Once connected, only authenticated media hangup may end the peer call.
+					// Once connected, only authenticated media hangup may end the peer call, or the four-condition F7 end below.
 					const endRow = findPhoneCallByIds(Array.isArray(profile.phoneCalls) ? profile.phoneCalls : [], {
 						callId: signal.callId, sessionId: signal.sessionId,
 					})
-					if (connectedForCancel(signal.callId, signal.sessionId, endRow)) {
+					if (connectedForCancel(signal.callId, signal.sessionId, endRow) && !afterConnectEnd) {
 						if (isV4Voice) consumeV4Voice()
 						else recordDroppedLine(inboundLists, raw)
 						continue
 					}
+					// D546 (F7): the browser call ends as an authenticated peer end (no uplink; the shell never gets here).
+					if (afterConnectEnd) endBrowserVoiceCallByPeerEnd(signal.callId, signal.sessionId)
 					// The peer ended the call: a later native hang-up for these handles is a no-op (v66 §73).
 					clearConnectedCallIfMatches(signal.callId, signal.sessionId)
 					markVoiceCallTerminal(signal.callId, signal.sessionId)

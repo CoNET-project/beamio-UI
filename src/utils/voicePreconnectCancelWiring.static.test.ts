@@ -91,7 +91,13 @@ describe('accept-to-active window (J1017, J1025): the connected gate and the pee
 			expect(app).toContain("import { nativeV4WasActivated, nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'")
 	})
 	test('the connected gate that drops a peer end also reads the active signal, not the row alone', () => {
-		expect(app).toContain('if (connectedForCancel(signal.callId, signal.sessionId, endRow)) {')
+		// D546 (F7): the drop carries one exception, the four-condition after-connect end (afterConnectEnd), which the browser page ends.
+		expect(app).toContain('if (connectedForCancel(signal.callId, signal.sessionId, endRow) && !afterConnectEnd) {')
+	})
+	test('D546 (F7): the after-connect end is verified only on the browser, by the four-condition verifier, and ends the browser call', () => {
+		expect(app).toContain('verifiedAfterConnectEndFromLine(JSON.stringify(')
+		expect(app).toContain('!isCashTreesNativeWebView()')
+		expect(app).toContain('if (afterConnectEnd) endBrowserVoiceCallByPeerEnd(signal.callId, signal.sessionId)')
 	})
 	test('either party verifies the peer cancel against its own retained offer (caller or callee, J1017)', () => {
 		expect(app).toContain('retainedV4OfferForCall(callId, sessionId)')

@@ -1654,7 +1654,8 @@ export class GossipCore {
 	async startVoiceListen(sessionId: string, call?: VoiceCallV3Config | VoiceCallV4Config): Promise<boolean> {
 		if (call && 'v' in call && call.v === 4) {
 			if (this.voiceV4?.cfg.callId===call.callId && this.voiceV4.cfg.own.voice.sid===sessionId)
-				return this.voiceV4.reconnect(call)
+				// D546: the accept's full config completes a caller pre-listen; otherwise this is a reconnect.
+				return this.voiceV4.awaitingRemote ? this.voiceV4.attach(call) : this.voiceV4.reconnect(call)
 			if (!this.wallet || sessionId !== call.own.voice.sid || this.paused) return false
 			const wallet = this.wallet
 			try {

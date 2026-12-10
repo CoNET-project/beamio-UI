@@ -79,7 +79,8 @@ function fakeOffer(): Record<string, unknown> {
 	return {
 		type: 'voice_call_offer_v1', proto: 4, callId: CALL_ID, sessionId: SESSION_ID,
 		from: CALLER.toLowerCase(), to: PEER, createdAt, expiresAt: createdAt + 900_000, timestamp: createdAt,
-		cv: { sid: 'ee'.repeat(16) }, cV: { sid: 'ff'.repeat(16) },
+		// D546: each prepared channel carries its temporary address; the caller's own pay is signed for it.
+		cv: { sid: 'ee'.repeat(16), temp: '0x' + '33'.repeat(20) }, cV: { sid: 'ff'.repeat(16), temp: '0x' + '44'.repeat(20) },
 	}
 }
 
@@ -98,6 +99,8 @@ function controllerWith(onEndedAfterOffer?: (offer: { callId: string; sessionId:
 beforeEach(() => {
 	// resetMocks is on: the ephemeral-key store answers every forget, on the accept path and the end path.
 	;(browserVoiceEphemeralV4.forget as jest.Mock).mockResolvedValue(undefined)
+	// D546: the caller's own cv/cV pre-listen must reach voice_ready before the offer is sent; this stub reports both ready.
+	;(startWorkerVoiceListen as jest.Mock).mockResolvedValue(true)
 })
 
 describe('callee: the decline control is sent with NoPush', () => {
