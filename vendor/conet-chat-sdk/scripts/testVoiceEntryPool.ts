@@ -214,16 +214,17 @@ async function outOfOrder(useBand: boolean, callSeed: number): Promise<number> {
 	const pool = new VoiceEntryPool<Node>(picker, rand)
 	const arrivals: Array<{ at: number; seq: number }> = []
 	for (let seq = 0; seq < 750; seq += 1) {
+		const nowMs = seq * 80
 		let domain: string
 		if (useBand) {
-			const node = await pool.next(new Set())
+			const node = await pool.next(new Set(), nowMs)
 			domain = node!.domain
 		} else {
 			domain = universe[Math.floor(rand() * universe.length)].domain
 		}
 		const post = means[domain] + (rand() * 40 - 20)
-		if (useBand) pool.record(domain, post, true)
-		arrivals.push({ at: seq * 80 + post, seq })
+		if (useBand) pool.record(domain, post, true, 200, true, null, false, nowMs)
+		arrivals.push({ at: nowMs + post, seq })
 	}
 	arrivals.sort((a, b) => a.at - b.at)
 	let ooo = 0
