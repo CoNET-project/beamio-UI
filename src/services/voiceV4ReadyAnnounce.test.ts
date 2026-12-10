@@ -56,6 +56,8 @@ function makeSession(active: boolean): Harness {
   s.routeSnapshot = { entries: [node('RELAY-A'), node('RELAY-B')], blockNumber: 1, blockHash: '0x', revoked: new AbortController().signal }
   s.excludedDomains = new Set(['mailbox-x'])
   s.announcedSeq = 0
+  // R3-P1: the relays the peer announced (keyID labels of its relayArmor in the signed offer or accept).
+  s.remoteLabel = { voice: 'RELAY-A', video: 'RELAY-B' }
   const scope = { current: () => true, abort: jest.fn(), deadline }
   s.setupScope = active ? null : scope
   const refresh = jest.fn(async () => undefined)
@@ -84,11 +86,11 @@ async function deliver(h: Harness, which: 'voice' | 'video', voiceRelay: string,
 }
 
 describe('B6 ready relay announcement (§14.3–14.5)', () => {
-  test('b6_invalid_announce_fails_setup_immediately: unknown relay during setup aborts the setup deadline', async () => {
+  test('b6_invalid_announce_fails_setup_immediately: a relay other than the announced one aborts the setup deadline', async () => {
     const h = makeSession(false)
     await deliver(h, 'voice', 'NO-SUCH-RELAY', 'RELAY-B', 1)
-    expect(h.refresh).toHaveBeenCalledTimes(1)
-    expect(h.refresh).toHaveBeenCalledWith(h.scope)
+    // R3-P1: the mismatch is decided against the announced keyID alone; no table refresh is needed.
+    expect(h.refresh).not.toHaveBeenCalled()
     expect(h.scope.abort).toHaveBeenCalledTimes(1)
     expect(h.s.remote.voice.relay).toBeNull()
     expect(h.s.readySeen.size).toBe(0)
@@ -106,7 +108,24 @@ describe('B6 ready relay announcement (§14.3–14.5)', () => {
     expect(h.s.emitTerminal).not.toHaveBeenCalled()
   })
 
-  test('b6_valid_reannounce_never_rewrites_the_handle (D546 F7): a later valid announcement keeps the adopted relays', async () => {
+  test('r3p1_ready_relay_must_equal_the_announced_keyid: known nodes in the wrong place are an invalid announcement', async () => {
+    const h = makeSession(false)
+    await deliver(h, 'voice', 'RELAY-B', 'RELAY-A', 1)
+    expect(h.scope.abort).toHaveBeenCalledTimes(1)
+    expect(h.s.remote.voice.relay).toBeNull()
+    expect(h.s.readySeen.size).toBe(0)
+  })
+
+  test('r3p1_ready_equal_to_the_announced_keyid_is_adopted_case_insensitively', async () => {
+    const h = makeSession(false)
+    await deliver(h, 'voice', 'RELAY-A', 'RELAY-B', 1)
+    expect(h.scope.abort).not.toHaveBeenCalled()
+    expect(h.s.remote.voice.relay.domain).toBe('RELAY-A')
+    expect(h.s.remote.video.relay.domain).toBe('RELAY-B')
+    expect(h.s.readySeen.size).toBe(1)
+  })
+
+  test('b6_valid_reannounce_never_rewrites_the_handle (D546 F7): a later ready naming other relays is ignored', async () => {
     const h = makeSession(true)
     await deliver(h, 'voice', 'RELAY-A', 'RELAY-B', 1)
     expect(h.s.remote.voice.relay.domain).toBe('RELAY-A')
@@ -119,6 +138,7 @@ describe('B6 ready relay announcement (§14.3–14.5)', () => {
 
   test('b6_refresh_once_counts_in_setup_deadline: one refresh inside the setup scope, then the relay is accepted', async () => {
     const h = makeSession(false)
+    h.s.remoteLabel = { voice: 'NEW-RELAY', video: 'RELAY-B' }
     h.refresh.mockImplementation(async () => {
       h.s.routeSnapshot = { ...h.s.routeSnapshot, entries: [...h.s.routeSnapshot.entries, node('NEW-RELAY')] }
     })

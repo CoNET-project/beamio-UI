@@ -63,30 +63,32 @@ class MemorySocket extends EventEmitter {
 test('two V4 Worker sessions use original SI listen/chunk handlers through route-wrapped HTTP/SSE',async()=>{
   const caller=new Wallet('0x'+'11'.repeat(32)),callee=new Wallet('0x'+'22'.repeat(32))
   const callerStore=createBrowserVoiceEphemeralV4(),calleeStore=createBrowserVoiceEphemeralV4()
-  const offer=await createOfferV4(caller,callee.address,callerStore)
   const keys=await Promise.all(fixtures.keys.slice(0,3).map(async f=>{
     const pub=await readKey({armoredKey:f.publicKey})
-    return {domain:pub.getKeyIDs()[0].toHex().toUpperCase(),publicKey:f.publicKey,privateKey:await readPrivateKey({armoredKey:f.privateKey}),si:originalSi()}
+    // The node domain is the keyID of the encryption subkey (the registry rule), which is what a relayArmor announces.
+    return {domain:(await pub.getEncryptionKey()).getKeyID().toHex().toUpperCase(),publicKey:f.publicKey,privateKey:await readPrivateKey({armoredKey:f.privateKey}),si:originalSi()}
   }))
-  // B6 §5 step 2: the accept names the relays the callee listens at (real registered node labels).
-  const accept=await createAcceptV4(callee,offer,calleeStore,{ev:keys[0].domain,eV:keys[1].domain})
+  // R3-P1: the caller announces keys[2] (voice) and keys[0] (video) as its receiving relays, the callee keys[0] and keys[1]; each
+  // side announces the public key, and the Worker is handed the keyID label derived from it (the registered node domain).
+  const offer=await createOfferV4(caller,callee.address,callerStore,{cv:keys[2].publicKey,cV:keys[0].publicKey})
+  const accept=await createAcceptV4(callee,offer,calleeStore,{ev:keys[0].publicKey,eV:keys[1].publicKey})
   const registeredNodes=keys.map(k=>({domain:k.domain,armoredPublicKey:k.publicKey,ip_addr:'127.0.0.1',region:'test',nftNumber:0} as NodeInfo))
   const invalidNodes=['outside.example/collect?', 'ENTRY@OUTSIDE', 'ENTRY:443', 'entrée', 'ENTRY%2f', 'XN--bcher-kva']
     .map(domain => ({ ...registeredNodes[0], domain }))
   const nodes=[...invalidNodes, ...registeredNodes]
-  const withListens=async(ch:V4Channel,pay:V4Pay,store:ReturnType<typeof createBrowserVoiceEphemeralV4>):Promise<VoiceV4RuntimeChannel>=>{
+  const withListens=async(ch:V4Channel,pay:V4Pay,store:ReturnType<typeof createBrowserVoiceEphemeralV4>,relay:string):Promise<VoiceV4RuntimeChannel>=>{
     const listens:VoiceV4RuntimeChannel['listens']={}
     for(const k of keys)listens[k.domain]=await buildVoiceV4Listen(ch,pay,accept.from,k.domain,store)
-    return {...ch,listens}
+    return {...ch,relay,listens}
   }
   const uiA=webcrypto.getRandomValues(new Uint8Array(32)),uiB=webcrypto.getRandomValues(new Uint8Array(32))
   const b64=(v:Uint8Array)=>Buffer.from(v).toString('base64')
   const callerCfg:VoiceCallV4Config={v:4,callId:offer.callId,sessionId:offer.sessionId,setupDeadline:Date.now()+60_000,role:'caller',self:offer.from,peer:accept.from,uiKey:b64(uiA),
-    own:{voice:await withListens(offer.cv,accept.cv_pay,callerStore),video:await withListens(offer.cV,accept.cV_pay,callerStore)},
-    remote:{voice:accept.ev,video:accept.eV},avoidRoutes:[]}
+    own:{voice:await withListens(offer.cv,accept.cv_pay,callerStore,keys[2].domain),video:await withListens(offer.cV,accept.cV_pay,callerStore,keys[0].domain)},
+    remote:{voice:{...accept.ev,relay:keys[0].domain},video:{...accept.eV,relay:keys[1].domain}},avoidRoutes:[]}
   const calleeCfg:VoiceCallV4Config={v:4,callId:offer.callId,sessionId:offer.sessionId,setupDeadline:Date.now()+60_000,role:'callee',self:accept.from,peer:offer.from,uiKey:b64(uiB),
-    own:{voice:await withListens(accept.ev,accept.ev_pay,calleeStore),video:await withListens(accept.eV,accept.eV_pay,calleeStore)},
-    remote:{voice:offer.cv,video:offer.cV},avoidRoutes:[]}
+    own:{voice:await withListens(accept.ev,accept.ev_pay,calleeStore,keys[0].domain),video:await withListens(accept.eV,accept.eV_pay,calleeStore,keys[1].domain)},
+    remote:{voice:{...offer.cv,relay:keys[2].domain},video:{...offer.cV,relay:keys[0].domain}},avoidRoutes:[]}
   const testInner=await encryptOpaqueVoiceCommand(callerCfg.own.voice.listens[keys[0].domain],keys[0].publicKey)
   expect(await wrapArmorToEntryRoute(testInner,keys[1].publicKey)).toContain('BEGIN PGP MESSAGE')
   const receivedA:VoiceFrame[]=[],receivedB:VoiceFrame[]=[]
@@ -245,7 +247,8 @@ test('two V4 Worker sessions use original SI listen/chunk handlers through route
       const pending=sessions.get(sid)
       if(pending && pending.awaitingRemote) return pending.attach(cfg)
       for (const channel of [cfg.own.voice, cfg.own.video]) {
-        expect(Object.keys(channel.listens)).toEqual(registeredNodes.map(node => node.domain))
+        // R3-P1: only the relay the channel announced gets a listen.
+        expect(Object.keys(channel.listens)).toEqual([channel.relay])
       }
       const wallet=cfg.role==='caller'?caller:callee
       const session=new VoiceV4Session(cfg,nodes,wallet.address,s=>wallet.signMessage(s),f=>ctlFrames[cfg.role].push(f), acceptBrowserVoiceTerminal)

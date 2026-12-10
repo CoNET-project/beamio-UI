@@ -81,23 +81,24 @@ type Fixture = {
 async function buildFixture(): Promise<Fixture> {
   const caller=new Wallet('0x'+'11'.repeat(32)),callee=new Wallet('0x'+'22'.repeat(32))
   const callerStore=createBrowserVoiceEphemeralV4(),calleeStore=createBrowserVoiceEphemeralV4()
-  const offer=await createOfferV4(caller,callee.address,callerStore)
   const keys=await Promise.all(fixtures.keys.slice(0,3).map(async f=>{
     const pub=await readKey({armoredKey:f.publicKey})
     return {domain:pub.getKeyIDs()[0].toHex().toUpperCase(),publicKey:f.publicKey,privateKey:await readPrivateKey({armoredKey:f.privateKey})}
   }))
-  // The accept names the relays the callee listens at, so the callee's own voice is pinned to keys[0].
-  const accept=await createAcceptV4(callee,offer,calleeStore,{ev:keys[0].domain,eV:keys[1].domain})
+  // R3-P1: the offer announces the caller's relays (keys[2], keys[0]) and the accept the callee's (keys[0], keys[1]) as public keys;
+  // the callee's own voice is pinned to keys[0].
+  const offer=await createOfferV4(caller,callee.address,callerStore,{cv:keys[2].publicKey,cV:keys[0].publicKey})
+  const accept=await createAcceptV4(callee,offer,calleeStore,{ev:keys[0].publicKey,eV:keys[1].publicKey})
   const nodes=keys.map(k=>({domain:k.domain,armoredPublicKey:k.publicKey,ip_addr:'127.0.0.1',region:'test',nftNumber:0} as NodeInfo))
-  const withListens=async(ch:V4Channel,pay:V4Pay):Promise<VoiceV4RuntimeChannel>=>{
+  const withListens=async(ch:V4Channel,pay:V4Pay,relay:string):Promise<VoiceV4RuntimeChannel>=>{
     const listens:VoiceV4RuntimeChannel['listens']={}
     for(const k of keys)listens[k.domain]=await buildVoiceV4Listen(ch,pay,accept.from,k.domain,calleeStore)
-    return {...ch,listens}
+    return {...ch,relay,listens}
   }
   const uiKey=Buffer.from(webcrypto.getRandomValues(new Uint8Array(32))).toString('base64')
   const calleeCfg:VoiceCallV4Config={v:4,callId:offer.callId,sessionId:offer.sessionId,setupDeadline:Date.now()+60_000,role:'callee',self:accept.from,peer:offer.from,uiKey,
-    own:{voice:await withListens(accept.ev,accept.ev_pay),video:await withListens(accept.eV,accept.eV_pay)},
-    remote:{voice:offer.cv,video:offer.cV},avoidRoutes:[]}
+    own:{voice:await withListens(accept.ev,accept.ev_pay,keys[0].domain),video:await withListens(accept.eV,accept.eV_pay,keys[1].domain)},
+    remote:{voice:{...offer.cv,relay:keys[2].domain},video:{...offer.cV,relay:keys[0].domain}},avoidRoutes:[]}
   return {callee,calleeCfg,nodes,keys}
 }
 

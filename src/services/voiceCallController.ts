@@ -12,6 +12,7 @@ import { createVoiceSessionKey, type VoiceCallSignal } from '@/utils/voiceCallSe
 import { sendMessage, sendVoiceV4Offer, getOwnMailboxRouteArmor } from '@/services/chat'
 import { isCashTreesNativeWebView } from '@/utils/cashTreesNativeNfc'
 import { buildVoiceV4Listen } from './voiceV4Relay'
+import { relayLabelOfArmor } from './voiceV4RelayKey'
 import { createNativeVoiceV4Offer, nativeV4HostRuntimeReady } from './nativeVoiceV4Handoff'
 import { nativeVoiceV4Bridge } from './nativeVoiceV4Bridge'
 import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
@@ -210,19 +211,27 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			: {voice:accept!.ev_pay,video:accept!.eV_pay}
 		const remote = prelisten ? {voice:unknownRemote(),video:unknownRemote()}
 			: role === 'caller' ? {voice:accept!.ev,video:accept!.eV} : {voice:offer.cv,video:offer.cV}
-		const withListens = async (ch:V4Channel, authorization:V4Pay):Promise<VoiceV4RuntimeChannel> => {
-			const listens: VoiceV4RuntimeChannel['listens']={}
-			for (const relay of relays) {
-				try { listens[relay.domain] = await buildVoiceV4Listen(ch,authorization,self,relay.domain,store) }
-				catch { /* A missing signature cannot authorize this relay. */ }
-			}
-			if (!Object.keys(listens).length) throw new Error('voice_listen_sign_failed')
-			return {...ch,listens}
+		// R3-P1: each channel's relay is the one its owner announced as a public key; the page turns it into the keyID label the Worker uses.
+		const labelOf = async (ch: V4Channel): Promise<string> => {
+			const label = await relayLabelOfArmor(ch.relayArmor)
+			if (!label) throw new Error('voice_relay_armor_invalid')
+			return label
 		}
+		const withListens = async (ch:V4Channel, authorization:V4Pay):Promise<VoiceV4RuntimeChannel> => {
+			const label = await labelOf(ch)
+			const announced = [...relays, ...allowedNodes].find(node => node.domain.toLowerCase() === label.toLowerCase())
+			if (!announced) throw new Error('voice_relay_missing')
+			const listens: VoiceV4RuntimeChannel['listens']={}
+			try { listens[announced.domain] = await buildVoiceV4Listen(ch,authorization,self,announced.domain,store) }
+			catch { /* A missing signature cannot authorize this relay. */ }
+			if (!Object.keys(listens).length) throw new Error('voice_listen_sign_failed')
+			return {...ch,relay:label,listens}
+		}
+		const labeled = async (ch: V4Channel): Promise<V4Channel> => prelisten ? ch : {...ch,relay:await labelOf(ch)}
 		return {v:4,callId:offer.callId,sessionId:offer.sessionId,
 			setupDeadline:Math.min(offer.expiresAt,role==='caller'?offer.createdAt+60_000:Date.now()+60_000),role,
 			self,peer,uiKey:toB64(uiKey),own:{voice:await withListens(own.voice,pay.voice),video:await withListens(own.video,pay.video)},
-			remote,avoidRoutes:[ownRoute,options.peerRoute],...(prelisten ? {prelisten:true as const} : {})}
+			remote:{voice:await labeled(remote.voice),video:await labeled(remote.video)},avoidRoutes:[ownRoute,options.peerRoute],...(prelisten ? {prelisten:true as const} : {})}
 	}
 
 	/** D546 caller pre-listen: the own cv and cV listens open before the offer is sent (the caller's own relays and pay). */
@@ -247,7 +256,10 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		let offer: V4Offer | null=null
 		if(native) offer=await createNativeVoiceV4Offer(options.peerEoa.toLowerCase(),nativeEoa)
 		else {
-			try { offer=await createOfferV4(cachedWallet(options.privateKey),options.peerEoa,browserVoiceEphemeralV4) }
+			// R3-P1: the caller's receiving relays are chosen first; the offer announces their public keys and the pre-listen opens exactly there.
+			const picked = pickVoiceV4Nodes(allowedNodes, ownRoute, options.peerRoute)
+			try { offer=await createOfferV4(cachedWallet(options.privateKey),options.peerEoa,browserVoiceEphemeralV4,
+				{cv:picked[0].armoredPublicKey,cV:picked[1].armoredPublicKey}) }
 			catch { return null }
 		}
 		if (!offer) return null
@@ -297,7 +309,9 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			if (!pre || !activeSessionKey) return null
 			// D546: the accept supplies only the callee's remote channels and receiving relays; the caller's own listens stay as pre-listened.
 			const cfg: VoiceCallV4Config = {v:4,callId:pre.callId,sessionId:pre.sessionId,setupDeadline:pre.setupDeadline,role:pre.role,
-				self:pre.self,peer:pre.peer,uiKey:pre.uiKey,own:pre.own,remote:{voice:verified.ev,video:verified.eV},avoidRoutes:pre.avoidRoutes}
+				self:pre.self,peer:pre.peer,uiKey:pre.uiKey,own:pre.own,avoidRoutes:pre.avoidRoutes,
+				remote:{voice:{...verified.ev,relay:await relayLabelOfArmor(verified.ev.relayArmor) ?? undefined},
+					video:{...verified.eV,relay:await relayLabelOfArmor(verified.eV.relayArmor) ?? undefined}}}
 			if (activeSignal !== offer) return null
 			activeAccept=verified
 			if (!await startWorkerVoiceListen(cfg.own.voice.sid,cfg) || activeSignal !== offer) return null
@@ -315,12 +329,12 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		let created: V4Accept | null = null
 		try {
 			const verified=offer as V4Offer
-			// B6: accept carries this callee's receiving relay for ev and eV (node table, uppercase label).
-			// S1: an empty peerRoute must still reach createAcceptV4; missing relays give empty labels, which
-			// createAcceptV4 rejects (voice_accept_shape_invalid) and the catch below turns into a null answer.
+			// R3-P1: accept carries this callee's receiving relay public keys for ev and eV (node table, uppercase keyID = domain).
+			// S1: an empty peerRoute must still reach createAcceptV4; missing relays give empty armors, which
+			// createAcceptV4 rejects (voice_relay_armor_missing) and the catch below turns into a null answer.
 			const relays=pickVoiceV4Nodes(allowedNodes,getOwnMailboxRouteArmor() ?? "",options.peerRoute ?? "")
 			const accept=await createAcceptV4(cachedWallet(options.privateKey),verified,store,
-			{ev:(relays[0]?.domain ?? "").toUpperCase(),eV:(relays[1]?.domain ?? "").toUpperCase()})
+			{ev:relays[0]?.armoredPublicKey ?? "",eV:relays[1]?.armoredPublicKey ?? ""})
 			created=accept
 			if (ended) throw new Error('voice_answer_cancelled')
 			const key=createVoiceSessionKey()

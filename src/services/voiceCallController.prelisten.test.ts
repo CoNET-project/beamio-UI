@@ -49,7 +49,7 @@ jest.mock('./chat', () => ({
 }))
 jest.mock('../../vendor/conet-chat-sdk/dist/nodes.js', () => ({
 	conetNodeUrl: () => '',
-	pickVoiceV4Nodes: () => [{ domain: 'relay-a.example' }, { domain: 'relay-b.example' }],
+	pickVoiceV4Nodes: () => { const k = require('./__fixtures__/voiceRelayKeys'); return [0, 1].map(i => ({ domain: k.TEST_RELAY_LABELS[i].toLowerCase(), armoredPublicKey: k.TEST_RELAY_ARMORS[i] })) },
 }))
 
 import { Wallet, verifyMessage } from 'ethers'
@@ -63,6 +63,7 @@ import { buildVoiceV4Listen } from './voiceV4Relay'
 import { browserVoiceEphemeralV4 } from './voiceEphemeralV4'
 import { voicePayText } from '../../vendor/conet-chat-sdk/dist/voice-v3.js'
 import { webcrypto } from 'crypto'
+import { TEST_RELAY_ARMORS as RELAYS, TEST_RELAY_LABELS as LABELS } from './__fixtures__/voiceRelayKeys'
 
 if (typeof globalThis.crypto === 'undefined') Object.defineProperty(globalThis, 'crypto', { value: webcrypto })
 
@@ -76,8 +77,8 @@ const CV_V_SID = 'ff'.repeat(16)
 const CV_TEMP = Wallet.createRandom().address.toLowerCase()
 const CV_V_TEMP = Wallet.createRandom().address.toLowerCase()
 
-function channel(sid: string, temp: string) {
-	return { sid, key: 'a'.repeat(43) + '=', wk: 'b'.repeat(43) + '=', temp, tempPgpFpr: 'c'.repeat(40), auth: { from: CALLER, validUntil: 0, sig: '0x' }, tempPgpArmor: '' }
+function channel(sid: string, temp: string, relayArmor: string = RELAYS[0]) {
+	return { relayArmor, sid, key: 'a'.repeat(43) + '=', wk: 'b'.repeat(43) + '=', temp, tempPgpFpr: 'c'.repeat(40), auth: { from: CALLER, validUntil: 0, sig: '0x' }, tempPgpArmor: '' }
 }
 
 /** The caller's offer as createOfferV4 returns it: cv and cV prepared, no pay yet (the pay is the caller's own signature). */
@@ -86,14 +87,14 @@ function fakeOffer() {
 	return {
 		type: 'voice_call_offer_v1', proto: 4, callId: CALL_ID, sessionId: SESSION_ID,
 		from: CALLER, to: PEER, createdAt, expiresAt: createdAt + 900_000, timestamp: createdAt, sig: '0x',
-		cv: channel(CV_SID, CV_TEMP), cV: channel(CV_V_SID, CV_V_TEMP),
+		cv: channel(CV_SID, CV_TEMP, RELAYS[0]), cV: channel(CV_V_SID, CV_V_TEMP, RELAYS[1]),
 	}
 }
 
 /** The callee's accept (verification is mocked): it names the callee's receiving relays, and carries no pay for the caller. */
 function fakeAccept(offer: ReturnType<typeof fakeOffer>) {
-	const calleeEv = { ...channel('11'.repeat(16), '0x' + '33'.repeat(20)), relay: 'RELAY-A' }
-	const calleeEV = { ...channel('22'.repeat(16), '0x' + '44'.repeat(20)), relay: 'RELAY-B' }
+	const calleeEv = channel('11'.repeat(16), '0x' + '33'.repeat(20), RELAYS[2])
+	const calleeEV = channel('22'.repeat(16), '0x' + '44'.repeat(20), RELAYS[3])
 	return { type: 'voice_call_accept_v1', proto: 4, callId: offer.callId, sessionId: offer.sessionId, from: PEER, to: CALLER, ev: calleeEv, eV: calleeEV }
 }
 
@@ -171,7 +172,8 @@ describe('caller pre-listen: both listens are ready before the offer is sent', (
 		;(sendVoiceV4Offer as jest.Mock).mockImplementation(() => new Promise(() => {}))
 		const ctrl = controller()
 		void ctrl.startOutgoing()
-		await new Promise(resolve => setTimeout(resolve, 0))
+		// The relay keyIDs are read from the announced public keys first, so the pre-listen starts a few ticks later.
+		for (let i = 0; i < 200 && !(startWorkerVoiceListen as jest.Mock).mock.calls.length; i++) await new Promise(resolve => setTimeout(resolve, 5))
 		await ctrl.end(true)
 		expect(stopWorkerVoiceListen).toHaveBeenCalledWith(CV_SID, true)
 		expect(forgetWorkerVoiceCall).toHaveBeenCalledWith(CV_SID)
@@ -184,14 +186,14 @@ describe('caller pay: signed by the caller, not by the callee', () => {
 		const offer = fakeOffer()
 		await ctrl.startOutgoing()
 		const cfg = preListenCall()[1]
-		const relayA = cfg.own.voice.listens['relay-a.example']
+		const relayA = cfg.own.voice.listens[LABELS[0].toLowerCase()]
 		expect(relayA.payer).toBe(CALLER)
 		expect(relayA.pay.role).toBe('cv')
 		expect(relayA.pay.notAfter).toBe(Math.floor(offer.expiresAt / 1000))
 		expect(relayA.pay.maxBytes).toBe(0)
 		expect(relayA.pay.maxSeconds).toBe(0)
 		expect(verifyMessage(voicePayText(CV_TEMP, relayA.pay.notAfter, 0, 0), relayA.pay.sig).toLowerCase()).toBe(CALLER)
-		const videoA = cfg.own.video.listens['relay-a.example']
+		const videoA = cfg.own.video.listens[LABELS[1].toLowerCase()]
 		expect(videoA.pay.role).toBe('cV')
 		expect(verifyMessage(voicePayText(CV_V_TEMP, videoA.pay.notAfter, 0, 0), videoA.pay.sig).toLowerCase()).toBe(CALLER)
 	})
@@ -207,9 +209,9 @@ describe('caller pay: signed by the caller, not by the callee', () => {
 		expect(sid).toBe(CV_SID)
 		expect(cfg.prelisten).toBeUndefined()
 		expect(cfg.remote.voice.sid).toBe(accept.ev.sid)
-		expect(cfg.remote.voice.relay).toBe('RELAY-A')
-		expect(cfg.remote.video.relay).toBe('RELAY-B')
-		expect(cfg.own.voice.listens['relay-a.example'].payer).toBe(CALLER)
+		expect(cfg.remote.voice.relay).toBe(LABELS[2])
+		expect(cfg.remote.video.relay).toBe(LABELS[3])
+		expect(cfg.own.voice.listens[LABELS[0].toLowerCase()].payer).toBe(CALLER)
 	})
 
 	test('an accept that fails to attach returns null (the setup-failure path), and the listens stay for end() to release', async () => {

@@ -49,7 +49,7 @@ jest.mock('./chat', () => ({
 }))
 jest.mock('../../vendor/conet-chat-sdk/dist/nodes.js', () => ({
 	conetNodeUrl: () => '',
-	pickVoiceV4Nodes: () => [{ domain: 'relay-a.example' }, { domain: 'relay-b.example' }],
+	pickVoiceV4Nodes: () => { const k = require('./__fixtures__/voiceRelayKeys'); return [0, 1].map(i => ({ domain: k.TEST_RELAY_LABELS[i].toLowerCase(), armoredPublicKey: k.TEST_RELAY_ARMORS[i] })) },
 }))
 
 import { Wallet } from 'ethers'
@@ -63,6 +63,7 @@ import { browserVoiceEphemeralV4 } from './voiceEphemeralV4'
 import { releasePreconnectCancelSend, verifiedPreconnectCancelFromLine } from '@/utils/voiceCallSession'
 import { incomingCancelApplies } from './preconnectCancelSend'
 import { webcrypto } from 'crypto'
+import { TEST_RELAY_ARMORS as RELAYS } from './__fixtures__/voiceRelayKeys'
 
 // The node test environment has no global crypto; createVoiceSessionKey reads it at call time, on the accept path.
 if (typeof globalThis.crypto === 'undefined') Object.defineProperty(globalThis, 'crypto', { value: webcrypto })
@@ -80,7 +81,7 @@ function fakeOffer(): Record<string, unknown> {
 		type: 'voice_call_offer_v1', proto: 4, callId: CALL_ID, sessionId: SESSION_ID,
 		from: CALLER.toLowerCase(), to: PEER, createdAt, expiresAt: createdAt + 900_000, timestamp: createdAt,
 		// D546: each prepared channel carries its temporary address; the caller's own pay is signed for it.
-		cv: { sid: 'ee'.repeat(16), temp: '0x' + '33'.repeat(20) }, cV: { sid: 'ff'.repeat(16), temp: '0x' + '44'.repeat(20) },
+		cv: { sid: 'ee'.repeat(16), temp: '0x' + '33'.repeat(20), relayArmor: RELAYS[0] }, cV: { sid: 'ff'.repeat(16), temp: '0x' + '44'.repeat(20), relayArmor: RELAYS[1] },
 	}
 }
 
@@ -171,7 +172,7 @@ describe('callee: a call that ends while its accept is being sent', () => {
 		return {
 			type: 'voice_call_accept_v1', proto: 4, callId: CALL_ID, sessionId: SESSION_ID,
 			from: CALLER.toLowerCase(), to: PEER.toLowerCase(), createdAt, expiresAt: createdAt + 900_000, timestamp: createdAt,
-			ev: { sid: '11'.repeat(16) }, eV: { sid: '33'.repeat(16) },
+			ev: { sid: '11'.repeat(16), relayArmor: RELAYS[0] }, eV: { sid: '33'.repeat(16), relayArmor: RELAYS[1] },
 			cv_pay: {}, cV_pay: {}, ev_pay: {}, eV_pay: {},
 		}
 	}

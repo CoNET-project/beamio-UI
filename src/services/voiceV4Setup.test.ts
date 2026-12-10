@@ -157,7 +157,8 @@ test('only one authenticated media role cannot activate, and wrong role, account
 		expect(streams.size).toBe(2)
 		const control = async (which: 'voice' | 'video', signer: typeof callee, role: 0 | 1, seq: number, callId = cfg.callId) => {
 			const at = Date.now()
-			const voiceRelay = (session as unknown as { own: Record<'voice' | 'video', { relay: { domain: string } }> }).own['voice'].relay.domain.toUpperCase(), videoRelay = (session as unknown as { own: Record<'voice' | 'video', { relay: { domain: string } }> }).own['video'].relay.domain.toUpperCase()
+			// R3-P1: the peer's ready names the relays the peer announced (cfg.remote labels).
+			const voiceRelay = cfg.remote.voice.relay!.toUpperCase(), videoRelay = cfg.remote.video.relay!.toUpperCase()
 			const unsigned = { type: 'voice_channel_ready_v3', callId, sessionId: cfg.sessionId, from: cfg.peer, at, seq, voiceRelay, videoRelay }
 			const text = [
 				'CoNET voice_frame_v2', 'type:' + unsigned.type, 'callId:' + callId, 'sessionId:' + cfg.sessionId,

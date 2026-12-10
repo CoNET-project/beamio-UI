@@ -7,7 +7,9 @@ import { acceptV4Text, armorSha256, chansDigest, offerV4Text, payDigest, type V4
 const sha = (t: string) => ethers.sha256(ethers.toUtf8Bytes(t)).slice(2).toLowerCase()
 const ARMOR = '-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----'
 const FPR = 'a'.repeat(40)
+const RELAY_ARMOR = '-----BEGIN PGP PUBLIC KEY BLOCK-----\nrelay\n-----END PGP PUBLIC KEY BLOCK-----'
 const ch = (over: Partial<V4Channel> = {}): V4Channel => ({
+	relayArmor: RELAY_ARMOR,
 	sid: 'SID1', key: 'KEY1', wk: 'WK1', temp: '0xABCDEF0000000000000000000000000000000001', tempPgpFpr: FPR, tempPgpArmor: ARMOR,
 	auth: { from: '0x1111111111111111111111111111111111111111', validUntil: 1800000900000, sig: '0x00' },
 	...over,
@@ -23,8 +25,8 @@ describe('voice protocol v4 digests and canonical texts (v101 §108)', () => {
 		const a = ch()
 		const b = ch({ sid: 'SID2', tempPgpArmor: undefined, tempPgpFpr: '' })
 		const expected = [
-			`role:cv sid:SID1 key:KEY1 wk:WK1 temp:0xabcdef0000000000000000000000000000000001 tempPgpFpr:${FPR} armorSha256:${sha(ARMOR)}`,
-			`role:cV sid:SID2 key:KEY1 wk:WK1 temp:0xabcdef0000000000000000000000000000000001 tempPgpFpr: armorSha256:`,
+			`role:cv sid:SID1 key:KEY1 wk:WK1 temp:0xabcdef0000000000000000000000000000000001 tempPgpFpr:${FPR} armorSha256:${sha(ARMOR)} relayArmorSha256:${sha(RELAY_ARMOR)}`,
+			`role:cV sid:SID2 key:KEY1 wk:WK1 temp:0xabcdef0000000000000000000000000000000001 tempPgpFpr: armorSha256: relayArmorSha256:${sha(RELAY_ARMOR)}`,
 		].join('\n')
 		expect(chansDigest(['cv', 'cV'], [a, b])).toBe(sha(expected))
 	})

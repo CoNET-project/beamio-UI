@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { signOfferV4 } from '../../../../vendor/conet-chat-sdk/dist/voice-v4-offer.js'
 import { signVoiceAuth } from '../../../../vendor/conet-chat-sdk/dist/voice-v3.js'
 import { verifyOfferV4 } from '@/services/voiceV4Verification'
+import { TEST_RELAY_ARMORS } from '@/services/__fixtures__/voiceRelayKeys'
 import type { V4Offer } from '@/services/voiceV4Schema'
 import {
 	admitIncomingVoiceOffer, exactIncomingVoiceOffer, forgetIncomingVoiceOffer, rememberIncomingVoiceOffer,
@@ -89,7 +90,7 @@ async function signedOffer(): Promise<V4Offer> {
 		const auth = await signVoiceAuth(signer, {
 			callId, sessionId, channel: label, temp, tempPgpFpr: '', validUntil: expiresAt,
 		})
-		return { sid, key: 'AQ==', wk: 'Ag==', temp, tempPgpFpr: '', auth }
+		return { sid, key: 'AQ==', wk: 'Ag==', temp, tempPgpFpr: '', auth, relayArmor: label === 'cv' ? TEST_RELAY_ARMORS[0] : TEST_RELAY_ARMORS[1] }
 	}
 	const cv = await channel('cv')
 	const cV = await channel('cV')

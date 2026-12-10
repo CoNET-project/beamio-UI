@@ -6,10 +6,9 @@ export type V4Accept = { type: 'voice_call_accept_v1'; proto: 4; callId: string;
 export type V4Control = { type: 'voice_call_ringing_v1' | 'voice_call_reject_v1' | 'voice_call_timeout_v1' | 'voice_end_v1'; proto: 4; callId: string; sessionId: string; from: string; to: string; createdAt: number; expiresAt: number; timestamp: number; reason?: 'declined' | 'busy' | 'timeout' }
 const offerKeys = ['type','proto','callId','sessionId','from','to','codec','createdAt','expiresAt','timestamp','cv','cV','sig']
 const acceptKeys = ['type','proto','callId','sessionId','from','to','createdAt','expiresAt','ev','eV','cv_pay','cV_pay','ev_pay','eV_pay','sig']
-const channelKeys = ['sid','key','wk','temp','tempPgpFpr','tempPgpArmor','auth']
-// B6: accept ev/eV carry the callee's receiving relay; offer cv/cV never do.
-const acceptChannelKeys = [...channelKeys, 'relay']
-const relayLabel = (v: unknown): v is string => typeof v === 'string' && /^[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?$/.test(v)
+// R3-P1: every wire channel object (offer cv/cV, accept ev/eV) carries the sender's receiving relay as a public key (relayArmor).
+const channelKeys = ['sid','key','wk','temp','tempPgpFpr','tempPgpArmor','auth','relayArmor']
+const relayArmorOk = (v: unknown): v is string => typeof v === 'string' && v.includes('-----BEGIN PGP PUBLIC KEY BLOCK-----')
 const payKeys = ['role','temp','notAfter','maxBytes','maxSeconds','sig']
 const controlKeys = ['type','proto','callId','sessionId','from','to','createdAt','expiresAt','timestamp']
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -26,9 +25,9 @@ const b64 = (v: unknown): v is string => {
     return (typeof btoa === 'function' ? btoa(decoded) : Buffer.from(decoded, 'binary').toString('base64')) === v
   } catch { return false }
 }
-const channel = (v: unknown, allowed: string[] = channelKeys): v is V4Channel => {
-  if (!keys(v, allowed, allowed.filter(k => k !== 'tempPgpArmor' && k !== 'relay'))) return false
-  if (allowed.includes('relay') && !relayLabel((v as { relay?: unknown }).relay)) return false
+const channel = (v: unknown): v is V4Channel => {
+  if (!keys(v, channelKeys, channelKeys.filter(k => k !== 'tempPgpArmor'))) return false
+  if (!relayArmorOk(v.relayArmor)) return false
   const auth = v.auth
   return id(v.sid) && b64(v.key) && b64(v.wk) && address(v.temp) && typeof v.tempPgpFpr === 'string' &&
     ((v.tempPgpFpr === '' && v.tempPgpArmor === undefined) || (/^[0-9a-f]{40}$/.test(v.tempPgpFpr) && typeof v.tempPgpArmor === 'string' && v.tempPgpArmor.includes('-----BEGIN PGP PUBLIC KEY BLOCK-----'))) &&
@@ -48,7 +47,7 @@ export function payV4SchemaOk(v: unknown): v is V4Pay {
 }
 export function acceptV4SchemaOk(v: unknown, offer?: V4Offer): v is V4Accept {
   if (!keys(v,acceptKeys) || !withinSignalLimit(v)) return false
-  if (!(v.type === 'voice_call_accept_v1' && v.proto === 4 && id(v.callId) && id(v.sessionId) && address(v.from) && address(v.to) && ms(v.createdAt) && ms(v.expiresAt) && v.createdAt <= v.expiresAt && channel(v.ev, acceptChannelKeys) && channel(v.eV, acceptChannelKeys) && distinct([v.callId,v.sessionId,v.ev.sid,v.eV.sid]) && sig(v.sig))) return false
+  if (!(v.type === 'voice_call_accept_v1' && v.proto === 4 && id(v.callId) && id(v.sessionId) && address(v.from) && address(v.to) && ms(v.createdAt) && ms(v.expiresAt) && v.createdAt <= v.expiresAt && channel(v.ev) && channel(v.eV) && distinct([v.callId,v.sessionId,v.ev.sid,v.eV.sid]) && sig(v.sig))) return false
   for (const role of ['cv','cV','ev','eV'] as const) {
     const p = v[`${role}_pay`]
     const expectedTemp = role === 'ev' ? v.ev.temp : role === 'eV' ? v.eV.temp : offer?.[role].temp

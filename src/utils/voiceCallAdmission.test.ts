@@ -23,6 +23,7 @@ import { voiceOfferDedup } from './voiceOfferDedup'
 import { Wallet } from 'ethers'
 import { createBrowserVoiceEphemeralV4 } from '@/services/voiceEphemeralV4'
 import { createOfferV4 } from '@/services/voiceV4Flow'
+import { TEST_RELAY_ARMORS as RELAYS } from '@/services/__fixtures__/voiceRelayKeys'
 if (!(globalThis as { crypto?: unknown }).crypto) (globalThis as { crypto?: unknown }).crypto = webcrypto
 
 const SHARED = path.join(
@@ -138,7 +139,7 @@ const LATE_CALLEE = '0x1563915e194d8cfba1943570603f7606a3115508'
 const LATE_CALLER_SIGNER = { address: LATE_CALLER.address, signMessage: (s: string) => LATE_CALLER.signMessage(s) }
 async function uniqueSignedOffer(now: number): Promise<VoiceCallSignal> {
 	const store = createBrowserVoiceEphemeralV4()
-	return (await createOfferV4(LATE_CALLER_SIGNER, LATE_CALLEE, store, now)) as unknown as VoiceCallSignal
+	return (await createOfferV4(LATE_CALLER_SIGNER, LATE_CALLEE, store,{cv:RELAYS[0],cV:RELAYS[1]}, now)) as unknown as VoiceCallSignal
 }
 
 describe('admission late window and ringing (U-05, U-06)', () => {

@@ -16,7 +16,16 @@ export type V4Channel = {
 	tempPgpArmor?: string
 	/** The authorization {from, validUntil, sig} only (v111 §128). The fingerprint is the top-level `tempPgpFpr`. */
 	auth: { from: string; validUntil: number; sig: string }
-	/** B6: accept ev/eV only; the callee receiving relay label, covered by chansDigest (`relay:<label>`). */
+	/**
+	 * R3-P1 (0.53.84): the PGP public key (armor) of the relay on which the sender of this channel's object receives it. Required on all
+	 * four wire channel objects (offer cv/cV, accept ev/eV); covered by chansDigest (` relayArmorSha256:<hex>`). Optional in the type only
+	 * because the same shape also carries worker-internal channels that never travel on the wire.
+	 */
+	relayArmor?: string
+	/**
+	 * Worker-internal only, never on the wire and never in chansDigest: the keyID label (uppercase, equal to the infrastructure node
+	 * `domain`) derived from `relayArmor` by the page. It names the relay a channel receives on (own) or must be sent to (remote).
+	 */
 	relay?: string
 }
 
@@ -39,7 +48,7 @@ export function chansDigest(role: [V4Role, V4Role], channels: [V4Channel, V4Chan
 			`temp:${c.temp.toLowerCase()}`,
 			`tempPgpFpr:${c.tempPgpFpr.toLowerCase()}`,
 			`armorSha256:${armorSha256(c.tempPgpArmor)}`,
-			...(c.relay !== undefined ? [`relay:${c.relay}`] : []),
+			`relayArmorSha256:${armorSha256(c.relayArmor)}`,
 		].join(' '),
 	)
 	return sha256Hex(lines.join('\n'))

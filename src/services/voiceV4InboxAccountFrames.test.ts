@@ -9,6 +9,7 @@ import { createOfferV4, createAcceptV4, encryptForPeerTemporary } from './voiceV
 import { classifyProtectedV4, forgetOutgoingV4, retainOutgoingV4 } from './voiceV4Inbox'
 import type { ClassifyProtectedV4Options } from './voiceV4Inbox'
 import { accountPgpKeyIds, switchVoiceV4RecipientAccount, voiceV4RawRecipientIds } from './voiceV4RecipientKeys'
+import { TEST_RELAY_ARMORS as RELAYS } from '@/services/__fixtures__/voiceRelayKeys'
 jest.mock('./nativeVoiceV4Handoff', () => ({ requestNativeVoiceBridge: jest.fn() }))
 if (!(globalThis as { crypto?: unknown }).crypto) (globalThis as { crypto?: unknown }).crypto = webcrypto
 Object.assign(globalThis, runInThisContext('({ DOMException, structuredClone })'))
@@ -46,7 +47,7 @@ function attachOriginStore(): () => void {
 
 async function fixture(now = NOW) {
   const store = createBrowserVoiceEphemeralV4()
-  const offer = await createOfferV4(sign(caller), callee.address, store, now)
+  const offer = await createOfferV4(sign(caller), callee.address, store,{cv:RELAYS[0],cV:RELAYS[1]}, now)
   return { store, offer }
 }
 
@@ -158,7 +159,7 @@ describe('frames that must stay chat', () => {
 
   test('a frame to a retained temporary key keeps the protected path', async () => {
     const { store, offer } = await fixture()
-    const accept = await createAcceptV4(sign(callee), offer, createBrowserVoiceEphemeralV4(),{ev:'TESTRELAY3',eV:'TESTRELAY4'}, LATER)
+    const accept = await createAcceptV4(sign(callee), offer, createBrowserVoiceEphemeralV4(),{ev:RELAYS[2],eV:RELAYS[3]}, LATER)
     switchVoiceV4RecipientAccount(offer.from)
     expect(await retainOutgoingV4(offer, store, NOW)).toBe(true)
     try {

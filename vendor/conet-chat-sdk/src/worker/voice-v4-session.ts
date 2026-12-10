@@ -153,6 +153,8 @@ export class VoiceV4Session {
   private remotePending = false
   /** D546: both own listens are open (phase A complete); the remote may then be attached. */
   private listening = false
+  /** R3-P1: the keyID label of the relay each remote channel announced (offer cv/cV or accept ev/eV); empty until known. */
+  private remoteLabel: Record<Kind, string> = { voice: '', video: '' }
 
   constructor(
     readonly cfg: VoiceCallV4Config,
@@ -178,7 +180,11 @@ export class VoiceV4Session {
     const pick = (wire: VoiceV4RuntimeChannel): Own => {
       const signedRelays = relays.filter(n => wire.listens[n.domain]?.sessionId === wire.sid)
       if (!signedRelays.length) throw new Error('no_signed_v4_relay')
-      return { wire, signedRelays, relay:signedRelays[0], abort:new AbortController(), ready:false,
+      // R3-P1: the relay this channel announced (wire.relay, the keyID label of its relayArmor) is the one it receives on.
+      const announced = wire.relay?.toLowerCase()
+      const relay = announced ? signedRelays.find(n => n.domain.toLowerCase() === announced) : signedRelays[0]
+      if (!relay) throw new Error('no_signed_v4_relay')
+      return { wire, signedRelays, relay, abort:new AbortController(), ready:false,
         window:new VoiceV4ReceiveWindow(), lastControl:0, listenedRelay:null }
     }
     this.own = { voice:pick(cfg.own.voice), video:pick(cfg.own.video) }
@@ -197,10 +203,13 @@ export class VoiceV4Session {
       this.remote = { voice: empty(), video: empty() }
     } else {
       this.remote = { voice:remote(cfg.remote.voice), video:remote(cfg.remote.video) }
-      // B6 §5 step 3: the peer's accept announces the relay our ready must reach.
+      // R3-P1: the peer's offer or accept announced the relay it receives on; a ready must say the same (B6 §14.3).
       for (const which of channels) {
         const label = cfg.remote[which].relay
-        if (label) this.remote[which].relay = this.findRelay(label)
+        if (label) {
+          this.remoteLabel[which] = label
+          this.remote[which].relay = this.findRelay(label)
+        }
       }
     }
   }
@@ -254,7 +263,7 @@ export class VoiceV4Session {
       const key = base64ToBytes(c.key), wk = base64ToBytes(c.wk)
       const relay = c.relay ? this.findRelay(c.relay) : null
       if (key.length !== 32 || wk.length !== 32 || !/^[0-9a-f]{32}$/.test(c.sid) || !relay) return null
-      return { which, sid: c.sid, key, wk, relay }
+      return { which, sid: c.sid, key, wk, relay, label: c.relay as string }
     })
     if (parsed.some(entry => entry === null)) { this.failSetup(); return false }
     for (const entry of parsed) {
@@ -264,6 +273,7 @@ export class VoiceV4Session {
       target.key = entry.key
       target.wk = entry.wk
       target.relay = entry.relay
+      this.remoteLabel[entry.which] = entry.label
     }
     this.remotePending = false
     this.beginSetup()
@@ -733,27 +743,31 @@ export class VoiceV4Session {
   }
 
   /**
-   * B6 §14.3–14.5: a verified ready announcement names the peer's receiving relays. Unknown, mailbox or
-   * unqualified labels are invalid. Invalid during setup fails the setup deadline (the same return-false
-   * path as a timeout); invalid after active is ignored and the current relays are kept.
-   * Returns false when the announcement must not count as a ready.
+   * R3-P1 / B6 §14.3–14.5: a verified ready names the sender's receiving relays by keyID. They must be the relays that sender announced
+   * as public keys (offer cv/cV or accept ev/eV), already held as handles; any other value is an invalid announcement. Invalid
+   * during setup fails the setup deadline (the same return-false path as a timeout); invalid after active is ignored and the
+   * current relays are kept. Returns false when the announcement must not count as a ready.
    */
   private async announce(ready: ReadyAnnounce): Promise<boolean> {
     // D546: a pre-listen has no remote to announce into; such an announcement does not count as a ready.
     if (this.remotePending) return false
     if (ready.seq <= this.announcedSeq) return true
-    let voice = this.findRelay(ready.voiceRelay), video = this.findRelay(ready.videoRelay)
-    if ((!voice || !video) && this.setupScope?.current()) {
-      await this.refresh(this.setupScope)
-      voice = this.findRelay(ready.voiceRelay)
-      video = this.findRelay(ready.videoRelay)
-    }
-    if (!voice || !video) {
+    const invalid = (): false => {
       if (!this.active) this.setupScope?.abort()
       return false
     }
+    const sameLabel = (a: string, b: string) => !!a && a.toLowerCase() === b.toLowerCase()
+    if (!sameLabel(this.remoteLabel.voice, ready.voiceRelay) || !sameLabel(this.remoteLabel.video, ready.videoRelay)) return invalid()
+    let voice = this.remote.voice.relay ?? this.findRelay(this.remoteLabel.voice)
+    let video = this.remote.video.relay ?? this.findRelay(this.remoteLabel.video)
+    if ((!voice || !video) && this.setupScope?.current()) {
+      await this.refresh(this.setupScope)
+      voice = this.remote.voice.relay ?? this.findRelay(this.remoteLabel.voice)
+      video = this.remote.video.relay ?? this.findRelay(this.remoteLabel.video)
+    }
+    if (!voice || !video) return invalid()
     this.announcedSeq = ready.seq
-    // D546 (F7, B6 §6): the announcement is adopted once, during setup. A later announcement is ignored, never rewrites the handle.
+    // D546 (F7, B6 §6): the handle is adopted once, during setup. A later announcement is ignored, never rewrites the handle.
     if (!this.remote.voice.relay) this.remote.voice.relay = voice
     if (!this.remote.video.relay) this.remote.video.relay = video
     return true
