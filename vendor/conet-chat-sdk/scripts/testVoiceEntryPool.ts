@@ -29,6 +29,36 @@ const n = (pairs: Array<[string, number]>) => new Map(pairs)
 }
 
 {
+	// Snapshot is a read-only projection for empty, unsampled, and sampled pools.
+	const nodes: Node[] = [{ domain: 'a' }, { domain: 'b' }, { domain: 'c' }]
+	const pool = new VoiceEntryPool<Node>(async (count, exclude) =>
+		nodes.filter((node) => !exclude.has(node.domain)).slice(0, count), () => 0)
+	assert.deepEqual(pool.snapshot(), [])
+	const selected = await pool.next(new Set())
+	assert.ok(selected)
+	const unsampled = pool.snapshot()
+	assert.equal(unsampled.length, 3)
+	assert.deepEqual(unsampled.find((entry) => entry.domain === selected!.domain), {
+		domain: selected!.domain,
+		ms: null,
+		samples: 0,
+	})
+
+	pool.record(selected!.domain, 12.6, true)
+	const sampled = pool.snapshot()
+	assert.deepEqual(sampled.find((entry) => entry.domain === selected!.domain), {
+		domain: selected!.domain,
+		ms: 13,
+		samples: 1,
+	})
+	sampled.find((entry) => entry.domain === selected!.domain)!.ms = 999
+	assert.equal(pool.snapshot().find((entry) => entry.domain === selected!.domain)!.ms, 13)
+
+	pool.disqualify(selected!.domain)
+	assert.equal(pool.snapshot().some((entry) => entry.domain === selected!.domain), false)
+}
+
+{
 	// After warm-up: only entries within 50 ms of the fastest.
 	const entries = ['a', 'b', 'c', 'd', 'e', 'f']
 	const ewma = ms([['a', 300], ['b', 320], ['c', 345], ['d', 395], ['e', 600], ['f', 700]])

@@ -197,6 +197,15 @@ export class VoiceEntryPool<N extends { domain: string }> {
 		if (failures >= ENTRY_TRANSPORT_FAIL_LIMIT) this.removeEntry(domain)
 	}
 
+	/** Diagnostics: entries in the pool with their average post time. */
+	snapshot(): Array<{ domain: string; ms: number | null; samples: number }> {
+		return this.nodes.map((n) => ({
+			domain: n.domain,
+			ms: this.ewma.has(n.domain) ? Math.round(this.ewma.get(n.domain) as number) : null,
+			samples: this.samples.get(n.domain) ?? 0,
+		}))
+	}
+
 	/** Remove an entry that is no longer eligible without treating it as a failure. */
 	disqualify(domain: string): void {
 		if (!this.nodes.some((n) => n.domain === domain)) return
