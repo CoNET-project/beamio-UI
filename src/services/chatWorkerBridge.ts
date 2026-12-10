@@ -28,6 +28,7 @@ import { getHomeHandoffEgressGeneration, homeHandoffAllowsEgress, homeHandoffCan
 import type { SendArmorContext, SendReceipt } from './sendAnswer'
 import { NATIVE_CLIENT_HAS_LOCAL_LIBRARY } from './historyCapability'
 import { readVoiceV4NodeSnapshot } from './coNETNodeRead'
+import { infraNodeRoster } from './infraNodeTable'
 import {
 	createBeamioChatClient,
 	runFirstOpenInWorker,
@@ -1087,6 +1088,7 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 		if (process.env.REACT_APP_SHELL_BUILD === 'true') {
 			throw new Error('shell build: the TypeScript gossip client is not part of the shell target')
 		} else {
+			void infraNodeRoster().start()
 			const browserConfig: BeamioChatConfig = {
 				...config,
 				getVoiceV4Nodes: (deadline) => readVoiceV4NodeSnapshot(deadline, p.rootSignal),

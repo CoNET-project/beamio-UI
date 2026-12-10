@@ -4,6 +4,7 @@ import { generateKey, readKey } from 'openpgp'
 import type { NodeInfo } from '../../vendor/conet-chat-sdk/dist/types.js'
 import { GuardianNodesMainnet, conetDepinProvider } from '@/utils/constants'
 import { loadCoNETNodesOutcome, readVoiceV4NodeSnapshot } from './coNETNodeRead'
+import { resetInfraNodeTableForTests, type ChainReader } from './infraNodeTable'
 
 jest.mock('@/utils/constants', () => {
 	const { Interface } = jest.requireActual('ethers')
@@ -17,6 +18,17 @@ jest.mock('@/utils/constants', () => {
 		},
 		conetDepinProvider: { getBlock: jest.fn(), send: jest.fn() },
 	}
+})
+
+const STORAGE_ROOT = `0x${'ab'.repeat(32)}`
+beforeEach(() => {
+	// The verified table reads the storage root from the second RPC as well; the stub agrees with the primary answer used in each test.
+	resetInfraNodeTableForTests({
+		readers: {
+			primary: conetDepinProvider as unknown as ChainReader,
+			secondary: { getBlock: async () => null, send: async () => ({ storageHash: STORAGE_ROOT }) },
+		},
+	})
 })
 
 const invalid = [
@@ -84,7 +96,7 @@ test('registry reads preserve valid records, distinguish an empty roster, and re
 
 const encodePage = (rows: unknown[]) => GuardianNodesMainnet.interface.encodeFunctionResult('getAllNodes', [rows])
 
-test('Voice pins every page to the same canonical hash and preserves a valid empty roster', async () => {
+test('Voice pins every page to the same canonical hash and rejects a table with no qualifying row', async () => {
 	const blocks = jest.mocked(conetDepinProvider.getBlock)
 	const rpc = jest.mocked(conetDepinProvider.send)
 	const numeric = jest.mocked(GuardianNodesMainnet.getAllNodes)
@@ -95,7 +107,7 @@ test('Voice pins every page to the same canonical hash and preserves a valid emp
 	blocks.mockReset().mockResolvedValue(block)
 	rpc.mockReset().mockResolvedValueOnce(encodePage(unregisteredRows)).mockResolvedValueOnce(encodePage([]))
 	numeric.mockClear()
-	expect(await readVoiceV4NodeSnapshot(Date.now() + 500, signal)).toEqual({ blockNumber: 42, blockHash: hash, nodes: [] })
+	expect(await readVoiceV4NodeSnapshot(Date.now() + 500, signal)).toBeNull()
 	for (const [index, from] of [0, 400].entries()) {
 		const [method, params] = rpc.mock.calls[index]
 		expect(method).toBe('eth_call')
@@ -183,12 +195,23 @@ test('Voice adopts a fresh block containing the matching encryption route and re
 	const rpc = jest.mocked(conetDepinProvider.send)
 	const block = { number: 43, hash: '0x' + 'c'.repeat(64) } as never
 	blocks.mockReset().mockResolvedValue(block)
+	// The page, then the primary's storage root for the cross-check when the table is first written.
 	rpc.mockReset().mockResolvedValueOnce(encodePage([[1n, encoded, domain, '192.0.2.1', 'test']]))
+		.mockResolvedValueOnce({ storageHash: STORAGE_ROOT })
 	const signal = new AbortController().signal
-	expect(await readVoiceV4NodeSnapshot(Date.now() + 1500, signal)).toEqual({
-		blockNumber: 43, blockHash: '0x' + 'c'.repeat(64),
-		nodes: [{ domain, armoredPublicKey: publicKey, ip_addr: '192.0.2.1', nftNumber: 1, region: 'test' }],
+	const adopted = { blockNumber: 43, blockHash: '0x' + 'c'.repeat(64), nodes: [{ domain, armoredPublicKey: publicKey, ip_addr: '192.0.2.1', nftNumber: 1, region: 'test' }] }
+	expect(await readVoiceV4NodeSnapshot(Date.now() + 1500, signal)).toEqual(adopted)
+	// A later call answers from the verified local table without a chain read.
+	rpc.mockClear()
+	expect(await readVoiceV4NodeSnapshot(Date.now() + 1500, signal)).toEqual(adopted)
+	expect(rpc).not.toHaveBeenCalled()
+	// A table with only an unverified alias is never adopted.
+	resetInfraNodeTableForTests({
+		readers: {
+			primary: conetDepinProvider as unknown as ChainReader,
+			secondary: { getBlock: async () => null, send: async () => ({ storageHash: STORAGE_ROOT }) },
+		},
 	})
-	rpc.mockResolvedValueOnce(encodePage([[1n, encoded, 'UNVERIFIED-ALIAS', '192.0.2.1', 'test']]))
+	rpc.mockReset().mockResolvedValueOnce(encodePage([[1n, encoded, 'UNVERIFIED-ALIAS', '192.0.2.1', 'test']]))
 	expect(await readVoiceV4NodeSnapshot(Date.now() + 1500, signal)).toBeNull()
 })
