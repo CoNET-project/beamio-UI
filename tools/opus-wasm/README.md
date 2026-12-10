@@ -8,20 +8,19 @@ Rebuildable recipe that produces `opus_wasm.wasm` + `opus_wasm.mjs` from
 
 | Tool | Version |
 |------|---------|
-| emsdk / Emscripten | **7.0.4** (pinned) |
+| emsdk / Emscripten | **7.0.4** (pinned; `emcc --version` must contain `7.0.4`) |
 | cmake | ≥ 3.16 |
-| bash, tar, shasum / sha256sum | POSIX |
+| bash, tar, curl or wget, shasum / sha256sum | POSIX |
+| node | for `verify-prebuild.sh` cmakeOptions compare |
 
-Activate emsdk before building:
+Activate emsdk before building (the entry script sources it when `EMSDK` is set
+or when the d572 lab emsdk path is present):
 
 ```bash
 source "$EMSDK/emsdk_env.sh"   # EMSDK must point at an emsdk 7.0.4 install
 ```
 
-## Source tarball
-
-Place (or symlink) the official release next to the build workdir, or pass
-`OPUS_TARBALL=/path/to/opus-1.6.1.tar.gz`.
+## Source tarball (two sources)
 
 Expected SHA-256 (hex, no `0x`):
 
@@ -29,14 +28,24 @@ Expected SHA-256 (hex, no `0x`):
 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
 ```
 
-Download: https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+| Mode | How |
+|------|-----|
+| **Default (download)** | `build-opus-wasm.sh` fetches `https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz` into `tools/opus-wasm/.cache/` (gitignored), then verifies the sha above. |
+| **Optional local** | `OPUS_TARBALL=/path/to/opus-1.6.1.tar.gz bash tools/opus-wasm/scripts/build-opus-wasm.sh` — same sha check; skips download. |
 
 ## Pre-build verification (required)
 
+Pinned vector copy: `tools/opus-wasm/vectors/opus-params.json`
+(sha256 `8b6cb24e6bfa74f8eb3d9912e94929b2efac1fdd2dcb9b6017b9aba053df6d4a`).
+`verify-prebuild.sh` compares every key in `buildArithmetic.cmakeOptions` with
+`cmake-options.txt` (extra / missing / value mismatch ⇒ fail).
+
 ```bash
 bash tools/opus-wasm/scripts/verify-prebuild.sh
-# Negative control (must fail):
-bash tools/opus-wasm/scripts/verify-prebuild.sh --negative
+# Negatives (each must fail / exit with NEGATIVE OK):
+bash tools/opus-wasm/scripts/verify-prebuild.sh --negative=cmake
+bash tools/opus-wasm/scripts/verify-prebuild.sh --negative=tarball
+bash tools/opus-wasm/scripts/verify-prebuild.sh --negative=copying
 ```
 
 ## Build (entry script only)
@@ -46,17 +55,22 @@ Always use:
 
 ```bash
 bash tools/opus-wasm/scripts/build-opus-wasm.sh
+# or with a pre-fetched local tarball:
+OPUS_TARBALL=/path/to/opus-1.6.1.tar.gz bash tools/opus-wasm/scripts/build-opus-wasm.sh
 ```
+
+The script refuses to continue unless `emcc --version` reports **7.0.4**.
 
 Environment (optional):
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `OPUS_TARBALL` | auto-detect under task vendor paths | Input tarball |
+| `OPUS_TARBALL` | download into `.cache/` | Local tarball override |
 | `OPUS_WASM_OUT` | `tools/opus-wasm/dist` | Output directory |
-| `OPUS_WASM_WORK` | under `/tmp` or taskdir | Scratch extract + cmake |
+| `OPUS_WASM_WORK` | taskdir `build-work` | Scratch extract + cmake |
 | `SOURCE_DATE_EPOCH` | `1768348800` | Reproducible timestamps |
-| `EMSDK` | required | emsdk root |
+| `EMSDK` | auto / d572 lab path | emsdk root |
+| `OPUS_PARAMS_JSON` | `vectors/opus-params.json` | Override vector path for verify |
 
 ## Outputs
 

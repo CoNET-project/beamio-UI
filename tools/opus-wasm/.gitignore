@@ -1,0 +1,3 @@
+# Local tarball download cache (not source of truth; always re-verify sha256).
+.cache/
+dist/

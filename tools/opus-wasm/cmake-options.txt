@@ -1,9 +1,12 @@
-# Opus WASM cmake options (aligned with d572-fixed / buildArithmetic.cmakeOptions intent).
+# Opus WASM cmake options — must match buildArithmetic.cmakeOptions in
+# vectors/opus-params.json (pinned copy of voice-v4 vectors/media/opus-params.json).
 # Applied via emcmake cmake -D... (see scripts/build-opus-wasm.sh).
 #
 # Fixed-point silk path: OPUS_FIXED_POINT=ON
 # Float API retained for CTL compatibility: OPUS_ENABLE_FLOAT_API=ON
 # Do not pass -DHAVE_LRINT / -DHAVE_LRINTF as product cmake toggles.
+# Extra packaging flags (OPUS_BUILD_*, OPUS_INSTALL_*) live only in the build
+# script and are intentionally outside the vector set.
 
 OPUS_FIXED_POINT=ON
 OPUS_ENABLE_FLOAT_API=ON
@@ -23,9 +26,4 @@ OPUS_DISABLE_INTRINSICS=OFF
 OPUS_VAR_ARRAYS=OFF
 OPUS_USE_ALLOCA=ON
 OPUS_NONTHREADSAFE_PSEUDOSTACK=OFF
-OPUS_BUILD_SHARED_LIBRARY=OFF
-OPUS_BUILD_TESTING=OFF
-OPUS_BUILD_PROGRAMS=OFF
-OPUS_INSTALL_PKG_CONFIG_MODULE=OFF
-OPUS_INSTALL_CMAKE_CONFIG_MODULE=OFF
-# Platform may also set OPUS_STACK_PROTECTOR=ON / OPUS_FORTIFY_SOURCE=ON (recorded in BUILD_INFO).
+CMAKE_BUILD_TYPE=Release

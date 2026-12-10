@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Sole entry point for building opus_wasm.wasm + opus_wasm.mjs (libopus 1.6.1 fixed_point).
 # Mirrors d572-fixed flags for byte-identical artifacts. Do not invoke cmake/emcc/tar by hand.
+#
+# Source tarball:
+#   - Default: download https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+#     into tools/opus-wasm/.cache/ (gitignored), then verify sha256.
+#   - Optional: OPUS_TARBALL=/path/to/opus-1.6.1.tar.gz (same sha256 required).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,6 +22,8 @@ PY
 OUT_DIR="${OPUS_WASM_OUT:-${TOOLS}/dist}"
 WORK_ROOT="${OPUS_WASM_WORK:-/Users/peter/Downloads/claudeTemp/d580-20261210/build-work}"
 JOBS="${JOBS:-4}"
+CACHE_DIR="${TOOLS}/.cache"
+DOWNLOAD_URL="https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz"
 
 EXPECTED_WASM="b2e4da9292fa5007237b1f71f41bc0e2205885603d9a8a3670765c392a3c2dc1"
 EXPECTED_MJS="ff55473f57c9d8bf6b5e267616b5c2116dbda7327ef2329a223dc439824ea6aa"
@@ -34,24 +41,47 @@ sha256_file() {
 die() { echo "build-opus-wasm FAIL: $*" >&2; exit 1; }
 log() { echo "build-opus-wasm: $*"; }
 
-find_tarball() {
-  if [[ -n "${OPUS_TARBALL:-}" && -f "${OPUS_TARBALL}" ]]; then
+require_tarball_sha() {
+  local path="$1"
+  local got
+  got="$(sha256_file "${path}")"
+  [[ "${got}" == "${EXPECTED_TAR}" ]] || die "tarball sha ${got} want=${EXPECTED_TAR} path=${path}"
+  echo "${got}"
+}
+
+# Resolve opus-1.6.1.tar.gz: OPUS_TARBALL wins; else download into .cache/ and verify.
+resolve_tarball() {
+  if [[ -n "${OPUS_TARBALL:-}" ]]; then
+    [[ -f "${OPUS_TARBALL}" ]] || die "OPUS_TARBALL not a file: ${OPUS_TARBALL}"
+    require_tarball_sha "${OPUS_TARBALL}" >/dev/null
     echo "${OPUS_TARBALL}"
     return 0
   fi
-  local candidates=(
-    "/Users/peter/Downloads/claudeTemp/d571-20261210/vendor/opus-1.6.1.tar.gz"
-    "/Users/peter/Downloads/claudeTemp/d572-20261210/vendor/opus-1.6.1.tar.gz"
-    "${TOOLS}/vendor/opus-1.6.1.tar.gz"
-  )
-  local c
-  for c in "${candidates[@]}"; do
-    if [[ -f "$c" ]]; then
-      echo "$c"
-      return 0
-    fi
-  done
-  return 1
+
+  local cache="${CACHE_DIR}/opus-1.6.1.tar.gz"
+  if [[ -f "${cache}" ]]; then
+    require_tarball_sha "${cache}" >/dev/null
+    log "using cached tarball ${cache}"
+    echo "${cache}"
+    return 0
+  fi
+
+  mkdir -p "${CACHE_DIR}"
+  local tmp="${cache}.partial"
+  rm -f "${tmp}"
+  log "download ${DOWNLOAD_URL} → ${cache}"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 --retry-delay 2 -o "${tmp}" "${DOWNLOAD_URL}" \
+      || die "curl download failed (network required for default source)"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "${tmp}" "${DOWNLOAD_URL}" \
+      || die "wget download failed (network required for default source)"
+  else
+    die "neither curl nor wget available to download opus tarball"
+  fi
+  require_tarball_sha "${tmp}" >/dev/null
+  mv "${tmp}" "${cache}"
+  echo "${cache}"
 }
 
 resolve_emsdk() {
@@ -66,19 +96,30 @@ resolve_emsdk() {
   return 1
 }
 
+require_emcc_704() {
+  command -v emcc >/dev/null 2>&1 || die "emcc not on PATH"
+  local ver_line
+  ver_line="$(emcc --version 2>/dev/null | head -n 1 || true)"
+  [[ -n "${ver_line}" ]] || die "emcc --version produced no output"
+  if ! grep -E '7\.0\.4' >/dev/null <<<"${ver_line}"; then
+    die "emcc must be 7.0.4, got: ${ver_line}"
+  fi
+  log "emcc --version OK: ${ver_line}"
+}
+
 # --- preflight ---
 bash "${SCRIPT_DIR}/verify-prebuild.sh" || die "verify-prebuild failed"
 
-TARBALL="$(find_tarball)" || die "tarball not found"
-got_tar="$(sha256_file "${TARBALL}")"
-[[ "${got_tar}" == "${EXPECTED_TAR}" ]] || die "tarball sha ${got_tar}"
+TARBALL="$(resolve_tarball)" || die "tarball not available"
+got_tar="$(require_tarball_sha "${TARBALL}")"
+log "tarball=${TARBALL} sha256=${got_tar}"
 
 EMSDK_ROOT="$(resolve_emsdk)" || die "emsdk not found"
 export EMSDK_PYTHON="${EMSDK_PYTHON:-/opt/homebrew/bin/python3.12}"
 # shellcheck disable=SC1091
 source "${EMSDK_ROOT}/emsdk_env.sh"
 command -v emcmake >/dev/null 2>&1 || die "emcmake not on PATH"
-command -v emcc >/dev/null 2>&1 || die "emcc not on PATH"
+require_emcc_704
 
 mkdir -p "${WORK_ROOT}" "${OUT_DIR}"
 EXTRACT_DIR="${WORK_ROOT}/vendor"
