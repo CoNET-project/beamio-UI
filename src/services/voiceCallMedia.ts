@@ -613,6 +613,19 @@ export class VoicePlaybackBuffer {
 		this.mountGraph()
 	}
 
+	/** M-1: read-only playout counters for page diagnostics (no bridge / QA hooks). */
+	get leadSec(): number {
+		return this.lead.sec
+	}
+
+	get underruns(): number {
+		return this.lead.underruns
+	}
+
+	get clipsInFlightCount(): number {
+		return this.clipsInFlight
+	}
+
 	private prefersElementSpeaker(): boolean {
 		return desktopUsesAudioElementSpeaker()
 	}

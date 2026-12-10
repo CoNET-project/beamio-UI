@@ -1973,13 +1973,65 @@ function flushSoftVideoStats(stats: ReturnType<typeof newSoftVideoStats>, peerCa
 	if (stats.txCap > 0 || stats.rxIn > 0) {
 		const avg = (sum: number, n: number) => (n > 0 ? Math.round(sum / n) : 0)
 		const fps = (n: number) => (n / Math.max(seconds, 0.1)).toFixed(1)
+		const windowSummary = {
+			seconds,
+			peerCaps,
+			mode: peerCaps >= 2 ? 'v2' : 'v1',
+			txCap: stats.txCap,
+			txSent: stats.txSent,
+			txFail: stats.txFail,
+			txOversize: stats.txOversize,
+			txBusy: stats.txBusy,
+			txFps: Number(fps(stats.txSent)),
+			jpegAvgB: avg(stats.txJpegBytes, stats.txSent),
+			encAvgMs: avg(stats.txEncodeMs, stats.txCap),
+			sendAvgMs: avg(stats.txSendMs, stats.txSent + stats.txFail),
+			rxIn: stats.rxIn,
+			rxShown: stats.rxShown,
+			rxSuperseded: stats.rxSuperseded,
+			rxFps: Number(fps(stats.rxShown)),
+			bytesAvgB: avg(stats.rxBytes, stats.rxIn),
+			latAvgMs: avg(stats.rxLatSum, stats.rxLatN),
+		}
 		console.info([
-			`[VideoStats] mode=${peerCaps >= 2 ? 'v2' : 'v1'} peerCaps=${peerCaps}`,
+			`[VideoStats] mode=${windowSummary.mode} peerCaps=${peerCaps}`,
 			`tx cap=${stats.txCap} sent=${stats.txSent} fail=${stats.txFail} oversize=${stats.txOversize} busy=${stats.txBusy} fps=${fps(stats.txSent)}`,
-			`jpegAvg=${avg(stats.txJpegBytes, stats.txSent)}B encAvg=${avg(stats.txEncodeMs, stats.txCap)}ms sendAvg=${avg(stats.txSendMs, stats.txSent + stats.txFail)}ms`,
-			`| rx in=${stats.rxIn} shown=${stats.rxShown} superseded=${stats.rxSuperseded} fps=${fps(stats.rxShown)} bytesAvg=${avg(stats.rxBytes, stats.rxIn)}B`,
-			`latAvg=${avg(stats.rxLatSum, stats.rxLatN)}ms`,
+			`jpegAvg=${windowSummary.jpegAvgB}B encAvg=${windowSummary.encAvgMs}ms sendAvg=${windowSummary.sendAvgMs}ms`,
+			`| rx in=${stats.rxIn} shown=${stats.rxShown} superseded=${stats.rxSuperseded} fps=${fps(stats.rxShown)} bytesAvg=${windowSummary.bytesAvgB}B`,
+			`latAvg=${windowSummary.latAvgMs}ms`,
 		].join(' '))
+		// M-1: keep the 2s window on window.__voicePeerVideo.stats (drop_console blinds console.info).
+		try {
+			const host = window as Window & { __voicePeerVideo?: Record<string, unknown> }
+			const prev = host.__voicePeerVideo || {}
+			const prevStats = (prev.stats && typeof prev.stats === 'object')
+				? prev.stats as Record<string, unknown>
+				: {}
+			const totals = (prevStats.totals && typeof prevStats.totals === 'object')
+				? prevStats.totals as Record<string, number>
+				: {}
+			host.__voicePeerVideo = {
+				...prev,
+				stats: {
+					...prevStats,
+					window: windowSummary,
+					totals: {
+						txCap: Number(totals.txCap || 0) + stats.txCap,
+						txSent: Number(totals.txSent || 0) + stats.txSent,
+						txFail: Number(totals.txFail || 0) + stats.txFail,
+						txOversize: Number(totals.txOversize || 0) + stats.txOversize,
+						txBusy: Number(totals.txBusy || 0) + stats.txBusy,
+						rxIn: Number(totals.rxIn || 0) + stats.rxIn,
+						rxShown: Number(totals.rxShown || 0) + stats.rxShown,
+						rxSuperseded: Number(totals.rxSuperseded || 0) + stats.rxSuperseded,
+					},
+					at: now,
+				},
+				at: now,
+			}
+		} catch {
+			/* diagnostics must not break video */
+		}
 	}
 	return newSoftVideoStats()
 }
@@ -5693,11 +5745,18 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}
 		const rxCounters = () => {
 			const rx = voiceRxReorderRef.current
+			const playback = voicePlaybackRef.current
 			return {
 				rxLateBeyondWindow: rx?.stats.lateBeyondWindow ?? 0,
 				rxDuplicate: rx?.stats.duplicate ?? 0,
 				rxSkippedHole: rx?.stats.skippedHoles ?? 0,
+				skippedByWindow: rx?.stats.skippedByWindow ?? 0,
+				skippedByTimeout: rx?.stats.skippedByTimeout ?? 0,
 				rxGen: rx?.generation ?? -1,
+				leadSec: playback?.leadSec ?? null,
+				underruns: playback?.underruns ?? null,
+				clipsInFlight: playback?.clipsInFlightCount ?? null,
+				rxDroppedLate: playback?.droppedLate ?? null,
 			}
 		}
 		const reportVoiceRxFail = (error: unknown, seqForNote: unknown) => {
