@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  *
- * Shared non-offer admission vectors (Voice V4, three SDKs). The fixture is the Android copy at 6b1d7af, byte for byte.
+ * Shared non-offer admission vectors (Voice V4, three SDKs). The fixture is the Android shared copy (sha 6da48773…), byte for byte.
  * Each layer is checked by the PWA function that decides that kind of case:
  *   sdk_inbound_discard              isUnknownVoiceProtocolChatType(plaintext line)   expect reject <=> classifier true
  *   host_accept and sdk_inbound accept   verifyAcceptV4(accept, offer, nowMs)         expect accept <=> true
@@ -17,8 +17,8 @@ import { verifyAcceptV4, verifyOfferV4 } from './voiceV4Verification'
 import type { V4Accept, V4Offer } from './voiceV4Schema'
 
 const FIXTURE = join(__dirname, '__fixtures__', 'voice-v4', 'vectors', 'wire', 'non-offer-admission-shared.json')
-const FIXTURE_SHA256 = '642ab5175b27fdcaaa8b360a97acd4c4fc6c2a98bbf769692a58493f743b5536'
-const FIXTURE_BYTES = 94842
+const FIXTURE_SHA256 = '6da48773d9fc8a8a13667a90a70d5c4e450c163cc3b3322d323b09f8f377e153'
+const FIXTURE_BYTES = 192047
 
 type Layer = 'sdk_inbound' | 'sdk_inbound_discard' | 'host_accept'
 type SharedCase = {
@@ -42,19 +42,19 @@ const notAsserted = byLayer('sdk_inbound')
 	.filter((c) => c.accept === undefined && c.id !== unknownTypeCase)
 	.map((c) => c.id)
 
-describe('shared non-offer-admission-shared.json (Voice V4 three-SDK vector; Android fixture 6b1d7af)', () => {
+describe('shared non-offer-admission-shared.json (Voice V4 three-SDK vector; Android shared 6da48773)', () => {
 	it('fixture bytes match the frozen sha256 and size, and are ASCII only', () => {
 		expect(raw.length).toBe(FIXTURE_BYTES)
 		expect(createHash('sha256').update(raw).digest('hex')).toBe(FIXTURE_SHA256)
 		expect(raw.every((b) => b < 0x80)).toBe(true)
 	})
 
-	it('32 cases: 15 sdk_inbound, 16 sdk_inbound_discard, 1 host_accept; 21 asserted, 11 not asserted', () => {
-		expect(shared.cases.length).toBe(32)
-		expect(byLayer('sdk_inbound').length).toBe(15)
+	it('44 cases: 27 sdk_inbound, 16 sdk_inbound_discard, 1 host_accept; 21 asserted, 23 not asserted', () => {
+		expect(shared.cases.length).toBe(44)
+		expect(byLayer('sdk_inbound').length).toBe(27)
 		expect(byLayer('sdk_inbound_discard').length).toBe(16)
 		expect(byLayer('host_accept').length).toBe(1)
-		expect(notAsserted.length).toBe(11)
+		expect(notAsserted.length).toBe(23)
 	})
 
 	it('vector internal: the discard flag equals expect === reject on every discard-layer case', () => {

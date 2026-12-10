@@ -50,9 +50,9 @@ beforeEach(() => {
 describe('shared offer-admission-shared.json (D78 / D80)', () => {
 	it('fixture bytes match frozen sha256', () => {
 		const buf = fs.readFileSync(SHARED)
-		expect(buf.length).toBe(23410)
+		expect(buf.length).toBe(33699)
 		expect(createHash('sha256').update(buf).digest('hex')).toBe(
-			'89ddd4cbacdd65d1f1a0cf4e752c0b8854062d48de653ddf9bf9445d22d28263',
+			'a31a96a0692434dd02d9731ebbf2efbeaa2243be96a88b13c4d1379aa26bf985',
 		)
 	})
 
