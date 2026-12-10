@@ -79,11 +79,11 @@ function exportCommit(repo, sha, dir) {
 
 // 扫描根（v6）：
 //   CODE_ROOTS：src 与 vendor/conet-chat-sdk/src，沿用 v4 规则（代码扩展名，剔除测试与 __tests__）。
-//   FULL_ROOTS：public、scripts、vendor/conet-chat-sdk/scripts，按全部被跟踪文件扫描。
+//   FULL_ROOTS：public、scripts、tools、vendor/conet-chat-sdk/scripts，按全部被跟踪文件扫描。
 //   TOP_DIRS：仓库根与 vendor/conet-chat-sdk 的顶层文件（不递归），即构建配置（craco、package.json、tsconfig、lock 等）；
 //             *.md 文档不做内容扫描，但路径门禁照常适用。
 const CODE_ROOTS = ['src', 'vendor/conet-chat-sdk/src']
-const FULL_ROOTS = ['public', 'scripts', 'vendor/conet-chat-sdk/scripts']
+const FULL_ROOTS = ['public', 'scripts', 'tools', 'vendor/conet-chat-sdk/scripts']
 const TOP_DIRS = ['', 'vendor/conet-chat-sdk']
 const CODE = /\.(ts|tsx|js|jsx)$/
 const TEST = /\.(static\.)?test\.(ts|tsx|js|jsx)$/
