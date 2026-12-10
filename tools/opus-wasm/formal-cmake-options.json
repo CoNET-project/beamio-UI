@@ -1,0 +1,35 @@
+{
+  "schema": "beamio-opus-formal-cmake/v1",
+  "authority": {
+    "repository": "CoNET-project/beamio-chat-sdk",
+    "commit": "93062c1c0c817b28118714652cad2d17650bae28",
+    "tree": "1dd9c07cea40cf8307e8a053c035100b72d8a265",
+    "generator": "spec/voice-v4/generate.mjs",
+    "generatorSha256": "c438d566e212d40a91d4d5019b71638abf3d26281332e3b17fe128651e216f7a",
+    "module": "spec/voice-v4/media-codec-vectors.mjs",
+    "moduleSha256": "2f9515774d207b7ad973262c5df2caea9f1e4fe4a8fac8dde6f78f68f003d18e",
+    "vector": "spec/voice-v4/vectors/media/opus-params.json",
+    "vectorSha256": "8b6cb24e6bfa74f8eb3d9912e94929b2efac1fdd2dcb9b6017b9aba053df6d4a"
+  },
+  "cmakeOptions": {
+    "CMAKE_BUILD_TYPE": "Release",
+    "OPUS_ASSERTIONS": "OFF",
+    "OPUS_CHECK_ASM": "OFF",
+    "OPUS_CUSTOM_MODES": "OFF",
+    "OPUS_DEEP_PLC": "OFF",
+    "OPUS_DISABLE_INTRINSICS": "OFF",
+    "OPUS_DNN_FLOAT_DEBUG": "OFF",
+    "OPUS_DRED": "OFF",
+    "OPUS_ENABLE_FLOAT_API": "ON",
+    "OPUS_FAST_MATH": "OFF",
+    "OPUS_FIXED_POINT": "ON",
+    "OPUS_FIXED_POINT_DEBUG": "OFF",
+    "OPUS_FLOAT_APPROX": "OFF",
+    "OPUS_FUZZING": "OFF",
+    "OPUS_HARDENING": "ON",
+    "OPUS_NONTHREADSAFE_PSEUDOSTACK": "OFF",
+    "OPUS_OSCE": "OFF",
+    "OPUS_USE_ALLOCA": "ON",
+    "OPUS_VAR_ARRAYS": "OFF"
+  }
+}

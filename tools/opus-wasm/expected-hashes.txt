@@ -1,9 +1,8 @@
-# Expected SHA-256 digests for the libopus 1.6.1 WASM rebuild (d572 golden).
+# Expected SHA-256 digests for the libopus 1.6.1 WASM build.
 # Format: <sha256>  <label>
 
 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1  opus-1.6.1.tar.gz
 01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551  COPYING
-8b6cb24e6bfa74f8eb3d9912e94929b2efac1fdd2dcb9b6017b9aba053df6d4a  vectors/opus-params.json
 b2e4da9292fa5007237b1f71f41bc0e2205885603d9a8a3670765c392a3c2dc1  opus_wasm.wasm
 ff55473f57c9d8bf6b5e267616b5c2116dbda7327ef2329a223dc439824ea6aa  opus_wasm.mjs
 635d03d296445ff51ce44e65f5100359ef7e33a277e9d28ad9d7b81e63c44788  opus_wasm.js

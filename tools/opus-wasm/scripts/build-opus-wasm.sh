@@ -25,10 +25,6 @@ JOBS="${JOBS:-4}"
 CACHE_DIR="${TOOLS}/.cache"
 DOWNLOAD_URL="https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz"
 
-EXPECTED_WASM="b2e4da9292fa5007237b1f71f41bc0e2205885603d9a8a3670765c392a3c2dc1"
-EXPECTED_MJS="ff55473f57c9d8bf6b5e267616b5c2116dbda7327ef2329a223dc439824ea6aa"
-EXPECTED_TAR="6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
-
 sha256_file() {
   local f="$1"
   if command -v shasum >/dev/null 2>&1; then
@@ -38,14 +34,19 @@ sha256_file() {
   fi
 }
 
+expected_hash() {
+  awk -v label="$1" '$2 == label { print $1 }' "${TOOLS}/expected-hashes.txt"
+}
+
 die() { echo "build-opus-wasm FAIL: $*" >&2; exit 1; }
 log() { echo "build-opus-wasm: $*"; }
 
 require_tarball_sha() {
   local path="$1"
   local got
+  local expected="$(expected_hash opus-1.6.1.tar.gz)"
   got="$(sha256_file "${path}")"
-  [[ "${got}" == "${EXPECTED_TAR}" ]] || die "tarball sha ${got} want=${EXPECTED_TAR} path=${path}"
+  [[ "${got}" == "${expected}" ]] || die "tarball sha ${got} want=${expected} path=${path}"
   echo "${got}"
 }
 
@@ -143,28 +144,17 @@ PREFIX_MAP_FLAGS=(
 OPUS_BUILD="${BUILD_ROOT}/opus"
 C_FLAGS="-O3 ${PREFIX_MAP_FLAGS[*]}"
 
-log "emcmake configure FIXED_POINT"
+CMAKE_OPTION_ARGS=()
+while IFS= read -r line || [[ -n "${line}" ]]; do
+  line="${line%$'\r'}"
+  [[ -z "${line}" || "${line:0:1}" == "#" ]] && continue
+  CMAKE_OPTION_ARGS+=(-D"${line}")
+done < "${TOOLS}/cmake-options.txt"
+
+log "emcmake configure using verified formal CMake options"
 emcmake cmake -S "${OPUS_SRC}" -B "${OPUS_BUILD}" \
-  -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_FLAGS="${C_FLAGS}" \
-  -DOPUS_FIXED_POINT=ON \
-  -DOPUS_ENABLE_FLOAT_API=ON \
-  -DOPUS_FLOAT_APPROX=OFF \
-  -DOPUS_DRED=OFF \
-  -DOPUS_OSCE=OFF \
-  -DOPUS_DEEP_PLC=OFF \
-  -DOPUS_CUSTOM_MODES=OFF \
-  -DOPUS_FAST_MATH=OFF \
-  -DOPUS_ASSERTIONS=OFF \
-  -DOPUS_FIXED_POINT_DEBUG=OFF \
-  -DOPUS_DNN_FLOAT_DEBUG=OFF \
-  -DOPUS_CHECK_ASM=OFF \
-  -DOPUS_FUZZING=OFF \
-  -DOPUS_HARDENING=ON \
-  -DOPUS_DISABLE_INTRINSICS=OFF \
-  -DOPUS_VAR_ARRAYS=OFF \
-  -DOPUS_USE_ALLOCA=ON \
-  -DOPUS_NONTHREADSAFE_PSEUDOSTACK=OFF \
+  "${CMAKE_OPTION_ARGS[@]}" \
   -DOPUS_BUILD_SHARED_LIBRARY=OFF \
   -DOPUS_BUILD_TESTING=OFF \
   -DOPUS_BUILD_PROGRAMS=OFF \
@@ -245,11 +235,17 @@ PY
 
 got_wasm="$(sha256_file "${OUT_DIR}/opus_wasm.wasm")"
 got_mjs="$(sha256_file "${OUT_DIR}/opus_wasm.mjs")"
+got_js="$(sha256_file "${OUT_DIR}/opus_wasm.js")"
+EXPECTED_WASM="$(expected_hash opus_wasm.wasm)"
+EXPECTED_MJS="$(expected_hash opus_wasm.mjs)"
+EXPECTED_JS="$(expected_hash opus_wasm.js)"
 log "opus_wasm.wasm=${got_wasm}"
 log "opus_wasm.mjs=${got_mjs}"
+log "opus_wasm.js=${got_js}"
 
 [[ "${got_wasm}" == "${EXPECTED_WASM}" ]] || die "wasm sha mismatch want=${EXPECTED_WASM}"
 [[ "${got_mjs}" == "${EXPECTED_MJS}" ]] || die "mjs sha mismatch want=${EXPECTED_MJS}"
+[[ "${got_js}" == "${EXPECTED_JS}" ]] || die "js sha mismatch want=${EXPECTED_JS}"
 
 log "SUCCESS out=${OUT_DIR}"
 cat "${OUT_DIR}/SHA256SUMS"

@@ -36,17 +36,24 @@ Expected SHA-256 (hex, no `0x`):
 
 ## Pre-build verification (required)
 
-Pinned vector copy: `tools/opus-wasm/vectors/opus-params.json`
-(sha256 `8b6cb24e6bfa74f8eb3d9912e94929b2efac1fdd2dcb9b6017b9aba053df6d4a`).
-`verify-prebuild.sh` compares every key in `buildArithmetic.cmakeOptions` with
-`cmake-options.txt` (extra / missing / value mismatch ⇒ fail).
+Before freezing source, generate `formal-cmake-options.json` and its sha file
+from the pinned `beamio-chat-sdk` source export with the official generator:
+
+```bash
+node tools/opus-wasm/scripts/generate-formal-cmake-options.mjs /path/to/beamio-chat-sdk
+```
+
+The generator verifies the pinned source files, the upstream `SHA256SUMS`, and
+that `media-codec-vectors.mjs` regenerates the exact `opus-params.json` bytes.
+The generated manifest contains only the approved 19 CMake keys and provenance
+for the pinned repository commit, tree, generator, module, and vector. The
+tracked test vector remains a test fixture; the formal build does not read it.
+`verify-prebuild.sh` compares the generated manifest, `cmake-options.txt`, and
+the exact vector-backed `-D` arguments consumed by the build. Duplicate,
+missing, extra, or invalid keys and values fail the preflight.
 
 ```bash
 bash tools/opus-wasm/scripts/verify-prebuild.sh
-# Negatives (each must fail / exit with NEGATIVE OK):
-bash tools/opus-wasm/scripts/verify-prebuild.sh --negative=cmake
-bash tools/opus-wasm/scripts/verify-prebuild.sh --negative=tarball
-bash tools/opus-wasm/scripts/verify-prebuild.sh --negative=copying
 ```
 
 ## Build (entry script only)
@@ -71,7 +78,7 @@ Environment (optional):
 | `OPUS_WASM_WORK` | `tools/opus-wasm/.cache/work` | Scratch extract + cmake |
 | `SOURCE_DATE_EPOCH` | `1768348800` | Reproducible timestamps |
 | `EMSDK` | *(required)* | emsdk 7.0.4 root |
-| `OPUS_PARAMS_JSON` | `vectors/opus-params.json` | Override vector path for verify |
+| *(no vector override)* | | Formal inputs are fixed by the generated manifest and verified option file. |
 
 ## Outputs
 
@@ -80,7 +87,9 @@ Environment (optional):
 | `opus_wasm.wasm` | `b2e4da9292fa5007237b1f71f41bc0e2205885603d9a8a3670765c392a3c2dc1` |
 | `opus_wasm.mjs` | `ff55473f57c9d8bf6b5e267616b5c2116dbda7327ef2329a223dc439824ea6aa` |
 
-Also see `expected-hashes.txt` and `cmake-options.txt`.
+`opus_wasm.js` is also checked against its golden SHA in `expected-hashes.txt`.
+Also see `formal-cmake-options.json`, `formal-cmake-options.sha256`, and
+`cmake-options.txt`.
 
 ## License
 
