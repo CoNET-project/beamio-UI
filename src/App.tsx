@@ -6,6 +6,7 @@ import { isUnknownVoiceProtocolChatType, isV4VoiceSignalText } from '@/utils/voi
 import type { VoiceCallSignal } from '@/utils/voiceCallSession'
 import { classifyProtectedV4, publishBrowserV4Accept, retainedV4OfferForCall } from '@/services/voiceV4Inbox'
 import { nativeV4WasActivated, nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
+import { gateShellAcceptRelaysBeforeForward } from '@/services/shellAcceptRelayGate'
 import { requestNativeV4Command, requestNativeVoiceBridge } from '@/services/nativeVoiceV4Handoff'
 import { getChatAccessState, subscribeChatAccess } from '@/services/passcode/chatAccessGuard'
 import { confirmV4AnswerUnlock } from '@/services/passcode/uiUnlockNative'
@@ -2585,6 +2586,49 @@ function AppShell() {
 			}
 			const protectedVoice = protectedV4?.kind === 'signal' ? protectedV4.signal : null
 			if (protectedVoice?.type === 'voice_call_accept_v1' && isCashTreesNativeWebView()) {
+				// D559b §2.3 / D556c item 3: shell F7 before acceptReceived — do not forward a non-infra accept.
+				const binding = nativeVoiceV4Bridge.callerBinding()
+				if (binding) {
+					const privateKey = resolveSigningPrivateKeyArmor(profile) || ''
+					const gate = await gateShellAcceptRelaysBeforeForward({
+						accept: protectedVoice as V4Accept,
+						offer: {
+							callId: binding.offer.callId,
+							sessionId: binding.offer.sessionId,
+							to: binding.offer.to,
+							expiresAt: binding.offer.expiresAt,
+						},
+						privateKey,
+						chats: Array.isArray(profile.chats) ? profile.chats : [],
+						nodes: allNodesForVoiceDeclineRef.current || [],
+						callRows: null,
+						send: sendMessage,
+						resolvePeer: resolvePeerVoiceMaterialAsync,
+						endLocalAsConnectionLost: () => {
+							const terminal = {
+								callId: binding.callId,
+								sessionId: binding.sessionId,
+								eoa: binding.eoa,
+								generation: binding.generation,
+								cause: 'connection_lost' as const,
+							}
+							nativeVoiceV4Bridge.noteTerminal(terminal)
+							dispatchNativeSystemCallAction('endSystemCall', {
+								callId: binding.callId,
+								sessionId: binding.sessionId,
+							})
+							window.dispatchEvent(new CustomEvent('beamio-voice-v4-terminal', {
+								detail: { callId: binding.callId, sessionId: binding.sessionId, cause: 'connection_lost' },
+							}))
+						},
+					})
+					if (gate === 'blocked') {
+						recordRejectedLine(inboundLists, raw)
+						const rejectedKey = getMsgKey(raw)
+						if (rejectedKey) processedIdsRef.current.delete(rejectedKey)
+						continue
+					}
+				}
 				const forwarded = await nativeVoiceV4Bridge.acceptReceived(protectedVoice as V4Accept,
 					args => requestNativeV4Command('voiceV4AcceptReceived', args))
 				if (!forwarded) {
