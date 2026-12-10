@@ -41,6 +41,7 @@ describe('no persistence on page-exit events', () => {
 			'components/AppEntryGate.tsx', // start-judgement re-reads on visible
 			'pages/Home/RestoreWalletUnifiedScreen.tsx', // re-read on visible
 			'pages/chat/chat.tsx', // visible resume kicks, and the DRAFT flush (known difference)
+			'services/infraNodeTable.ts', // refreshes the guardian/infra roster on visibilitychange (no chat durable write)
 			'services/shellSessionSigner.ts', // drops the in-memory session signer on pagehide
 			'utils/cashTreesAppLifecycle.ts',
 			'utils/cashTreesPushBind.ts',

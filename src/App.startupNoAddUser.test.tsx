@@ -31,6 +31,12 @@ Object.assign(globalThis, {
 	indexedDB: new IDBFactory(),
 	structuredClone: (value: unknown) => nodeV8.deserialize(nodeV8.serialize(value)),
 })
+// Shared offer fixtures carry relayArmor; without an infra mock the empty table declines the offer
+// (declineWhenRelayCheckFails) before rememberIncomingVoiceOffer — same stub as App.f7LongCall.
+jest.mock('@/services/infraNodeTable', () => ({
+	...jest.requireActual('@/services/infraNodeTable'),
+	relayArmorIsInfrastructureNode: async () => true,
+}))
 const App = require('./App').default
 const { DaemonProvider } = require('@/providers/DaemonProvider')
 const { chainIdentityRead } = require('@/services/beamio')
@@ -401,7 +407,11 @@ test('App dispatches V4 signaling and mailbox-ACKs without making or persisting 
 					expect(JSON.stringify(localStorage)).not.toContain(material)
 				}
 			}
-			expect(snapshot).not.toContain(accept.ev_pay.sig)
+			// P1′: accept carries no pay fields (ev_pay/eV_pay/…); see CONTRACT-V4 + voiceV4PayExit.
+			expect(accept.ev_pay).toBeUndefined()
+			expect(accept.eV_pay).toBeUndefined()
+			expect(accept.cv_pay).toBeUndefined()
+			expect(accept.cV_pay).toBeUndefined()
 		}
 	} finally {
 		now.mockRestore()
