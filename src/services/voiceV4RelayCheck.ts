@@ -23,8 +23,9 @@ const classifyChannels = async (channels: Armored[], isInfra: RelayKeyCheck): Pr
 	const armors = channels.map(channel => channel?.relayArmor)
 	// B6 §3 / continuation 6(b): missing or non-PGP is closed-set — silent drop upstream; never declined / F7 here.
 	if (armors.some(armor => !pgpShapedRelayArmor(armor))) return 'closed_set'
+	const pgpArmors = armors as string[]
 	try {
-		return (await Promise.all(armors.map(armor => isInfra(armor)))).every(Boolean) ? 'ok' : 'infra_fail'
+		return (await Promise.all(pgpArmors.map(armor => isInfra(armor)))).every(Boolean) ? 'ok' : 'infra_fail'
 	} catch {
 		return 'infra_fail'
 	}
