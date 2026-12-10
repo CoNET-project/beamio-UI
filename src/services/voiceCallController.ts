@@ -56,6 +56,18 @@ export type VoiceCallChannel = {
  * route-compatible mailbox use, random entry selection, signaling, and teardown.
  * The temporary wallet is never registered on-chain and never persisted.
  */
+/** P13 (B6 §6): F1 re-listen re-signs pay locally with extended notAfter <= 48h (SI limit). */
+export const VOICE_V4_MAX_PAY_LIFETIME_SEC = 48 * 3600
+export const VOICE_V4_RECONNECT_PAY_LIFETIME_SEC = 15 * 60
+export function reconnectPayNotAfterSec(
+	nowMs = Date.now(),
+	extendSec = VOICE_V4_RECONNECT_PAY_LIFETIME_SEC,
+): number {
+	const nowSec = Math.floor(nowMs / 1000)
+	const bounded = Math.max(1, Math.min(VOICE_V4_MAX_PAY_LIFETIME_SEC, Math.floor(extendSec)))
+	return nowSec + bounded
+}
+
 const declinedVoiceOfferKeys = new Set<string>()
 const declinedVoiceOfferCallIds = new Set<string>()
 
@@ -205,20 +217,22 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		const f = { role, temp: ch.temp, notAfter: Math.floor(expiresAt / 1000), maxBytes: 0, maxSeconds: 0 }
 		return { ...f, sig: await cachedWallet(options.privateKey).signMessage(voicePayText(f.temp, f.notAfter, f.maxBytes, f.maxSeconds)) }
 	}
-	const voiceConfig = async (offer: V4Offer, accept: V4Accept | null, role: 'caller' | 'callee', uiKey: Uint8Array, prelisten = false): Promise<VoiceCallV4Config> => {
+	const voiceConfig = async (offer: V4Offer, accept: V4Accept | null, role: 'caller' | 'callee', uiKey: Uint8Array, prelisten = false, reconnecting = false): Promise<VoiceCallV4Config> => {
 		const ownRoute = getOwnMailboxRouteArmor()
 		if (!ownRoute || !options.peerRoute) throw new Error('voice_route_missing')
 		const relays = pickVoiceV4Nodes(allowedNodes, ownRoute, options.peerRoute)
-		if (relays.length < 2) throw new Error('voice_relay_missing')
+		if (!reconnecting && relays.length < 2) throw new Error('voice_relay_missing')
 		if (role === 'callee' && !accept) throw new Error('voice_accept_missing')
 		if (role === 'caller' && !prelisten && !accept) throw new Error('voice_accept_missing')
+		const nowMs = Date.now()
+		const payExpiresAt = reconnecting ? reconnectPayNotAfterSec(nowMs) * 1000 : offer.expiresAt
 		// P1′: each side authorizes its own listens: the caller cv and cV, the callee ev and eV.
 		const self = (role === 'caller' ? offer.from : accept!.from).toLowerCase()
 		const peer = (role === 'caller' ? offer.to : offer.from).toLowerCase()
 		const own = role === 'caller' ? {voice:offer.cv,video:offer.cV} : {voice:accept!.ev,video:accept!.eV}
 		const pay = role === 'caller'
-			? {voice:await selfPayV4('cv',offer.cv,offer.expiresAt),video:await selfPayV4('cV',offer.cV,offer.expiresAt)}
-			: {voice:await selfPayV4('ev',accept!.ev,offer.expiresAt),video:await selfPayV4('eV',accept!.eV,offer.expiresAt)}
+			? {voice:await selfPayV4('cv',offer.cv,payExpiresAt),video:await selfPayV4('cV',offer.cV,payExpiresAt)}
+			: {voice:await selfPayV4('ev',accept!.ev,payExpiresAt),video:await selfPayV4('eV',accept!.eV,payExpiresAt)}
 		const remote = prelisten ? {voice:unknownRemote(),video:unknownRemote()}
 			: role === 'caller' ? {voice:accept!.ev,video:accept!.eV} : {voice:offer.cv,video:offer.cV}
 		// R3-P1: each channel's relay is the one its owner announced as a public key; the page turns it into the keyID label the Worker uses.
@@ -232,14 +246,14 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			const announced = [...relays, ...allowedNodes].find(node => node.domain.toLowerCase() === label.toLowerCase())
 			if (!announced) throw new Error('voice_relay_missing')
 			const listens: VoiceV4RuntimeChannel['listens']={}
-			try { listens[announced.domain] = await buildVoiceV4Listen(ch,authorization,self,announced.domain,store) }
+			try { listens[announced.domain] = await buildVoiceV4Listen(ch,authorization,self,announced.domain,store,nowMs) }
 			catch { /* A missing signature cannot authorize this relay. */ }
 			if (!Object.keys(listens).length) throw new Error('voice_listen_sign_failed')
 			return {...ch,relay:label,listens}
 		}
 		const labeled = async (ch: V4Channel): Promise<V4Channel> => prelisten ? ch : {...ch,relay:await labelOf(ch)}
 		return {v:4,callId:offer.callId,sessionId:offer.sessionId,
-			setupDeadline:Math.min(offer.expiresAt,role==='caller'?offer.createdAt+60_000:Date.now()+60_000),role,
+			setupDeadline:reconnecting ? nowMs + 60_000 : Math.min(offer.expiresAt,role==='caller'?offer.createdAt+60_000:nowMs+60_000),role,
 			self,peer,uiKey:toB64(uiKey),own:{voice:await withListens(own.voice,pay.voice),video:await withListens(own.video,pay.video)},
 			remote:{voice:await labeled(remote.voice),video:await labeled(remote.video)},avoidRoutes:[ownRoute,options.peerRoute],...(prelisten ? {prelisten:true as const} : {})}
 	}
@@ -440,7 +454,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		try {
 			const self=isCashTreesNativeWebView()?shellPublicEoaOrEmpty().toLowerCase():cachedWallet(options.privateKey).address.toLowerCase()
 			const role=activeSignal.from===self?'caller':'callee'
-			const cfg=await voiceConfig(activeSignal as V4Offer,activeAccept,role,activeSessionKey)
+			const cfg=await voiceConfig(activeSignal as V4Offer,activeAccept,role,activeSessionKey,false,true)
 			return !ended && activeSessionId === cfg.own.voice.sid && await startWorkerVoiceListen(activeSessionId,cfg)
 		} catch {return false}
 	}
