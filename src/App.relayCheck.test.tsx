@@ -37,9 +37,20 @@ Object.assign(globalThis, {
 })
 
 const mockInfraCheck = jest.fn<Promise<boolean>, [string]>(async () => true)
+const mockTrustedRoute = jest.fn(async () => ({
+	ok: true,
+	publicArmored: 'PEER-PGP',
+	routersArmoreds: 'ROUTE-ARMOR',
+	fingerprint: 'fp',
+	refreshed: { ok: true, changed: false, publicArmored: 'PEER-PGP', routersArmoreds: 'ROUTE-ARMOR', fingerprint: 'fp', fingerprintChanged: false, encryptionFingerprint: 'enc' },
+} as any))
 jest.mock('@/services/infraNodeTable', () => ({
 	...jest.requireActual('@/services/infraNodeTable'),
 	relayArmorIsInfrastructureNode: (armor: string) => mockInfraCheck(armor),
+}))
+jest.mock('@/utils/recipientPublicKey', () => ({
+	...jest.requireActual('@/utils/recipientPublicKey'),
+	resolveTrustedRoute: (...args: unknown[]) => (mockTrustedRoute as any)(...args),
 }))
 
 const mockSendCalls: unknown[][] = []
@@ -267,6 +278,14 @@ describe('App incoming offer relay key check (Item 3)', () => {
 	let savedFetch: typeof globalThis.fetch
 	beforeEach(() => {
 		mockSendCalls.length = 0
+		mockTrustedRoute.mockClear()
+		mockTrustedRoute.mockResolvedValue({
+			ok: true,
+			publicArmored: 'PEER-PGP',
+			routersArmoreds: 'ROUTE-ARMOR',
+			fingerprint: 'fp',
+			refreshed: { ok: true, changed: false, publicArmored: 'PEER-PGP', routersArmoreds: 'ROUTE-ARMOR', fingerprint: 'fp', fingerprintChanged: false, encryptionFingerprint: 'enc' },
+		} as any)
 		mockOnChatLine = undefined
 		mockRecord.profiles[0].phoneCalls = []
 		mockRecord.profiles[0].chats = [{ address: mockPeer, messages: [] }]

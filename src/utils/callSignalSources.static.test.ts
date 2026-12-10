@@ -18,15 +18,16 @@ describe('call signalling sends only to the verified material', () => {
 	it('the peer material is resolved through the trust rule (resolveTrustedRoute), not the local copy', () => {
 		const s = text('services/voiceCallController.ts')
 		expect(s).toContain("const trust = await resolveTrustedRoute({ address: addr, chatData: row?.chatData }, lookupRecipientRecord)")
-		// S1: first_fetch_pending held material may fill the peer; other trust failures still return empty.
-		expect(s).toContain("trust.code === 'first_fetch_pending'")
-		expect(s).toContain('return { peerPgp: trust.held.publicArmored.trim(), peerRoute: trust.held.routersArmoreds.trim() }')
+		// first_fetch_pending held material is not used as verified caller material.
+		expect(s).toContain("opts?.recordFirstPin !== false")
+		expect(s).not.toContain("trust.code === 'first_fetch_pending'")
+		expect(s).not.toContain('trust.held.publicArmored')
 		expect(s).toContain('return empty')
 	})
 
 	it('the App\'s native busy reply and ringing receipt resolve the caller\'s verified material before they send', () => {
 		const s = text('App.tsx')
-		expect(s).toContain('resolvePeerVoiceMaterialAsync(profile.chats, callerEoa, busyKey).then((peer) => declineIncomingVoiceOffer(')
+		expect(s).toContain('resolvePeerVoiceMaterialAsync(profile.chats, callerEoa, busyKey, { recordFirstPin: false }).then((peer) => declineIncomingVoiceOffer(')
 		expect(s).toContain('resolvePeerVoiceMaterialAsync(profile.chats, provenAddress, ringKey).then((peer) => notifyIncomingVoiceRinging(')
 		expect(s).not.toMatch(/peerPgp: '',\s*\n\s*peerRoute: '',/)
 	})

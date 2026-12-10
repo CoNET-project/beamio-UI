@@ -35,12 +35,15 @@ export async function gateShellAcceptRelaysBeforeForward<N>(args: {
 	send: PreconnectCancelSend<N>
 	resolvePeer: PreconnectCancelResolvePeer
 	endLocalAsConnectionLost: () => void
+	/** Re-check the accepted call binding after the async relay lookup, before F7 or forwarding. */
+	isStillBound?: () => boolean
 	/** Test seam; production omits and uses the default table check. */
 	isInfra?: (armor: string) => Promise<boolean>
 }): Promise<ShellAcceptRelayGateResult> {
 	const outcome = args.isInfra
 		? await classifyAcceptRelays(args.accept, args.isInfra)
 		: await classifyAcceptRelays(args.accept)
+	if (args.isStillBound && !args.isStillBound()) return 'blocked'
 	if (outcome === 'ok') return 'forward'
 	// Missing / non-PGP relayArmor: closed-set silent drop (continuation 6(b)). Do not F7 or end as connection_lost.
 	if (outcome === 'closed_set') return 'blocked'

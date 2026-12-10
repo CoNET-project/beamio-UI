@@ -98,8 +98,9 @@ export async function resolvePeerVoiceMaterialAsync(
 	chats: Array<{ address?: string; chatData?: { publicArmored?: string; routersArmoreds?: string; verifiedFingerprint?: string } }> | undefined,
 	peerAddress: string,
 	privateKey: string,
-	// A shell with no page key sends a pre-connect cancel; the host signs it. Default behaviour is unchanged.
-	opts?: { hostSigned?: boolean },
+	// A shell with no page key sends a pre-connect cancel; the host signs it.
+	// Replies to busy/declined calls must not change the caller's first-pin state.
+	opts?: { hostSigned?: boolean; recordFirstPin?: boolean },
 ): Promise<PeerVoiceMaterial> {
 	const addr = String(peerAddress ?? '').trim()
 	const empty: PeerVoiceMaterial = { peerPgp: '', peerRoute: '' }
@@ -111,17 +112,8 @@ export async function resolvePeerVoiceMaterialAsync(
 		const { resolveTrustedRoute, recordFirstPinFor } = await import('@/utils/recipientPublicKey')
 		const trust = await resolveTrustedRoute({ address: addr, chatData: row?.chatData }, lookupRecipientRecord)
 		if (trust.ok) {
-			recordFirstPinFor(addr, trust) // a call is a use of the chain-trusted key; the first pinned value is recorded
+			if (opts?.recordFirstPin !== false) recordFirstPinFor(addr, trust)
 			return { peerPgp: trust.publicArmored, peerRoute: trust.routersArmoreds }
-		}
-		// S1: Answer of a signature-verified V4 offer may use first-contact held material.
-		// route_unconfirmed / fingerprint_changed stay empty so the page keeps existing held copy.
-		if (
-			trust.code === 'first_fetch_pending' &&
-			trust.held?.publicArmored?.trim() &&
-			trust.held?.routersArmoreds?.trim()
-		) {
-			return { peerPgp: trust.held.publicArmored.trim(), peerRoute: trust.held.routersArmoreds.trim() }
 		}
 		return empty
 	} catch {

@@ -1,8 +1,7 @@
 /**
  * @jest-environment node
  *
- * S1 (D69 r2 / D80): verified V4 + first_fetch_pending must reach acceptIncoming;
- * acceptIncoming must not early-return solely because peerPgp/peerRoute is empty.
+ * P6: first_fetch_pending is not trusted caller material and must not fill a peer route.
  */
 jest.mock('@/services/beamioTagWorkerBridge', () => ({}), { virtual: true })
 
@@ -76,7 +75,7 @@ function loadPositiveV4(): VoiceCallSignal {
 	return hit.offer
 }
 
-describe('S1 first_fetch_pending + verified V4', () => {
+describe('P6 caller material trust', () => {
 	beforeEach(() => {
 		jest.clearAllMocks()
 		mockIsNative.mockReturnValue(false)
@@ -95,7 +94,7 @@ describe('S1 first_fetch_pending + verified V4', () => {
 		)
 	})
 
-	it('first_fetch_pending + held material fills peer for Answer (reaches acceptIncoming)', async () => {
+	it('first_fetch_pending held material remains empty and does not record a first pin', async () => {
 		mockResolveTrustedRoute.mockResolvedValue({
 			ok: false,
 			code: 'first_fetch_pending',
@@ -106,21 +105,8 @@ describe('S1 first_fetch_pending + verified V4', () => {
 			'0x19e7E376E7C213B70E7E7e46Cc70a5dD086dAff2A',
 			'0x' + '11'.repeat(32),
 		)
-		expect(material).toEqual({ peerPgp: 'HELD-PGP', peerRoute: 'HELD-ROUTE' })
-
-		const offer = loadPositiveV4()
-		expect(recoverVoiceCallOfferSigner(offer)).toBeTruthy()
-		const ctrl = createVoiceCallController({
-			privateKey: '0x' + '11'.repeat(32),
-			localCallId: offer.callId,
-			peerEoa: offer.from,
-			peerPgp: material.peerPgp,
-			peerRoute: material.peerRoute,
-			allNodes: [],
-		})
-		await ctrl.acceptIncoming(offer)
-		expect(mockVerifyOfferV4).toHaveBeenCalled()
-		expect(mockCreateAcceptV4).toHaveBeenCalled()
+		expect(material).toEqual({ peerPgp: '', peerRoute: '' })
+		expect(mockRecordFirstPinFor).not.toHaveBeenCalled()
 	})
 
 	it('acceptIncoming is reached for verified V4 even when peerPgp/peerRoute are empty', async () => {

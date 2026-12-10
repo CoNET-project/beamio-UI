@@ -2,7 +2,7 @@
  * @jest-environment node
  *
  * D556 item 3: the relay key check is wired into the pages, not only into the controller. A static check of the call sites, in the
- * order A1-1 fixes: signature verified (earlier) -> busy -> relay key check -> ring.
+ * order P6: signature verified (earlier) -> busy -> caller key -> relay key check -> ring.
  */
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
@@ -12,17 +12,25 @@ const read = (file: string) => readFileSync(resolve(__dirname, '../..', file), '
 describe('relay key check call sites', () => {
 	const app = read('src/App.tsx')
 
-	test('App refuses an offer whose relay keys fail the check, after the busy decision and before any ring', () => {
+	test('App detaches caller key and relay checks from the inbound queue after the busy decision', () => {
 		const busy = app.indexOf('} else if (busyHere) {')
-		const check = app.indexOf('await declineWhenRelayCheckFails(signal as never')
-		const ring = app.indexOf('rememberIncomingVoiceOffer(signal)\n\t\t\t\t\t\tconst provenAddress')
+		const check = app.indexOf('void checkIncomingVoiceOffer({')
+		const ring = app.indexOf('rememberIncomingVoiceOffer(signal)', check)
+		const consume = app.indexOf('consumeV4Voice()', ring)
 		expect(busy).toBeGreaterThan(0)
 		expect(check).toBeGreaterThan(busy)
 		expect(ring).toBeGreaterThan(check)
 		const branch = app.slice(check, ring)
-		expect(branch).toContain("'declined'")
-		expect(branch).toContain("status: 'declined'")
+		expect(branch).toContain('resolveTrustedRoute')
+		expect(branch).toContain('offerRelaysAreInfrastructure')
+		expect(branch).toContain("persistIncomingVoiceRecord(signal, 'failed', 'key_mismatch')")
+		expect(branch).toContain("persistIncomingVoiceRecord(signal, 'declined')")
 		expect(branch).not.toContain('reportNativeIncomingSystemCall')
+		expect(branch).toContain("'key_mismatch'")
+		expect(branch).not.toMatch(/await\s+checkIncomingVoiceOffer/)
+		expect(branch).toContain(').then(async outcome =>')
+		expect(consume).toBeGreaterThan(ring)
+		expect(app.slice(consume, consume + 80)).toContain('continue')
 	})
 
 	test('the chat page ends the caller as connection_lost when the controller reports the failed check, and keeps that text', () => {

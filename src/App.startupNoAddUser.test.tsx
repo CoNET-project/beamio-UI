@@ -37,6 +37,21 @@ jest.mock('@/services/infraNodeTable', () => ({
 	...jest.requireActual('@/services/infraNodeTable'),
 	relayArmorIsInfrastructureNode: async () => true,
 }))
+const mockIncomingTrust = {
+	ok: true,
+	publicArmored: 'SYNTHETIC-PEER-PGP',
+	routersArmoreds: 'SYNTHETIC-PEER-ROUTE',
+	fingerprint: 'synthetic-fingerprint',
+	refreshed: {
+		ok: true, changed: false, publicArmored: 'SYNTHETIC-PEER-PGP', routersArmoreds: 'SYNTHETIC-PEER-ROUTE',
+		fingerprint: 'synthetic-fingerprint', fingerprintChanged: false, encryptionFingerprint: 'synthetic-encryption-fingerprint',
+	},
+}
+jest.mock('@/services/incomingVoiceOfferGate', () => {
+	return {
+		checkIncomingVoiceOffer: async () => ({ kind: 'ring', trust: mockIncomingTrust }),
+	}
+})
 const App = require('./App').default
 const { DaemonProvider } = require('@/providers/DaemonProvider')
 const { chainIdentityRead } = require('@/services/beamio')
@@ -391,7 +406,7 @@ test('App dispatches V4 signaling and mailbox-ACKs without making or persisting 
 		expect(mockVerifyOffer).toHaveBeenCalled()
 		await waitFor(() => expect(mockMailboxAck.mock.calls.flat(2)).toEqual(hashes.slice(0, 2)))
 		expect(mockVerifyOffer).toHaveBeenCalledWith(offer, EOA, Date.now())
-		expect(lookupIncomingVoiceOffer(offer.callId, offer.sessionId)).toEqual(offer)
+		await waitFor(() => expect(lookupIncomingVoiceOffer(offer.callId, offer.sessionId)).toEqual(offer))
 		expect(mockDeliverAccept).toHaveBeenCalledWith(accept)
 		expect(mockMakeMessage).not.toHaveBeenCalled()
 		expect(mockSetMessageCount).not.toHaveBeenCalled()

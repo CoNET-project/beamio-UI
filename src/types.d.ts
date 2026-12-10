@@ -754,6 +754,7 @@ type PhoneCallRecord = {
 	direction: 'incoming' | 'outgoing'
 	/** `busy`: the callee was in another call (outgoing only). */
 	status: 'ringing' | 'answered' | 'declined' | 'busy' | 'missed' | 'timed_out' | 'cancelled' | 'ended' | 'failed' | 'unreachable'
+	failReason?: 'key_mismatch'
 	createdAt: number
 	expiresAt?: number
 	answeredAt?: number

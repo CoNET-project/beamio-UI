@@ -237,7 +237,7 @@ describe('whole-replacement writers of the account record are a closed list (a n
 	// reviewed residuals (history restore, ChatList patches, aaAccount, voice profiles: functional updates or direct reads of the current rows; the persisted floor merges messages and never lowers a status).
 	// To add a writer: read the current record (pickCurrentProfiles), merge only your change, then update this list WITH the reason.
 	const ALLOWED: Record<string, number> = {
-		'App.tsx': 13, // includes the reviewed V4 authenticated terminal phone-call status write
+		'App.tsx': 14, // includes the reviewed V4 authenticated terminal phone-call status write and incoming-call result persistence
 		'pages/chat/chat.tsx': 7, // storageData (merged), the conversation's own copies of its row
 		'pages/chat/components/ChatList.tsx': 3, // reviewed residual: patches that read the current rows
 		'providers/DaemonProvider.tsx': 1, // reviewed residual: aaAccount

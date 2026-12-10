@@ -7,6 +7,7 @@ import type { VoiceCallSignal } from '@/utils/voiceCallSession'
 import { classifyProtectedV4, publishBrowserV4Accept, retainedV4OfferForCall } from '@/services/voiceV4Inbox'
 import { nativeV4WasActivated, nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
 import { gateShellAcceptRelaysBeforeForward } from '@/services/shellAcceptRelayGate'
+import { checkIncomingVoiceOffer } from '@/services/incomingVoiceOfferGate'
 import { requestNativeV4Command, requestNativeVoiceBridge } from '@/services/nativeVoiceV4Handoff'
 import { getChatAccessState, subscribeChatAccess } from '@/services/passcode/chatAccessGuard'
 import { confirmV4AnswerUnlock } from '@/services/passcode/uiUnlockNative'
@@ -184,7 +185,7 @@ import { startChatPreheat } from "@/services/chatPreheat"
 import { startupRetryDelayMs, STARTUP_RETRY_OFFER_EVENT } from "@/services/startupRetryPolicy"
 import { isShellTerminal, runEmptyReadBranch, subscribeShellTerminal } from "@/services/shellTerminalState"
 import { declineIncomingVoiceOffer, notifyIncomingVoiceRinging, resolvePeerVoiceMaterialAsync } from '@/services/voiceCallController'
-import { declineWhenRelayCheckFails } from '@/services/voiceV4RelayCheck'
+import { offerRelaysAreInfrastructure } from '@/services/voiceV4RelayCheck'
 import { BEAMIO_WALLET_READY_EVENT } from "@/utils/beamioWalletReadyEvent"
 import { ensureConetAaForProfileAndPersist } from "@/utils/ensureConetAa"
 import { useAccountBindEffects } from "@/hooks/useAccountBindEffects"
@@ -1357,6 +1358,37 @@ function AppShell() {
 	}, [profiles])
 	allNodesForVoiceDeclineRef.current = allNodes
 	setProfilesForVoiceRef.current = setProfiles
+
+	const persistIncomingVoiceRecord = (offer: VoiceCallSignal, status: PhoneCallRecord['status'], failReason?: PhoneCallRecord['failReason']) => {
+		const dataProfiles = CoNET_Data?.profiles
+		const currentProfiles = Array.isArray(dataProfiles) && dataProfiles.length ? dataProfiles : profilesForVoiceDeclineRef.current
+		const current = currentProfiles?.[0]
+		if (!current) return
+		const rows: PhoneCallRecord[] = Array.isArray(current.phoneCalls) ? current.phoneCalls : []
+		const old = findPhoneCallByIds(rows, offer)
+		const merged = mergePhoneCallRecord(old, {
+			callId: offer.callId,
+			sessionId: offer.sessionId,
+			peerAddress: old?.peerAddress || recoverVoiceCallOfferSigner(offer) || claimedVoiceCallerAddress(offer),
+			direction: 'incoming',
+			status,
+			createdAt: old?.createdAt || Number(offer.createdAt) || Date.now(),
+			endedAt: status === 'ringing' ? undefined : Date.now(),
+			...(failReason ? { failReason } : {}),
+		})
+		if (!merged) return
+		const next = currentProfiles.slice()
+		next[0] = {
+			...current,
+			phoneCalls: replacePhoneCallInRows(rows, merged)
+				.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+				.slice(0, 200),
+		}
+		profilesForVoiceDeclineRef.current = next
+		setProfilesForVoiceRef.current(next)
+		if (CoNET_Data) CoNET_Data.profiles = next
+		void storeSystemData()
+	}
 
 	// Reject from any browser surface without switching the open conversation.
 	const declineBrowserIncomingVoiceOffer = useCallback(async (offer: VoiceCallSignal, fallbackAddress = '') => {
@@ -2590,44 +2622,54 @@ function AppShell() {
 				const binding = nativeVoiceV4Bridge.callerBinding()
 				if (binding) {
 					const privateKey = resolveSigningPrivateKeyArmor(profile) || ''
-					const gate = await gateShellAcceptRelaysBeforeForward({
-						accept: protectedVoice as V4Accept,
-						offer: {
-							callId: binding.offer.callId,
-							sessionId: binding.offer.sessionId,
-							to: binding.offer.to,
-							expiresAt: binding.offer.expiresAt,
-						},
-						privateKey,
-						chats: Array.isArray(profile.chats) ? profile.chats : [],
-						nodes: allNodesForVoiceDeclineRef.current || [],
-						callRows: null,
-						send: sendMessage,
-						resolvePeer: resolvePeerVoiceMaterialAsync,
-						endLocalAsConnectionLost: () => {
-							const terminal = {
-								callId: binding.callId,
-								sessionId: binding.sessionId,
-								eoa: binding.eoa,
-								generation: binding.generation,
-								cause: 'connection_lost' as const,
-							}
-							nativeVoiceV4Bridge.noteTerminal(terminal)
-							dispatchNativeSystemCallAction('endSystemCall', {
-								callId: binding.callId,
-								sessionId: binding.sessionId,
-							})
-							window.dispatchEvent(new CustomEvent('beamio-voice-v4-terminal', {
-								detail: { callId: binding.callId, sessionId: binding.sessionId, cause: 'connection_lost' },
-							}))
-						},
-					})
-					if (gate === 'blocked') {
-						recordRejectedLine(inboundLists, raw)
-						const rejectedKey = getMsgKey(raw)
-						if (rejectedKey) processedIdsRef.current.delete(rejectedKey)
-						continue
-					}
+					void (async () => {
+						const gate = await gateShellAcceptRelaysBeforeForward({
+							accept: protectedVoice as V4Accept,
+							offer: {
+								callId: binding.offer.callId,
+								sessionId: binding.offer.sessionId,
+								to: binding.offer.to,
+								expiresAt: binding.offer.expiresAt,
+							},
+							privateKey,
+							chats: Array.isArray(profile.chats) ? profile.chats : [],
+							nodes: allNodesForVoiceDeclineRef.current || [],
+							callRows: null,
+							send: sendMessage,
+							resolvePeer: resolvePeerVoiceMaterialAsync,
+							endLocalAsConnectionLost: () => {
+								const terminal = {
+									callId: binding.callId,
+									sessionId: binding.sessionId,
+									eoa: binding.eoa,
+									generation: binding.generation,
+									cause: 'connection_lost' as const,
+								}
+								nativeVoiceV4Bridge.noteTerminal(terminal)
+								dispatchNativeSystemCallAction('endSystemCall', {
+									callId: binding.callId,
+									sessionId: binding.sessionId,
+								})
+								window.dispatchEvent(new CustomEvent('beamio-voice-v4-terminal', {
+									detail: { callId: binding.callId, sessionId: binding.sessionId, cause: 'connection_lost' },
+								}))
+							},
+							isStillBound: () => {
+								const current = nativeVoiceV4Bridge.callerBinding()
+							return !!current && sameCallId(current.callId, binding.callId) && sameCallId(current.sessionId, binding.sessionId) &&
+									current.generation === binding.generation &&
+									!!nativeVoiceV4Bridge.currentOffer(binding.callId, binding.sessionId, binding.eoa, binding.generation)
+							},
+						})
+						if (gate === 'blocked') return
+						const current = nativeVoiceV4Bridge.callerBinding()
+						if (!current || !sameCallId(current.callId, binding.callId) || !sameCallId(current.sessionId, binding.sessionId) ||
+							current.generation !== binding.generation || !nativeVoiceV4Bridge.currentOffer(binding.callId, binding.sessionId, binding.eoa, binding.generation)) return
+						await nativeVoiceV4Bridge.acceptReceived(protectedVoice as V4Accept,
+							args => requestNativeV4Command('voiceV4AcceptReceived', args))
+					})()
+					consumeV4Voice()
+					continue
 				}
 				const forwarded = await nativeVoiceV4Bridge.acceptReceived(protectedVoice as V4Accept,
 					args => requestNativeV4Command('voiceV4AcceptReceived', args))
@@ -2787,7 +2829,7 @@ function AppShell() {
 						const busyKey = resolveSigningPrivateKeyArmor(profile)
 						if (busyKey) {
 							// the busy reply goes to the caller's verified key and route only (resolved here, not from the offer).
-							void resolvePeerVoiceMaterialAsync(profile.chats, callerEoa, busyKey).then((peer) => declineIncomingVoiceOffer({
+							void resolvePeerVoiceMaterialAsync(profile.chats, callerEoa, busyKey, { recordFirstPin: false }).then((peer) => declineIncomingVoiceOffer({
 								privateKey: busyKey,
 								localCallId: new ethers.Wallet(busyKey).address,
 								peerEoa: callerEoa,
@@ -2796,41 +2838,90 @@ function AppShell() {
 								allNodes: allNodesForVoiceDeclineRef.current || [],
 							}, signal, 'busy'))
 						}
-					} else if (!settledBefore && !endsInBatch && !!callerEoa && !isCashTreesNativeWebView() && signal.proto === 4 &&
-						await declineWhenRelayCheckFails(signal as never, async () => {
-							// A1-1 (B6 §3): the announced relay keys are not infrastructure node keys. No ring: the existing `declined` goes to the caller
-							// (de-duplicated by callId, no push), and this device records the call with the existing declined status.
+					} else if (!settledBefore && !endsInBatch && !!callerEoa && !isCashTreesNativeWebView() && signal.proto === 4) {
+						// Keep both chain-backed stages outside processQueue and beginChatWrite. The message batch
+						// is consumed now; after the checks, live call state is read again before any call action.
+						void checkIncomingVoiceOffer({
+							busyAtAdmission: false,
+							isSettled: () => {
+								if (voiceCallsEndedInBatch.has(signal.callId.trim()) || voiceCallsEndedInBatch.has(signal.sessionId.trim())) return true
+								if (!isVoiceCallOfferRinging(signal)) return true
+								const current = CoNET_Data?.profiles?.[0] || profilesForVoiceDeclineRef.current?.[0]
+								const row = findPhoneCallByIds(Array.isArray(current?.phoneCalls) ? current.phoneCalls : [], signal)
+								return !!row && (isPhoneCallTerminalStatus(row.status) || row.status === 'answered' || !!row.answeredAt)
+							},
+							isBusyNow: () => browserVoiceCallBusyFor(signal),
+							resolveKey: async () => {
+								const current = CoNET_Data?.profiles?.[0] || profilesForVoiceDeclineRef.current?.[0] || profile
+								const row = (current.chats || []).find((item: chatData) => item.address?.toLowerCase() === callerEoa)
+								return resolveTrustedRoute({ address: callerEoa, chatData: row?.chatData }, lookupRecipientRecord)
+							},
+							checkRelays: () => offerRelaysAreInfrastructure(signal as never),
+						}).then(async outcome => {
+							if (outcome.kind === 'settled' || outcome.kind === 'unconfirmed') return
+							if (outcome.kind === 'key_mismatch') {
+								markVoiceCallTerminal(signal.callId, signal.sessionId)
+								persistIncomingVoiceRecord(signal, 'failed', 'key_mismatch')
+								return
+							}
+							const currentProfiles = CoNET_Data?.profiles?.length ? CoNET_Data.profiles : profilesForVoiceDeclineRef.current
+							const current = currentProfiles?.[0] || profile
+							const currentPrivateKey = resolveSigningPrivateKeyArmor(current)
+							if (outcome.kind === 'busy') {
+							markVoiceCallTerminal(signal.callId, signal.sessionId)
+							persistIncomingVoiceRecord(signal, 'busy')
+							if (currentPrivateKey && outcome.trust) await declineIncomingVoiceOffer({
+								privateKey: currentPrivateKey,
+								localCallId: new ethers.Wallet(currentPrivateKey).address,
+								peerEoa: callerEoa,
+								peerPgp: outcome.trust.publicArmored,
+								peerRoute: outcome.trust.routersArmoreds,
+								allNodes: allNodesForVoiceDeclineRef.current || [],
+							}, signal, 'busy')
+							return
+							}
+							if (outcome.kind === 'relay_failed') {
 							publishNativePwaLog('info', '[voice] offer relay keys failed the infrastructure check; declined without ringing')
 							markVoiceCallTerminal(signal.callId, signal.sessionId)
-							const checkRows = Array.isArray(profile.phoneCalls) ? profile.phoneCalls : []
-							if (!findPhoneCallByIds(checkRows, { callId: signal.callId, sessionId: signal.sessionId })) {
-								profile.phoneCalls = [
-									...checkRows,
-									{
-										callId: signal.callId,
-										sessionId: signal.sessionId,
-										peerAddress: callerEoa,
-										direction: 'incoming',
-										status: 'declined',
-										createdAt: Number(signal.createdAt) || msg.timestamp,
-										answeredAt: undefined,
-										endedAt: Date.now(),
-									},
-								]
-							}
-							const declineKey = resolveSigningPrivateKeyArmor(profile)
-							if (!declineKey) return false
-							const peer = await resolvePeerVoiceMaterialAsync(profile.chats, callerEoa, declineKey)
-							return declineIncomingVoiceOffer({
-								privateKey: declineKey,
-								localCallId: new ethers.Wallet(declineKey).address,
+							persistIncomingVoiceRecord(signal, 'declined')
+							if (currentPrivateKey) await declineIncomingVoiceOffer({
+								privateKey: currentPrivateKey,
+								localCallId: new ethers.Wallet(currentPrivateKey).address,
 								peerEoa: callerEoa,
-								peerPgp: peer.peerPgp,
-								peerRoute: peer.peerRoute,
+								peerPgp: outcome.trust.publicArmored,
+								peerRoute: outcome.trust.routersArmoreds,
 								allNodes: allNodesForVoiceDeclineRef.current || [],
 							}, signal, 'declined')
-						})) {
-						// Refused by the relay key check: nothing rings and nothing is remembered; the decline above is the only effect.
+							return
+							}
+							if (outcome.kind !== 'ring') return
+							const trust = outcome.trust
+							recordFirstPinFor(callerEoa, trust)
+							rememberIncomingVoiceOffer(signal)
+							const provenAddress = callerEoa
+							const localTag = formatLookedUpBeamioTag(resolvePeerSearchResult(provenAddress)?.username)
+							const mismatch = voiceCallClaimMismatchesKey(signal, provenAddress || null, localTag)
+							const claim = {
+								claimedTag: mismatch ? claimedVoiceCallerTag(signal) : '',
+								claimedAddress: mismatch ? claimedVoiceCallerAddress(signal) : '',
+								identityWarning: mismatch ? VOICE_CALL_IDENTITY_WARNING : '',
+							}
+							if (!claimIncomingVoiceCallReport(signal.callId, signal.sessionId)) return
+							setGlobalIncomingVoiceCall({ signal, from: provenAddress, displayTag: localTag, ...claim })
+							setGlobalIncomingVoiceMuted(false)
+							persistIncomingVoiceRecord(signal, 'ringing')
+							const ringKey = resolveSigningPrivateKeyArmor(current)
+							if (ringKey) void notifyIncomingVoiceRinging({
+							privateKey: ringKey,
+							localCallId: new ethers.Wallet(ringKey).address,
+							peerEoa: provenAddress,
+							peerPgp: trust.publicArmored,
+							peerRoute: trust.routersArmoreds,
+							allNodes: allNodesForVoiceDeclineRef.current || [],
+							}, signal)
+					})
+					consumeV4Voice()
+					continue
 					} else if (!settledBefore && endsInBatch) {
 						// Keep the offer's row (its start time and caller) so the end in
 						// this batch turns it into "cancelled"; do not ring the shell.

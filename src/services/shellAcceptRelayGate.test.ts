@@ -150,6 +150,23 @@ describe('gateShellAcceptRelaysBeforeForward (shell F7 before acceptReceived)', 
 		expect(endLocal).toHaveBeenCalledTimes(2)
 		releasePreconnectCancelSend(o.callId, o.sessionId)
 	})
+
+	test('a stale call binding after relay lookup suppresses F7 and forwarding', async () => {
+		const send = jest.fn(async () => true)
+		const endLocal = jest.fn()
+		const o = offer()
+		const result = await gateShellAcceptRelaysBeforeForward({
+			accept: acceptOf(o, true), offer: o, privateKey: '', chats: [], nodes: NODES,
+			callRows: null, send,
+			resolvePeer: async () => ({ peerPgp: PEER_PGP, peerRoute: PEER_ROUTE }),
+			endLocalAsConnectionLost: endLocal,
+			isInfra: async () => false,
+			isStillBound: () => false,
+		})
+		expect(result).toBe('blocked')
+		expect(send).not.toHaveBeenCalled()
+		expect(endLocal).not.toHaveBeenCalled()
+	})
 })
 
 describe('App.tsx wires the gate before acceptReceived', () => {
