@@ -85,6 +85,27 @@ async function encryptionKeyIdOf(armor: string): Promise<string | null> {
 	}
 }
 
+/**
+ * Decode GuardianNodesInfoV6 row PGP (encodedKey) per B6 §3 rule 15 / D564.
+ * Strip whitespace; if length mod 4 == 1 drop the last char; RFC 4648 alphabet only
+ * (URL-safe `-`/`_` and mid illegal chars reject). No re-encode equality gate —
+ * acceptance is “decoded bytes parse as a qualifying public key” (brief item 5).
+ */
+export function decodeInfraEncodedKey(raw: string): Buffer | null {
+	let s = raw.replace(/[\s\u00a0]+/g, '')
+	if (!s) return null
+	if (s.length % 4 === 1) s = s.slice(0, -1)
+	if (!s || s.length % 4 === 1) return null
+	// Standard alphabet only; optional trailing `=` padding (0–2). Reject URL-safe and mid junk.
+	if (!/^[A-Za-z0-9+/]+={0,2}$/.test(s)) return null
+	if (s.includes('=') && s.length % 4 !== 0) return null
+	const eq = s.indexOf('=')
+	if (eq !== -1 && /[^=]/.test(s.slice(eq))) return null
+	const keyBytes = Buffer.from(s, 'base64')
+	if (keyBytes.length === 0) return null
+	return keyBytes
+}
+
 /** One row of the registry; null when the row does not qualify (it is dropped, the rest of the table is kept). */
 async function qualifyRow(row: unknown): Promise<nodeInfo | null> {
 	if (!Array.isArray(row) || row.length < 5) return null
@@ -96,10 +117,11 @@ async function qualifyRow(row: unknown): Promise<nodeInfo | null> {
 	if (!conetNodeUrl(domain)) return null
 	const ip = normalizeInfraIp(ipRaw)
 	if (!ip) return null
-	if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encodedKey)) return null
-	const keyBytes = Buffer.from(encodedKey, 'base64')
-	if (keyBytes.toString('base64').replace(/=+$/, '') !== encodedKey.replace(/=+$/, '')) return null
+	const keyBytes = decodeInfraEncodedKey(encodedKey)
+	if (!keyBytes) return null
 	const armoredPublicKey = keyBytes.toString('utf8')
+	if (armoredPublicKey.length > 8192) return null
+	if (/BEGIN PGP PRIVATE KEY BLOCK/i.test(armoredPublicKey)) return null
 	const keyId = await encryptionKeyIdOf(armoredPublicKey)
 	if (!keyId || keyId !== domain.toLowerCase()) return null
 	return { domain, armoredPublicKey, nftNumber: Number(id), ip_addr: ip, region }

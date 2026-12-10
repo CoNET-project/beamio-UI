@@ -3,6 +3,7 @@ import { generateKey, readKey } from 'openpgp'
 import { GuardianNodesMainnet } from '@/utils/constants'
 import type { ChainReader } from './infraNodeTable'
 import {
+	decodeInfraEncodedKey,
 	infraNodeRoster, normalizeInfraIp, readTrustedGuardianTable, relayArmorIsInfrastructureNode,
 	resetInfraNodeTableForTests, shrinkDecision,
 } from './infraNodeTable'
@@ -202,6 +203,53 @@ describe('trusted table read (SDK rules)', () => {
 		const chain = makeChain([rowFor(a, '192.0.2.1'), rowFor(a, '192.0.2.9')])
 		expect(await readTrustedGuardianTable(chain.primary, { stopAt: Date.now() + 5000, signal: signal(), now: Date.now }))
 			.toEqual({ blockNumber: 100, blockHash: chain.state.block.hash, nodes: [nodeFor(a)] })
+	})
+
+	test('accepts encodedKey with one trailing orphan char (length mod 4 === 1)', async () => {
+		const loose = a.encoded + 'X'
+		expect(loose.length % 4).toBe(1)
+		const chain = makeChain([[a.id, loose, a.keyId, '192.0.2.1', 'test']])
+		expect(await readTrustedGuardianTable(chain.primary, { stopAt: Date.now() + 5000, signal: signal(), now: Date.now }))
+			.toEqual({ blockNumber: 100, blockHash: chain.state.block.hash, nodes: [nodeFor(a)] })
+	})
+
+	test('drops only the row with an illegal mid-char in encodedKey; keeps a valid sibling', async () => {
+		const mid = Math.floor(a.encoded.length / 2)
+		const bad = a.encoded.slice(0, mid) + '*' + a.encoded.slice(mid)
+		const chain = makeChain([
+			[a.id, bad, a.keyId, '192.0.2.1', 'test'],
+			rowFor(b, '192.0.2.2'),
+		])
+		expect(await readTrustedGuardianTable(chain.primary, { stopAt: Date.now() + 5000, signal: signal(), now: Date.now }))
+			.toEqual({ blockNumber: 100, blockHash: chain.state.block.hash, nodes: [nodeFor(b, '192.0.2.2')] })
+	})
+})
+
+describe('decodeInfraEncodedKey (B6 §3 rule 15 / D564)', () => {
+	test('strips whitespace then decodes the same armor bytes', () => {
+		const withLf = a.encoded.replace(/(.{64})/g, '$1\n')
+		expect(withLf).toMatch(/\n/)
+		const got = decodeInfraEncodedKey(withLf)
+		expect(got).not.toBeNull()
+		expect(got!.toString('utf8')).toBe(a.armor)
+	})
+
+	test('drops last char when length mod 4 === 1 (no re-encode equality required)', () => {
+		const loose = a.encoded + 'C'
+		expect(loose.length % 4).toBe(1)
+		// Old gate: re-encode equality would reject; loose path must accept.
+		expect(Buffer.from(loose, 'base64').toString('base64').replace(/=+$/, '')
+			=== loose.replace(/=+$/, '')).toBe(false)
+		const got = decodeInfraEncodedKey(loose)
+		expect(got).not.toBeNull()
+		expect(got!.toString('utf8')).toBe(a.armor)
+	})
+
+	test('rejects URL-safe alphabet and mid illegal characters', () => {
+		const urlSafe = a.encoded.slice(0, 8) + '-_' + a.encoded.slice(10)
+		expect(decodeInfraEncodedKey(urlSafe)).toBeNull()
+		const mid = Math.floor(a.encoded.length / 2)
+		expect(decodeInfraEncodedKey(a.encoded.slice(0, mid) + '*' + a.encoded.slice(mid))).toBeNull()
 	})
 })
 
