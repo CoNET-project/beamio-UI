@@ -20,7 +20,7 @@ PY
 )"
 
 OUT_DIR="${OPUS_WASM_OUT:-${TOOLS}/dist}"
-WORK_ROOT="${OPUS_WASM_WORK:-/Users/peter/Downloads/claudeTemp/d580-20261210/build-work}"
+WORK_ROOT="${OPUS_WASM_WORK:-${TOOLS}/.cache/work}"
 JOBS="${JOBS:-4}"
 CACHE_DIR="${TOOLS}/.cache"
 DOWNLOAD_URL="https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz"
@@ -89,10 +89,7 @@ resolve_emsdk() {
     echo "${EMSDK}"
     return 0
   fi
-  if [[ -f /Users/peter/Downloads/claudeTemp/d572-20261210/emsdk/emsdk_env.sh ]]; then
-    echo "/Users/peter/Downloads/claudeTemp/d572-20261210/emsdk"
-    return 0
-  fi
+  echo "build-opus-wasm FAIL: EMSDK is unset or missing emsdk_env.sh (export EMSDK to an emsdk 7.0.4 root)" >&2
   return 1
 }
 

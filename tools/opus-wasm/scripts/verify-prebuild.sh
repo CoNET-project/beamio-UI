@@ -34,29 +34,17 @@ find_tarball() {
     echo "${OPUS_TARBALL}"
     return 0
   fi
-  local candidates=(
-    "${TOOLS}/.cache/opus-1.6.1.tar.gz"
-    "/Users/peter/Downloads/claudeTemp/d571-20261210/vendor/opus-1.6.1.tar.gz"
-    "/Users/peter/Downloads/claudeTemp/d572-20261210/vendor/opus-1.6.1.tar.gz"
-    "${TOOLS}/vendor/opus-1.6.1.tar.gz"
-  )
-  local c
-  for c in "${candidates[@]}"; do
-    if [[ -f "$c" ]]; then
-      echo "$c"
-      return 0
-    fi
-  done
+  local cache="${TOOLS}/.cache/opus-1.6.1.tar.gz"
+  if [[ -f "${cache}" ]]; then
+    echo "${cache}"
+    return 0
+  fi
   return 1
 }
 
 resolve_emsdk() {
   if [[ -n "${EMSDK:-}" && -f "${EMSDK}/emsdk_env.sh" ]]; then
     echo "${EMSDK}"
-    return 0
-  fi
-  if [[ -f /Users/peter/Downloads/claudeTemp/d572-20261210/emsdk/emsdk_env.sh ]]; then
-    echo "/Users/peter/Downloads/claudeTemp/d572-20261210/emsdk"
     return 0
   fi
   return 1
@@ -150,7 +138,7 @@ check_positive() {
   [[ "${got_tar}" == "${EXPECTED_TAR}" ]] || die "tarball sha mismatch got=${got_tar} path=${tar}"
 
   local emsdk_root
-  emsdk_root="$(resolve_emsdk)" || die "emsdk 7.0.4 not found (set EMSDK)"
+  emsdk_root="$(resolve_emsdk)" || die "EMSDK is unset or missing emsdk_env.sh (export EMSDK to an emsdk 7.0.4 root)"
   [[ -f "${emsdk_root}/emsdk_env.sh" ]] || die "emsdk_env.sh missing under ${emsdk_root}"
 
   ok "recipe files, cmakeOptions, COPYING, tarball, emsdk present"

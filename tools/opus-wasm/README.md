@@ -13,11 +13,12 @@ Rebuildable recipe that produces `opus_wasm.wasm` + `opus_wasm.mjs` from
 | bash, tar, curl or wget, shasum / sha256sum | POSIX |
 | node | for `verify-prebuild.sh` cmakeOptions compare |
 
-Activate emsdk before building (the entry script sources it when `EMSDK` is set
-or when the d572 lab emsdk path is present):
+Activate emsdk before building (the entry script sources `$EMSDK/emsdk_env.sh`;
+`EMSDK` must be set to an emsdk 7.0.4 root — there is no machine-local fallback):
 
 ```bash
-source "$EMSDK/emsdk_env.sh"   # EMSDK must point at an emsdk 7.0.4 install
+export EMSDK=/path/to/emsdk-7.0.4
+source "$EMSDK/emsdk_env.sh"
 ```
 
 ## Source tarball (two sources)
@@ -67,9 +68,9 @@ Environment (optional):
 |----------|---------|---------|
 | `OPUS_TARBALL` | download into `.cache/` | Local tarball override |
 | `OPUS_WASM_OUT` | `tools/opus-wasm/dist` | Output directory |
-| `OPUS_WASM_WORK` | taskdir `build-work` | Scratch extract + cmake |
+| `OPUS_WASM_WORK` | `tools/opus-wasm/.cache/work` | Scratch extract + cmake |
 | `SOURCE_DATE_EPOCH` | `1768348800` | Reproducible timestamps |
-| `EMSDK` | auto / d572 lab path | emsdk root |
+| `EMSDK` | *(required)* | emsdk 7.0.4 root |
 | `OPUS_PARAMS_JSON` | `vectors/opus-params.json` | Override vector path for verify |
 
 ## Outputs
