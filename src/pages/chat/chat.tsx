@@ -273,6 +273,7 @@ import {
 	isLikelyVoiceMediaPlain,
 	startAndroidNativeMicCapture,
 	startVoiceCapture,
+	startVoiceMuteHeartbeat,
 	VoicePlaybackBuffer,
 	voiceCaptureConstraints,
 	voiceLevelFromPcmBytes,
@@ -2170,6 +2171,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const [voiceError, setVoiceError] = useState<string | null>(null)
 	const [voiceCallState, setVoiceCallState] = useState<'idle' | 'outgoing' | 'ended'>('idle')
 	const [voiceCallMuted, setVoiceCallMuted] = useState(false)
+	const voiceCallMutedRef = useRef(false)
+	voiceCallMutedRef.current = voiceCallMuted
 	const [incomingVoiceAction, setIncomingVoiceAction] = useState<'idle' | 'accepting' | 'declining'>('idle')
 	// The two ids of the call being accepted; a pre-connect cancel of another call must not end this one.
 	const incomingAcceptIdsRef = useRef<{ callId: string; sessionId: string } | null>(null)
@@ -2965,14 +2968,24 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 						setVoiceLevelSamples((previous) => [...previous.slice(-119), level])
 					},
 					logMicDiag,
+					() => mediaEnded() || voiceCallMutedRef.current,
 				)
 				if (mediaEnded()) {
 					stopNative?.()
 					return
 				}
 				if (stopNative) {
-					voiceCaptureStopRef.current = stopNative
+					const stopHeartbeat = startVoiceMuteHeartbeat(
+						key,
+						sendEncryptedVoiceFrame,
+						() => !mediaEnded() && voiceCallMutedRef.current,
+					)
+					voiceCaptureStopRef.current = () => {
+						stopHeartbeat()
+						stopNative()
+					}
 					voiceCallStreamRef.current = null
+					voiceCallMutedRef.current = false
 					setVoiceCallMuted(false)
 					setVoiceLevelSamples([])
 					setRemoteVoiceLevelSamples([])
@@ -3017,6 +3030,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				}
 			}
 			voiceCallStreamRef.current = stream
+			voiceCallMutedRef.current = false
 			setVoiceCallMuted(false)
 			setVoiceLevelSamples([])
 			setRemoteVoiceLevelSamples([])
@@ -3053,9 +3067,20 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				sendEncryptedVoiceFrame,
 				captureGraph,
 				logMicDiag,
+				() => mediaEnded() || voiceCallMutedRef.current,
 			)
 			if (mediaEnded()) stopCapture()
-			else voiceCaptureStopRef.current = stopCapture
+			else {
+				const stopHeartbeat = startVoiceMuteHeartbeat(
+					key,
+					sendEncryptedVoiceFrame,
+					() => !mediaEnded() && voiceCallMutedRef.current,
+				)
+				voiceCaptureStopRef.current = () => {
+					stopHeartbeat()
+					stopCapture()
+				}
+			}
 		} catch (error) {
 			if (mediaEnded()) return
 			const name = error instanceof DOMException ? error.name : ''
@@ -4810,6 +4835,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 
 	const toggleVoiceCallMute = useCallback(() => {
 		const nextMuted = !voiceCallMuted
+		voiceCallMutedRef.current = nextMuted
 		voiceCallStreamRef.current?.getAudioTracks().forEach(track => {
 			track.enabled = !nextMuted
 		})

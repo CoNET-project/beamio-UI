@@ -15,7 +15,9 @@ export const voiceCaptureConstraints = (androidShell: boolean): MediaStreamConst
 		: { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }
 )
 const VOICE_PCM_FRAME_MS = 80
+export const VOICE_MUTE_HEARTBEAT_MS = 1_000
 const VOICE_PCM_MAGIC = [0x42, 0x50, 0x43, 0x4d] as const // BPCM
+const VOICE_SILENT_HEARTBEAT_PCM = new Int16Array(1)
 /** Soft / FaceTime JPEG uplink: `BJPG` + u16-LE w/h + u32-LE frameId + JPEG. */
 export const VOICE_BJPG_MAGIC = [0x42, 0x4A, 0x50, 0x47] as const // BJPG
 const VOICE_BJPG_HEADER_BYTES = 12
@@ -83,6 +85,33 @@ export const encodePcmVoiceFrame = (pcm: Int16Array, sampleRate: number): Uint8A
 	view.setUint32(4, sampleRate, true)
 	for (let i = 0; i < pcm.length; i++) view.setInt16(8 + i * 2, pcm[i], true)
 	return bytes
+}
+
+/** Shortest authenticated-media silence frame for B6 §16 mute heartbeat (10-byte BPCM). */
+export const encodeShortestSilentVoiceFrame = (): Uint8Array =>
+	encodePcmVoiceFrame(VOICE_SILENT_HEARTBEAT_PCM, VOICE_PCM_SAMPLE_RATE)
+
+/** Send one shortest silent BPCM frame per interval while muted on the audio channel (B6 §16). */
+export const startVoiceMuteHeartbeat = (
+	key: Uint8Array,
+	onFrame: (payload: string) => Promise<void> | void,
+	isMuted: () => boolean,
+	intervalMs = VOICE_MUTE_HEARTBEAT_MS,
+): (() => void) => {
+	let closed = false
+	const timer = setInterval(() => {
+		if (closed || !isMuted()) return
+		void encryptVoiceFrame(key, encodeShortestSilentVoiceFrame())
+			.then((payload) => {
+				if (!closed && isMuted()) return onFrame(payload)
+			})
+			.catch(() => { /* a dropped frame must not stop the mute heartbeat */ })
+	}, intervalMs)
+	return () => {
+		if (closed) return
+		closed = true
+		clearInterval(timer)
+	}
 }
 
 const hasBpcmMagic = (bytes: Uint8Array): boolean => (
@@ -257,6 +286,7 @@ export const startVoiceCapture = async (
 	onFrame: (payload: string) => Promise<void> | void,
 	shared?: VoiceCaptureGraph,
 	onDiag?: (phase: string, detail: Record<string, unknown>) => void,
+	isMuted?: () => boolean,
 ): Promise<() => void> => {
 	const Ctor = audioContextCtor()
 	if (!Ctor && !shared) throw new Error('voice_media_recorder_unsupported')
@@ -287,6 +317,10 @@ export const startVoiceCapture = async (
 	}
 	const consume = (input: Float32Array) => {
 		if (closed || !input.length) return
+		if (isMuted?.()) {
+			pending = new Int16Array(0)
+			return
+		}
 		append(downsampleToInt16(input, context.sampleRate, VOICE_PCM_SAMPLE_RATE))
 		while (pending.length >= samplesPerFrame) {
 			const frame = pending.subarray(0, samplesPerFrame)
@@ -420,6 +454,7 @@ export const startAndroidNativeMicCapture = async (
 	onFrame: (payload: string) => Promise<void> | void,
 	onLevel?: (level: number) => void,
 	onDiag?: (phase: string, detail: Record<string, unknown>) => void,
+	isMuted?: () => boolean,
 ): Promise<(() => void) | null> => {
 	const host = window as Window & { __beamioNativeMicChunk?: (encoded: string) => void }
 	let closed = false
@@ -434,6 +469,11 @@ export const startAndroidNativeMicCapture = async (
 	}
 	host.__beamioNativeMicChunk = (encoded: string) => {
 		if (closed) return
+		if (isMuted?.()) {
+			pending = new Int16Array(0)
+			onLevel?.(0)
+			return
+		}
 		const chunk = decodeNativePcm16(encoded)
 		if (!chunk) return
 		chunks += 1
