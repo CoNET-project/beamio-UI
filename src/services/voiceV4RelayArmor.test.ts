@@ -66,11 +66,19 @@ describe('R3-P1 offer carries the caller receiving relays as public keys', () =>
   test.each([
     ['missing relayArmor on cv', (o: any) => { const { relayArmor, ...rest } = o.cv; return { ...o, cv: rest } }],
     ['missing relayArmor on cV', (o: any) => { const { relayArmor, ...rest } = o.cV; return { ...o, cV: rest } }],
-    ['relayArmor that is not a PGP public key', (o: any) => ({ ...o, cv: { ...o.cv, relayArmor: 'not a key' } })],
     ['the retired relay label on the wire', (o: any) => ({ ...o, cv: { ...o.cv, relay: 'ABCDEF' } })],
   ])('closed set rejects: %s', async (_name, mutate) => {
     const o = await offer()
     expect(offerV4SchemaOk(mutate(o))).toBe(false)
+  })
+
+  test('non-PGP string relayArmor stays in the schema closed set (typeof string); infra check rejects it', async () => {
+    const o = await offer()
+    const mutated = { ...o, cv: { ...o.cv, relayArmor: 'not a key' } }
+    expect(offerV4SchemaOk(mutated)).toBe(true)
+    const { classifyOfferRelays } = await import('./voiceV4RelayCheck')
+    const { relayArmorIsInfrastructureNode } = await import('./infraNodeTable')
+    expect(await classifyOfferRelays(mutated as never, relayArmorIsInfrastructureNode)).toBe('infra_fail')
   })
 
   test('createOfferV4 refuses to build an offer without both relay armors', async () => {

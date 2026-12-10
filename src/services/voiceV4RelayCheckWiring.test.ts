@@ -178,20 +178,44 @@ describe('callee: the offer relay keys are checked before ringing (A1-1)', () =>
 		expect(sendMessage).toHaveBeenCalledTimes(1)
 	})
 
-	test('malformed PGP relayArmor fails the real infra check (same as unregistered); missing/closed-set failures drop before check', async () => {
+	test('malformed PGP / non-PGP string relayArmor fails the real infra check; only missing/non-string is closed-set', async () => {
 		const actualInfra = jest.requireActual('./infraNodeTable') as typeof import('./infraNodeTable')
 		const actualSchema = jest.requireActual('./voiceV4Schema') as typeof import('./voiceV4Schema')
+		const actualCheck = jest.requireActual('./voiceV4RelayCheck') as typeof import('./voiceV4RelayCheck')
+		// Real schema needs canonical b64 key/wk + a 65-byte auth.sig (shared CHANNEL stubs are for mocks only).
+		const schemaChannel = {
+			...CHANNEL,
+			key: Buffer.alloc(32, 1).toString('base64'),
+			wk: Buffer.alloc(32, 2).toString('base64'),
+			auth: { from: ME, validUntil: Date.now() + 60_000, sig: '0x' + 'ab'.repeat(65) },
+		}
 		const badPgpArmor = '-----BEGIN PGP PUBLIC KEY BLOCK-----\ngarbage-not-openpgp\n-----END PGP PUBLIC KEY BLOCK-----'
 		const offerWithGarbage = { ...offerFrom(PEER, ME), callId: 'ef'.repeat(16), cv: { ...CHANNEL, sid: CV_SID, temp: '0x' + '33'.repeat(20), relayArmor: badPgpArmor } }
-		// Passes the PGP header shape in channel schema when signed, and is rejected by real infraNodeTable.
+		// Passes schema (string present) and is rejected by real infraNodeTable → declined.
 		expect(await declineWhenRelayCheckFails(offerWithGarbage as never, async () => true, actualInfra.relayArmorIsInfrastructureNode)).toBe(true)
-		// Missing relayArmor or non-PGP string fails the closed-set schema and drops silently (no declined).
-		const missingArmorOffer = { ...offerFrom(PEER, ME), callId: 'aa'.repeat(16), cv: { ...CHANNEL, sid: CV_SID, temp: '0x' + '33'.repeat(20) } }
+		// Missing relayArmor is closed-set (schema false; classify closed_set; no declined).
+		const missingArmorOffer = {
+			...offerFrom(PEER, ME),
+			callId: 'aa'.repeat(16),
+			cv: { ...schemaChannel, sid: CV_SID, temp: '0x' + '33'.repeat(20) },
+			cV: { ...schemaChannel, sid: 'ff'.repeat(16), temp: '0x' + '44'.repeat(20), relayArmor: RELAYS[1] },
+		}
 		expect(actualSchema.offerV4SchemaOk(missingArmorOffer)).toBe(false)
-		expect(actualSchema.offerV4SchemaOk({ ...offerFrom(PEER, ME), cv: { ...CHANNEL, sid: CV_SID, temp: '0x' + '33'.repeat(20), relayArmor: 'not-pgp' } })).toBe(false)
 		const declineSilent = jest.fn(async () => true)
 		expect(await declineWhenRelayCheckFails(missingArmorOffer as never, declineSilent, async () => true)).toBe(false)
 		expect(declineSilent).not.toHaveBeenCalled()
+		// Non-PGP string passes schema (typeof string) and is infra_fail → declined.
+		const notPgpOffer = {
+			...offerFrom(PEER, ME),
+			callId: 'bb'.repeat(16),
+			codec: 'opus',
+			sig: '0x' + 'cd'.repeat(65),
+			cv: { ...schemaChannel, sid: CV_SID, temp: '0x' + '33'.repeat(20), relayArmor: 'not-pgp' },
+			cV: { ...schemaChannel, sid: 'ff'.repeat(16), temp: '0x' + '44'.repeat(20), relayArmor: 'not-pgp' },
+		}
+		expect(actualSchema.offerV4SchemaOk(notPgpOffer)).toBe(true)
+		expect(await actualCheck.classifyOfferRelays(notPgpOffer as never, actualInfra.relayArmorIsInfrastructureNode)).toBe('infra_fail')
+		expect(await declineWhenRelayCheckFails(notPgpOffer as never, async () => true, actualInfra.relayArmorIsInfrastructureNode)).toBe(true)
 	})
 
 	test('a passing check lets the offer ring: no reply is sent', async () => {

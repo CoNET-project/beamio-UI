@@ -8,7 +8,8 @@ const offerKeys = ['type','proto','callId','sessionId','from','to','codec','crea
 const acceptKeys = ['type','proto','callId','sessionId','from','to','createdAt','expiresAt','ev','eV','sig']
 // R3-P1: every wire channel object (offer cv/cV, accept ev/eV) carries the sender's receiving relay as a public key (relayArmor).
 const channelKeys = ['sid','key','wk','temp','tempPgpFpr','tempPgpArmor','auth','relayArmor']
-const relayArmorOk = (v: unknown): v is string => typeof v === 'string' && v.includes('-----BEGIN PGP PUBLIC KEY BLOCK-----')
+/** Closed-set: key present and a string. Content validity is the relay-key check (`relay_key_check_failed`). */
+const relayArmorOk = (v: unknown): v is string => typeof v === 'string'
 const controlKeys = ['type','proto','callId','sessionId','from','to','createdAt','expiresAt','timestamp']
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const withinSignalLimit = (v: unknown): boolean => { try { const s = JSON.stringify(v); return (typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(s).length : Buffer.byteLength(s, 'utf8')) <= 16_384 } catch { return false } }

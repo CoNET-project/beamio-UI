@@ -7,7 +7,7 @@
  * `chain-224422:GuardianNodesInfoV6` (one record, schema 1). Without IndexedDB the table lives in memory for this page only.
  */
 import { isAddress, JsonRpcProvider } from 'ethers'
-import { readKey } from 'openpgp'
+import { readKey, readKeys } from 'openpgp'
 import { CONET_MAINNET_CHAIN_ID, CONET_RPC_SECONDARY } from '@/config/chainAddresses'
 import { GuardianNodesMainnet, conetDepinProvider } from '@/utils/constants'
 import { conetNodeUrl } from '../../vendor/conet-chat-sdk/dist/nodes.js'
@@ -76,33 +76,73 @@ export function normalizeInfraIp(raw: string): string | null {
 	return text
 }
 
-async function encryptionKeyIdOf(armor: string): Promise<string | null> {
+export type RelayArmorIdentity = {
+	keyId: string
+	primaryFingerprint: string
+	encSubkeyFingerprint: string
+}
+
+const utf8ByteLength = (text: string): number => {
+	if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length
+	return Buffer.byteLength(text, 'utf8')
+}
+
+const countPublicKeyBlocks = (armor: string): number => {
+	const begins = armor.match(/-----BEGIN PGP PUBLIC KEY BLOCK-----/g)
+	const ends = armor.match(/-----END PGP PUBLIC KEY BLOCK-----/g)
+	if (!begins || !ends || begins.length !== ends.length) return -1
+	return begins.length
+}
+
+/**
+ * Five format checks for a relay / registry public-key armor (CONTRACT-V4 §1 / B6 §3):
+ * OpenPGP public key, exactly one primary key, encryption subkey present, no private block,
+ * armor ≤ 8192 UTF-8 bytes. Returns keyID + primary / encryption-subkey fingerprints.
+ */
+export async function validateRelayArmorFormat(armor: string): Promise<RelayArmorIdentity | null> {
+	if (typeof armor !== 'string') return null
+	if (utf8ByteLength(armor) > 8192) return null
+	if (/PRIVATE KEY/i.test(armor)) return null
+	if (countPublicKeyBlocks(armor) !== 1) return null
 	try {
-		const key = await readKey({ armoredKey: armor })
-		return (await key.getEncryptionKey()).getKeyID().toHex().toLowerCase()
+		const keys = await readKeys({ armoredKeys: armor })
+		if (keys.length !== 1) return null
+		const key = keys[0]
+		if (key.isPrivate()) return null
+		const enc = await key.getEncryptionKey()
+		if (!enc) return null
+		const keyId = enc.getKeyID().toHex().toLowerCase()
+		const primaryFingerprint = key.getFingerprint().toLowerCase()
+		const encSubkeyFingerprint = enc.getFingerprint().toLowerCase()
+		if (!keyId || !primaryFingerprint || !encSubkeyFingerprint) return null
+		return { keyId, primaryFingerprint, encSubkeyFingerprint }
 	} catch {
 		return null
 	}
 }
 
+async function encryptionKeyIdOf(armor: string): Promise<string | null> {
+	const identity = await validateRelayArmorFormat(armor)
+	return identity?.keyId ?? null
+}
+
 /**
- * Decode GuardianNodesInfoV6 row PGP (encodedKey) per B6 §3 rule 15 / D564.
- * Strip whitespace; if length mod 4 == 1 drop the last char; RFC 4648 alphabet only
- * (URL-safe `-`/`_` and mid illegal chars reject). No re-encode equality gate —
- * acceptance is “decoded bytes parse as a qualifying public key” (brief item 5).
+ * Decode GuardianNodesInfoV6 row PGP (encodedKey) per CONTRACT-V4 §1 / B6 §3 rule 15.
+ * ASCII whitespace only; drop last char when length mod 4 === 1; then length must be a
+ * multiple of 4 (no auto-pad `=`); RFC 4648 alphabet; trailing `=` only (0–2); canonical
+ * re-encode must equal the cleaned input. Failures drop this row only.
  */
 export function decodeInfraEncodedKey(raw: string): Buffer | null {
-	let s = raw.replace(/[\s\u00a0]+/g, '')
+	let s = raw.replace(/[ \t\r\n]+/g, '')
 	if (!s) return null
 	if (s.length % 4 === 1) s = s.slice(0, -1)
-	if (!s || s.length % 4 === 1) return null
-	// Standard alphabet only; optional trailing `=` padding (0–2). Reject URL-safe and mid junk.
+	if (!s || s.length % 4 !== 0) return null
 	if (!/^[A-Za-z0-9+/]+={0,2}$/.test(s)) return null
-	if (s.includes('=') && s.length % 4 !== 0) return null
 	const eq = s.indexOf('=')
 	if (eq !== -1 && /[^=]/.test(s.slice(eq))) return null
 	const keyBytes = Buffer.from(s, 'base64')
 	if (keyBytes.length === 0) return null
+	if (keyBytes.toString('base64') !== s) return null
 	return keyBytes
 }
 
@@ -119,11 +159,10 @@ async function qualifyRow(row: unknown): Promise<nodeInfo | null> {
 	if (!ip) return null
 	const keyBytes = decodeInfraEncodedKey(encodedKey)
 	if (!keyBytes) return null
+	if (keyBytes.length > 8192) return null
 	const armoredPublicKey = keyBytes.toString('utf8')
-	if (armoredPublicKey.length > 8192) return null
-	if (/BEGIN PGP PRIVATE KEY BLOCK/i.test(armoredPublicKey)) return null
-	const keyId = await encryptionKeyIdOf(armoredPublicKey)
-	if (!keyId || keyId !== domain.toLowerCase()) return null
+	const identity = await validateRelayArmorFormat(armoredPublicKey)
+	if (!identity || identity.keyId !== domain.toLowerCase()) return null
 	return { domain, armoredPublicKey, nftNumber: Number(id), ip_addr: ip, region }
 }
 
@@ -284,18 +323,26 @@ export class InfraNodeRoster {
 		return { blockNumber: state.blockNumber, blockHash: state.blockHash, nodes: state.nodes.map(node => ({ ...node })) }
 	}
 
-	/** Whether a key id is an infrastructure node in the table. A miss refreshes once on demand and waits at most 8 seconds. */
+	/**
+	 * Whether a key id is an infrastructure node in the table. A miss refreshes once on demand
+	 * (bypassing the 60s gap and failure backoff) and waits at most 8 seconds.
+	 */
 	async confirmKeyId(keyId: string): Promise<boolean> {
 		await this.ensureLoaded()
 		if (this.has(keyId)) return true
-		await within(this.refresh(DEMAND_BUDGET_MS), DEMAND_WAIT_MS)
+		await within(this.refresh(DEMAND_BUDGET_MS, { onDemand: true }), DEMAND_WAIT_MS)
 		return this.has(keyId)
 	}
 
-	async refresh(budgetMs = READ_BUDGET_MS): Promise<boolean> {
+	/**
+	 * Refresh the table. Periodic / foreground refreshes respect MIN_READ_GAP and failure backoff.
+	 * On-demand refreshes (relay miss) reuse inflight but bypass gap/backoff so a newly listed node
+	 * is not mis-rejected for up to 60s / 15min.
+	 */
+	async refresh(budgetMs = READ_BUDGET_MS, opts: { onDemand?: boolean } = {}): Promise<boolean> {
 		await this.ensureLoaded()
 		if (this.inflight) return this.inflight
-		if (!this.allowed(this.deps.now())) return false
+		if (!opts.onDemand && !this.allowed(this.deps.now())) return false
 		const run: Promise<boolean> = this.run(budgetMs).catch(() => false).finally(() => {
 			if (this.inflight === run) this.inflight = null
 		})
@@ -378,15 +425,33 @@ export class InfraNodeRoster {
 	}
 
 	private has(keyId: string): boolean {
-		return !!this.state?.nodes.some(node => node.domain.toLowerCase() === keyId)
+		return !!this.nodeForKeyId(keyId)
+	}
+
+	/** Listed node for a registry keyID / domain, or null. */
+	nodeForKeyId(keyId: string): nodeInfo | null {
+		const needle = keyId.toLowerCase()
+		return this.state?.nodes.find(node => node.domain.toLowerCase() === needle) ?? null
 	}
 }
 
-/** The browser-internal relay key check. Not wired into any setup flow yet. */
+/**
+ * Browser-internal relay key check: five format checks, keyID + primary fingerprint +
+ * encryption-subkey fingerprint must match a listed infrastructure node. Format failures
+ * return false (caller maps that to infra_fail / relay_key_check_failed).
+ */
 export async function relayArmorIsInfrastructureNode(armor: string): Promise<boolean> {
-	const keyId = await encryptionKeyIdOf(armor)
-	if (!keyId) return false
-	return infraNodeRoster().confirmKeyId(keyId)
+	const identity = await validateRelayArmorFormat(armor)
+	if (!identity) return false
+	const roster = infraNodeRoster()
+	if (!(await roster.confirmKeyId(identity.keyId))) return false
+	const listed = roster.nodeForKeyId(identity.keyId)
+	if (!listed?.armoredPublicKey) return false
+	const listedIdentity = await validateRelayArmorFormat(listed.armoredPublicKey)
+	if (!listedIdentity) return false
+	return listedIdentity.keyId === identity.keyId
+		&& listedIdentity.primaryFingerprint === identity.primaryFingerprint
+		&& listedIdentity.encSubkeyFingerprint === identity.encSubkeyFingerprint
 }
 
 function isStoredRoster(value: unknown): value is StoredRoster {

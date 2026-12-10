@@ -5,8 +5,9 @@ import type { ChainReader } from './infraNodeTable'
 import {
 	decodeInfraEncodedKey,
 	infraNodeRoster, normalizeInfraIp, readTrustedGuardianTable, relayArmorIsInfrastructureNode,
-	resetInfraNodeTableForTests, shrinkDecision,
+	resetInfraNodeTableForTests, shrinkDecision, validateRelayArmorFormat,
 } from './infraNodeTable'
+import { classifyOfferRelays, RELAY_KEY_CHECK_FAILED } from './voiceV4RelayCheck'
 import { readVoiceV4NodeSnapshot } from './coNETNodeRead'
 
 // The node test environment of jest 27 does not expose DOMException, which fake-indexeddb needs when it loads.
@@ -234,15 +235,28 @@ describe('decodeInfraEncodedKey (B6 §3 rule 15 / D564)', () => {
 		expect(got!.toString('utf8')).toBe(a.armor)
 	})
 
-	test('drops last char when length mod 4 === 1 (no re-encode equality required)', () => {
+	test('drops last char when length mod 4 === 1 then requires canonical re-encode', () => {
 		const loose = a.encoded + 'C'
 		expect(loose.length % 4).toBe(1)
-		// Old gate: re-encode equality would reject; loose path must accept.
-		expect(Buffer.from(loose, 'base64').toString('base64').replace(/=+$/, '')
-			=== loose.replace(/=+$/, '')).toBe(false)
 		const got = decodeInfraEncodedKey(loose)
 		expect(got).not.toBeNull()
 		expect(got!.toString('utf8')).toBe(a.armor)
+		expect(got!.toString('base64')).toBe(a.encoded)
+	})
+
+	test('rejects length mod 4 === 2 or 3 without padding (no auto-pad =)', () => {
+		expect(a.encoded.length % 4).toBe(0)
+		expect(decodeInfraEncodedKey(a.encoded.slice(0, -2))).toBeNull()
+		expect(decodeInfraEncodedKey(a.encoded.slice(0, -1))).toBeNull()
+	})
+
+	test('rejects non-ASCII whitespace stripping and non-canonical encodings', () => {
+		expect(decodeInfraEncodedKey(a.encoded.replace(/(.{16})/, '$1\u00a0'))).toBeNull()
+		const padded = a.encoded + '=='
+		if (padded !== a.encoded) {
+			const reencoded = Buffer.from(a.encoded, 'base64').toString('base64')
+			if (reencoded !== padded) expect(decodeInfraEncodedKey(padded)).toBeNull()
+		}
 	})
 
 	test('rejects URL-safe alphabet and mid illegal characters', () => {
@@ -418,6 +432,122 @@ describe('persistent table and refresh rules', () => {
 		reset(chain)
 		expect(await relayArmorIsInfrastructureNode('not a pgp key')).toBe(false)
 		expect(chain.state.calls).toEqual([])
+	})
+
+	test('on-demand refresh bypasses the 60s MIN_READ_GAP', async () => {
+		const chain = makeChain([rowFor(a)])
+		reset(chain)
+		expect(await infraNodeRoster().refresh()).toBe(true)
+		expect(chain.count('eth_call')).toBe(1)
+		// Without advancing the clock past 61s, a periodic refresh must still be gated.
+		chain.state.rows = [rowFor(a), rowFor(b)]
+		expect(await infraNodeRoster().refresh()).toBe(false)
+		expect(chain.count('eth_call')).toBe(1)
+		// On-demand (confirmKeyId / relay miss) must bypass the gap and pick up the new row.
+		expect(await relayArmorIsInfrastructureNode(b.armor)).toBe(true)
+		expect(chain.count('eth_call')).toBe(2)
+	})
+})
+
+const authorityRootForVectors = process.env.BEAMIO_VOICE_V4_AUTHORITY_DIR
+const describeAuthorityVectors = authorityRootForVectors ? describe : describe.skip
+
+describeAuthorityVectors('r16 infra-node-table / relay-announce vectors', () => {
+	const authorityRoot = authorityRootForVectors as string
+
+	const loadJson = <T>(relative: string): T => {
+		const fs = require('node:fs') as typeof import('node:fs')
+		const path = require('node:path') as typeof import('node:path')
+		return JSON.parse(fs.readFileSync(path.join(authorityRoot, relative), 'utf8')) as T
+	}
+
+	test('loads infra-node-table.json and accepts the live BB64 encodedKey (mod4=1 drop)', () => {
+		const table = loadJson<{
+			encodedKeyDecode: {
+				live: { fixture: string; domain: string }
+				cases: Array<{ id: string; decode?: { ok: boolean }; infraRow?: { ok: boolean; keyID: string } }>
+			}
+		}>('vectors/wire/infra-node-table.json')
+		const live = loadJson<{ encodedKey: string }>(table.encodedKeyDecode.live.fixture)
+		expect(live.encodedKey.length % 4).toBe(1)
+		const decoded = decodeInfraEncodedKey(live.encodedKey)
+		expect(decoded).not.toBeNull()
+		const armor = decoded!.toString('utf8')
+		expect(armor).toContain('BEGIN PGP PUBLIC KEY BLOCK')
+		const dropCase = table.encodedKeyDecode.cases.find(c => c.id === 'encoded-key-live-bb64-drop-last')
+		expect(dropCase?.decode?.ok).toBe(true)
+		expect(dropCase?.infraRow?.keyID.toLowerCase()).toBe(table.encodedKeyDecode.live.domain.toLowerCase())
+	})
+
+	test('live BB64 armor passes five format checks with matching keyID', async () => {
+		const table = loadJson<{ encodedKeyDecode: { live: { fixture: string; domain: string } } }>(
+			'vectors/wire/infra-node-table.json',
+		)
+		const live = loadJson<{ encodedKey: string }>(table.encodedKeyDecode.live.fixture)
+		const armor = decodeInfraEncodedKey(live.encodedKey)!.toString('utf8')
+		const identity = await validateRelayArmorFormat(armor)
+		expect(identity).not.toBeNull()
+		expect(identity!.keyId).toBe(table.encodedKeyDecode.live.domain.toLowerCase())
+	})
+
+	test('encodedKeyDecode negatives: mod4 2/3, non-canonical, URL-safe, illegal mid-char', () => {
+		const table = loadJson<{
+			encodedKeyDecode: { live: { fixture: string }; cases: Array<{ id: string }> }
+		}>('vectors/wire/infra-node-table.json')
+		const live = loadJson<{ encodedKey: string }>(table.encodedKeyDecode.live.fixture)
+		const cleaned = live.encodedKey.replace(/[ \t\r\n]+/g, '')
+		const afterDrop = cleaned.length % 4 === 1 ? cleaned.slice(0, -1) : cleaned
+		expect(afterDrop.length % 4).toBe(0)
+		expect(decodeInfraEncodedKey(afterDrop.slice(0, -2))).toBeNull() // mod4=2
+		expect(decodeInfraEncodedKey(afterDrop.slice(0, -1))).toBeNull() // would be mod4=3 after no-drop path
+		expect(decodeInfraEncodedKey(afterDrop + '==')).toBeNull() // non-canonical padding
+		expect(decodeInfraEncodedKey(afterDrop.slice(0, 8) + '-_' + afterDrop.slice(10))).toBeNull()
+		const mid = Math.floor(afterDrop.length / 2)
+		expect(decodeInfraEncodedKey(afterDrop.slice(0, mid) + '*' + afterDrop.slice(mid))).toBeNull()
+		expect(table.encodedKeyDecode.cases.some(c => c.id === 'encoded-key-url-safe-rejected')).toBe(true)
+		expect(table.encodedKeyDecode.cases.some(c => c.id === 'encoded-key-illegal-mid-char')).toBe(true)
+	})
+
+	test('same keyID with a different fingerprint fails the infra check', async () => {
+		const mismatched = {
+			schema: 1 as const,
+			chainId: 224422,
+			contract: '0xbc6b53065b5647261396d002bdba0d3396e0722f',
+			blockNumber: 100,
+			blockHash: `0x${'1'.repeat(64)}`,
+			storageRoot: ROOT,
+			fetchedAt: Date.now(),
+			// Domain claims A's keyID but stores B's armor → fingerprint mismatch at check time.
+			nodes: [{ domain: a.keyId, armoredPublicKey: b.armor, nftNumber: 1, ip_addr: '192.0.2.1', region: 'test' }],
+			pendingShrink: null,
+		}
+		resetInfraNodeTableForTests({
+			readers: { primary: makeChain().primary, secondary: makeChain().secondary },
+			now: clock.now,
+			store: {
+				load: async () => mismatched,
+				save: async () => {},
+			},
+		})
+		expect(await relayArmorIsInfrastructureNode(a.armor)).toBe(false)
+		expect(await relayArmorIsInfrastructureNode(b.armor)).toBe(false)
+	})
+
+	test('relay-announce I-6 / malformed relayArmor maps to infra_fail and relay_key_check_failed', async () => {
+		const announce = loadJson<{
+			sdkFailureValue: { placeholder: string }
+			negative: Array<{ id: string; expect?: string }>
+		}>('vectors/wire/relay-announce.json')
+		expect(announce.sdkFailureValue.placeholder).toBe(`<${RELAY_KEY_CHECK_FAILED}>`)
+		const i6 = announce.negative.find(n => n.id === 'relayArmor-not-pgp')
+		expect(i6?.expect).toMatch(/relay_key_check_failed/)
+		const offer = {
+			cv: { relayArmor: 'not-a-pgp-public-key' },
+			cV: { relayArmor: 'not-a-pgp-public-key' },
+		}
+		// Stubbed false → infra_fail; real check also fails format before the table.
+		expect(await classifyOfferRelays(offer as never, async () => false)).toBe('infra_fail')
+		expect(await classifyOfferRelays(offer as never)).toBe('infra_fail')
 	})
 })
 

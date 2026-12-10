@@ -4,28 +4,64 @@
  * 8 seconds, inside relayArmorIsInfrastructureNode). Nothing here defines a protocol value: it only joins the existing check to the
  * offer and accept flows.
  *
- * Closed-set failures (missing relayArmor, empty string, or not a PGP public-key armor) are not infrastructure failures:
- * they belong to the schema / verify* layer (silent drop). This module must not turn them into declined or F7.
+ * Closed-set failures: missing relayArmor or non-string. Format-invalid string content (not PGP, private block, multi-key, oversize,
+ * mailbox match, not in table) is infrastructure failure → declined / F7 / `relay_key_check_failed`.
  */
 import { relayArmorIsInfrastructureNode } from './infraNodeTable'
 
 export type RelayKeyCheck = (armor: string) => Promise<boolean>
 
-/** ok = all armors present, PGP-shaped, and infrastructure; infra_fail = check failed; closed_set = missing / not PGP-shaped. */
+/** ok = all armors present and infrastructure; infra_fail = check failed; closed_set = missing / non-string. */
 export type RelayArmorCheckOutcome = 'ok' | 'infra_fail' | 'closed_set'
 
 type Armored = { relayArmor?: unknown }
 
-const pgpShapedRelayArmor = (armor: unknown): armor is string =>
-	typeof armor === 'string' && armor.includes('-----BEGIN PGP PUBLIC KEY BLOCK-----')
+export type RelayMailboxExclude = {
+	/** Own mailbox route public-key armor (excluded from valid relays). */
+	ownMailboxArmor?: string | null
+	/** Peer mailbox route public-key armor (excluded from valid relays). */
+	peerMailboxArmor?: string | null
+}
 
-const classifyChannels = async (channels: Armored[], isInfra: RelayKeyCheck): Promise<RelayArmorCheckOutcome> => {
-	const armors = channels.map(channel => channel?.relayArmor)
-	// B6 §3 / continuation 6(b): missing or non-PGP is closed-set — silent drop upstream; never declined / F7 here.
-	if (armors.some(armor => !pgpShapedRelayArmor(armor))) return 'closed_set'
-	const pgpArmors = armors as string[]
+const isRelayArmorString = (armor: unknown): armor is string => typeof armor === 'string'
+
+/** True when relayArmor is byte-identical to a mailbox armor, or shares its encryption keyID. */
+const matchesMailboxArmor = async (relayArmor: string, mailboxArmor: string): Promise<boolean> => {
+	if (relayArmor === mailboxArmor) return true
 	try {
-		return (await Promise.all(pgpArmors.map(armor => isInfra(armor)))).every(Boolean) ? 'ok' : 'infra_fail'
+		const { validateRelayArmorFormat } = await import('./infraNodeTable')
+		const [relayId, mailboxId] = await Promise.all([
+			validateRelayArmorFormat(relayArmor),
+			validateRelayArmorFormat(mailboxArmor),
+		])
+		if (!relayId || !mailboxId) return false
+		return relayId.keyId === mailboxId.keyId
+			|| relayId.primaryFingerprint === mailboxId.primaryFingerprint
+			|| relayId.encSubkeyFingerprint === mailboxId.encSubkeyFingerprint
+	} catch {
+		return false
+	}
+}
+
+const classifyChannels = async (
+	channels: Armored[],
+	isInfra: RelayKeyCheck,
+	mailboxes?: RelayMailboxExclude,
+): Promise<RelayArmorCheckOutcome> => {
+	const armors = channels.map(channel => channel?.relayArmor)
+	// Missing key or non-string → closed-set silent drop. Any string content goes to infra check.
+	if (armors.some(armor => !isRelayArmorString(armor))) return 'closed_set'
+	const pgpArmors = armors as string[]
+	const exclude = [mailboxes?.ownMailboxArmor, mailboxes?.peerMailboxArmor]
+		.filter((v): v is string => typeof v === 'string' && v.length > 0)
+	try {
+		const results = await Promise.all(pgpArmors.map(async armor => {
+			for (const mailbox of exclude) {
+				if (await matchesMailboxArmor(armor, mailbox)) return false
+			}
+			return isInfra(armor)
+		}))
+		return results.every(Boolean) ? 'ok' : 'infra_fail'
 	} catch {
 		return 'infra_fail'
 	}
@@ -35,25 +71,29 @@ const classifyChannels = async (channels: Armored[], isInfra: RelayKeyCheck): Pr
 export const classifyOfferRelays = (
 	offer: { cv: Armored; cV: Armored },
 	isInfra: RelayKeyCheck = relayArmorIsInfrastructureNode,
-): Promise<RelayArmorCheckOutcome> => classifyChannels([offer.cv, offer.cV], isInfra)
+	mailboxes?: RelayMailboxExclude,
+): Promise<RelayArmorCheckOutcome> => classifyChannels([offer.cv, offer.cV], isInfra, mailboxes)
 
 /** The caller's classification of an accept's ev / eV relay keys. */
 export const classifyAcceptRelays = (
 	accept: { ev: Armored; eV: Armored },
 	isInfra: RelayKeyCheck = relayArmorIsInfrastructureNode,
-): Promise<RelayArmorCheckOutcome> => classifyChannels([accept.ev, accept.eV], isInfra)
+	mailboxes?: RelayMailboxExclude,
+): Promise<RelayArmorCheckOutcome> => classifyChannels([accept.ev, accept.eV], isInfra, mailboxes)
 
 /** The callee's check of an offer: both cv and cV relay keys. */
 export const offerRelaysAreInfrastructure = async (
 	offer: { cv: Armored; cV: Armored },
 	isInfra: RelayKeyCheck = relayArmorIsInfrastructureNode,
-): Promise<boolean> => (await classifyOfferRelays(offer, isInfra)) === 'ok'
+	mailboxes?: RelayMailboxExclude,
+): Promise<boolean> => (await classifyOfferRelays(offer, isInfra, mailboxes)) === 'ok'
 
 /** The caller's check of an accept: both ev and eV relay keys. */
 export const acceptRelaysAreInfrastructure = async (
 	accept: { ev: Armored; eV: Armored },
 	isInfra: RelayKeyCheck = relayArmorIsInfrastructureNode,
-): Promise<boolean> => (await classifyAcceptRelays(accept, isInfra)) === 'ok'
+	mailboxes?: RelayMailboxExclude,
+): Promise<boolean> => (await classifyAcceptRelays(accept, isInfra, mailboxes)) === 'ok'
 
 /**
  * A1-1: when an offer's relay keys fail the infrastructure check, the callee does not ring and answers with the existing `declined`
@@ -64,9 +104,13 @@ export async function declineWhenRelayCheckFails(
 	offer: { cv: Armored; cV: Armored },
 	decline: (reason: 'declined') => unknown,
 	isInfra: RelayKeyCheck = relayArmorIsInfrastructureNode,
+	mailboxes?: RelayMailboxExclude,
 ): Promise<boolean> {
-	const outcome = await classifyOfferRelays(offer, isInfra)
+	const outcome = await classifyOfferRelays(offer, isInfra, mailboxes)
 	if (outcome !== 'infra_fail') return false
 	try { await decline('declined') } catch { /* the refusal stands even when the reply could not be sent */ }
 	return true
 }
+
+/** Public failure token for format / table / mailbox misses after a verified frame. */
+export const RELAY_KEY_CHECK_FAILED = 'relay_key_check_failed' as const
