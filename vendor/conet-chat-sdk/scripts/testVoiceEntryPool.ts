@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import {
 	ENTRY_BAND_PROBE_EVERY,
+	ENTRY_FALLBACK_MIN_AVAILABLE,
+	ENTRY_POOL_MAX_TRIED,
+	ENTRY_MAX_POSTS_PER_SEC,
+	ENTRY_TRANSPORT_COOLDOWN_MS,
+	ENTRY_TRANSPORT_FAIL_LIMIT,
 	VoiceEntryPool,
 	entryLatencyBand,
 	pickFromBand,
@@ -14,6 +19,13 @@ const n = (pairs: Array<[string, number]>) => new Map(pairs)
 	const entries = ['a', 'b', 'c', 'd', 'e', 'f']
 	assert.deepEqual(entryLatencyBand(entries, ms([]), n([]), 0), entries)
 	assert.deepEqual(entryLatencyBand(entries, ms([['a', 300]]), n([['a', 3]]), 17), entries)
+}
+
+{
+	assert.equal(ENTRY_TRANSPORT_COOLDOWN_MS, 3000)
+	assert.equal(ENTRY_TRANSPORT_FAIL_LIMIT, 3)
+	assert.equal(ENTRY_MAX_POSTS_PER_SEC, 15)
+	assert.equal(ENTRY_FALLBACK_MIN_AVAILABLE, 2)
 }
 
 {
@@ -72,7 +84,8 @@ const picker = async (count: number, exclude: Set<string>) => {
 }
 
 {
-	// Excluded domains (relay, mailboxes, tried) are never returned; failures leave the pool.
+	// Excluded domains (relay, mailboxes, tried) are never returned; three attributable
+	// transport failures drop an entry, with a 3-second cooldown between attempts.
 	const pool = new VoiceEntryPool<Node>(picker, rand)
 	const exclude = new Set(['e0', 'e1', 'e2'])
 	for (let i = 0; i < 50; i += 1) {
@@ -80,13 +93,86 @@ const picker = async (count: number, exclude: Set<string>) => {
 		assert.ok(node && !exclude.has(node.domain))
 		pool.record(node!.domain, means[node!.domain], true)
 	}
-	const before = pool.snapshot().map((s) => s.domain)
-	pool.record(before[0], 0, false)
-	assert.ok(!pool.snapshot().some((s) => s.domain === before[0]))
+	const before = new Set<string>()
+	for (let i = 0; i < 6; i += 1) {
+		const node = await pool.next(exclude)
+		assert.ok(node)
+		for (let failure = 0; failure < ENTRY_TRANSPORT_FAIL_LIMIT; failure += 1) {
+			pool.record(node!.domain, 0, false, 500, true, null, true, 10_000 + i * 20_000 + failure * 4_000)
+		}
+		before.add(node!.domain)
+	}
 	for (let i = 0; i < 20; i += 1) {
 		const node = await pool.next(exclude)
-		assert.notEqual(node?.domain, before[0])
+		assert.ok(node)
+		assert.ok(!before.has(node!.domain))
 	}
+}
+
+{
+	// Business errors rotate without cooling/dropping; pool-external reports are ignored.
+	const pool = new VoiceEntryPool<Node>(async (count, exclude) =>
+		universe.filter((node) => !exclude.has(node.domain)).slice(0, count), () => 0,
+	)
+	const first = await pool.next(new Set(), 100)
+	assert.ok(first)
+	const startSize = pool.size
+	pool.record(first!.domain, 1, false, 200, true, 'not_found', true, 101)
+	pool.record('not-in-pool', 1, false, 500, true, null, true, 101)
+	assert.equal(pool.size, startSize)
+	const second = await pool.next(new Set(), 102)
+	assert.ok(second)
+	assert.notEqual(second!.domain, first!.domain)
+	assert.ok(pool.size <= startSize)
+}
+
+{
+	// Once the 12-candidate budget is spent and fewer than two in-pool entries remain,
+	// the full-table fallback returns one-off entries without growing pool state.
+	seed = 30
+	const requested = new Set<string>()
+	const trackingPicker = async (count: number, exclude: Set<string>) => {
+		const fresh = await picker(count, exclude)
+		fresh.forEach((node) => requested.add(node.domain))
+		return fresh
+	}
+	const trackedPool = new VoiceEntryPool<Node>(trackingPicker, rand)
+	for (let i = 0; i < 80; i += 1) {
+		const node = await trackedPool.next(new Set(), 20_000 + i * 1_100)
+		assert.ok(node)
+		trackedPool.record(node!.domain, means[node!.domain], true, 200, true, null, false, 20_000 + i * 1_100)
+		trackedPool.disqualify(node!.domain)
+		if (trackedPool.size === 0) break
+	}
+	assert.ok(requested.size >= ENTRY_POOL_MAX_TRIED)
+	for (const domain of requested) trackedPool.disqualify(domain)
+	const sizeBeforeFallback = trackedPool.size
+	const triedDomains = new Set(requested)
+	const fallback = await trackedPool.next(new Set(), 120_000)
+	assert.ok(fallback)
+	assert.ok(!triedDomains.has(fallback!.domain))
+	assert.equal(trackedPool.size, sizeBeforeFallback)
+	const nextFallback = await trackedPool.next(new Set(), 120_001)
+	assert.ok(nextFallback)
+	assert.equal(trackedPool.size, sizeBeforeFallback)
+}
+
+{
+	// Saturated entries in the latency band must not make next() return null;
+	// it expands to another eligible in-band pool entry when possible.
+	seed = 8
+	const pool = new VoiceEntryPool<Node>(picker, rand)
+	const domains = new Set<string>()
+	for (let i = 0; i < 180; i += 1) {
+		const now = 50_000
+		const node = await pool.next(new Set(), now)
+		assert.ok(node, `no entry at pick ${i}`)
+		domains.add(node!.domain)
+		pool.record(node!.domain, means[node!.domain], true, 200, true, null, false, now)
+	}
+	assert.ok(domains.size >= 2)
+	const final = await pool.next(new Set(), 50_000)
+	assert.ok(final, 'all-at-cap band must fall back to an eligible band member')
 }
 
 /**

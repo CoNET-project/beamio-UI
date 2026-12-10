@@ -32,8 +32,21 @@ export const ENTRY_BAND_PROBE_EVERY = 8
 export const ENTRY_POOL_TARGET = 6
 /** Candidates tried per call at most while looking for close entries. */
 export const ENTRY_POOL_MAX_TRIED = 12
+/** A transport-failed entry is temporarily skipped for this long. */
+export const ENTRY_TRANSPORT_COOLDOWN_MS = 3000
+/** Counted transport failures before an entry leaves the call pool. */
+export const ENTRY_TRANSPORT_FAIL_LIMIT = 3
+/** Soft per-entry POST limit over a rolling second. */
+export const ENTRY_MAX_POSTS_PER_SEC = 15
+/** Minimum usable entries that keep media selection in the measured band. */
+export const ENTRY_FALLBACK_MIN_AVAILABLE = 2
 const ENTRY_POOL_MIN = 3
 const EWMA_KEEP = 0.7
+
+/** C1b dynamic band floor: max(2, ceil(call POSTs/s / 15)). */
+function entryRateBandMinKeep(callPostsPerSec: number): number {
+	return Math.max(ENTRY_BAND_MIN_KEEP, Math.ceil(Math.max(0, callPostsPerSec) / ENTRY_MAX_POSTS_PER_SEC))
+}
 
 /**
  * Entries allowed to carry the next frame. `pickIndex` counts picks in this call.
@@ -103,9 +116,14 @@ export class VoiceEntryPool<N extends { domain: string }> {
 	private readonly ewma = new Map<string, number>()
 	private readonly samples = new Map<string, number>()
 	private readonly dropped = new Set<string>()
+	private readonly transportFailCounts = new Map<string, number>()
+	private readonly coolUntilMs = new Map<string, number>()
+	private readonly postTimesMs = new Map<string, number[]>()
+	private callPostTimesMs: number[] = []
 	private last: string | null = null
 	private pickIndex = 0
 	private tried = 0
+	private fullTableFallback = false
 	private refilling: Promise<void> | null = null
 
 	constructor(
@@ -119,43 +137,70 @@ export class VoiceEntryPool<N extends { domain: string }> {
 	}
 
 	/** Entry for the next frame; never one in `exclude` (relay, mailboxes, already tried). */
-	async next(exclude: Set<string>): Promise<N | null> {
-		if (this.nodes.filter((n) => !exclude.has(n.domain)).length < ENTRY_POOL_MIN) {
-			await this.refill(exclude, false)
+	async next(exclude: Set<string>, nowMs = Date.now()): Promise<N | null> {
+		this.expireCooldowns(nowMs)
+		this.maybeEnterFullTableFallback(exclude, nowMs)
+		if (this.fullTableFallback) return this.nextFullTable(exclude, nowMs)
+		if (this.nodes.filter((n) => this.selectable(n.domain, exclude, nowMs)).length < ENTRY_POOL_MIN) {
+			await this.refill(exclude, false, nowMs)
 		} else if (this.needsCloserEntries(exclude)) {
-			await this.refill(exclude, true)
+			await this.refill(exclude, true, nowMs)
 		}
-		const avail = this.nodes.filter((n) => !exclude.has(n.domain))
+		this.expireCooldowns(nowMs)
+		this.maybeEnterFullTableFallback(exclude, nowMs)
+		if (this.fullTableFallback) return this.nextFullTable(exclude, nowMs)
+		const avail = this.nodes.filter((n) => this.selectable(n.domain, exclude, nowMs))
 		if (!avail.length) return null
-		const band = entryLatencyBand(avail.map((n) => n.domain), this.ewma, this.samples, this.pickIndex)
+		const domains = avail.map((n) => n.domain)
+		const band = entryLatencyBand(domains, this.ewma, this.samples, this.pickIndex)
+		const isProbeSlot = this.isProbeBand(band, domains)
+		const rateBand = this.expandBandForRate(band, domains, nowMs, isProbeSlot)
+		const underCap = rateBand.filter((domain) => this.postsInLastSecond(domain, nowMs) < ENTRY_MAX_POSTS_PER_SEC)
+		// If every eligible entry is at the soft cap, keep sending within the band.
+		const pickBand = underCap.length ? underCap : rateBand
 		this.pickIndex += 1
-		const domain = pickFromBand(band, this.last, this.random)
+		const domain = pickFromBand(pickBand, this.last, this.random)
+		if (domain === null) return null
 		this.last = domain
+		this.notePost(domain, nowMs)
 		return avail.find((n) => n.domain === domain) ?? null
 	}
 
-	/** One post through `domain`: its time, or a failure (the entry leaves this call's pool). */
-	record(domain: string, ms: number, ok: boolean): void {
-		if (!ok) {
-			this.nodes = this.nodes.filter((n) => n.domain !== domain)
-			this.ewma.delete(domain)
-			this.samples.delete(domain)
-			this.dropped.add(domain)
+	/** Record one POST outcome using the C1a business/transport distinction. */
+	record(
+		domain: string,
+		ms: number,
+		ok: boolean,
+		httpStatus?: number | null,
+		gotResponse = false,
+		businessError?: string | null,
+		frameHadOtherSuccess = false,
+		nowMs = Date.now(),
+	): void {
+		if (this.dropped.has(domain) || !this.nodes.some((n) => n.domain === domain)) return
+		if (gotResponse && httpStatus === 200 && (businessError ?? '').trim().length > 0) {
 			return
 		}
 		if (!this.nodes.some((n) => n.domain === domain)) return
-		const prev = this.ewma.get(domain)
-		this.ewma.set(domain, prev === undefined ? ms : prev * EWMA_KEEP + ms * (1 - EWMA_KEEP))
-		this.samples.set(domain, (this.samples.get(domain) ?? 0) + 1)
+		if (ok) {
+			this.coolUntilMs.delete(domain)
+			if (!Number.isFinite(ms) || ms < 0) return
+			const prev = this.ewma.get(domain)
+			this.ewma.set(domain, prev === undefined ? ms : prev * EWMA_KEEP + ms * (1 - EWMA_KEEP))
+			this.samples.set(domain, (this.samples.get(domain) ?? 0) + 1)
+			return
+		}
+		this.coolUntilMs.set(domain, nowMs + ENTRY_TRANSPORT_COOLDOWN_MS)
+		if (!frameHadOtherSuccess) return
+		const failures = (this.transportFailCounts.get(domain) ?? 0) + 1
+		this.transportFailCounts.set(domain, failures)
+		if (failures >= ENTRY_TRANSPORT_FAIL_LIMIT) this.removeEntry(domain)
 	}
 
-	/** Diagnostics: entries in the pool with their average post time. */
-	snapshot(): Array<{ domain: string; ms: number | null; samples: number }> {
-		return this.nodes.map((n) => ({
-			domain: n.domain,
-			ms: this.ewma.has(n.domain) ? Math.round(this.ewma.get(n.domain) as number) : null,
-			samples: this.samples.get(n.domain) ?? 0,
-		}))
+	/** Remove an entry that is no longer eligible without treating it as a failure. */
+	disqualify(domain: string): void {
+		if (!this.nodes.some((n) => n.domain === domain)) return
+		this.removeEntry(domain)
 	}
 
 	/**
@@ -171,8 +216,113 @@ export class VoiceEntryPool<N extends { domain: string }> {
 		return entriesCloseToFastest(avail, this.ewma, this.samples).length < ENTRY_BAND_WANT
 	}
 
+	private selectable(domain: string, exclude: Set<string>, nowMs: number): boolean {
+		return !exclude.has(domain) && !this.dropped.has(domain) && (this.coolUntilMs.get(domain) ?? 0) <= nowMs
+	}
+
+	private expireCooldowns(nowMs: number): void {
+		for (const [domain, until] of this.coolUntilMs) if (until <= nowMs) this.coolUntilMs.delete(domain)
+	}
+
+	private maybeEnterFullTableFallback(exclude: Set<string>, nowMs: number): void {
+		if (this.tried >= ENTRY_POOL_MAX_TRIED &&
+			this.nodes.filter((n) => this.selectable(n.domain, exclude, nowMs)).length < ENTRY_FALLBACK_MIN_AVAILABLE) {
+			this.fullTableFallback = true
+		}
+	}
+
+	private async nextFullTable(exclude: Set<string>, nowMs: number): Promise<N | null> {
+		const baseExcluded = new Set([...exclude, ...this.dropped])
+		for (const [domain, until] of this.coolUntilMs) if (until > nowMs) baseExcluded.add(domain)
+		const capped = new Set([...this.postTimesMs.keys()].filter((domain) =>
+			!baseExcluded.has(domain) && this.postsInLastSecond(domain, nowMs) >= ENTRY_MAX_POSTS_PER_SEC,
+		))
+		const attempts: Set<string>[] = []
+		const underCap = new Set([...baseExcluded, ...capped])
+		if (this.last !== null) underCap.add(this.last)
+		attempts.push(underCap)
+		if (this.last !== null) attempts.push(new Set([...baseExcluded, ...capped]))
+		if (capped.size) {
+			const avoidLast = new Set(baseExcluded)
+			if (this.last !== null) avoidLast.add(this.last)
+			attempts.push(avoidLast, baseExcluded)
+		}
+		for (const excluded of attempts) {
+			try {
+				const candidates = await this.pickCandidates(1, excluded)
+				const node = candidates.find((candidate) => !baseExcluded.has(candidate.domain))
+				if (!node) continue
+				this.last = node.domain
+				this.notePost(node.domain, nowMs)
+				return node
+			} catch {
+				return null
+			}
+		}
+		return null
+	}
+
+	private isProbeBand(band: string[], avail: string[]): boolean {
+		if (avail.length <= ENTRY_BAND_MIN_KEEP || band.length !== 1) return false
+		const measured = avail.filter((domain) => (this.samples.get(domain) ?? 0) >= ENTRY_BAND_MIN_SAMPLES).length
+		return this.pickIndex >= ENTRY_POOL_TARGET * ENTRY_BAND_MIN_SAMPLES && measured >= ENTRY_BAND_MIN_KEEP &&
+			this.pickIndex % ENTRY_BAND_PROBE_EVERY === ENTRY_BAND_PROBE_EVERY - 1 &&
+			(this.samples.get(band[0]) ?? 0) < ENTRY_BAND_MIN_SAMPLES
+	}
+
+	private expandBandForRate(band: string[], avail: string[], nowMs: number, isProbeSlot: boolean): string[] {
+		if (!band.length) return band
+		const expanded = band.slice()
+		const ordered = sortedByTime(avail, this.ewma)
+		const unthrottledProbe = isProbeSlot && band.length === 1 &&
+			this.postsInLastSecond(band[0], nowMs) < ENTRY_MAX_POSTS_PER_SEC
+		if (!unthrottledProbe) {
+			const minKeep = entryRateBandMinKeep(this.callPostsInLastSecond(nowMs))
+			while (expanded.length < minKeep) {
+				const next = ordered.find((domain) => !expanded.includes(domain))
+				if (!next) break
+				expanded.push(next)
+			}
+		}
+		while (expanded.length && expanded.every((domain) => this.postsInLastSecond(domain, nowMs) >= ENTRY_MAX_POSTS_PER_SEC)) {
+			const next = ordered.find((domain) => !expanded.includes(domain))
+			if (!next) break
+			expanded.push(next)
+		}
+		return expanded
+	}
+
+	private callPostsInLastSecond(nowMs: number): number {
+		this.callPostTimesMs = this.callPostTimesMs.filter((time) => nowMs - time < 1000)
+		return this.callPostTimesMs.length
+	}
+
+	private postsInLastSecond(domain: string, nowMs: number): number {
+		const recent = (this.postTimesMs.get(domain) ?? []).filter((time) => nowMs - time < 1000)
+		this.postTimesMs.set(domain, recent)
+		return recent.length
+	}
+
+	private notePost(domain: string, nowMs: number): void {
+		const recent = (this.postTimesMs.get(domain) ?? []).filter((time) => nowMs - time < 1000)
+		recent.push(nowMs)
+		this.postTimesMs.set(domain, recent)
+		this.callPostTimesMs = this.callPostTimesMs.filter((time) => nowMs - time < 1000)
+		this.callPostTimesMs.push(nowMs)
+	}
+
+	private removeEntry(domain: string): void {
+		this.nodes = this.nodes.filter((node) => node.domain !== domain)
+		this.ewma.delete(domain)
+		this.samples.delete(domain)
+		this.coolUntilMs.delete(domain)
+		this.transportFailCounts.delete(domain)
+		this.postTimesMs.delete(domain)
+		this.dropped.add(domain)
+	}
+
 	/** Back to the target size, or (`closer`) two more after dropping far entries. */
-	private async refill(exclude: Set<string>, closer: boolean): Promise<void> {
+	private async refill(exclude: Set<string>, closer: boolean, nowMs: number): Promise<void> {
 		if (this.refilling) return this.refilling
 		this.refilling = (async () => {
 			if (closer && this.nodes.length >= ENTRY_POOL_TARGET) {
@@ -188,14 +338,14 @@ export class VoiceEntryPool<N extends { domain: string }> {
 				}
 			}
 			const known = new Set<string>([...exclude, ...this.dropped, ...this.nodes.map((n) => n.domain)])
-			const avail = this.nodes.filter((n) => !exclude.has(n.domain)).length
+			const avail = this.nodes.filter((n) => this.selectable(n.domain, exclude, nowMs)).length
 			const target = closer ? avail + 2 : ENTRY_POOL_TARGET
 			const want = Math.min(target - avail, ENTRY_POOL_MAX_TRIED - this.tried)
 			if (want <= 0) return
 			try {
 				const fresh = await this.pickCandidates(want, known)
 				for (const n of fresh) {
-					if (known.has(n.domain)) continue
+					if (known.has(n.domain) || this.dropped.has(n.domain) || this.nodes.some((node) => node.domain === n.domain)) continue
 					this.nodes.push(n)
 					this.tried += 1
 				}
