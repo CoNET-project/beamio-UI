@@ -1,11 +1,12 @@
 /**
  * Shell accept relay gate (D556c item 3 / D559b §2.3): before the shell forwards a verified
  * voice_call_accept_v1 to nativeVoiceV4Bridge.acceptReceived, the caller's PWA runs
- * acceptRelaysAreInfrastructure. On failure it must not forward: send one F7 frame via
+ * classifyAcceptRelays. On infrastructure failure it must not forward: send one F7 frame via
  * sendPreconnectCancelOnce({shell:true,f7:true}), then end the local call as connection_lost.
+ * Closed-set failures (missing relayArmor) block silently — no F7, no connection_lost end.
  * No new shell↔PWA interface.
  */
-import { acceptRelaysAreInfrastructure } from './voiceV4RelayCheck'
+import { classifyAcceptRelays } from './voiceV4RelayCheck'
 import {
 	sendPreconnectCancelOnce,
 	type PreconnectCancelCallRow,
@@ -21,7 +22,8 @@ export type ShellAcceptForRelayGate = { ev: { relayArmor?: unknown }; eV: { rela
 
 /**
  * Returns 'forward' when both accept relay keys pass the infrastructure check.
- * Returns 'blocked' after attempting one F7 send and always ending the local call as connection_lost.
+ * Returns 'blocked' after attempting one F7 send and ending the local call as connection_lost
+ * when the check is an infrastructure failure. Closed-set failures return 'blocked' with no F7.
  */
 export async function gateShellAcceptRelaysBeforeForward<N>(args: {
 	accept: ShellAcceptForRelayGate
@@ -36,10 +38,12 @@ export async function gateShellAcceptRelaysBeforeForward<N>(args: {
 	/** Test seam; production omits and uses the default table check. */
 	isInfra?: (armor: string) => Promise<boolean>
 }): Promise<ShellAcceptRelayGateResult> {
-	const ok = args.isInfra
-		? await acceptRelaysAreInfrastructure(args.accept, args.isInfra)
-		: await acceptRelaysAreInfrastructure(args.accept)
-	if (ok) return 'forward'
+	const outcome = args.isInfra
+		? await classifyAcceptRelays(args.accept, args.isInfra)
+		: await classifyAcceptRelays(args.accept)
+	if (outcome === 'ok') return 'forward'
+	// Missing / non-PGP relayArmor: closed-set silent drop (continuation 6(b)). Do not F7 or end as connection_lost.
+	if (outcome === 'closed_set') return 'blocked'
 	try {
 		await sendPreconnectCancelOnce({
 			offer: args.offer,

@@ -13,7 +13,7 @@ import { sendMessage, sendVoiceV4Offer, getOwnMailboxRouteArmor } from '@/servic
 import { isCashTreesNativeWebView } from '@/utils/cashTreesNativeNfc'
 import { buildVoiceV4Listen } from './voiceV4Relay'
 import { relayLabelOfArmor } from './voiceV4RelayKey'
-import { acceptRelaysAreInfrastructure } from './voiceV4RelayCheck'
+import { classifyAcceptRelays } from './voiceV4RelayCheck'
 import { createNativeVoiceV4Offer, nativeV4HostRuntimeReady } from './nativeVoiceV4Handoff'
 import { nativeVoiceV4Bridge } from './nativeVoiceV4Bridge'
 import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
@@ -344,8 +344,10 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		const offer = activeSignal
 		if (!V4_RELAY_INTEROP_READY || !offer || !offerV4SchemaOk(offer)) return null
 		if (!await verifyAcceptV4(accept, offer) || activeSignal !== offer) return null
-		// A1-1 / F7: the callee's announced relay keys must be registered infrastructure node keys (a miss refreshes the table once, ≤ 8 s).
-		if (!await acceptRelaysAreInfrastructure(accept as unknown as V4Accept)) {
+		// A1-1 / F7: infrastructure miss → F7. Closed-set (missing relayArmor) is silent — verifyAcceptV4 already drops it; defense in depth.
+		const relayOutcome = await classifyAcceptRelays(accept as unknown as V4Accept)
+		if (relayOutcome === 'closed_set') return null
+		if (relayOutcome === 'infra_fail') {
 			if (activeSignal === offer) await failOnRelayCheck(offer)
 			return null
 		}

@@ -185,9 +185,13 @@ describe('callee: the offer relay keys are checked before ringing (A1-1)', () =>
 		const offerWithGarbage = { ...offerFrom(PEER, ME), callId: 'ef'.repeat(16), cv: { ...CHANNEL, sid: CV_SID, temp: '0x' + '33'.repeat(20), relayArmor: badPgpArmor } }
 		// Passes the PGP header shape in channel schema when signed, and is rejected by real infraNodeTable.
 		expect(await declineWhenRelayCheckFails(offerWithGarbage as never, async () => true, actualInfra.relayArmorIsInfrastructureNode)).toBe(true)
-		// Missing relayArmor or non-PGP string fails the closed-set schema and drops silently.
-		expect(actualSchema.offerV4SchemaOk({ ...offerFrom(PEER, ME), cv: { ...CHANNEL, sid: CV_SID, temp: '0x' + '33'.repeat(20) } })).toBe(false)
+		// Missing relayArmor or non-PGP string fails the closed-set schema and drops silently (no declined).
+		const missingArmorOffer = { ...offerFrom(PEER, ME), callId: 'aa'.repeat(16), cv: { ...CHANNEL, sid: CV_SID, temp: '0x' + '33'.repeat(20) } }
+		expect(actualSchema.offerV4SchemaOk(missingArmorOffer)).toBe(false)
 		expect(actualSchema.offerV4SchemaOk({ ...offerFrom(PEER, ME), cv: { ...CHANNEL, sid: CV_SID, temp: '0x' + '33'.repeat(20), relayArmor: 'not-pgp' } })).toBe(false)
+		const declineSilent = jest.fn(async () => true)
+		expect(await declineWhenRelayCheckFails(missingArmorOffer as never, declineSilent, async () => true)).toBe(false)
+		expect(declineSilent).not.toHaveBeenCalled()
 	})
 
 	test('a passing check lets the offer ring: no reply is sent', async () => {
