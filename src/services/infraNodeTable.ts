@@ -95,7 +95,7 @@ const countPublicKeyBlocks = (armor: string): number => {
 }
 
 /**
- * Five format checks for a relay / registry public-key armor (CONTRACT-V4 §1 / B6 §3):
+ * Five format checks for a relay / registry public-key armor, as defined by the wire contract:
  * OpenPGP public key, exactly one primary key, encryption subkey present, no private block,
  * armor ≤ 8192 UTF-8 bytes. Returns keyID + primary / encryption-subkey fingerprints.
  */
@@ -127,7 +127,7 @@ async function encryptionKeyIdOf(armor: string): Promise<string | null> {
 }
 
 /**
- * Decode GuardianNodesInfoV6 row PGP (encodedKey) per CONTRACT-V4 §1 / B6 §3 rule 15.
+ * Decode a GuardianNodesInfoV6 row PGP (encodedKey) under the wire-contract rules.
  * ASCII whitespace only; drop last char when length mod 4 === 1; then length must be a
  * multiple of 4 (no auto-pad `=`); RFC 4648 alphabet; trailing `=` only (0–2); canonical
  * re-encode must equal the cleaned input. Failures drop this row only.

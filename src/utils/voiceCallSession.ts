@@ -807,7 +807,7 @@ function verifiedPlaintextVoiceEndFromLine(
 	if (!offer || offer.type !== 'voice_call_offer_v1') return null
 	// Condition: callId and sessionId are those of the retained offer.
 	if (!sameCallId(offer.callId, callId) || !sameCallId(offer.sessionId, sessionId)) return null
-	// Condition: the signer is the peer. The signer and this account are the two parties of the offer, in either direction (J1025 一).
+	// The signer is the peer: the signer and this account are the two parties of the offer, in either direction.
 	if (outerSigner === local) return null
 	const offerFrom = String(offer.from || '').toLowerCase()
 	const offerTo = String(offer.to || '').toLowerCase()
@@ -837,7 +837,7 @@ export function verifiedPreconnectCancelFromLine(
 }
 
 /**
- * D546 (F7, Chat call protocol §5A): the verified plaintext voice_end_v1 that ends an ACTIVE call on the browser. The same
+ * The verified plaintext voice_end_v1 that ends an active call on the browser. The same
  * four conditions as the cancel: the signer is the peer, callId and sessionId match, `to` is this account, and the time
  * window holds. Null for a call that is not active (the pre-connect verifier covers that case).
  */

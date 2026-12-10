@@ -2688,7 +2688,7 @@ function AppShell() {
 					isActive: (callId, sessionId) => connectedForCancel(callId, sessionId, findPhoneCallByIds(Array.isArray(profile.phoneCalls) ? profile.phoneCalls : [], { callId, sessionId })),
 				})
 				: null
-			// D546 (F7, Chat call protocol §5A): on the browser an ACTIVE call also ends on the four-condition plaintext voice_end_v1.
+			// On the browser an active call also ends on the verified four-condition plaintext voice_end_v1.
 			// The shell never takes this path; its host owns the terminal.
 			const afterConnectEnd = !protectedVoice && looksLikeVoiceSignal && !isCashTreesNativeWebView()
 				? verifiedAfterConnectEndFromLine(JSON.stringify({ text: msg.text, signMessage: msg.signMessage, from: msg.from }), {
@@ -3132,7 +3132,7 @@ function AppShell() {
 						else recordDroppedLine(inboundLists, raw)
 						continue
 					}
-					// D546 (F7): the browser call ends as an authenticated peer end (no uplink; the shell never gets here).
+					// The browser call ends as an authenticated peer end (no uplink; the shell never gets here).
 					if (afterConnectEnd) endBrowserVoiceCallByPeerEnd(signal.callId, signal.sessionId)
 					// The peer ended the call: a later native hang-up for these handles is a no-op (v66 §73).
 					clearConnectedCallIfMatches(signal.callId, signal.sessionId)

@@ -87,11 +87,11 @@ export const encodePcmVoiceFrame = (pcm: Int16Array, sampleRate: number): Uint8A
 	return bytes
 }
 
-/** Shortest authenticated-media silence frame for B6 §16 mute heartbeat (10-byte BPCM). */
+/** Shortest authenticated-media silence frame for the mute heartbeat (10-byte BPCM). */
 export const encodeShortestSilentVoiceFrame = (): Uint8Array =>
 	encodePcmVoiceFrame(VOICE_SILENT_HEARTBEAT_PCM, VOICE_PCM_SAMPLE_RATE)
 
-/** Send one shortest silent BPCM frame per interval while muted on the audio channel (B6 §16). */
+/** Send one shortest silent BPCM frame per interval while muted on the audio channel. */
 export const startVoiceMuteHeartbeat = (
 	key: Uint8Array,
 	onFrame: (payload: string) => Promise<void> | void,

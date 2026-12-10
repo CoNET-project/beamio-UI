@@ -56,9 +56,9 @@ export type VoiceCallChannel = {
  * route-compatible mailbox use, random entry selection, signaling, and teardown.
  * The temporary wallet is never registered on-chain and never persisted.
  */
-/** P13 (B6 §6): F1 re-listen re-signs pay locally with extended notAfter <= 48h (SI limit). */
+/** Reconnect listens sign a fresh local pay with an extended notAfter of at most 48 hours. */
 export const VOICE_V4_MAX_PAY_LIFETIME_SEC = 48 * 3600
-/** 48h SI max minus 300s clock-skew margin (D556c item 2 / B6 §6 P13). */
+/** 48-hour service limit minus a 300-second clock-skew margin. */
 export const VOICE_V4_RECONNECT_PAY_LIFETIME_SEC = 172500
 export function reconnectPayNotAfterSec(
 	nowMs = Date.now(),
@@ -194,7 +194,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 	let activeSessionKey: Uint8Array | null = null
 	let activeSignal: VoiceCallSignal | null = null
 	let activeAccept: V4Accept | null = null
-	/** D546: the caller pre-listen config (own cv/cV listens); the accept attaches the remote to it. */
+	/** The caller pre-listen config (own cv/cV listens); the accept attaches the remote to it. */
 	let preListen: VoiceCallV4Config | null = null
 	let ended = false
 	/** F7: the accept's relay keys failed the infrastructure check (the call was ended as connection_lost by onRelayCheckFailed). */
@@ -251,7 +251,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			remote:{voice:await labeled(remote.voice),video:await labeled(remote.video)},avoidRoutes:[ownRoute,options.peerRoute],...(prelisten ? {prelisten:true as const} : {})}
 	}
 
-	/** D546 caller pre-listen: the own cv and cV listens open before the offer is sent (the caller's own relays and pay). */
+	/** Caller pre-listen: the own cv and cV listens open before the offer is sent (the caller's own relays and pay). */
 	const prelistenCaller = async (offer: V4Offer, uiKey: Uint8Array): Promise<boolean> => {
 		let cfg: VoiceCallV4Config
 		try { cfg = await voiceConfig(offer, null, 'caller', uiKey, true) } catch { return false }
@@ -287,10 +287,10 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			return null
 		}
 		activeSignal = offer
-		// D546: the browser uiKey is made now (the pre-listen config carries it) and becomes the active key once the offer is sent.
+		// The browser uiKey is made now (the pre-listen config carries it) and becomes the active key once the offer is sent.
 		const uiKey = createVoiceSessionKey()
 		if (!native) {
-			// D546: both own listens are ready before the bind, the retain and the send; each later failure releases them through end().
+			// Both own listens are ready before the bind, the retain and the send; each later failure releases them through end().
 			if (!await prelistenCaller(offer, uiKey) || ended) { await end(false); return null }
 			const bound = options.bindBrowserCall?.({
 				eoa: offer.from, callId: offer.callId, sessionId: offer.sessionId, generation: offer.cv.sid,
@@ -348,7 +348,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			const verified = accept as unknown as V4Accept
 			const pre = preListen
 			if (!pre || !activeSessionKey) return null
-			// D546: the accept supplies only the callee's remote channels and receiving relays; the caller's own listens stay as pre-listened.
+			// The accept supplies only the callee's remote channels and receiving relays; the caller's own listens stay as pre-listened.
 			const cfg: VoiceCallV4Config = {v:4,callId:pre.callId,sessionId:pre.sessionId,setupDeadline:pre.setupDeadline,role:pre.role,
 				self:pre.self,peer:pre.peer,uiKey:pre.uiKey,own:pre.own,avoidRoutes:pre.avoidRoutes,
 				remote:{voice:{...verified.ev,relay:await relayLabelOfArmor(verified.ev.relayArmor) ?? undefined},

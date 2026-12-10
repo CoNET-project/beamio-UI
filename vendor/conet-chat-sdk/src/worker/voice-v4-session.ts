@@ -150,13 +150,13 @@ export class VoiceV4Session {
   /** B6 §5: phase B (own ready probes, peer readiness, 60 s deadline) starts once. */
   private setupStarted = false
   private setupTimer: ReturnType<typeof setTimeout> | null = null
-  /** D546: true while a caller pre-listen waits for the accept's remote material (attach). Absent or false = remote known. */
+  /** True while a caller pre-listen waits for the accept's remote material (attach). Absent or false = remote known. */
   private remotePending = false
-  /** D546: both own listens are open (phase A complete); the remote may then be attached. */
+  /** Both own listens are open (phase A complete); the remote may then be attached. */
   private listening = false
   /** R3-P1: the keyID label of the relay each remote channel announced (offer cv/cV or accept ev/eV); empty until known. */
   private remoteLabel: Record<Kind, string> = { voice: '', video: '' }
-  /** Per-call entry pool for media frames only (A-1 / B6 §4). Signalling still uses candidates(). */
+  /** Per-call entry pool for media frames only. Signalling still uses candidates(). */
   private readonly mediaEntryPool: VoiceEntryPool<NodeInfo>
   /** Read-only media counters for page diagnostics (M-1); no bridge / QA hooks. */
   private readonly mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
@@ -201,7 +201,7 @@ export class VoiceV4Session {
     this.routeSnapshot = Object.freeze({
       entries:relays, blockNumber:-1, blockHash:'', revoked:this.routeEpoch.signal,
     })
-    // A-1 / B6 §4: media frames use a per-call latency band; signalling keeps candidates().
+    // Media frames use a per-call latency band; signalling keeps candidates().
     this.mediaEntryPool = new VoiceEntryPool<NodeInfo>(async (count, exclude) => {
       const blocked = new Set<string>()
       for (const d of exclude) blocked.add(d.toLowerCase())
@@ -210,14 +210,14 @@ export class VoiceV4Session {
         !blocked.has(n.domain.toLowerCase()) && this.eligible(this.routeSnapshot, n))
       return this.shuffle(avail).slice(0, Math.max(0, count))
     })
-    // D546: a pre-listen has no remote yet; attach() supplies it from the accept.
+    // A pre-listen has no remote yet; attach() supplies it from the accept.
     this.remotePending = !!cfg.prelisten
     if (cfg.prelisten) {
       const empty = (): Remote => ({ sid:'', key:new Uint8Array(0), wk:new Uint8Array(0), relay:null, seq:0, controlSeq:0 })
       this.remote = { voice: empty(), video: empty() }
     } else {
       this.remote = { voice:remote(cfg.remote.voice), video:remote(cfg.remote.video) }
-      // R3-P1: the peer's offer or accept announced the relay it receives on; a ready must say the same (B6 §14.3).
+      // The peer's offer or accept announced its receiving relay; a ready must identify the same relay.
       for (const which of channels) {
         const label = cfg.remote[which].relay
         if (label) {
@@ -253,16 +253,16 @@ export class VoiceV4Session {
     // The 60 s setup deadline keeps its start (B6 §6); it covers phase B as well.
     this.setupTimer = setTimeout(() => this.failSetup(), Math.max(0, this.deadline - Date.now()))
     this.listening = true
-    // The caller already holds the callee's accept, so its ready can go out now (B6 §5 step 3). A pre-listen waits for attach().
+    // The caller already holds the callee's accept, so its ready can go out now. A pre-listen waits for attach().
     if (this.cfg.role === 'caller') this.beginSetup()
     return true
   }
 
-  /** D546: true while a caller pre-listen holds only its own listens and waits for attach(). */
+  /** True while a caller pre-listen holds only its own listens and waits for attach(). */
   get awaitingRemote(): boolean { return this.remotePending === true }
 
   /**
-   * D546: the accept's remote material completes a caller pre-listen. The own listens and their keys stay as they were
+   * The accept's remote material completes a caller pre-listen. The own listens and their keys stay as they were
    * opened (no listen is sent again); the remote channels and the callee's receiving relays (accept ev/eV labels) are
    * added, then phase B starts. False for a call or own-material mismatch (no effect). An unknown relay label fails the setup.
    */
@@ -446,7 +446,7 @@ export class VoiceV4Session {
   }
 
   /**
-   * A-1 / B6 §4: media frames pick entry via VoiceEntryPool (latency band), at most 3 tries.
+   * Media frames pick entry via VoiceEntryPool (latency band), at most 3 tries.
    * listen / ready / end keep post() → candidates() full-table random.
    */
   private async postMedia(inner: string, relay: NodeInfo, scope: Budget, snapshot: RouteSnapshot): Promise<Delivery> {
@@ -720,7 +720,7 @@ export class VoiceV4Session {
     which: Kind, literal: Uint8Array, scope: Budget, snapshot: RouteSnapshot, only?: NodeInfo,
   ): Promise<Delivery> {
     const target = this.remote[which]
-    // D540 R7 (0.53.84): without `only`, a send goes to the announced relay and nowhere else. A missing or no longer
+    // Without `only`, a send goes to the announced relay and nowhere else. A missing or no longer
     // eligible relay sends nothing and returns 'unavailable'; there is no blind trial over the route snapshot.
     const candidates = only ? [only] : target.relay && this.eligible(snapshot, target.relay) ? [target.relay] : []
     // A-1: media frames (no `only`) use VoiceEntryPool; ready/end probes keep post() → candidates().
@@ -737,7 +737,7 @@ export class VoiceV4Session {
       } catch { continue }
       if (!scope.current()) return 'unavailable'
       if (result === 'accepted') {
-        // D546 (F7): the handle is never rewritten inside a call; a send only reads target.relay.
+        // The handle is never rewritten inside a call; a send only reads target.relay.
         if (!this.stopped) this.lastTxOkAt = Date.now()
         return result
       }
@@ -839,13 +839,13 @@ export class VoiceV4Session {
   }
 
   /**
-   * R3-P1 / B6 §14.3–14.5: a verified ready names the sender's receiving relays by keyID. They must be the relays that sender announced
+   * A verified ready names the sender's receiving relays by keyID. They must be the relays that sender announced
    * as public keys (offer cv/cV or accept ev/eV), already held as handles; any other value is an invalid announcement. Invalid
    * during setup fails the setup deadline (the same return-false path as a timeout); invalid after active is ignored and the
    * current relays are kept. Returns false when the announcement must not count as a ready.
    */
   private async announce(ready: ReadyAnnounce): Promise<boolean> {
-    // D546: a pre-listen has no remote to announce into; such an announcement does not count as a ready.
+    // A pre-listen has no remote to announce into; such an announcement does not count as a ready.
     if (this.remotePending) return false
     if (ready.seq <= this.announcedSeq) return true
     const invalid = (): false => {
@@ -863,7 +863,7 @@ export class VoiceV4Session {
     }
     if (!voice || !video) return invalid()
     this.announcedSeq = ready.seq
-    // D546 (F7, B6 §6): the handle is adopted once, during setup. A later announcement is ignored, never rewrites the handle.
+    // The handle is adopted once, during setup. A later announcement is ignored, never rewrites the handle.
     if (!this.remote.voice.relay) this.remote.voice.relay = voice
     if (!this.remote.video.relay) this.remote.video.relay = video
     return true

@@ -1,5 +1,5 @@
 /**
- * Relay public key check wiring (B6 §3 R3-P2, A1-1, F7). The announced relayArmor of every channel must be the PGP public key of an
+ * Relay public key check wiring. The announced relayArmor of every channel must be the PGP public key of an
  * infrastructure node registered on chain (the browser's local table of that registry; a miss refreshes once, waiting at most
  * 8 seconds, inside relayArmorIsInfrastructureNode). Nothing here defines a protocol value: it only joins the existing check to the
  * offer and accept flows.

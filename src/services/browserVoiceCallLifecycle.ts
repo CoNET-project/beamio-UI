@@ -88,7 +88,7 @@ export function acceptBrowserVoiceTerminal(event: VoiceV4Terminal): boolean {
 }
 
 /**
- * D546 (F7): the page has verified an after-connect peer end (four conditions, voiceCallSession). It ends the bound browser
+ * The page has verified an after-connect peer end (four conditions, voiceCallSession). It ends the bound browser
  * call as an authenticated peer end. The shell never reaches this path (its host owns the terminal). False for any other call.
  */
 export function endBrowserVoiceCallByPeerEnd(callId: string, sessionId: string): boolean {
