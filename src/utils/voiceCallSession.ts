@@ -769,6 +769,7 @@ function verifiedPlaintextVoiceEndFromLine(
 		localAddress: string
 		offerFor?: (callId: string, sessionId: string) => VoiceCallSignal | null
 		nowMs?: number
+		maxLifetimeMs?: number
 	},
 ): VoiceCallSignal | null {
 	const env = parseJsonObject(raw) as { text?: unknown; signMessage?: unknown; from?: unknown } | null
@@ -797,7 +798,10 @@ function verifiedPlaintextVoiceEndFromLine(
 	if (typeof inner.to !== 'string' || inner.to.toLowerCase() !== local) return null
 	const now = options.nowMs ?? Date.now()
 	if (typeof inner.createdAt !== 'number' || !Number.isFinite(inner.createdAt) || inner.createdAt > now + PRECONNECT_CANCEL_WINDOW_MS) return null
-	if (typeof inner.expiresAt !== 'number' || !Number.isFinite(inner.expiresAt) || now > inner.expiresAt) return null
+	const maxExpiresAt = typeof inner.expiresAt === 'number' && options.maxLifetimeMs !== undefined
+		? Math.min(inner.expiresAt, inner.createdAt + options.maxLifetimeMs)
+		: inner.expiresAt
+	if (typeof maxExpiresAt !== 'number' || !Number.isFinite(maxExpiresAt) || now > maxExpiresAt) return null
 	if (typeof inner.timestamp !== 'number' || !Number.isFinite(inner.timestamp)) return null
 	const offer = (options.offerFor ?? exactIncomingVoiceOffer)(callId, sessionId)
 	if (!offer || offer.type !== 'voice_call_offer_v1') return null
@@ -846,7 +850,7 @@ export function verifiedAfterConnectEndFromLine(
 		nowMs?: number
 	},
 ): VoiceCallSignal | null {
-	const signal = verifiedPlaintextVoiceEndFromLine(raw, options)
+	const signal = verifiedPlaintextVoiceEndFromLine(raw, { ...options, maxLifetimeMs: F7_END_LIFETIME_MS })
 	if (!signal || !options.isActive(signal.callId as string, signal.sessionId as string)) return null
 	return signal
 }

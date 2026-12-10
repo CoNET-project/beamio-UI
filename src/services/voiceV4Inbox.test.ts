@@ -6,7 +6,7 @@ import { createMessage, encrypt, readKey } from 'openpgp'
 import { createBrowserVoiceEphemeralV4 } from './voiceEphemeralV4'
 import { createOfferV4, createAcceptV4, encryptForPeerTemporary } from './voiceV4Flow'
 import { retainOutgoingV4, retainIncomingV4, retainedV4OfferForCall, classifyProtectedV4, forgetOutgoingV4, publishBrowserV4Accept, pendingBrowserV4Accept, VOICE_V4_SIGNAL_AVAILABLE } from './voiceV4Inbox'
-import { makePreconnectCancelSignal, verifiedPreconnectCancelFromLine, type VoiceCallSignal } from '@/utils/voiceCallSession'
+import { makeF7EndSignal, makePreconnectCancelSignal, verifiedAfterConnectEndFromLine, verifiedPreconnectCancelFromLine, type VoiceCallSignal } from '@/utils/voiceCallSession'
 import { rememberVoiceV4Recipients, switchVoiceV4RecipientAccount } from './voiceV4RecipientKeys'
 import { nativeVoiceV4Bridge } from './nativeVoiceV4Bridge'
 import { requestNativeVoiceBridge } from './nativeVoiceV4Handoff'
@@ -273,6 +273,26 @@ test('J1017 / J1025 四: the callee keeps its accepted offer after the page forg
     const offerFor = (callId: string, sessionId: string) => retainedV4OfferForCall(callId, sessionId) as unknown as VoiceCallSignal | null
     expect(verifiedPreconnectCancelFromLine(raw, { localAddress: callee.address, isActive: () => false, offerFor })).not.toBeNull()
     expect(verifiedPreconnectCancelFromLine(raw, { localAddress: callee.address, isActive: () => true, offerFor })).toBeNull()
+  } finally {
+    forgetOutgoingV4(offer.callId)
+    detachOriginStore()
+  }
+})
+
+test('D556 item 6: retainedV4OfferForCall keeps active offer past 20 min (> 15 min offer.expiresAt) so late F7 terminates call', async () => {
+  const ca = createBrowserVoiceEphemeralV4(), cb = createBrowserVoiceEphemeralV4(), t0 = Date.now()
+  const offer = await createOfferV4(sign(caller), callee.address, ca, { cv: RELAYS[0], cV: RELAYS[1] }, t0)
+  const accept = await createAcceptV4(sign(callee), offer, cb, { ev: RELAYS[2], eV: RELAYS[3] }, t0 + 1_000)
+  const detachOriginStore = attachOriginStore()
+  try {
+    switchVoiceV4RecipientAccount(accept.from)
+    expect(await retainIncomingV4(offer, accept, cb)).toBe(true)
+    const t21m = t0 + 21 * 60_000 // > 15 min offer.expiresAt (recipient keys already lapsed)
+    const f7 = makeF7EndSignal({ callId: offer.callId, sessionId: offer.sessionId, from: caller.address, to: callee.address }, t21m)
+    const text = JSON.stringify(f7)
+    const raw = JSON.stringify({ timestamp: t21m, text, from: caller.address, signMessage: await caller.signMessage(text) })
+    const offerFor = (callId: string, sessionId: string) => retainedV4OfferForCall(callId, sessionId) as unknown as VoiceCallSignal | null
+    expect(verifiedAfterConnectEndFromLine(raw, { localAddress: callee.address, isActive: () => true, offerFor, nowMs: t21m + 5_000 })).not.toBeNull()
   } finally {
     forgetOutgoingV4(offer.callId)
     detachOriginStore()

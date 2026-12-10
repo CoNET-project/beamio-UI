@@ -12,6 +12,8 @@ jest.mock('./cashTreesNativeNfc', () => ({ dispatchNativeSystemCallAction: jest.
 
 import { Wallet } from 'ethers'
 import {
+	F7_END_LIFETIME_MS,
+	makeF7EndSignal,
 	makePreconnectCancelSignal,
 	PRECONNECT_CANCEL_WINDOW_MS,
 	verifiedAfterConnectEndFromLine,
@@ -167,6 +169,46 @@ describe('F7 condition 4: the time window', () => {
 		const raw = await line(caller, endText(caller.address, callee.address, { createdAt: NOW - 1_000, expiresAt: NOW - 1 }))
 		expect(verifiedAfterConnectEndFromLine(raw, {
 			localAddress: callee.address, isActive: ACTIVE, offerFor: () => offer, nowMs: NOW,
+		})).toBeNull()
+	})
+
+	test('F7 received 21 minutes into call (past offer.expiresAt) is accepted within createdAt + 15 min', async () => {
+		const caller = Wallet.createRandom()
+		const callee = Wallet.createRandom()
+		const offer = offerOf(caller.address, callee.address) // offer.expiresAt = NOW + 15 min
+		const f7CreatedAt = NOW + 21 * 60_000 // 21 minutes after offer creation
+		const f7Payload = makeF7EndSignal({ callId: CALL, sessionId: SESSION, from: caller.address, to: callee.address }, f7CreatedAt)
+		expect(f7Payload.expiresAt).toBe(f7CreatedAt + F7_END_LIFETIME_MS)
+		const raw = await line(caller, JSON.stringify(f7Payload))
+
+		// Immediately (at 21m + 5s) -> accepted even though offer.expiresAt already lapsed 6 minutes ago.
+		expect(verifiedAfterConnectEndFromLine(raw, {
+			localAddress: callee.address, isActive: ACTIVE, offerFor: () => offer, nowMs: f7CreatedAt + 5_000,
+		})).not.toBeNull()
+		// Exact upper edge (createdAt + 15 min) -> accepted.
+		expect(verifiedAfterConnectEndFromLine(raw, {
+			localAddress: callee.address, isActive: ACTIVE, offerFor: () => offer, nowMs: f7CreatedAt + F7_END_LIFETIME_MS,
+		})).not.toBeNull()
+		// 1 ms past createdAt + 15 min -> refused.
+		expect(verifiedAfterConnectEndFromLine(raw, {
+			localAddress: callee.address, isActive: ACTIVE, offerFor: () => offer, nowMs: f7CreatedAt + F7_END_LIFETIME_MS + 1,
+		})).toBeNull()
+	})
+
+	test('receiver caps F7 window to createdAt + 15 min even when wire expiresAt claims longer', async () => {
+		const caller = Wallet.createRandom()
+		const callee = Wallet.createRandom()
+		const offer = offerOf(caller.address, callee.address)
+		const f7CreatedAt = NOW + 21 * 60_000
+		const raw = await line(caller, endText(caller.address, callee.address, {
+			createdAt: f7CreatedAt,
+			expiresAt: f7CreatedAt + 60 * 60_000, // inflated 60 min wire expiresAt
+		}))
+		expect(verifiedAfterConnectEndFromLine(raw, {
+			localAddress: callee.address, isActive: ACTIVE, offerFor: () => offer, nowMs: f7CreatedAt + F7_END_LIFETIME_MS,
+		})).not.toBeNull()
+		expect(verifiedAfterConnectEndFromLine(raw, {
+			localAddress: callee.address, isActive: ACTIVE, offerFor: () => offer, nowMs: f7CreatedAt + F7_END_LIFETIME_MS + 1,
 		})).toBeNull()
 	})
 })
