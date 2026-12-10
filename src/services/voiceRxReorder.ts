@@ -3,14 +3,17 @@
 // 作用：V4 音频帧在进入播放器之前按序号放行。序号缺口之内最多暂存 N−1 帧，
 // 缺口补齐、窗口满或超时后再放行；超时或窗口满时跳过仍缺的槽位并计数。
 // 控制帧与音频帧共用序号空间，页面可见的控制帧须通过 markNonAudio 占位，否则会形成永久空洞。
+//
+// A-2 (0.53.84)：默认窗口 8（640ms）、上限 12；held 记 arrivedAt；头洞变化时重置定时器；
+// 超时只跳过已到期头洞（flushHeadGap），不整批清后方新洞。
 
-export const VOICE_RX_REORDER_WINDOW = 6
+export const VOICE_RX_REORDER_WINDOW = 8
 export const VOICE_RX_FRAME_MS = 80
 export const VOICE_RX_HOLD_MS = VOICE_RX_REORDER_WINDOW * VOICE_RX_FRAME_MS
 export const VOICE_RX_SEQ_MAX = 0xfffffffe
 
 const VOICE_RX_WINDOW_MIN = 4
-const VOICE_RX_WINDOW_MAX = 6
+const VOICE_RX_WINDOW_MAX = 12
 const FILLER_SPAN = 64
 const DONE_LIMIT = 1024
 const DONE_KEEP = 512
@@ -22,10 +25,14 @@ export interface VoiceRxStats {
   duplicate: number
   lateBeyondWindow: number
   skippedHoles: number
+  skippedByWindow: number
+  skippedByTimeout: number
   invalid: number
   held: number
   tracked: number
 }
+
+type HeldSlot<T> = { item: T; arrivedAt: number }
 
 function isValidSeq(seq: number): boolean {
   return Number.isSafeInteger(seq) && seq >= 0 && seq <= VOICE_RX_SEQ_MAX
@@ -37,7 +44,7 @@ export class VoiceRxReorderBuffer<T> {
   private readonly holdMs: number
   private next: number | null = null
   private highest = -1
-  private readonly held = new Map<number, T>()
+  private readonly held = new Map<number, HeldSlot<T>>()
   private readonly fillers = new Set<number>()
   private readonly done = new Set<number>()
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -45,7 +52,8 @@ export class VoiceRxReorderBuffer<T> {
   private releasedCount = 0
   private duplicateCount = 0
   private lateCount = 0
-  private skippedCount = 0
+  private skippedByWindowCount = 0
+  private skippedByTimeoutCount = 0
   private invalidCount = 0
 
   constructor(onRelease: (seq: number, item: T) => void, window: number = VOICE_RX_REORDER_WINDOW) {
@@ -62,11 +70,15 @@ export class VoiceRxReorderBuffer<T> {
   }
 
   get stats(): VoiceRxStats {
+    const skippedByWindow = this.skippedByWindowCount
+    const skippedByTimeout = this.skippedByTimeoutCount
     return {
       released: this.releasedCount,
       duplicate: this.duplicateCount,
       lateBeyondWindow: this.lateCount,
-      skippedHoles: this.skippedCount,
+      skippedByWindow,
+      skippedByTimeout,
+      skippedHoles: skippedByWindow + skippedByTimeout,
       invalid: this.invalidCount,
       held: this.held.size,
       tracked: this.done.size,
@@ -100,7 +112,7 @@ export class VoiceRxReorderBuffer<T> {
       this.duplicateCount++
       return 'duplicate'
     }
-    this.held.set(seq, item)
+    this.held.set(seq, { item, arrivedAt: Date.now() })
     if (seq > this.highest) this.highest = seq
     this.drain()
     this.pruneDone()
@@ -131,7 +143,8 @@ export class VoiceRxReorderBuffer<T> {
     this.releasedCount = 0
     this.duplicateCount = 0
     this.lateCount = 0
-    this.skippedCount = 0
+    this.skippedByWindowCount = 0
+    this.skippedByTimeoutCount = 0
     this.invalidCount = 0
     this.gen++
   }
@@ -140,12 +153,12 @@ export class VoiceRxReorderBuffer<T> {
     for (;;) {
       const n = this.next as number
       if (this.held.has(n)) {
-        const item = this.held.get(n) as T
+        const slot = this.held.get(n) as HeldSlot<T>
         this.held.delete(n)
         this.done.add(n)
         this.next = n + 1
         this.releasedCount++
-        this.safeRelease(n, item)
+        this.safeRelease(n, slot.item)
         continue
       }
       if (this.fillers.has(n)) {
@@ -156,7 +169,7 @@ export class VoiceRxReorderBuffer<T> {
       }
       if (this.highest - n >= this.windowN) {
         const target = Math.min(this.highest - this.windowN + 1, this.minHeldKey())
-        this.skipHoles(n, target)
+        this.skipHoles(n, target, 'window')
         this.next = target
         continue
       }
@@ -165,7 +178,7 @@ export class VoiceRxReorderBuffer<T> {
     this.syncTimer()
   }
 
-  private skipHoles(from: number, to: number): void {
+  private skipHoles(from: number, to: number, reason: 'window' | 'timeout'): void {
     let filled = 0
     for (const f of Array.from(this.fillers)) {
       if (f >= from && f < to) {
@@ -174,7 +187,9 @@ export class VoiceRxReorderBuffer<T> {
         filled++
       }
     }
-    this.skippedCount += (to - from) - filled
+    const skipped = (to - from) - filled
+    if (reason === 'window') this.skippedByWindowCount += skipped
+    else this.skippedByTimeoutCount += skipped
   }
 
   private minHeldKey(): number {
@@ -185,33 +200,38 @@ export class VoiceRxReorderBuffer<T> {
     return min
   }
 
+  /**
+   * Align the timeout to the earliest held frame's arrivedAt + holdMs.
+   * Always clear and reschedule so a filled head gap does not leave a stale timer
+   * that would kill a newer trailing hole early.
+   */
   private syncTimer(): void {
-    if (this.held.size === 0) {
-      if (this.timer !== null) {
-        clearTimeout(this.timer)
-        this.timer = null
-      }
-      return
+    if (this.timer !== null) {
+      clearTimeout(this.timer)
+      this.timer = null
     }
-    if (this.timer === null) {
-      this.timer = setTimeout(() => this.flushAll(), this.holdMs)
-    }
+    if (this.held.size === 0 || this.next === null) return
+    const minHeld = this.minHeldKey()
+    const head = this.held.get(minHeld)
+    if (!head) return
+    const delay = Math.max(0, head.arrivedAt + this.holdMs - Date.now())
+    this.timer = setTimeout(() => this.flushHeadGap(), delay)
   }
 
-  private flushAll(): void {
+  /** Skip only the expired head gap (next → first held); do not clear later holes. */
+  private flushHeadGap(): void {
     this.timer = null
-    if (this.held.size === 0) return
-    const keys = Array.from(this.held.keys()).sort((a, b) => a - b)
-    for (const k of keys) {
-      const n = this.next as number
-      if (k > n) this.skipHoles(n, k)
-      const item = this.held.get(k) as T
-      this.held.delete(k)
-      this.done.add(k)
-      this.next = k + 1
-      this.releasedCount++
-      this.safeRelease(k, item)
+    if (this.held.size === 0 || this.next === null) return
+    const minHeld = this.minHeldKey()
+    const head = this.held.get(minHeld)
+    if (!head) return
+    if (Date.now() < head.arrivedAt + this.holdMs) {
+      this.syncTimer()
+      return
     }
+    const n = this.next
+    if (minHeld > n) this.skipHoles(n, minHeld, 'timeout')
+    this.next = minHeld
     this.drain()
     this.pruneDone()
   }

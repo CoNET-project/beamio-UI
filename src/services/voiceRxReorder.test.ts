@@ -79,19 +79,20 @@ afterEach(() => {
 })
 
 describe('G3 窗口护栏与常量', () => {
-  it('窗口常量在 4..6 之间，且 HOLD 由窗口派生为 480 ms', () => {
+  it('窗口常量默认 8（4..12），且 HOLD 由窗口派生为 640 ms', () => {
+    expect(VOICE_RX_REORDER_WINDOW).toBe(8)
     expect(VOICE_RX_REORDER_WINDOW).toBeGreaterThanOrEqual(4)
-    expect(VOICE_RX_REORDER_WINDOW).toBeLessThanOrEqual(6)
+    expect(VOICE_RX_REORDER_WINDOW).toBeLessThanOrEqual(12)
     expect(VOICE_RX_HOLD_MS).toBe(VOICE_RX_REORDER_WINDOW * VOICE_RX_FRAME_MS)
-    expect(VOICE_RX_HOLD_MS).toBe(480)
+    expect(VOICE_RX_HOLD_MS).toBe(640)
   })
 
-  it('窗口为 3 或 7 时构造抛出 RangeError；4、5、6 合法', () => {
+  it('窗口为 3 或 13 时构造抛出 RangeError；4、8、12 合法', () => {
     expect(() => new VoiceRxReorderBuffer<number>(() => {}, 3)).toThrow(RangeError)
-    expect(() => new VoiceRxReorderBuffer<number>(() => {}, 7)).toThrow(RangeError)
+    expect(() => new VoiceRxReorderBuffer<number>(() => {}, 13)).toThrow(RangeError)
     expect(() => new VoiceRxReorderBuffer<number>(() => {}, 4)).not.toThrow()
-    expect(() => new VoiceRxReorderBuffer<number>(() => {}, 5)).not.toThrow()
-    expect(() => new VoiceRxReorderBuffer<number>(() => {}, 6)).not.toThrow()
+    expect(() => new VoiceRxReorderBuffer<number>(() => {}, 8)).not.toThrow()
+    expect(() => new VoiceRxReorderBuffer<number>(() => {}, 12)).not.toThrow()
   })
 })
 
@@ -149,7 +150,7 @@ describe('A 乱序窗口', () => {
     })
   })
 
-  it('A5 定时器：1,3 之后静默，479 ms 未放行，480 ms 放行 3 并计一个跳过洞', () => {
+  it('A5 定时器：1,3 之后静默，HOLD-1 ms 未放行，HOLD ms 放行 3 并计一个跳过洞', () => {
     const h = harness()
     h.buf.accept(1, 1)
     h.buf.accept(3, 3)
@@ -158,6 +159,7 @@ describe('A 乱序窗口', () => {
     jest.advanceTimersByTime(1)
     expect(h.released).toEqual([1, 3])
     expect(h.buf.stats.skippedHoles).toBe(1)
+    expect(h.buf.stats.skippedByTimeout).toBe(1)
     expect(h.buf.stats.held).toBe(0)
     expect(jest.getTimerCount()).toBe(0)
   })
@@ -189,7 +191,7 @@ describe('A 乱序窗口', () => {
     }
   })
 
-  it('A6 属性（丢帧与重复）：200 组固定种子，守恒、严格递增、每帧等待 ≤ HOLD，终态 held=0、定时器数 0', () => {
+  it('A6 属性（丢帧与重复）：200 组固定种子，守恒、严格递增、终态 held=0、定时器数 0；A-2 下尾帧等待可 > HOLD', () => {
     for (let trial = 0; trial < 200; trial++) {
       jest.clearAllTimers()
       const rnd = seededRandom(9000 + trial)
@@ -202,21 +204,26 @@ describe('A 乱序窗口', () => {
         if (rnd() < 0.05) plan.push(s)
       }
       const arrivedAt = new Map<number, number>()
-      plan.forEach((seq, i) => {
-        if (i > 0) h.advance(VOICE_RX_FRAME_MS)
-        if (!arrivedAt.has(seq)) arrivedAt.set(seq, h.clock.now)
+      // Advance wall time only on first sighting of a seq. Exact retransmits share the
+      // same arrival instant (window=8).
+      plan.forEach((seq) => {
+        if (!arrivedAt.has(seq)) {
+          if (arrivedAt.size > 0) h.advance(VOICE_RX_FRAME_MS)
+          arrivedAt.set(seq, h.clock.now)
+        }
         h.buf.accept(seq, seq)
       })
       h.advance(HOLD + VOICE_RX_FRAME_MS)
       for (let i = 1; i < h.released.length; i++) {
         expect(h.released[i]).toBeGreaterThan(h.released[i - 1])
       }
-      for (const s of h.released) {
-        expect(h.releasedAt.get(s)! - arrivedAt.get(s)!).toBeLessThanOrEqual(HOLD)
-      }
+      // A-2: HOLD bounds the *current head hole* (minHeld.arrivedAt), not every trailing
+      // held frame. A frame that arrives while earlier holes are still open may wait
+      // longer than HOLD before it becomes head / is released contiguously.
       const st = h.buf.stats
       expect(st.released).toBe(h.released.length)
       expect(st.released + st.duplicate + st.lateBeyondWindow + st.invalid + st.held).toBe(plan.length)
+      expect(st.skippedHoles).toBe(st.skippedByWindow + st.skippedByTimeout)
       expect(st.held).toBe(0)
       expect(jest.getTimerCount()).toBe(0)
     }
@@ -344,7 +351,9 @@ describe('D 序号边界', () => {
     const h = harness()
     h.buf.accept(1, 1)
     expect(h.buf.accept(999_999_999, 999_999_999)).toBe('held')
-    expect(h.buf.stats.skippedHoles).toBe(999_999_992)
+    // 窗口 8：target = highest - window + 1 = 999_999_992；跳过 2..999_999_991
+    expect(h.buf.stats.skippedHoles).toBe(999_999_990)
+    expect(h.buf.stats.skippedByWindow).toBe(999_999_990)
     expect(h.buf.stats.held).toBe(1)
     jest.advanceTimersByTime(HOLD)
     expect(h.released).toEqual([1, 999_999_999])
@@ -582,5 +591,44 @@ describe('L1 接收端联动', () => {
       skippedHoles: 12,
     })
     expect(queue.pending).toBe(0)
+  })
+})
+
+describe('A-2 回归：定时器重置与按帧超时', () => {
+  it('头洞补齐后重置定时器：后方新洞不被旧定时器提前杀掉', () => {
+    const h = harness()
+    h.buf.accept(1, 1)
+    expect(h.buf.accept(3, 3)).toBe('held')
+    // 旧洞已等 HOLD/2；若定时器不重置，再 HOLD/2 就会误杀后方新洞
+    jest.advanceTimersByTime(HOLD / 2)
+    expect(h.buf.accept(2, 2)).toBe('released')
+    expect(h.released).toEqual([1, 2, 3])
+    expect(h.buf.accept(5, 5)).toBe('held')
+    jest.advanceTimersByTime(HOLD / 2)
+    // 新洞 4 才等了 HOLD/2，不得被旧定时器跳过
+    expect(h.released).toEqual([1, 2, 3])
+    expect(h.buf.stats.skippedByTimeout).toBe(0)
+    expect(h.buf.stats.held).toBe(1)
+    jest.advanceTimersByTime(HOLD / 2)
+    expect(h.released).toEqual([1, 2, 3, 5])
+    expect(h.buf.stats.skippedByTimeout).toBe(1)
+    expect(h.buf.stats.skippedHoles).toBe(1)
+  })
+
+  it('按帧 arrivedAt 超时：只跳过头洞，不整批清后方未到期帧', () => {
+    const h = harness()
+    h.buf.accept(1, 1)
+    expect(h.buf.accept(3, 3)).toBe('held')
+    jest.advanceTimersByTime(HOLD / 2)
+    expect(h.buf.accept(5, 5)).toBe('held')
+    // 再等 HOLD/2：头洞 2（帧 3 已满 HOLD）超时；帧 5 只等了 HOLD/2，须保留
+    jest.advanceTimersByTime(HOLD / 2)
+    expect(h.released).toEqual([1, 3])
+    expect(h.buf.stats.skippedByTimeout).toBe(1)
+    expect(h.buf.stats.held).toBe(1)
+    expect(h.buf.accept(4, 4)).toBe('released')
+    expect(h.released).toEqual([1, 3, 4, 5])
+    expect(h.buf.stats.held).toBe(0)
+    expect(h.buf.stats.skippedByWindow).toBe(0)
   })
 })
