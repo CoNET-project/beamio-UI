@@ -1,7 +1,7 @@
 /** Browser V4 signed offer/accept and protected callback material. */
 import { createMessage, encrypt, readKey } from 'openpgp'
-import { chansDigest, offerV4Text, acceptV4Text, payDigest, type V4Channel, type V4Pay } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
-import { signVoiceAuth, voicePayText } from '../../vendor/conet-chat-sdk/dist/voice-v3.js'
+import { chansDigest, offerV4Text, acceptV4Text, type V4Channel } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
+import { signVoiceAuth } from '../../vendor/conet-chat-sdk/dist/voice-v3.js'
 import { createBrowserVoiceEphemeralV4, type Prepared } from './voiceEphemeralV4'
 import { matchingVoiceV4Recipients, voiceV4RecipientIds } from './voiceV4RecipientKeys'
 import { verifyOfferV4 } from './voiceV4Verification'
@@ -44,13 +44,8 @@ export async function createAcceptV4(signer:Signer,offer:V4Offer,store:Store,rel
   try {
     ev=await channel(signer,store,'callee','ev',offer.callId,offer.sessionId,offer.expiresAt,relays.ev)
     eV=await channel(signer,store,'callee','eV',offer.callId,offer.sessionId,offer.expiresAt,relays.eV)
-    const pay=async(role:'cv'|'cV'|'ev'|'eV',ch:V4Channel):Promise<V4Pay>=>{
-      const f={role,temp:ch.temp,notAfter:Math.floor(offer.expiresAt/1000),maxBytes:0,maxSeconds:0}
-      return {...f,sig:await signer.signMessage(voicePayText(f.temp,f.notAfter,f.maxBytes,f.maxSeconds))}
-    }
-    const cv_pay=await pay('cv',offer.cv),cV_pay=await pay('cV',offer.cV),ev_pay=await pay('ev',ev),eV_pay=await pay('eV',eV)
-    const unsigned={type:'voice_call_accept_v1' as const,proto:4 as const,callId:offer.callId,sessionId:offer.sessionId,from:signer.address.toLowerCase(),to:offer.from,createdAt:now,expiresAt:offer.expiresAt,ev,eV,cv_pay,cV_pay,ev_pay,eV_pay}
-    const sig=await signer.signMessage(acceptV4Text({...unsigned,offerSig:offer.sig,chansDigest:chansDigest(['ev','eV'],[ev,eV]),payDigest:payDigest([cv_pay,cV_pay,ev_pay,eV_pay])}))
+    const unsigned={type:'voice_call_accept_v1' as const,proto:4 as const,callId:offer.callId,sessionId:offer.sessionId,from:signer.address.toLowerCase(),to:offer.from,createdAt:now,expiresAt:offer.expiresAt,ev,eV}
+    const sig=await signer.signMessage(acceptV4Text({...unsigned,offerSig:offer.sig,chansDigest:chansDigest(['ev','eV'],[ev,eV])}))
     const wire={...unsigned,sig}
     if(!acceptV4SchemaOk(wire,offer)) throw new Error('voice_accept_shape_invalid')
     return wire

@@ -190,8 +190,8 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 	const allowedNodes = options.allNodes.filter(node => conetNodeUrl(node.domain))
 	const toB64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
 	const unknownRemote = (): V4Channel => ({ sid: '', key: '', wk: '', temp: '', tempPgpFpr: '', auth: { from: '', validUntil: 0, sig: '' } })
-	/** D546: the caller's own pay for one of its channels, signed by its own identity (createOfferV4 carries no pay). */
-	const selfPayV4 = async (role: 'cv' | 'cV', ch: V4Channel, expiresAt: number): Promise<V4Pay> => {
+	/** P1′: this side's own listen pay for one of its channels, signed by its own identity; no offer or accept carries a pay. */
+	const selfPayV4 = async (role: 'cv' | 'cV' | 'ev' | 'eV', ch: V4Channel, expiresAt: number): Promise<V4Pay> => {
 		const f = { role, temp: ch.temp, notAfter: Math.floor(expiresAt / 1000), maxBytes: 0, maxSeconds: 0 }
 		return { ...f, sig: await cachedWallet(options.privateKey).signMessage(voicePayText(f.temp, f.notAfter, f.maxBytes, f.maxSeconds)) }
 	}
@@ -202,13 +202,13 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		if (relays.length < 2) throw new Error('voice_relay_missing')
 		if (role === 'callee' && !accept) throw new Error('voice_accept_missing')
 		if (role === 'caller' && !prelisten && !accept) throw new Error('voice_accept_missing')
-		// D546: the caller's listens are authorized by the caller itself; the callee authorizes its own ev and eV.
+		// P1′: each side authorizes its own listens: the caller cv and cV, the callee ev and eV.
 		const self = (role === 'caller' ? offer.from : accept!.from).toLowerCase()
 		const peer = (role === 'caller' ? offer.to : offer.from).toLowerCase()
 		const own = role === 'caller' ? {voice:offer.cv,video:offer.cV} : {voice:accept!.ev,video:accept!.eV}
 		const pay = role === 'caller'
 			? {voice:await selfPayV4('cv',offer.cv,offer.expiresAt),video:await selfPayV4('cV',offer.cV,offer.expiresAt)}
-			: {voice:accept!.ev_pay,video:accept!.eV_pay}
+			: {voice:await selfPayV4('ev',accept!.ev,offer.expiresAt),video:await selfPayV4('eV',accept!.eV,offer.expiresAt)}
 		const remote = prelisten ? {voice:unknownRemote(),video:unknownRemote()}
 			: role === 'caller' ? {voice:accept!.ev,video:accept!.eV} : {voice:offer.cv,video:offer.cV}
 		// R3-P1: each channel's relay is the one its owner announced as a public key; the page turns it into the keyID label the Worker uses.

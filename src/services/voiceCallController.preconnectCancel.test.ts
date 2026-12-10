@@ -172,8 +172,7 @@ describe('callee: a call that ends while its accept is being sent', () => {
 		return {
 			type: 'voice_call_accept_v1', proto: 4, callId: CALL_ID, sessionId: SESSION_ID,
 			from: CALLER.toLowerCase(), to: PEER.toLowerCase(), createdAt, expiresAt: createdAt + 900_000, timestamp: createdAt,
-			ev: { sid: '11'.repeat(16), relayArmor: RELAYS[0] }, eV: { sid: '33'.repeat(16), relayArmor: RELAYS[1] },
-			cv_pay: {}, cV_pay: {}, ev_pay: {}, eV_pay: {},
+			ev: { sid: '11'.repeat(16), temp: '0x' + '55'.repeat(20), relayArmor: RELAYS[0] }, eV: { sid: '33'.repeat(16), temp: '0x' + '66'.repeat(20), relayArmor: RELAYS[1] },
 		}
 	}
 

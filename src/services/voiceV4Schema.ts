@@ -1,15 +1,14 @@
 /** Frozen Voice V4 wire guards. Validate types and closed key sets before signatures. */
-import type { V4Channel, V4Pay } from '../../vendor/conet-chat-sdk/src/voice-v4'
+import type { V4Channel } from '../../vendor/conet-chat-sdk/src/voice-v4'
 
 export type V4Offer = { type: 'voice_call_offer_v1'; proto: 4; callId: string; sessionId: string; from: string; to: string; codec: string; createdAt: number; expiresAt: number; timestamp: number; cv: V4Channel; cV: V4Channel; sig: string }
-export type V4Accept = { type: 'voice_call_accept_v1'; proto: 4; callId: string; sessionId: string; from: string; to: string; createdAt: number; expiresAt: number; ev: V4Channel; eV: V4Channel; cv_pay: V4Pay; cV_pay: V4Pay; ev_pay: V4Pay; eV_pay: V4Pay; sig: string }
+export type V4Accept = { type: 'voice_call_accept_v1'; proto: 4; callId: string; sessionId: string; from: string; to: string; createdAt: number; expiresAt: number; ev: V4Channel; eV: V4Channel; sig: string }
 export type V4Control = { type: 'voice_call_ringing_v1' | 'voice_call_reject_v1' | 'voice_call_timeout_v1' | 'voice_end_v1'; proto: 4; callId: string; sessionId: string; from: string; to: string; createdAt: number; expiresAt: number; timestamp: number; reason?: 'declined' | 'busy' | 'timeout' }
 const offerKeys = ['type','proto','callId','sessionId','from','to','codec','createdAt','expiresAt','timestamp','cv','cV','sig']
-const acceptKeys = ['type','proto','callId','sessionId','from','to','createdAt','expiresAt','ev','eV','cv_pay','cV_pay','ev_pay','eV_pay','sig']
+const acceptKeys = ['type','proto','callId','sessionId','from','to','createdAt','expiresAt','ev','eV','sig']
 // R3-P1: every wire channel object (offer cv/cV, accept ev/eV) carries the sender's receiving relay as a public key (relayArmor).
 const channelKeys = ['sid','key','wk','temp','tempPgpFpr','tempPgpArmor','auth','relayArmor']
 const relayArmorOk = (v: unknown): v is string => typeof v === 'string' && v.includes('-----BEGIN PGP PUBLIC KEY BLOCK-----')
-const payKeys = ['role','temp','notAfter','maxBytes','maxSeconds','sig']
 const controlKeys = ['type','proto','callId','sessionId','from','to','createdAt','expiresAt','timestamp']
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const withinSignalLimit = (v: unknown): boolean => { try { const s = JSON.stringify(v); return (typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(s).length : Buffer.byteLength(s, 'utf8')) <= 16_384 } catch { return false } }
@@ -41,18 +40,9 @@ export function offerV4SchemaOk(v: unknown): v is V4Offer {
     typeof v.codec === 'string' && v.codec.length > 0 && !/[\n\r]/.test(v.codec) && ms(v.createdAt) && ms(v.expiresAt) && v.expiresAt >= v.createdAt && v.timestamp === v.createdAt &&
     channel(v.cv) && channel(v.cV) && distinct([v.callId,v.sessionId,v.cv.sid,v.cV.sid]) && sig(v.sig)
 }
-export function payV4SchemaOk(v: unknown): v is V4Pay {
-  if (!keys(v,payKeys)) return false
-  return ['cv','cV','ev','eV'].includes(String(v.role)) && address(v.temp) && ms(v.notAfter) && ms(v.maxBytes) && ms(v.maxSeconds) && sig(v.sig)
-}
 export function acceptV4SchemaOk(v: unknown, offer?: V4Offer): v is V4Accept {
   if (!keys(v,acceptKeys) || !withinSignalLimit(v)) return false
   if (!(v.type === 'voice_call_accept_v1' && v.proto === 4 && id(v.callId) && id(v.sessionId) && address(v.from) && address(v.to) && ms(v.createdAt) && ms(v.expiresAt) && v.createdAt <= v.expiresAt && channel(v.ev) && channel(v.eV) && distinct([v.callId,v.sessionId,v.ev.sid,v.eV.sid]) && sig(v.sig))) return false
-  for (const role of ['cv','cV','ev','eV'] as const) {
-    const p = v[`${role}_pay`]
-    const expectedTemp = role === 'ev' ? v.ev.temp : role === 'eV' ? v.eV.temp : offer?.[role].temp
-    if (!payV4SchemaOk(p) || p.role !== role || (expectedTemp !== undefined && p.temp !== expectedTemp) || p.notAfter > Math.floor(v.expiresAt / 1000)) return false
-  }
   return !offer || (v.callId === offer.callId && v.sessionId === offer.sessionId && v.to === offer.from && v.from === offer.to && v.expiresAt === offer.expiresAt && distinct([offer.cv.sid,offer.cV.sid,v.ev.sid,v.eV.sid]))
 }
 export function controlV4SchemaOk(v: unknown): v is V4Control {

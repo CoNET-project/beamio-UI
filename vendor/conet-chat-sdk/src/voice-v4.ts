@@ -29,7 +29,7 @@ export type V4Channel = {
 	relay?: string
 }
 
-/** One pay (§108.6): the callee's payment authorization for a channel. */
+/** One listen pay: the owner of a channel signs it for its own `voice_listen` (P1′: never carried in offer or accept). */
 export type V4Pay = { role: V4Role; temp: string; notAfter: number; maxBytes: number; maxSeconds: number; sig: string }
 
 const sha256Hex = (text: string): string => ethers.sha256(ethers.toUtf8Bytes(text)).slice(2).toLowerCase()
@@ -50,14 +50,6 @@ export function chansDigest(role: [V4Role, V4Role], channels: [V4Channel, V4Chan
 			`armorSha256:${armorSha256(c.tempPgpArmor)}`,
 			`relayArmorSha256:${armorSha256(c.relayArmor)}`,
 		].join(' '),
-	)
-	return sha256Hex(lines.join('\n'))
-}
-
-/** payDigest (§108.6): one line per pay, in the order cv, cV, ev, eV, joined by \n with no trailing newline. */
-export function payDigest(pays: V4Pay[]): string {
-	const lines = pays.map((p) =>
-		[`role:${p.role}`, `temp:${p.temp.toLowerCase()}`, `notAfter:${p.notAfter}`, `maxBytes:${p.maxBytes}`, `maxSeconds:${p.maxSeconds}`, `sig:${p.sig}`].join(' '),
 	)
 	return sha256Hex(lines.join('\n'))
 }
@@ -95,7 +87,6 @@ export function acceptV4Text(f: {
 	to: string
 	offerSig: string
 	chansDigest: string
-	payDigest: string
 	createdAt: number
 	expiresAt: number
 }): string {
@@ -107,7 +98,6 @@ export function acceptV4Text(f: {
 		`to:${f.to.toLowerCase()}`,
 		`offerSigSha256:${sha256Hex(f.offerSig.toLowerCase())}`,
 		`chansDigest:${f.chansDigest}`,
-		`payDigest:${f.payDigest}`,
 		`createdAt:${f.createdAt}`,
 		`expiresAt:${f.expiresAt}`,
 	].join('\n')

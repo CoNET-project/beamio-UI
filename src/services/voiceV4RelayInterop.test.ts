@@ -14,6 +14,7 @@ import { createOfferV4, createAcceptV4 } from './voiceV4Flow'
 import { sealV4Media } from './voiceV4Media'
 import { openVoiceV4Blob } from '../../vendor/conet-chat-sdk/dist/voice-v4-media.js'
 import { buildVoiceV4Listen } from './voiceV4Relay'
+import { voicePayText } from '../../vendor/conet-chat-sdk/dist/voice-v3.js'
 import { TEST_RELAY_ARMORS as RELAYS } from '@/services/__fixtures__/voiceRelayKeys'
 
 if (!(globalThis as {crypto?:unknown}).crypto) (globalThis as {crypto?:unknown}).crypto=webcrypto
@@ -46,6 +47,12 @@ function originalSi(){
   return exports
 }
 
+// P1′: each side signs its own listen pay (payer = that side's own EOA); the accept carries none.
+async function selfPay(role:'cv'|'cV'|'ev'|'eV',ch:{temp:string},signer:Wallet,expiresAt:number){
+  const f={role,temp:ch.temp,notAfter:Math.floor(expiresAt/1000),maxBytes:0,maxSeconds:0}
+  return {...f,sig:await signer.signMessage(voicePayText(f.temp,f.notAfter,f.maxBytes,f.maxSeconds))}
+}
+
 test('original SI functions forward both PWA peers over four v:3 listen and CVC2 SSE channels',async()=>{
   const si=originalSi()
   const caller=new Wallet('0x'+'11'.repeat(32)),callee=new Wallet('0x'+'22'.repeat(32))
@@ -56,11 +63,12 @@ test('original SI functions forward both PWA peers over four v:3 listen and CVC2
   const channels={cv:offer.cv,cV:offer.cV,ev:accept.ev,eV:accept.eV}
   const listeners:Record<string,MemorySocket>={}
   for(const role of ['cv','cV','ev','eV'] as const){
-    const ch=channels[role], pay=accept[`${role}_pay`]
+    const ch=channels[role], signer=role.startsWith('c')?caller:callee
+    const pay=await selfPay(role,ch,signer,offer.expiresAt)
     const store=role.startsWith('c')?callerStore:calleeStore
-    const command=await buildVoiceV4Listen(ch,pay,accept.from,relayKeyId,store,fixedNow)
+    const command=await buildVoiceV4Listen(ch,pay,signer.address.toLowerCase(),relayKeyId,store,fixedNow)
     expect(command?.v).toBe(3)
-    expect(command?.pay).toEqual({...pay,payer:accept.from})
+    expect(command?.pay).toEqual({...pay,payer:signer.address.toLowerCase()})
     expect(si.verifyVoiceListenV3(command,relayKeyId).ok).toBe(true)
     const socket=new MemorySocket()
     await si.handleVoiceListen(socket,command,nodeWallet,relayKeyId)
@@ -165,9 +173,10 @@ test('loopback HTTP/SSE passes original SI four-channel PWA media in both direct
   }
   try{
     for(const role of ['cv','cV','ev','eV'] as const){
-      const ch=channels[role],pay=accept[`${role}_pay`]
+      const ch=channels[role],signer=role.startsWith('c')?caller:callee
+      const pay=await selfPay(role,ch,signer,offer.expiresAt)
       const store=role.startsWith('c')?callerStore:calleeStore
-      const command=await buildVoiceV4Listen(ch,pay,accept.from,relayKeyId,store,fixedNow)
+      const command=await buildVoiceV4Listen(ch,pay,signer.address.toLowerCase(),relayKeyId,store,fixedNow)
       const response=await post('/listen',JSON.stringify(command))
       expect(response.statusCode).toBe(200)
       streams[role]={response,iterator:response[Symbol.asyncIterator]() as AsyncIterator<Buffer>,buffer:''}

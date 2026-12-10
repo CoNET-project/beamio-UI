@@ -14,6 +14,7 @@ import type { VoiceCallV4Config, VoiceV4RuntimeChannel, VoiceV4Terminal } from '
 import type { V4Channel, V4Pay } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
 import type { NodeInfo, VoiceFrame } from '../../vendor/conet-chat-sdk/dist/types.js'
 import { aesEncryptV1, aesDecryptV1 } from '../../vendor/conet-chat-sdk/dist/voice-channel-v2.js'
+import { voicePayText } from '../../vendor/conet-chat-sdk/dist/voice-v3.js'
 import { createBrowserVoiceEphemeralV4 } from './voiceEphemeralV4'
 import { createOfferV4, createAcceptV4 } from './voiceV4Flow'
 import { buildVoiceV4Listen } from './voiceV4Relay'
@@ -76,18 +77,24 @@ test('two V4 Worker sessions use original SI listen/chunk handlers through route
   const invalidNodes=['outside.example/collect?', 'ENTRY@OUTSIDE', 'ENTRY:443', 'entrée', 'ENTRY%2f', 'XN--bcher-kva']
     .map(domain => ({ ...registeredNodes[0], domain }))
   const nodes=[...invalidNodes, ...registeredNodes]
-  const withListens=async(ch:V4Channel,pay:V4Pay,store:ReturnType<typeof createBrowserVoiceEphemeralV4>,relay:string):Promise<VoiceV4RuntimeChannel>=>{
+  // P1′: every side signs its own listen pay; the payer is that side's own EOA.
+  const selfPay=async(role:V4Pay['role'],ch:V4Channel,signer:Wallet,expiresAt:number):Promise<V4Pay>=>{
+    const f={role,temp:ch.temp,notAfter:Math.floor(expiresAt/1000),maxBytes:0,maxSeconds:0}
+    return {...f,sig:await signer.signMessage(voicePayText(f.temp,f.notAfter,f.maxBytes,f.maxSeconds))}
+  }
+  const withListens=async(ch:V4Channel,role:V4Pay['role'],signer:Wallet,store:ReturnType<typeof createBrowserVoiceEphemeralV4>,relay:string):Promise<VoiceV4RuntimeChannel>=>{
     const listens:VoiceV4RuntimeChannel['listens']={}
-    for(const k of keys)listens[k.domain]=await buildVoiceV4Listen(ch,pay,accept.from,k.domain,store)
+    const pay=await selfPay(role,ch,signer,offer.expiresAt)
+    for(const k of keys)listens[k.domain]=await buildVoiceV4Listen(ch,pay,signer.address.toLowerCase(),k.domain,store)
     return {...ch,relay,listens}
   }
   const uiA=webcrypto.getRandomValues(new Uint8Array(32)),uiB=webcrypto.getRandomValues(new Uint8Array(32))
   const b64=(v:Uint8Array)=>Buffer.from(v).toString('base64')
   const callerCfg:VoiceCallV4Config={v:4,callId:offer.callId,sessionId:offer.sessionId,setupDeadline:Date.now()+60_000,role:'caller',self:offer.from,peer:accept.from,uiKey:b64(uiA),
-    own:{voice:await withListens(offer.cv,accept.cv_pay,callerStore,keys[2].domain),video:await withListens(offer.cV,accept.cV_pay,callerStore,keys[0].domain)},
+    own:{voice:await withListens(offer.cv,'cv',caller,callerStore,keys[2].domain),video:await withListens(offer.cV,'cV',caller,callerStore,keys[0].domain)},
     remote:{voice:{...accept.ev,relay:keys[0].domain},video:{...accept.eV,relay:keys[1].domain}},avoidRoutes:[]}
   const calleeCfg:VoiceCallV4Config={v:4,callId:offer.callId,sessionId:offer.sessionId,setupDeadline:Date.now()+60_000,role:'callee',self:accept.from,peer:offer.from,uiKey:b64(uiB),
-    own:{voice:await withListens(accept.ev,accept.ev_pay,calleeStore,keys[0].domain),video:await withListens(accept.eV,accept.eV_pay,calleeStore,keys[1].domain)},
+    own:{voice:await withListens(accept.ev,'ev',callee,calleeStore,keys[0].domain),video:await withListens(accept.eV,'eV',callee,calleeStore,keys[1].domain)},
     remote:{voice:{...offer.cv,relay:keys[2].domain},video:{...offer.cV,relay:keys[0].domain}},avoidRoutes:[]}
   const testInner=await encryptOpaqueVoiceCommand(callerCfg.own.voice.listens[keys[0].domain],keys[0].publicKey)
   expect(await wrapArmorToEntryRoute(testInner,keys[1].publicKey)).toContain('BEGIN PGP MESSAGE')

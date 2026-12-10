@@ -1,8 +1,8 @@
 /** V4 signature verification lives behind the strict wire guard. */
 import { verifyMessage } from 'ethers'
 import { readKey } from 'openpgp'
-import { acceptV4Text, chansDigest, offerV4Text, payDigest } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
-import { voicePayText, voiceAuthText } from '../../vendor/conet-chat-sdk/dist/voice-v3.js'
+import { acceptV4Text, chansDigest, offerV4Text } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
+import { voiceAuthText } from '../../vendor/conet-chat-sdk/dist/voice-v3.js'
 import { acceptV4SchemaOk, offerV4SchemaOk, type V4Accept, type V4Offer } from './voiceV4Schema'
 
 const recovered = (text: string, signature: string, want: string): boolean => {
@@ -23,12 +23,8 @@ export async function verifyOfferV4(raw: unknown, localEoa: string, now = Date.n
 export async function verifyAcceptV4(raw: unknown, offer: V4Offer, now = Date.now()): Promise<boolean> {
   if (!offerV4SchemaOk(offer) || !acceptV4SchemaOk(raw,offer) || raw.createdAt > now + 300_000 || now > raw.expiresAt) return false
   if (!await verifyOfferV4(offer,offer.to,Math.min(now,offer.expiresAt))) return false
-  const pays = [raw.cv_pay,raw.cV_pay,raw.ev_pay,raw.eV_pay]
-  for (const p of pays) {
-    if (p.notAfter < Math.floor(now / 1000) || !recovered(voicePayText(p.temp,p.notAfter,p.maxBytes,p.maxSeconds),p.sig,raw.from)) return false
-  }
   if (!await channelValid(raw.ev,'ev',raw.from,offer,now) || !await channelValid(raw.eV,'eV',raw.from,offer,now)) return false
-  const text = acceptV4Text({...raw,offerSig:offer.sig,chansDigest:chansDigest(['ev','eV'],[raw.ev,raw.eV]),payDigest:payDigest(pays)})
+  const text = acceptV4Text({...raw,offerSig:offer.sig,chansDigest:chansDigest(['ev','eV'],[raw.ev,raw.eV])})
   return recovered(text,raw.sig,raw.from)
 }
 export const verifiedV4Offer = async (v: unknown, eoa: string, now = Date.now()): Promise<V4Offer | null> => await verifyOfferV4(v,eoa,now) ? v as V4Offer : null
