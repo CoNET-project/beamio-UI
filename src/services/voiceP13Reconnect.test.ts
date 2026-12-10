@@ -145,8 +145,8 @@ describe('P13 long-call reconnect (> 20 minutes into call)', () => {
 			const relay = which === 'voice' ? LABELS[0] : LABELS[1]
 			const listen = reconnectCfg.own[which].listens[relay]
 			expect(listen.pay.payer).toBe(CALLER.address.toLowerCase())
-			expect(listen.pay.notAfter).toBeGreaterThan(t21mSec)
-			expect(listen.pay.notAfter).toBeLessThanOrEqual(t21mSec + 48 * 3600)
+			// P13 (D556c): notAfter = floor(reconnectMs/1000) + 172500
+			expect(listen.pay.notAfter).toBe(t21mSec + 172500)
 			expect(listen.pay.notAfter).toBeGreaterThan(initVoiceListen.pay.notAfter)
 			expect(verifyMessage(voicePayText(listen.pay.temp, listen.pay.notAfter, 0, 0), listen.pay.sig).toLowerCase())
 				.toBe(CALLER.address.toLowerCase())
@@ -192,8 +192,7 @@ describe('P13 long-call reconnect (> 20 minutes into call)', () => {
 			const relay = which === 'voice' ? LABELS[0] : LABELS[1]
 			const listen = reconnectCfg.own[which].listens[relay]
 			expect(listen.pay.payer).toBe(CALLEE.address.toLowerCase())
-			expect(listen.pay.notAfter).toBeGreaterThan(t21mSec)
-			expect(listen.pay.notAfter).toBeLessThanOrEqual(t21mSec + 48 * 3600)
+			expect(listen.pay.notAfter).toBe(t21mSec + 172500)
 			expect(verifyMessage(voicePayText(listen.pay.temp, listen.pay.notAfter, 0, 0), listen.pay.sig).toLowerCase())
 				.toBe(CALLEE.address.toLowerCase())
 		}

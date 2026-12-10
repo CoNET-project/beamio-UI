@@ -58,7 +58,8 @@ export type VoiceCallChannel = {
  */
 /** P13 (B6 §6): F1 re-listen re-signs pay locally with extended notAfter <= 48h (SI limit). */
 export const VOICE_V4_MAX_PAY_LIFETIME_SEC = 48 * 3600
-export const VOICE_V4_RECONNECT_PAY_LIFETIME_SEC = 15 * 60
+/** 48h SI max minus 300s clock-skew margin (D556c item 2 / B6 §6 P13). */
+export const VOICE_V4_RECONNECT_PAY_LIFETIME_SEC = 172500
 export function reconnectPayNotAfterSec(
 	nowMs = Date.now(),
 	extendSec = VOICE_V4_RECONNECT_PAY_LIFETIME_SEC,
