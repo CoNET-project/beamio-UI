@@ -719,6 +719,20 @@ export function makePreconnectCancelSignal(
 }
 
 /**
+ * F7 lifetime (Chat call protocol §5A, guide §10 ③): an F7 end frame is valid for 15 minutes from its own createdAt. It never takes the
+ * offer's expiresAt, so a call longer than 15 minutes still receives it.
+ */
+export const F7_END_LIFETIME_MS = 900_000
+
+/** The F7 plaintext end: the same nine keys as the pre-connect cancel, with expiresAt = createdAt + 15 minutes. */
+export function makeF7EndSignal(
+	call: { callId: string; sessionId: string; from: string; to: string },
+	nowMs: number = Date.now(),
+): Record<string, unknown> {
+	return makePreconnectCancelSignal({ ...call, expiresAt: nowMs + F7_END_LIFETIME_MS }, nowMs)
+}
+
+/**
  * The callee's record for a verified pre-connect cancel (Chat call protocol §5A): arrival at or after the ring deadline (createdAt + the ring
  * timeout) records the timeout/missed class (`timed_out`); earlier arrival records `cancelled`. An offer whose creation time
  * cannot be read records `cancelled`.

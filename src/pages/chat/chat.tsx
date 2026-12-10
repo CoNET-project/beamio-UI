@@ -42,7 +42,7 @@ import { MAX_UNKNOWN_STATE_RETRIES, UNKNOWN_STATE_RETRY_MS, awaitBounded, awaitC
 import { nextPeerChatData, routeFieldsDiffer, applyPeerRouteToRows, pinnedChatDataForOpenChat, FIRST_PIN_APPLIED_EVENT, type FirstPinAppliedDetail } from '@/services/peerRouteRecord'
 import { IpfsImg } from '@/components/IpfsImg'
 import {
-	beginBrowserVoiceCall, bindBrowserVoiceCall, attachBrowserVoiceController, finishBrowserVoiceCall,
+	acceptBrowserVoiceTerminal, beginBrowserVoiceCall, bindBrowserVoiceCall, attachBrowserVoiceController, finishBrowserVoiceCall,
 	hasBrowserVoiceCall, isBrowserVoiceCallActive, setBrowserVoiceWindow, type BrowserCallEnd, type BrowserVoiceCall,
 } from '@/services/browserVoiceCallLifecycle'
 import {
@@ -3308,6 +3308,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				// The call ended after its offer was handed to the relay: that offer's pre-connect cancel is sent here.
 				onEndedAfterOffer: offer => void sendPreconnectCancelRef.current(offer, true),
 				bindBrowserCall: browserCall ? identity => bindBrowserVoiceCall(browserCall, identity) : undefined,
+				// F7: the accept's relay keys failed the infrastructure check. The bound browser call ends as connection_lost.
+				onRelayCheckFailed: browserCall ? identity => { acceptBrowserVoiceTerminal({ ...identity, cause: 'connection_lost' }) } : undefined,
 			})
 			if (browserCall && !attachBrowserVoiceController(browserCall, controller)) return
 			if (!isCashTreesNativeWebView()) voiceControllerRef.current = controller
@@ -3901,6 +3903,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				const opened = await controller.applyAccept(accept)
 				if (voiceControllerRef.current !== controller) return
 				if (!opened) {
+					// F7 (relay key check failed): the controller already ended the call as connection_lost; keep that text.
+					if (controller.relayCheckFailed) return
 					voiceAcceptHandledRef.current.delete(accept.callId)
 					setVoiceError(VOICE_RELAY_OPEN_ERROR)
 					void endVoiceCallRef.current?.('ended')

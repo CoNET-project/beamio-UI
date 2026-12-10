@@ -13,6 +13,7 @@ import { sendMessage, sendVoiceV4Offer, getOwnMailboxRouteArmor } from '@/servic
 import { isCashTreesNativeWebView } from '@/utils/cashTreesNativeNfc'
 import { buildVoiceV4Listen } from './voiceV4Relay'
 import { relayLabelOfArmor } from './voiceV4RelayKey'
+import { acceptRelaysAreInfrastructure } from './voiceV4RelayCheck'
 import { createNativeVoiceV4Offer, nativeV4HostRuntimeReady } from './nativeVoiceV4Handoff'
 import { nativeVoiceV4Bridge } from './nativeVoiceV4Bridge'
 import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
@@ -35,6 +36,8 @@ export type VoiceCallControllerOptions = {
 	/** The offer was handed to the relay and the call then ended before any accept (once per call). */
 	onEndedAfterOffer?: (offer: { callId: string; sessionId: string; expiresAt: number }) => void
 	bindBrowserCall?: (identity: VoiceV4CallIdentity) => boolean
+	/** F7: the accept's relay keys are not infrastructure node keys. The page ends the bound call as connection_lost. */
+	onRelayCheckFailed?: (identity: VoiceV4CallIdentity) => void
 }
 
 export type VoiceCallChannel = {
@@ -54,6 +57,7 @@ export type VoiceCallChannel = {
  * The temporary wallet is never registered on-chain and never persisted.
  */
 const declinedVoiceOfferKeys = new Set<string>()
+const declinedVoiceOfferCallIds = new Set<string>()
 
 export type PeerVoiceMaterial = {
 	peerPgp: string
@@ -126,11 +130,15 @@ export async function declineIncomingVoiceOffer(
 ): Promise<boolean> {
 	if (!offer.callId || !offer.sessionId) return false
 	const key = `${offer.callId}:${offer.sessionId}`
-	if (declinedVoiceOfferKeys.has(key)) return true
+	if (declinedVoiceOfferKeys.has(key) || (reason === 'declined' && declinedVoiceOfferCallIds.has(offer.callId))) return true
 	declinedVoiceOfferKeys.add(key)
+	if (reason === 'declined') declinedVoiceOfferCallIds.add(offer.callId)
 	const controller = createVoiceCallController(options)
 	const sent = await controller.rejectIncoming(offer, reason)
-	if (!sent) declinedVoiceOfferKeys.delete(key)
+	if (!sent) {
+		declinedVoiceOfferKeys.delete(key)
+		if (reason === 'declined') declinedVoiceOfferCallIds.delete(offer.callId)
+	}
 	return sent
 }
 
@@ -184,6 +192,8 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 	/** D546: the caller pre-listen config (own cv/cV listens); the accept attaches the remote to it. */
 	let preListen: VoiceCallV4Config | null = null
 	let ended = false
+	/** F7: the accept's relay keys failed the infrastructure check (the call was ended as connection_lost by onRelayCheckFailed). */
+	let relayCheckFailed = false
 	// Whether the end that set `ended` notifies the peer. Only a local end (end(true)) echoes the cancel; a peer-first end (end(false)) does not.
 	let endWithNotify = false
 	const store = browserVoiceEphemeralV4
@@ -298,11 +308,33 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		return { callId: offer.callId, sessionId: offer.sessionId, signal: offer, sessionKey: uiKey }
 	}
 
+	/**
+	 * F7 for a failed relay key check: the nine-key plaintext voice_end_v1 (expiresAt = createdAt + 15 minutes) goes to the peer's main
+	 * mailbox once per call, the page ends the bound call as connection_lost, and every own listen and key is released.
+	 */
+	const failOnRelayCheck = async (offer: V4Offer): Promise<void> => {
+		relayCheckFailed = true
+		await sendPreconnectCancelOnce({
+			offer: { callId: offer.callId, sessionId: offer.sessionId, to: offer.to, expiresAt: offer.expiresAt },
+			privateKey: options.privateKey, chats: undefined, nodes: allowedNodes, callRows: null, shell: false,
+			send: sendMessage, f7: true,
+			resolvePeer: async () => ({ peerPgp: options.peerPgp ?? '', peerRoute: options.peerRoute ?? '' }),
+		}).catch(() => false)
+		options.onRelayCheckFailed?.({ eoa: offer.from, callId: offer.callId, sessionId: offer.sessionId, generation: offer.cv.sid })
+		await end(false)
+	}
+
 	/** V4 accept verifies against the retained offer before any media can start. */
 	const applyAccept = async (accept: V4Accept | VoiceCallSignal): Promise<{ sessionId: string; peerSessionId: string } | null> => {
 		const offer = activeSignal
 		if (!V4_RELAY_INTEROP_READY || !offer || !offerV4SchemaOk(offer)) return null
 		if (!await verifyAcceptV4(accept, offer) || activeSignal !== offer) return null
+		// A1-1 / F7: the callee's announced relay keys must be registered infrastructure node keys (a miss refreshes the table once, ≤ 8 s).
+		if (!await acceptRelaysAreInfrastructure(accept as unknown as V4Accept)) {
+			if (activeSignal === offer) await failOnRelayCheck(offer)
+			return null
+		}
+		if (activeSignal !== offer) return null
 		try {
 			const verified = accept as unknown as V4Accept
 			const pre = preListen
@@ -450,6 +482,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		end,
 		get activeSessionId() { return activeSessionId },
 		get activeSessionKey() { return activeSessionKey },
+		get relayCheckFailed() { return relayCheckFailed },
 	}
 }
 

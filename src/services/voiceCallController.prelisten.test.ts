@@ -41,6 +41,7 @@ jest.mock('./chatWorkerBridge', () => ({
 	stopWorkerVoiceListen: jest.fn(),
 	forgetWorkerVoiceCall: jest.fn(),
 }))
+jest.mock('./infraNodeTable', () => ({ relayArmorIsInfrastructureNode: jest.fn() }))
 jest.mock('./nativeIdentityPublic', () => ({ shellPublicEoaOrEmpty: () => '' }))
 jest.mock('./chat', () => ({
 	sendMessage: jest.fn(),
@@ -60,6 +61,7 @@ import { retainOutgoingV4 } from './voiceV4Inbox'
 import { verifyAcceptV4 } from './voiceV4Verification'
 import { startWorkerVoiceListen, stopWorkerVoiceListen, forgetWorkerVoiceCall } from './chatWorkerBridge'
 import { buildVoiceV4Listen } from './voiceV4Relay'
+import { relayArmorIsInfrastructureNode } from './infraNodeTable'
 import { browserVoiceEphemeralV4 } from './voiceEphemeralV4'
 import { voicePayText } from '../../vendor/conet-chat-sdk/dist/voice-v3.js'
 import { webcrypto } from 'crypto'
@@ -121,6 +123,7 @@ beforeEach(() => {
 	;(forgetWorkerVoiceCall as jest.Mock).mockImplementation(() => {})
 	;(buildVoiceV4Listen as jest.Mock).mockImplementation(async (ch: { sid: string }, pay: object, payer: string, relay: string) => ({ sessionId: ch.sid, pay, payer, relay }))
 	;(verifyAcceptV4 as jest.Mock).mockImplementation(async () => true)
+	;(relayArmorIsInfrastructureNode as jest.Mock).mockResolvedValue(true)
 	;(browserVoiceEphemeralV4.forget as jest.Mock).mockImplementation(async () => {})
 })
 

@@ -183,6 +183,7 @@ import { startChatPreheat } from "@/services/chatPreheat"
 import { startupRetryDelayMs, STARTUP_RETRY_OFFER_EVENT } from "@/services/startupRetryPolicy"
 import { isShellTerminal, runEmptyReadBranch, subscribeShellTerminal } from "@/services/shellTerminalState"
 import { declineIncomingVoiceOffer, notifyIncomingVoiceRinging, resolvePeerVoiceMaterialAsync } from '@/services/voiceCallController'
+import { declineWhenRelayCheckFails } from '@/services/voiceV4RelayCheck'
 import { BEAMIO_WALLET_READY_EVENT } from "@/utils/beamioWalletReadyEvent"
 import { ensureConetAaForProfileAndPersist } from "@/utils/ensureConetAa"
 import { useAccountBindEffects } from "@/hooks/useAccountBindEffects"
@@ -2751,6 +2752,41 @@ function AppShell() {
 								allNodes: allNodesForVoiceDeclineRef.current || [],
 							}, signal, 'busy'))
 						}
+					} else if (!settledBefore && !endsInBatch && !!callerEoa && !isCashTreesNativeWebView() && signal.proto === 4 &&
+						await declineWhenRelayCheckFails(signal as never, async () => {
+							// A1-1 (B6 §3): the announced relay keys are not infrastructure node keys. No ring: the existing `declined` goes to the caller
+							// (de-duplicated by callId, no push), and this device records the call with the existing declined status.
+							publishNativePwaLog('info', '[voice] offer relay keys failed the infrastructure check; declined without ringing')
+							markVoiceCallTerminal(signal.callId, signal.sessionId)
+							const checkRows = Array.isArray(profile.phoneCalls) ? profile.phoneCalls : []
+							if (!findPhoneCallByIds(checkRows, { callId: signal.callId, sessionId: signal.sessionId })) {
+								profile.phoneCalls = [
+									...checkRows,
+									{
+										callId: signal.callId,
+										sessionId: signal.sessionId,
+										peerAddress: callerEoa,
+										direction: 'incoming',
+										status: 'declined',
+										createdAt: Number(signal.createdAt) || msg.timestamp,
+										answeredAt: undefined,
+										endedAt: Date.now(),
+									},
+								]
+							}
+							const declineKey = resolveSigningPrivateKeyArmor(profile)
+							if (!declineKey) return false
+							const peer = await resolvePeerVoiceMaterialAsync(profile.chats, callerEoa, declineKey)
+							return declineIncomingVoiceOffer({
+								privateKey: declineKey,
+								localCallId: new ethers.Wallet(declineKey).address,
+								peerEoa: callerEoa,
+								peerPgp: peer.peerPgp,
+								peerRoute: peer.peerRoute,
+								allNodes: allNodesForVoiceDeclineRef.current || [],
+							}, signal, 'declined')
+						})) {
+						// Refused by the relay key check: nothing rings and nothing is remembered; the decline above is the only effect.
 					} else if (!settledBefore && endsInBatch) {
 						// Keep the offer's row (its start time and caller) so the end in
 						// this batch turns it into "cancelled"; do not ring the shell.

@@ -29,6 +29,8 @@ import { startWorkerVoiceListen, stopWorkerVoiceListen } from './chatWorkerBridg
 
 jest.mock('./chatWorkerBridge',()=>({startWorkerVoiceListen:jest.fn(),stopWorkerVoiceListen:jest.fn(),forgetWorkerVoiceCall:jest.fn()}))
 jest.mock('./chat',()=>({sendMessage:jest.fn(),sendVoiceV4Offer:jest.fn(),getOwnMailboxRouteArmor:jest.fn()}))
+// D556: the relay key check reads the on-chain table; this offline test answers it as a registered node.
+jest.mock('./infraNodeTable',()=>({relayArmorIsInfrastructureNode:async()=>true}))
 jest.mock('./callCapabilityRuntime',()=>({getCallCapabilityState:()=> 'browser'}))
 jest.mock('@/utils/voiceCallSession',()=>({createVoiceSessionKey:()=>crypto.getRandomValues(new Uint8Array(32))}))
 

@@ -10,6 +10,7 @@ import { ethers } from 'ethers'
 import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
 import {
 	claimPreconnectCancelSend,
+	makeF7EndSignal,
 	makePreconnectCancelSignal,
 	releasePreconnectCancelSend,
 	sameCallId,
@@ -116,6 +117,8 @@ export async function sendPreconnectCancelOnce<N>(args: {
 	shell: boolean
 	send: PreconnectCancelSend<N>
 	resolvePeer: PreconnectCancelResolvePeer
+	/** F7 (relay key check failed): the frame lives 15 minutes from its own createdAt instead of taking the offer's expiresAt. */
+	f7?: boolean
 }): Promise<boolean> {
 	const { offer, privateKey, chats, nodes, callRows, shell, send, resolvePeer } = args
 	if (!privateKey && !shell) return false
@@ -134,7 +137,7 @@ export async function sendPreconnectCancelOnce<N>(args: {
 		const { peerPgp, peerRoute } = await resolvePeer(chats, peer, privateKey, { hostSigned: shell && !privateKey })
 		// J1025 二: only to the relay the peer has announced. No announced relay means no send, never a guessed address.
 			if (peerPgp && peerRoute) {
-			const signal = makePreconnectCancelSignal({ callId, sessionId, from, to: peer, expiresAt })
+			const signal = args.f7 ? makeF7EndSignal({ callId, sessionId, from, to: peer }) : makePreconnectCancelSignal({ callId, sessionId, from, to: peer, expiresAt })
 			sent = await send(peerPgp, JSON.stringify(signal), privateKey, nodes, {
 				beamioNoPush: true,
 				pageDirect: true,
