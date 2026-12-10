@@ -49,6 +49,11 @@ function makeSession(role: 'caller' | 'callee', announced: string | null): Recor
   s.excludedDomains = new Set<string>()
   s.announcedSeq = 0
   s.open = jest.fn(async () => true)
+  // A-1: sendRound without `only` calls postMedia; harness tests stub `s.post`, so media
+  // must delegate to the same stub (and carry the media pool/stats the prototype expects).
+  s.mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
+  s.mediaEntryPool = { next: async () => null, record: () => {}, snapshot: () => [] }
+  s.postMedia = (...args: unknown[]) => s.post(...args)
   return s
 }
 

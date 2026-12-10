@@ -437,7 +437,10 @@ export class VoiceV4Session {
     for (const entry of this.candidates(snapshot, relay.domain)) {
       if (!scope.current()) break
       const result = await this.postViaEntry(inner, entry, relay, scope, snapshot)
-      if (result !== 'unavailable') return result
+      // Soft 'retry' (RETRYABLE / transport) continues to the next entry; hard 'unavailable'
+      // (unrecognized refusal) stops after this POST so signalling does not fan out.
+      if (result === 'retry') continue
+      return result
     }
     return 'unavailable'
   }
@@ -474,45 +477,56 @@ export class VoiceV4Session {
         outcome = result
         continue
       }
+      if (result === 'unavailable') {
+        // Hard stop: unrecognized refusal — do not burn further pool entries.
+        this.mediaEntryPool.record(entry.domain, 0, false)
+        this.mediaStats.txFail += 1
+        return 'unavailable'
+      }
+      // Soft retry (RETRYABLE / transport): count and try another entry.
       this.mediaEntryPool.record(entry.domain, 0, false)
       this.mediaStats.txRetry += 1
       outcome = 'unavailable'
     }
-    // Accepted / refused already returned above; remaining waves end as missing or unavailable.
+    // Accepted / refused / hard unavailable already returned above; remaining waves end as missing or unavailable.
     this.mediaStats.txFail += 1
     return outcome
   }
 
+  /**
+   * Internal entry outcome. Soft `'retry'` means try another entry (RETRYABLE codes + transport).
+   * Hard `'unavailable'` means stop after this POST (unrecognized refusal body).
+   */
   private async postViaEntry(
     inner: string, entry: NodeInfo, relay: NodeInfo, scope: Budget, snapshot: RouteSnapshot,
-  ): Promise<Delivery> {
+  ): Promise<Delivery | 'retry'> {
     const url = conetNodeUrl(entry.domain)
-    if (!url) return 'unavailable'
+    if (!url) return 'retry'
     const attempt = budget(scope.signal, Math.min(scope.deadline, Date.now() + transportTimeout))
     try {
       const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
-      if (!attempt.current() || !this.eligible(snapshot, entry) || !this.eligible(snapshot, relay)) return 'unavailable'
+      if (!attempt.current() || !this.eligible(snapshot, entry) || !this.eligible(snapshot, relay)) return 'retry'
       const response = await within(attempt.signal, () => fetch(url, {
         method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(buildPostBody(armor)),
         referrerPolicy:'no-referrer', redirect:'error', signal:attempt.signal,
       }))
-      if (!attempt.current() || !response.ok || response.redirected) return 'unavailable'
+      if (!attempt.current() || !response.ok || response.redirected) return 'retry'
       const text = await within(attempt.signal, () => response.text())
-      if (!attempt.current() || !this.eligible(snapshot, relay)) return 'unavailable'
+      if (!attempt.current() || !this.eligible(snapshot, relay)) return 'retry'
       const body = JSON.parse(text) as { ok?: unknown; error?: unknown } | null
       if (body?.ok === true) return 'accepted'
       if (body?.ok === false && typeof body.error === 'string') {
-        if (RETRYABLE_DELIVERY_ERRORS.has(body.error)) return 'unavailable'
+        if (RETRYABLE_DELIVERY_ERRORS.has(body.error)) return 'retry'
         if (body.error === 'voice_temp_reused') return 'refused'
         if (body.error === 'target_voice_session_not_found') return 'missing'
         return 'unavailable'
       }
-    } catch { /* Transport failure or malformed response is unavailable. */ }
+    } catch { /* Transport failure or malformed response: soft retry. */ }
     finally {
       attempt.abort()
       attempt.release()
     }
-    return 'unavailable'
+    return 'retry'
   }
 
   /** M-1: read-only media counters + entry-pool snapshot (no bridge / QA hooks). */
