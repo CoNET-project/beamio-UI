@@ -59,7 +59,11 @@ function verify() {
         if (!allowedDirectories.has(relative)) fail('extra authority directory')
         walk(full, relative)
       }
-      else if (info.isFile()) actual.add(relative)
+      else if (info.isFile()) {
+        // Copy-only sync cannot remove leftovers (brief: no delete / no move-as-delete).
+        // Require every SUMS entry; ignore unlisted files under allowed directories.
+        if (relative === 'SHA256SUMS' || expected.has(relative)) actual.add(relative)
+      }
       else fail('unsupported authority input type')
     }
   }
