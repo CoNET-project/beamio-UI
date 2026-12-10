@@ -104,7 +104,7 @@ export function nativeV4IncomingPayload(offer: V4Offer, options: {
   }
 }
 
-/** Host retains the original signed offer while verifying accept and four pay proofs. */
+/** Host retains the original signed offer while verifying accept (P1′: no pay on accept). */
 export function nativeV4AcceptPayload(offer: V4Offer, accept: V4Accept): {
   proto: 4; callId: string; sessionId: string; offer: V4Offer; accept: V4Accept
 } {

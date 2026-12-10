@@ -71,7 +71,8 @@ describe('r4 native bridge ledger', () => {
     expect(await bridge.acceptReceived(accept, command, accept.createdAt)).toBe(true)
     expect(await bridge.acceptReceived(accept, command, accept.createdAt)).toBe(true)
     expect(command).toHaveBeenCalledWith({callId:offer.callId,sessionId:offer.sessionId,eoa:offer.from,generation,offer,accept})
-    expect(await bridge.acceptReceived({...accept, cv_pay:{...accept.cv_pay,maxBytes:1}}, command, accept.createdAt)).toBe(false)
+    expect(await bridge.acceptReceived({...accept, cv_pay:{role:'cv',maxBytes:1}}, command, accept.createdAt)).toBe(false)
+
     expect(command).toHaveBeenCalledTimes(1)
   })
   it('does not forward two simultaneous copies of the same accept',async()=>{

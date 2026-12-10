@@ -40,11 +40,15 @@ describe('Voice V4 native handoff, r4 signed material', () => {
     expect(() => nativeV4DialPayload({...offer,sig:''},{peerAddress:offer.to})).toThrow()
   })
 
-  it('hands the complete verified accept and all four pays with the retained offer', async () => {
+  it('hands the complete verified accept with the retained offer and refuses P1′ pay on accept', async () => {
     expect(await verifyAcceptV4(accept,offer,accept.createdAt)).toBe(true)
     const payload = nativeV4AcceptPayload(offer,accept)
     expect(payload).toEqual({proto:4,callId:offer.callId,sessionId:offer.sessionId,offer,accept})
-    for(const role of ['cv','cV','ev','eV'] as const) expect(payload.accept[`${role}_pay`].role).toBe(role)
-    expect(() => nativeV4AcceptPayload(offer,{...accept,cv_pay:{...accept.cv_pay,role:'eV'}})).toThrow()
+    for (const role of ['cv','cV','ev','eV'] as const) {
+      expect(payload.accept).not.toHaveProperty(`${role}_pay`)
+    }
+    expect(payload.accept).not.toHaveProperty('pay')
+    expect(() => nativeV4AcceptPayload(offer,{...accept,cv_pay:{role:'cv'}} as never)).toThrow()
   })
-})
+}
+)

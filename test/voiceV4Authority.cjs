@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 
-const MANIFEST_SHA256 = '3d44fc490d54df3d9e019dcdf0157d3aea20ae520a8edfd556876862a7e5e489'
+const MANIFEST_SHA256 = '6107eb19f8afda023737e903a4183ba21ccc7b5f1f32eddb9952620e50a58e66'
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 
 let verified
@@ -30,7 +30,7 @@ function verify() {
   if (sha256(manifestBytes) !== MANIFEST_SHA256) fail('SHA256SUMS digest mismatch')
 
   const lines = manifestBytes.toString('utf8').trimEnd().split('\n')
-  if (lines.length !== 21) fail('SHA256SUMS must list exactly 21 files')
+  if (lines.length !== 24) fail('SHA256SUMS must list exactly 24 files')
   const expected = new Map()
   for (const line of lines) {
     const match = /^([a-f0-9]{64})  ([^\r\n]+)$/.exec(line)

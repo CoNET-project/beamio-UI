@@ -26,20 +26,24 @@ describe('frozen Voice V4 vectors', () => {
     expect(await verifyOfferV4(bad, offer.to, offer.createdAt)).toBe(false)
   })
   test.each([
-    ['missing pay', { ...accept, cv_pay: undefined }],
-    ['payer field', { ...accept, cv_pay: { ...accept.cv_pay, payer: accept.from } }],
-    ['milliseconds notAfter', { ...accept, cv_pay: { ...accept.cv_pay, notAfter: accept.expiresAt } }],
-    ['wrong channel temp', { ...accept, cv_pay: { ...accept.cv_pay, temp: accept.ev.temp } }],
+    ['legacy cv_pay', { ...accept, cv_pay: { role: 'cv', maxBytes: 1 } }],
+    ['legacy eV_pay', { ...accept, eV_pay: { role: 'eV', maxBytes: 1 } }],
+    ['legacy top-level pay', { ...accept, pay: { role: 'cv' } }],
     ['old codec', { ...accept, codec: offer.codec }],
   ])('rejects mutated accept: %s', async (_name, bad) => {
     expect(acceptV4SchemaOk(bad, offer)).toBe(false)
     expect(await verifyAcceptV4(bad, offer, accept.createdAt)).toBe(false)
   })
-  test('signature binds the retained offer, four pays and all channels', async () => {
+  test('P1′ accept closed set has no pay; signature still binds the retained offer and channels', async () => {
+    for (const role of ['cv', 'cV', 'ev', 'eV'] as const) {
+      expect(accept).not.toHaveProperty(`${role}_pay`)
+    }
+    expect(accept).not.toHaveProperty('pay')
     expect(await verifyAcceptV4(accept, { ...offer, sig: '0x' + '00'.repeat(65) }, accept.createdAt)).toBe(false)
-    expect(await verifyAcceptV4({ ...accept, cv_pay: { ...accept.cv_pay, maxBytes: 1 } }, offer, accept.createdAt)).toBe(false)
+    expect(await verifyAcceptV4({ ...accept, cv_pay: { role: 'cv', maxBytes: 1 } }, offer, accept.createdAt)).toBe(false)
     expect(await verifyOfferV4({ ...offer, cv: { ...offer.cv, tempPgpArmor: offer.cV.tempPgpArmor } }, offer.to, offer.createdAt)).toBe(false)
   })
+
   test('oversized serialized signal is refused before cryptography', () => {
     expect(offerV4SchemaOk({...offer, codec:'a'.repeat(16_385)})).toBe(false)
   })

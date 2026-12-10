@@ -1,11 +1,12 @@
-import { acceptV4SchemaOk, offerV4SchemaOk, payV4SchemaOk, rejectReasonOk } from './voiceV4Schema'
+import { acceptV4SchemaOk, offerV4SchemaOk, rejectReasonOk } from './voiceV4Schema'
 
 const { offer: OFFER, accept: ACCEPT } = require('../../test/voiceV4Authority.cjs').load('vectors/wire/offer-accept.json')
 const AUTH = OFFER.cv.auth
 const CH = OFFER.cv
-const PAY = ACCEPT.cv_pay
+const LISTEN_PAY = require('../../test/voiceV4Authority.cjs').load('vectors/wire/listen-pay.json')
+const PAY = LISTEN_PAY.listen.cv.command.pay
 
-describe('v4 key schema (v122 §141)', () => {
+describe('v4 key schema (CONTRACT-V4 r7 / P1′)', () => {
 	test('a well-formed offer v4 and accept v4 pass', () => {
 		expect(offerV4SchemaOk(OFFER)).toBe(true)
 		expect(acceptV4SchemaOk(ACCEPT)).toBe(true)
@@ -22,11 +23,12 @@ describe('v4 key schema (v122 §141)', () => {
 		expect(acceptV4SchemaOk({ ...ACCEPT, timestamp: 1 })).toBe(false)
 	})
 
-	test('a pay with a payer key is refused; the six keys are exact', () => {
-		expect(payV4SchemaOk(PAY)).toBe(true)
-		expect(payV4SchemaOk({ ...PAY, payer: '0x' + '33'.repeat(20) })).toBe(false)
-		const { maxSeconds: _m, ...noMax } = PAY
-		expect(payV4SchemaOk(noMax)).toBe(false)
+	test('P1′: accept must not carry pay; pay lives only on the listener voice_listen command', () => {
+		expect(ACCEPT).not.toHaveProperty('pay')
+		expect(ACCEPT).not.toHaveProperty('cv_pay')
+		expect(acceptV4SchemaOk({ ...ACCEPT, pay: PAY } as never)).toBe(false)
+		expect(typeof PAY.payer).toBe('string')
+		expect(typeof PAY.notAfter).toBe('number')
 	})
 
 	test('an auth with a field beyond from, validUntil, sig is refused inside a channel', () => {
@@ -49,5 +51,11 @@ describe('v4 key schema (v122 §141)', () => {
 		expect(offerV4SchemaOk({ ...OFFER, codec: 'audio/pcm\nrate=16000' })).toBe(false)
 		expect(offerV4SchemaOk({ ...OFFER, codec: 'audio/pcm\rrate=16000' })).toBe(false)
 		expect(offerV4SchemaOk({ ...OFFER, codec: 'audio/pcm;rate=16000' })).toBe(true)
+	})
+
+	test('R3-P1: every channel requires relayArmor; a bare relay label is refused', () => {
+		const { relayArmor: _drop, ...noArmor } = CH
+		expect(offerV4SchemaOk({ ...OFFER, cv: { ...noArmor, relay: 'node.example' } })).toBe(false)
+		expect(offerV4SchemaOk({ ...OFFER, cv: { ...CH, relay: 'node.example' } })).toBe(false)
 	})
 })
