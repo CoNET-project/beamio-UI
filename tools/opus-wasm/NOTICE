@@ -1,0 +1,40 @@
+Beamio PWA — libopus WASM (fixed-point)
+
+This directory packages a WebAssembly build of the Opus interactive audio codec
+(libopus 1.6.1) for use inside the Beamio Progressive Web App.
+
+Upstream project
+----------------
+  Name:    Opus Codec (libopus)
+  Version: 1.6.1
+  Home:    https://opus-codec.org/
+  Source:  https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+
+License
+-------
+  Opus is distributed under a 3-clause BSD-style license. The full text of the
+  upstream COPYING file for release 1.6.1 is reproduced as COPYING in this
+  directory (SHA-256:
+  01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551).
+
+  Copyright (c) 2001-2011 Broadcom Corporation
+  Copyright (c) 2007-2008 CSIRO
+  Copyright (c) 2008-2011 Xiph.Org Foundation
+  Copyright (c) 2013-2018 Jean-Marc Valin and contributors
+  (and other authors listed in the upstream COPYING file)
+
+Build tooling
+-------------
+  Emscripten SDK (emsdk) 7.0.4 is required to reproduce the WASM artifacts.
+  Emscripten itself is subject to its own licensing terms; it is not redistributed
+  in this repository.
+
+Warranty disclaimer
+-------------------
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
