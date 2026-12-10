@@ -1,0 +1,31 @@
+export {
+	OPUS_APPLICATION_VOIP,
+	OPUS_SAMPLE_RATE_HZ,
+	OPUS_CHANNELS,
+	OPUS_FRAME_MS,
+	OPUS_FRAME_SAMPLES,
+	OPUS_MAX_PACKET_BYTES,
+	OPUS_BITRATE_MIN_BPS,
+	OPUS_BITRATE_MAX_BPS,
+	OPUS_BITRATE_DEFAULT_BPS,
+	OPUS_COMPLEXITY,
+	OPUS_PACKET_LOSS_PERC,
+	OPUS_INBAND_FEC,
+	OPUS_CBR,
+	OPUS_CBR_PACKET_BYTES,
+	clampOpusBitrateBps,
+	resolveOpusWasmAssetDir,
+	loadOpusWasmModule,
+	OpusWasmEncoder,
+	OpusWasmDecoder,
+	concatenatePacketsLengthPrefixed,
+} from './opusWasmModule'
+export type { OpusDecodeMode, OpusWasmEmscriptenModule } from './opusWasmModule'
+export {
+	OPUS_BOUNDARY_SAMPLE_RATE,
+	OPUS_BOUNDARY_FRAME_SAMPLES,
+	OPUS_BOUNDARY_FRAME_COUNT,
+	OPUS_BOUNDARY_SEED,
+	OPUS_BOUNDARY_FIRST_960_SHA256,
+	makeOpusBoundaryPcm,
+} from './boundarySignal'
