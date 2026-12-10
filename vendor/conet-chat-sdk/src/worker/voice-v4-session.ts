@@ -6,6 +6,7 @@ import { aesDecryptV1, aesEncryptV1, base64ToBytes } from '../voice-channel-v2.j
 import { openVoiceV4Blob, sealVoiceV4Chunk, VoiceV4ReceiveWindow, forgetVoiceV4NonceSequence } from '../voice-v4-media.js'
 import { buildPostBody, encryptOpaqueVoiceCommand, encryptVoiceChunkLiteral, wrapArmorToEntryRoute } from '../envelope.js'
 import { conetNodeUrl, mailboxDomainsFor, normalizeArmoredKey, pickVoiceV4Nodes } from '../nodes.js'
+import { VoiceEntryPool } from '../voice-entry-pool.js'
 
 type Kind = 'voice' | 'video'
 type Own = { wire: VoiceV4RuntimeChannel; signedRelays: NodeInfo[]; relay: NodeInfo; abort: AbortController; ready: boolean; window: VoiceV4ReceiveWindow; lastControl: number; listenedRelay: NodeInfo | null }
@@ -155,6 +156,10 @@ export class VoiceV4Session {
   private listening = false
   /** R3-P1: the keyID label of the relay each remote channel announced (offer cv/cV or accept ev/eV); empty until known. */
   private remoteLabel: Record<Kind, string> = { voice: '', video: '' }
+  /** Per-call entry pool for media frames only (A-1 / B6 §4). Signalling still uses candidates(). */
+  private readonly mediaEntryPool: VoiceEntryPool<NodeInfo>
+  /** Read-only media counters for page diagnostics (M-1); no bridge / QA hooks. */
+  private readonly mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
 
   constructor(
     readonly cfg: VoiceCallV4Config,
@@ -195,6 +200,15 @@ export class VoiceV4Session {
     }
     this.routeSnapshot = Object.freeze({
       entries:relays, blockNumber:-1, blockHash:'', revoked:this.routeEpoch.signal,
+    })
+    // A-1 / B6 §4: media frames use a per-call latency band; signalling keeps candidates().
+    this.mediaEntryPool = new VoiceEntryPool<NodeInfo>(async (count, exclude) => {
+      const blocked = new Set<string>()
+      for (const d of exclude) blocked.add(d.toLowerCase())
+      for (const d of this.excludedDomains) blocked.add(d)
+      const avail = this.routeSnapshot.entries.filter(n =>
+        !blocked.has(n.domain.toLowerCase()) && this.eligible(this.routeSnapshot, n))
+      return this.shuffle(avail).slice(0, Math.max(0, count))
     })
     // D546: a pre-listen has no remote yet; attach() supplies it from the accept.
     this.remotePending = !!cfg.prelisten
@@ -422,37 +436,94 @@ export class VoiceV4Session {
   private async post(inner: string, relay: NodeInfo, scope: Budget, snapshot: RouteSnapshot): Promise<Delivery> {
     for (const entry of this.candidates(snapshot, relay.domain)) {
       if (!scope.current()) break
-      const url = conetNodeUrl(entry.domain)
-      if (!url) continue
-      const attempt = budget(scope.signal, Math.min(scope.deadline, Date.now() + transportTimeout))
-      try {
-        const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
-        if (!attempt.current() || !this.eligible(snapshot, entry) || !this.eligible(snapshot, relay)) continue
-        const response = await within(attempt.signal, () => fetch(url, {
-          method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(buildPostBody(armor)),
-          referrerPolicy:'no-referrer', redirect:'error', signal:attempt.signal,
-        }))
-        if (!attempt.current() || !response.ok || response.redirected) continue
-        const text = await within(attempt.signal, () => response.text())
-        if (!attempt.current() || !this.eligible(snapshot, relay)) continue
-        const body = JSON.parse(text) as { ok?: unknown; error?: unknown } | null
-        if (body?.ok === true) return 'accepted'
-        if (body?.ok === false && typeof body.error === 'string') {
-          // These outcomes are unknown, so the send retries at the next entry.
-          if (RETRYABLE_DELIVERY_ERRORS.has(body.error)) continue
-          // voice_temp_reused is the only explicit refusal; not_found keeps its own result.
-          if (body.error === 'voice_temp_reused') return 'refused'
-          if (body.error === 'target_voice_session_not_found') return 'missing'
-          // An unrecognized code is not a refusal; it waits for the setup deadline, as unavailable does.
-          return 'unavailable'
-        }
-      } catch { /* Transport failure or malformed response is unavailable. */ }
-      finally {
-        attempt.abort()
-        attempt.release()
-      }
+      const result = await this.postViaEntry(inner, entry, relay, scope, snapshot)
+      if (result !== 'unavailable') return result
     }
     return 'unavailable'
+  }
+
+  /**
+   * A-1 / B6 §4: media frames pick entry via VoiceEntryPool (latency band), at most 3 tries.
+   * listen / ready / end keep post() → candidates() full-table random.
+   */
+  private async postMedia(inner: string, relay: NodeInfo, scope: Budget, snapshot: RouteSnapshot): Promise<Delivery> {
+    const tried = new Set<string>([relay.domain, ...this.excludedDomains])
+    let outcome: Delivery = 'unavailable'
+    for (let wave = 0; wave < 3 && scope.current(); wave++) {
+      const entry = await this.mediaEntryPool.next(tried)
+      if (!entry) break
+      tried.add(entry.domain)
+      if (!this.eligible(snapshot, entry)) {
+        this.mediaEntryPool.record(entry.domain, 0, false)
+        continue
+      }
+      const startedAt = Date.now()
+      const result = await this.postViaEntry(inner, entry, relay, scope, snapshot)
+      if (result === 'accepted') {
+        this.mediaEntryPool.record(entry.domain, Date.now() - startedAt, true)
+        this.mediaStats.txOk += 1
+        return result
+      }
+      if (result === 'refused') {
+        this.mediaEntryPool.record(entry.domain, 0, false)
+        this.mediaStats.txFail += 1
+        return result
+      }
+      if (result === 'missing') {
+        this.mediaEntryPool.record(entry.domain, Date.now() - startedAt, true)
+        outcome = result
+        continue
+      }
+      this.mediaEntryPool.record(entry.domain, 0, false)
+      this.mediaStats.txRetry += 1
+      outcome = 'unavailable'
+    }
+    // Accepted / refused already returned above; remaining waves end as missing or unavailable.
+    this.mediaStats.txFail += 1
+    return outcome
+  }
+
+  private async postViaEntry(
+    inner: string, entry: NodeInfo, relay: NodeInfo, scope: Budget, snapshot: RouteSnapshot,
+  ): Promise<Delivery> {
+    const url = conetNodeUrl(entry.domain)
+    if (!url) return 'unavailable'
+    const attempt = budget(scope.signal, Math.min(scope.deadline, Date.now() + transportTimeout))
+    try {
+      const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
+      if (!attempt.current() || !this.eligible(snapshot, entry) || !this.eligible(snapshot, relay)) return 'unavailable'
+      const response = await within(attempt.signal, () => fetch(url, {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(buildPostBody(armor)),
+        referrerPolicy:'no-referrer', redirect:'error', signal:attempt.signal,
+      }))
+      if (!attempt.current() || !response.ok || response.redirected) return 'unavailable'
+      const text = await within(attempt.signal, () => response.text())
+      if (!attempt.current() || !this.eligible(snapshot, relay)) return 'unavailable'
+      const body = JSON.parse(text) as { ok?: unknown; error?: unknown } | null
+      if (body?.ok === true) return 'accepted'
+      if (body?.ok === false && typeof body.error === 'string') {
+        if (RETRYABLE_DELIVERY_ERRORS.has(body.error)) return 'unavailable'
+        if (body.error === 'voice_temp_reused') return 'refused'
+        if (body.error === 'target_voice_session_not_found') return 'missing'
+        return 'unavailable'
+      }
+    } catch { /* Transport failure or malformed response is unavailable. */ }
+    finally {
+      attempt.abort()
+      attempt.release()
+    }
+    return 'unavailable'
+  }
+
+  /** M-1: read-only media counters + entry-pool snapshot (no bridge / QA hooks). */
+  mediaDiagnostics(): {
+    rxDecryptFail: number; rxReplayDrop: number; txOk: number; txFail: number; txRetry: number
+    entryPool: Array<{ domain: string; ms: number | null; samples: number }>
+  } {
+    return {
+      ...this.mediaStats,
+      entryPool: this.mediaEntryPool.snapshot(),
+    }
   }
 
   private async open(which: Kind, scope: Budget): Promise<boolean> {
@@ -638,13 +709,17 @@ export class VoiceV4Session {
     // D540 R7 (0.53.84): without `only`, a send goes to the announced relay and nowhere else. A missing or no longer
     // eligible relay sends nothing and returns 'unavailable'; there is no blind trial over the route snapshot.
     const candidates = only ? [only] : target.relay && this.eligible(snapshot, target.relay) ? [target.relay] : []
+    // A-1: media frames (no `only`) use VoiceEntryPool; ready/end probes keep post() → candidates().
+    const deliver = only
+      ? (inner: string, relay: NodeInfo) => this.post(inner, relay, scope, snapshot)
+      : (inner: string, relay: NodeInfo) => this.postMedia(inner, relay, scope, snapshot)
     let outcome: Delivery = 'unavailable'
     for (const relay of candidates) {
       if (!scope.current()) return 'unavailable'
       let result: Delivery
       try {
         const inner = await within(scope.signal, () => encryptVoiceChunkLiteral(literal, relay.armoredPublicKey))
-        result = await this.post(inner, relay, scope, snapshot)
+        result = await deliver(inner, relay)
       } catch { continue }
       if (!scope.current()) return 'unavailable'
       if (result === 'accepted') {
@@ -694,8 +769,12 @@ export class VoiceV4Session {
           verifiedControlSeq=(control as {seq:number}).seq
         } else if (!pageControl(control,this.cfg.callId)) return
       }
-      if (!this.ownsStream(own, stream) || (!this.active && verifiedControlSeq === null) ||
-          !own.window.accept(opened.seq)) return
+      if (!this.ownsStream(own, stream) || (!this.active && verifiedControlSeq === null)) return
+      if (!own.window.accept(opened.seq)) {
+        // M-1: replay / out-of-window after decrypt succeeded.
+        this.mediaStats.rxReplayDrop += 1
+        return
+      }
       if (verifiedControlSeq!==null) own.lastControl=verifiedControlSeq
       this.lastRxAt=Date.now()
       if ((control as {type?:string}|null)?.type==='voice_channel_ready_v3') {
@@ -715,7 +794,10 @@ export class VoiceV4Session {
       this.emit({type:'voice_frame_v1',callId:this.cfg.callId,sessionId:this.remote.voice.sid,seq:opened.seq,
         timestamp:opened.captureMs,payload,
         ...(opened.kind===1?{mediaKind:'video'}:{})} as VoiceFrame)
-    } catch { /* authentication or malformed frame: silent drop */ }
+    } catch {
+      // M-1: authentication or malformed frame.
+      this.mediaStats.rxDecryptFail += 1
+    }
   }
   async send(frame:Record<string,unknown>):Promise<boolean> {
     if (this.stopped || !this.active || frame.callId!==this.cfg.callId || typeof frame.payload!=='string') return false
