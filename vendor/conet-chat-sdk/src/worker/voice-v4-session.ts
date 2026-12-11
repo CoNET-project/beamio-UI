@@ -43,6 +43,9 @@ const pageControl = (v:unknown, callId:string):boolean => {
 
 const channels = ['voice', 'video'] as const
 const transportTimeout = 12_000
+const mediaAttemptTimeout = 1_500
+const mediaFrameTimeout = 2_000
+const mediaAttemptMinRemaining = 600
 type Delivery = 'accepted' | 'missing' | 'refused' | 'unavailable'
 /** Relay answers whose outcome is unknown and retryable; only voice_temp_reused refuses outright. */
 const RETRYABLE_DELIVERY_ERRORS: ReadonlySet<string> = new Set([
@@ -449,7 +452,9 @@ export class VoiceV4Session {
    * Media frames pick entry via VoiceEntryPool (latency band), at most 3 tries.
    * listen / ready / end keep post() → candidates() full-table random.
    */
-  private async postMedia(inner: string, relay: NodeInfo, scope: Budget, snapshot: RouteSnapshot): Promise<Delivery> {
+  private async postMedia(
+    inner: string, relay: NodeInfo, scope: Budget, snapshot: RouteSnapshot, mediaFrameBudget = false,
+  ): Promise<Delivery> {
     const tried = new Set<string>([relay.domain, ...this.excludedDomains])
     let outcome: Delivery = 'unavailable'
     for (let wave = 0; wave < 3 && scope.current(); wave++) {
@@ -460,8 +465,11 @@ export class VoiceV4Session {
         this.mediaEntryPool.record(entry.domain, 0, false)
         continue
       }
+      const remaining = scope.deadline - Date.now()
+      if (mediaFrameBudget && remaining < mediaAttemptMinRemaining) break
       const startedAt = Date.now()
-      const result = await this.postViaEntry(inner, entry, relay, scope, snapshot)
+      const attemptTimeout = mediaFrameBudget ? Math.min(mediaAttemptTimeout, remaining) : undefined
+      const result = await this.postViaEntry(inner, entry, relay, scope, snapshot, attemptTimeout)
       if (result === 'accepted') {
         this.mediaEntryPool.record(entry.domain, Date.now() - startedAt, true)
         this.mediaStats.txOk += 1
@@ -499,10 +507,11 @@ export class VoiceV4Session {
    */
   private async postViaEntry(
     inner: string, entry: NodeInfo, relay: NodeInfo, scope: Budget, snapshot: RouteSnapshot,
+    timeout = transportTimeout,
   ): Promise<Delivery | 'retry'> {
     const url = conetNodeUrl(entry.domain)
     if (!url) return 'retry'
-    const attempt = budget(scope.signal, Math.min(scope.deadline, Date.now() + transportTimeout))
+    const attempt = budget(scope.signal, Math.min(scope.deadline, Date.now() + timeout))
     try {
       const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
       if (!attempt.current() || !this.eligible(snapshot, entry) || !this.eligible(snapshot, relay)) return 'retry'
@@ -709,15 +718,18 @@ export class VoiceV4Session {
       seq:target.seq++, captureMs:Date.now(), frameId:0, data })
   }
 
-  private async sendTo(which: Kind, literal: Uint8Array, scope: Budget, only?: NodeInfo): Promise<Delivery> {
+  private async sendTo(
+    which: Kind, literal: Uint8Array, scope: Budget, only?: NodeInfo, mediaFrameBudget = false,
+  ): Promise<Delivery> {
     const snapshot = this.routeSnapshot
     const round = budget(scope.signal, scope.deadline, undefined, snapshot.revoked)
-    try { return await this.sendRound(which, literal, round, snapshot, only) }
+    try { return await this.sendRound(which, literal, round, snapshot, only, mediaFrameBudget) }
     finally { round.release() }
   }
 
   private async sendRound(
     which: Kind, literal: Uint8Array, scope: Budget, snapshot: RouteSnapshot, only?: NodeInfo,
+    mediaFrameBudget = false,
   ): Promise<Delivery> {
     const target = this.remote[which]
     // Without `only`, a send goes to the announced relay and nowhere else. A missing or no longer
@@ -726,7 +738,7 @@ export class VoiceV4Session {
     // A-1: media frames (no `only`) use VoiceEntryPool; ready/end probes keep post() → candidates().
     const deliver = only
       ? (inner: string, relay: NodeInfo) => this.post(inner, relay, scope, snapshot)
-      : (inner: string, relay: NodeInfo) => this.postMedia(inner, relay, scope, snapshot)
+      : (inner: string, relay: NodeInfo) => this.postMedia(inner, relay, scope, snapshot, mediaFrameBudget)
     let outcome: Delivery = 'unavailable'
     for (const relay of candidates) {
       if (!scope.current()) return 'unavailable'
@@ -815,7 +827,9 @@ export class VoiceV4Session {
   }
   async send(frame:Record<string,unknown>):Promise<boolean> {
     if (this.stopped || !this.active || frame.callId!==this.cfg.callId || typeof frame.payload!=='string') return false
+    const sendStartedAt = Date.now()
     const scope = budget(this.lifetime.signal, Date.now() + transportTimeout)
+    let mediaScope: Budget | null = null
     const payload = frame.payload
     try {
       const data = await within(scope.signal, () => aesDecryptV1(this.uiKey, payload))
@@ -824,10 +838,13 @@ export class VoiceV4Session {
       if (which==='voice' && data[0]===123) {
         try {if (pageControl(JSON.parse(new TextDecoder().decode(data)),this.cfg.callId)) kind=2} catch { /* binary audio */ }
       }
-      const literal = await within(scope.signal, () => this.seal(which, kind, data))
-      return await this.sendTo(which, literal, scope) === 'accepted'
+      const sendScope = kind === 2 ? scope : (mediaScope = budget(scope.signal, sendStartedAt + mediaFrameTimeout))
+      const literal = await within(sendScope.signal, () => this.seal(which, kind, data))
+      return await this.sendTo(which, literal, sendScope, undefined, kind !== 2) === 'accepted'
     } catch { return false }
     finally {
+      mediaScope?.abort()
+      mediaScope?.release()
       scope.abort()
       scope.release()
     }
