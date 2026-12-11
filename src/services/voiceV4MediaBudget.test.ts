@@ -77,6 +77,11 @@ type Internal = {
 	remote: Record<'voice' | 'video', { relay: NodeInfo | null }>
 	own: Record<'voice' | 'video', { wire: VoiceV4RuntimeChannel }>
 	routeSnapshot: unknown
+	mediaEntryPool: {
+		snapshot(): Array<{ domain: string; ms: number | null; samples: number }>
+		coolUntilMs: Map<string, number>
+		transportFailCounts: Map<string, number>
+	}
 	sendTo(which: 'voice', literal: Uint8Array, scope: unknown, only?: NodeInfo): Promise<string>
 	openEntry(which: 'voice', relay: NodeInfo, entry: NodeInfo, inner: string, scope: unknown, snapshot: never): Promise<boolean>
 	unlisten(which: 'voice', relay: NodeInfo, entry: NodeInfo, scope: unknown, snapshot: never): Promise<boolean>
@@ -109,6 +114,18 @@ async function waitForFetch(fetch: jest.Mock) {
 		await new Promise<void>(resolve => setImmediate(resolve))
 	}
 	expect(fetch).toHaveBeenCalled()
+}
+
+async function waitForFetchCount(fetch: jest.Mock, count: number) {
+	for (let i = 0; i < 100 && fetch.mock.calls.length < count; i++) await Promise.resolve()
+	expect(fetch.mock.calls.length).toBe(count)
+}
+
+function mediaMissingResponse() {
+	return {
+		ok: true, redirected: false, status: 200,
+		text: async () => JSON.stringify({ ok: false, error: 'target_voice_session_not_found' }),
+	} as unknown as Response
 }
 
 describe('voice v4 media frame budget (P52)', () => {
@@ -186,54 +203,149 @@ describe('voice v4 media frame budget (P52)', () => {
 		} finally { await session.stop(false) }
 	})
 
+	test('truncated media timeout cools entry without counting toward eviction', async () => {
+		jest.useFakeTimers({ now: 1_800_000_000_000, doNotFake: ['setImmediate'] })
+		const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0)
+		const { session, cfg, internal } = open()
+		let requestNumber = 0
+		const fetch = jest.fn((_url: RequestInfo | URL, init?: RequestInit) => {
+			const index = requestNumber++
+			if (index % 2 === 0) {
+				return new Promise<Response>((_resolve, reject) => setTimeout(() => reject(new Error('transport')), 900))
+			}
+			return new Promise<Response>((_resolve, reject) => {
+				const signal = init?.signal
+				if (signal?.aborted) reject(new Error('aborted'))
+				else signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+			})
+		})
+		globalThis.fetch = fetch as unknown as typeof globalThis.fetch
+		try {
+			const pool = internal.mediaEntryPool
+			let truncatedEntry = ''
+			for (let frame = 0; frame < 3; frame++) {
+				const frameStart = Date.now()
+				const callStart = fetch.mock.calls.length
+				const pending = session.send({ callId: cfg.callId, payload: 'synthetic', mediaKind: 'video' })
+				await waitForFetchCount(fetch, callStart + 1)
+				jest.advanceTimersByTime(900)
+				await waitForFetchCount(fetch, callStart + 2)
+				const firstEntry = new URL(String(fetch.mock.calls[callStart][0])).hostname.split('.')[0]
+				const secondEntry = new URL(String(fetch.mock.calls[callStart + 1][0])).hostname.split('.')[0]
+				expect(Date.now() - frameStart).toBe(900)
+				expect(firstEntry).not.toBe(secondEntry)
+				if (frame === 0) truncatedEntry = secondEntry
+				else expect(secondEntry).toBe(truncatedEntry)
+				const secondStartedAt = Date.now()
+				const secondSignal = fetch.mock.calls[callStart + 1][1]?.signal
+				jest.advanceTimersByTime(1_100)
+				await pending
+				expect(secondSignal?.aborted).toBe(true)
+				expect(Date.now() - secondStartedAt).toBe(1_100)
+				expect(Date.now() - frameStart).toBe(2_000)
+				expect(fetch).toHaveBeenCalledTimes(callStart + 2)
+				// Inspect pool state directly: the clipped entry is cooled until exactly 3 seconds after truncation.
+				expect(pool.coolUntilMs.get(truncatedEntry)).toBe(Date.now() + 3_000)
+				expect(pool.snapshot().some(entry => entry.domain === truncatedEntry)).toBe(true)
+				expect(pool.transportFailCounts.get(truncatedEntry) ?? 0).toBe(0)
+				if (frame < 2) jest.advanceTimersByTime(3_000)
+			}
+			expect(pool.snapshot().some(entry => entry.domain === truncatedEntry)).toBe(true)
+			expect(pool.transportFailCounts.get(truncatedEntry) ?? 0).toBe(0)
+		} finally {
+			await session.stop(false)
+			randomSpy.mockRestore()
+		}
+	})
+
+	test('audio frame shortens a later attempt to the remaining budget', async () => {
+		jest.useFakeTimers({ now: 1_800_000_000_000, doNotFake: ['setImmediate'] })
+		const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0)
+		const { session, cfg } = open()
+		let requestNumber = 0
+		const fetch = jest.fn((_url: RequestInfo | URL, init?: RequestInit) => {
+			const index = requestNumber++
+			if (index === 0) {
+				return new Promise<Response>(resolve => setTimeout(() => resolve(mediaMissingResponse()), 1_000))
+			}
+			return new Promise<Response>((_resolve, reject) => {
+				const signal = init?.signal
+				if (signal?.aborted) reject(new Error('aborted'))
+				else signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+			})
+		})
+		globalThis.fetch = fetch as unknown as typeof globalThis.fetch
+		try {
+			const frameStart = Date.now()
+			// No mediaKind means voice/audio kind 0, with a non-page-control payload.
+			const pending = session.send({ callId: cfg.callId, payload: 'synthetic' })
+			await waitForFetchCount(fetch, 1)
+			jest.advanceTimersByTime(1_000)
+			await waitForFetchCount(fetch, 2)
+			const secondStartedAt = Date.now()
+			const secondSignal = fetch.mock.calls[1][1]?.signal
+			jest.advanceTimersByTime(1_000)
+			expect(secondSignal?.aborted).toBe(true)
+			expect(Date.now() - secondStartedAt).toBe(1_000)
+			expect(Date.now() - frameStart).toBe(2_000)
+			expect(fetch).toHaveBeenCalledTimes(2)
+			await pending
+		} finally {
+			await session.stop(false)
+			randomSpy.mockRestore()
+		}
+	})
+
 	test('control frames, page control and listen keep 12 s', async () => {
 		const timeoutSpy = jest.spyOn(global, 'setTimeout')
-		const ready = open()
-		const readyFetch = abortingFetch()
-		globalThis.fetch = readyFetch as unknown as typeof globalThis.fetch
 		try {
-			const controller = new AbortController()
-			const scope = { ...fakeScope(), signal: controller.signal, current: () => !controller.signal.aborted }
-			const postPending = ready.internal.sendTo('voice', new Uint8Array([1]), scope, nodes[3])
-			await waitForFetch(readyFetch)
-			controller.abort()
-			await postPending
-			expect(readyFetch).toHaveBeenCalledTimes(1)
-			const readyTimeouts = timeoutSpy.mock.calls.map(([, ms]) => Number(ms))
-			expect(readyTimeouts[readyTimeouts.length - 1]).toBeGreaterThan(11_800)
-		} finally { await ready.session.stop(false) }
+			const ready = open()
+			const readyFetch = abortingFetch()
+			globalThis.fetch = readyFetch as unknown as typeof globalThis.fetch
+			try {
+				const controller = new AbortController()
+				const scope = { ...fakeScope(), signal: controller.signal, current: () => !controller.signal.aborted }
+				const postPending = ready.internal.sendTo('voice', new Uint8Array([1]), scope, nodes[3])
+				await waitForFetch(readyFetch)
+				controller.abort()
+				await postPending
+				expect(readyFetch).toHaveBeenCalledTimes(1)
+				const readyTimeouts = timeoutSpy.mock.calls.map(([, ms]) => Number(ms))
+				expect(readyTimeouts[readyTimeouts.length - 1]).toBeGreaterThan(11_800)
+			} finally { await ready.session.stop(false) }
 
-		const page = open()
-		const pageFetch = abortingFetch()
-		globalThis.fetch = pageFetch as unknown as typeof globalThis.fetch
-		mockPlaintext = new TextEncoder().encode(JSON.stringify({
-			type: 'voice_video_enable_v1', callId: page.cfg.callId, timestamp: Date.now(),
-		}))
-		try {
-			const pagePending = page.session.send({ callId: page.cfg.callId, payload: 'synthetic' })
-			await waitForFetch(pageFetch)
-			await page.session.stop(false)
-			await pagePending
-			expect(pageFetch).toHaveBeenCalledTimes(1)
-			const pageTimeouts = timeoutSpy.mock.calls.map(([, ms]) => Number(ms))
-			expect(pageTimeouts[pageTimeouts.length - 1]).toBeGreaterThan(11_800)
-		} finally { await page.session.stop(false) }
+			const page = open()
+			const pageFetch = abortingFetch()
+			globalThis.fetch = pageFetch as unknown as typeof globalThis.fetch
+			mockPlaintext = new TextEncoder().encode(JSON.stringify({
+				type: 'voice_video_enable_v1', callId: page.cfg.callId, timestamp: Date.now(),
+			}))
+			try {
+				const pagePending = page.session.send({ callId: page.cfg.callId, payload: 'synthetic' })
+				await waitForFetch(pageFetch)
+				await page.session.stop(false)
+				await pagePending
+				expect(pageFetch).toHaveBeenCalledTimes(1)
+				const pageTimeouts = timeoutSpy.mock.calls.map(([, ms]) => Number(ms))
+				expect(pageTimeouts[pageTimeouts.length - 1]).toBeGreaterThan(11_800)
+			} finally { await page.session.stop(false) }
 
-		const listening = open()
-		const listenFetch = abortingFetch()
-		globalThis.fetch = listenFetch as unknown as typeof globalThis.fetch
-		try {
-			const controller = new AbortController()
-			const scope = { ...fakeScope(), signal: controller.signal, current: () => !controller.signal.aborted }
-			const listenPending = listening.internal.unlisten(
-				'voice', nodes[3], nodes[0], scope, listening.internal.routeSnapshot as never,
-			)
-			await waitForFetch(listenFetch)
-			controller.abort()
-			await listenPending
-			expect(listenFetch).toHaveBeenCalledTimes(1)
-			expect(timeoutSpy.mock.calls.some(([, ms]) => Number(ms) > 11_800 && Number(ms) <= 12_000)).toBe(true)
-		} finally { await listening.session.stop(false) }
-		timeoutSpy.mockRestore()
+			const listening = open()
+			timeoutSpy.mockClear()
+			const listenFetch = abortingFetch()
+			globalThis.fetch = listenFetch as unknown as typeof globalThis.fetch
+			try {
+				const controller = new AbortController()
+				const scope = { ...fakeScope(), signal: controller.signal, current: () => !controller.signal.aborted }
+				const listenPending = listening.internal.unlisten(
+					'voice', nodes[3], nodes[0], scope, listening.internal.routeSnapshot as never,
+				)
+				await waitForFetch(listenFetch)
+				controller.abort()
+				await listenPending
+				expect(listenFetch).toHaveBeenCalledTimes(1)
+				expect(timeoutSpy.mock.calls.some(([, ms]) => Number(ms) > 11_800 && Number(ms) <= 12_000)).toBe(true)
+			} finally { await listening.session.stop(false) }
+		} finally { timeoutSpy.mockRestore() }
 	})
 })
