@@ -508,8 +508,9 @@ export class VoiceV4Session {
         return result.delivery
       }
       if (result.delivery === 'missing') {
-        outcome = 'missing'
-        continue
+        this.mediaStats.txFail += 1
+        settleTransportFails()
+        return 'missing'
       }
       if (result.delivery === 'unavailable') {
         // Hard stop: unrecognized refusal — do not burn further pool entries.

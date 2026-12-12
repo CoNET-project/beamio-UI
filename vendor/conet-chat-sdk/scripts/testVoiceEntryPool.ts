@@ -90,6 +90,22 @@ const acceptedOutcome = () => ({
 }
 
 {
+	// C2: target_voice_session_not_found is a business outcome that ends this frame immediately.
+	const h = mediaHarness([
+		{ domain: 'entry-a', result: { delivery: 'missing', httpStatus: 200, gotResponse: true,
+			businessError: 'target_voice_session_not_found', transportFailure: false } },
+		{ domain: 'entry-b', result: acceptedOutcome() },
+	])
+	assert.equal(await VoiceV4Session.prototype.postMedia.call(h.session, 'packet', h.relay,
+		h.scope, h.snapshot, false), 'missing')
+	assert.deepEqual(h.posts, ['entry-a'], 'not_found does not fan out to another entry')
+	assert.ok(h.records.some(args => args[0] === 'entry-a' && args[1] === 0 && args[2] === false &&
+		args[3] === 200 && args[4] === true && args[5] === 'target_voice_session_not_found' && args[6] === false),
+		'not_found is recorded as a business result, without an EWMA success sample')
+	assert.ok(!h.records.some(args => args[2] === true), 'not_found never updates EWMA')
+}
+
+{
 	// Warm-up: every entry carries frames until each can be measured.
 	const entries = ['a', 'b', 'c', 'd', 'e', 'f']
 	assert.deepEqual(entryLatencyBand(entries, ms([]), n([]), 0), entries)
