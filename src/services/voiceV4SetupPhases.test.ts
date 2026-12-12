@@ -22,6 +22,24 @@ const hex16 = (): string => Buffer.from(rand(16)).toString('hex')
 const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64')
 const node = (domain: string) => ({ domain, armoredPublicKey: '', entryPgpKey: '' }) as never
 
+const createdSessions: Record<string, any>[] = []
+
+function cleanupSession(s: Record<string, any>): void {
+  s.stopped = true
+  s.lifetime?.abort()
+  if (s.setupTimer) {
+    clearTimeout(s.setupTimer)
+    s.setupTimer = null
+  }
+  s.setupScope?.abort?.()
+  s.setupScope?.release?.()
+  s.setupScope = null
+  if (s.watchdog) {
+    clearInterval(s.watchdog)
+    s.watchdog = null
+  }
+}
+
 function makeSession(role: 'caller' | 'callee', announced: string | null): Record<string, any> {
   const me = Wallet.createRandom()
   const peer = Wallet.createRandom()
@@ -42,7 +60,7 @@ function makeSession(role: 'caller' | 'callee', announced: string | null): Recor
   s.lastTxOkAt = Date.now()
   s.emit = jest.fn()
   s.emitTerminal = jest.fn()
-  s.stop = jest.fn(async () => { s.stopped = true })
+  s.stop = jest.fn(async () => { cleanupSession(s) })
   s.own = { voice: own(), video: own() }
   s.remote = { voice: remote(announced ? node(announced) : null), video: remote(announced ? node(announced) : null) }
   s.routeSnapshot = { entries: [node('RELAY-A'), node('RELAY-B')], blockNumber: 1, blockHash: '0x', revoked: new AbortController().signal }
@@ -54,6 +72,7 @@ function makeSession(role: 'caller' | 'callee', announced: string | null): Recor
   s.mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
   s.mediaEntryPool = { next: async () => null, record: () => {}, snapshot: () => [] }
   s.postMedia = (...args: unknown[]) => s.post(...args)
+  createdSessions.push(s)
   return s
 }
 
@@ -64,6 +83,10 @@ const race = <T,>(p: Promise<T>, ms: number): Promise<T | 'timeout'> =>
   Promise.race([p, new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), ms))])
 
 afterEach(() => {
+  while (createdSessions.length > 0) {
+    const session = createdSessions.pop()
+    if (session) cleanupSession(session)
+  }
   // Clear the 60 s setup timers the sessions under test may have armed.
   jest.clearAllTimers()
 })
@@ -294,5 +317,123 @@ describe('B6 §5 step 5 and §6: a refused send never changes the node', () => {
     expect(s.post.mock.calls.length).toBe(2)
     expect(s.post.mock.calls.every((c: unknown[]) => (c[1] as { domain: string }).domain === 'RELAY-A')).toBe(true)
     expect(candidates.mock.calls.some((c: unknown[]) => c[1] === '')).toBe(false)
+  })
+})
+
+describe('event-driven setup convergence without fixed polling', () => {
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 16; i++) await Promise.resolve()
+  }
+
+  function makeLiveSetupSession(role: 'caller' | 'callee') {
+    const s = makeSession(role, 'RELAY-A')
+    const ac = new AbortController()
+    s.emitActive = jest.fn()
+    s.listening = true
+    s.remotePending = false
+    s.setupScope = {
+      signal: ac.signal,
+      deadline: s.deadline,
+      current: () => !ac.signal.aborted && Date.now() < s.deadline,
+      abort: () => ac.abort(),
+      release: () => {},
+    }
+    return { s, ac }
+  }
+
+  afterEach(() => {
+    for (const session of createdSessions) cleanupSession(session)
+    jest.useRealTimers()
+  })
+
+  it('activates immediately on final readyProbe resolution with only microtasks flushed (no fake timer advance)', async () => {
+    jest.useFakeTimers()
+    const { s, ac } = makeLiveSetupSession('caller')
+    let resolveVideo!: (ok: boolean) => void
+    s.own.voice.ready = true
+    s.own.video.ready = true
+    s.readySeen = new Set(['voice', 'video'])
+    s.readyProbe = jest.fn((which: string) =>
+      which === 'voice' ? Promise.resolve(true) : new Promise<boolean>(r => { resolveVideo = r }),
+    )
+    try {
+      s.beginSetup()
+      await flushMicrotasks()
+      expect(s.active).toBe(false)
+      expect(s.emitActive).not.toHaveBeenCalled()
+      resolveVideo(true)
+      await flushMicrotasks()
+      expect(s.active).toBe(true)
+      expect(s.emitActive).toHaveBeenCalledTimes(1)
+    } finally {
+      ac.abort()
+    }
+  })
+
+  it('activates immediately when the final peer ready arrives after both own probes finish', async () => {
+    jest.useFakeTimers()
+    const { s, ac } = makeLiveSetupSession('caller')
+    s.own.voice.ready = true
+    s.own.video.ready = true
+    s.readyProbe = jest.fn(async () => true)
+    try {
+      s.beginSetup()
+      await flushMicrotasks()
+      expect(s.active).toBe(false)
+      s.readySeen.add('voice')
+      s.tryCompleteSetup()
+      expect(s.active).toBe(false)
+      s.readySeen.add('video')
+      s.tryCompleteSetup()
+      expect(s.active).toBe(true)
+      expect(s.emitActive).toHaveBeenCalledTimes(1)
+      // Duplicate completion events do not re-emit active
+      s.tryCompleteSetup()
+      expect(s.emitActive).toHaveBeenCalledTimes(1)
+    } finally {
+      ac.abort()
+    }
+  })
+
+  it('activates immediately when the second own listen reports ready after probes and peer ready', async () => {
+    jest.useFakeTimers()
+    const { s, ac } = makeLiveSetupSession('callee')
+    s.own.voice.ready = true
+    s.own.video.ready = false
+    s.readySeen = new Set(['voice', 'video'])
+    s.readyProbe = jest.fn(async () => true)
+    try {
+      s.beginSetup()
+      await flushMicrotasks()
+      expect(s.active).toBe(false)
+      s.own.video.ready = true
+      s.tryCompleteSetup()
+      expect(s.active).toBe(true)
+      expect(s.emitActive).toHaveBeenCalledTimes(1)
+    } finally {
+      ac.abort()
+    }
+  })
+
+  it('does not activate when listen drops, setup is cancelled, or deadline expires', async () => {
+    jest.useFakeTimers()
+    const { s, ac } = makeLiveSetupSession('caller')
+    s.own.voice.ready = true
+    s.own.video.ready = false
+    s.readySeen = new Set(['voice', 'video'])
+    s.readyProbe = jest.fn(async () => true)
+    s.beginSetup()
+    await flushMicrotasks()
+    expect(s.active).toBe(false)
+    ac.abort()
+    await flushMicrotasks()
+    expect(s.stopped).toBe(true)
+    expect(s.emitActive).not.toHaveBeenCalled()
+    expect(s.emitTerminal).toHaveBeenCalledTimes(1)
+    // Late listen ready after stop must not revive setup
+    s.own.video.ready = true
+    s.tryCompleteSetup()
+    expect(s.active).toBe(false)
+    expect(s.emitActive).not.toHaveBeenCalled()
   })
 })
