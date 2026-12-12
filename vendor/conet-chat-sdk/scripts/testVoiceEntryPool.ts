@@ -171,6 +171,29 @@ function realPostSession(snapshotEntries: any[], poolEntries = [realEntry]) {
 }
 
 {
+	// A missing session is frame-local and does not disqualify the real entry.
+	const h = realPostSession([realEntry, realEntryB, realRelay], [realEntry, realEntryB])
+	const posted: string[] = []
+	const originalFetch = globalThis.fetch
+	globalThis.fetch = (async (url: RequestInfo | URL) => {
+		const domain = new URL(String(url)).hostname.split('.')[0]
+		posted.push(domain)
+		return domain === realEntry.domain
+			? new Response(JSON.stringify({ ok: false, error: 'target_voice_session_not_found' }), { status: 200 })
+			: new Response(JSON.stringify({ ok: true }), { status: 200 })
+	}) as typeof fetch
+	try {
+		const result = await VoiceV4Session.prototype['postMedia'].call(
+			h.session, innerArmor, realRelay, h.scope, h.snapshot, false,
+		)
+		assert.deepEqual(posted, [realEntry.domain], 'a missing session ends the frame after one real entry request')
+		assert.equal(result, 'missing')
+		assert.ok(h.session.mediaEntryPool.snapshot().some((entry: any) => entry.domain === realEntry.domain),
+			'a missing session does not disqualify the real entry')
+	} finally { globalThis.fetch = originalFetch }
+}
+
+{
 	// A frame with one successful alternate makes three repeated failures attributable and evicts the entry.
 	const h = realPostSession([realEntry, realEntryB, realRelay], [realEntry, realEntryB])
 	const originalFetch = globalThis.fetch
