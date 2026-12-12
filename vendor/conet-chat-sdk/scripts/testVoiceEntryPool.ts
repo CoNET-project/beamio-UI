@@ -106,6 +106,29 @@ const acceptedOutcome = () => ({
 }
 
 {
+	// C1a: an entry that is no longer eligible is removed without a transport strike.
+	const h = mediaHarness([
+		{ domain: 'entry-a', result: acceptedOutcome() },
+		{ domain: 'entry-b', result: acceptedOutcome() },
+	])
+	h.session.eligible = (_snapshot: unknown, entry: { domain: string }) => entry.domain !== 'entry-a'
+	assert.equal(await VoiceV4Session.prototype.postMedia.call(h.session, 'packet', h.relay,
+		h.scope, h.snapshot, false), 'accepted')
+	assert.deepEqual(h.posts, ['entry-b'], 'ineligible candidates are never posted')
+	assert.deepEqual(h.records.filter(args => args[0] === 'disqualify' || args[0] === 'entry-a'), [['disqualify', 'entry-a']],
+		'disqualification does not record a transport failure')
+
+	const staleDuringWrap = mediaHarness([
+		{ domain: 'entry-a', result: { ...acceptedOutcome(), delivery: 'retry', entryIneligible: true } },
+		{ domain: 'entry-b', result: acceptedOutcome() },
+	])
+	assert.equal(await VoiceV4Session.prototype.postMedia.call(staleDuringWrap.session, 'packet', staleDuringWrap.relay,
+		staleDuringWrap.scope, staleDuringWrap.snapshot, false), 'accepted')
+	assert.deepEqual(staleDuringWrap.records.filter(args => args[0] === 'disqualify' || args[0] === 'entry-a'),
+		[['disqualify', 'entry-a']])
+}
+
+{
 	// Warm-up: every entry carries frames until each can be measured.
 	const entries = ['a', 'b', 'c', 'd', 'e', 'f']
 	assert.deepEqual(entryLatencyBand(entries, ms([]), n([]), 0), entries)

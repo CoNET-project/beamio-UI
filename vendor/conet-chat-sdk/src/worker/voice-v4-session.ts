@@ -479,7 +479,7 @@ export class VoiceV4Session {
       if (!entry) break
       tried.add(entry.domain)
       if (!this.eligible(snapshot, entry)) {
-        this.mediaEntryPool.record(entry.domain, 0, false)
+        this.mediaEntryPool.disqualify(entry.domain)
         continue
       }
       const remaining = scope.deadline - Date.now()
@@ -488,7 +488,7 @@ export class VoiceV4Session {
       const attemptTimeout = mediaFrameBudget ? Math.min(mediaAttemptTimeout, remaining) : undefined
       const result = await this.postViaEntry(inner, entry, relay, scope, snapshot, attemptTimeout)
       if (result.entryIneligible) {
-        this.mediaEntryPool.record(entry.domain, 0, false)
+        this.mediaEntryPool.disqualify(entry.domain)
         continue
       }
       if (result.delivery === 'accepted') {
