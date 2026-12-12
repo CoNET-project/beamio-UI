@@ -552,7 +552,10 @@ export class VoiceV4Session {
     let gotResponse = false
     try {
       const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
-      if (!attempt.current() || !this.eligible(snapshot, entry)) {
+      if (!attempt.current()) {
+        return { delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: true }
+      }
+      if (!this.eligible(snapshot, entry)) {
         return { delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: false, entryIneligible: true }
       }
       if (!this.eligible(snapshot, relay)) return { delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: false }

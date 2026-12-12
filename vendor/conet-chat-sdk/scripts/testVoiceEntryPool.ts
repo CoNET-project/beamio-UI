@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createMessage, encrypt, generateKey, readKey } from 'openpgp'
 import {
 	ENTRY_BAND_PROBE_EVERY,
 	ENTRY_FALLBACK_MIN_AVAILABLE,
@@ -10,6 +11,7 @@ import {
 	entryLatencyBand,
 	pickFromBand,
 } from '../src/voice-entry-pool.ts'
+import { armorToString } from '../src/envelope.ts'
 import { VoiceV4Session } from '../src/worker/voice-v4-session.ts'
 
 const ms = (pairs: Array<[string, number]>) => new Map(pairs)
@@ -44,6 +46,64 @@ const transportOutcome = (httpStatus: number | null, gotResponse: boolean) => ({
 const acceptedOutcome = () => ({
 	delivery: 'accepted', httpStatus: 200, gotResponse: true, businessError: null, transportFailure: false,
 })
+
+const routeKey = await generateKey({ type: 'ecc', curve: 'curve25519Legacy' as never, userIDs: [{ name: 'entry-route' }] })
+const innerKey = await generateKey({ type: 'ecc', curve: 'curve25519Legacy' as never, userIDs: [{ name: 'inner-route' }] })
+const innerArmor = await armorToString(await encrypt({
+	message: await createMessage({ text: 'synthetic voice post' }),
+	encryptionKeys: await readKey({ armoredKey: innerKey.publicKey }),
+}))
+const realEntry = { domain: 'entry-a', armoredPublicKey: routeKey.publicKey } as any
+const realRelay = { domain: 'relay-a', armoredPublicKey: innerKey.publicKey } as any
+
+function realPostSession(snapshotEntries: any[], poolEntries = [realEntry]) {
+	const snapshot = { entries: snapshotEntries, blockNumber: 1, blockHash: '0x', revoked: new AbortController().signal }
+	const session = Object.create(VoiceV4Session.prototype) as Record<string, any>
+	session.excludedDomains = new Set()
+	session.mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
+	session.mediaEntryPool = new VoiceEntryPool(async (count, exclude) =>
+		poolEntries.filter(entry => !exclude.has(entry.domain)).slice(0, count), () => 0)
+	const scope = { signal: new AbortController().signal, deadline: Date.now() + 30_000, current: () => true }
+	return { session, snapshot, scope }
+}
+
+{
+	// The post wrap can outlive its attempt budget while the entry remains eligible.
+	let wrapped = false
+	const entry = { domain: realEntry.domain, get armoredPublicKey() {
+		wrapped = true
+		return routeKey.publicKey
+	} }
+	const h = realPostSession([entry, realRelay], [entry])
+	await h.session.mediaEntryPool.next(new Set([realRelay.domain]))
+	const originalNow = Date.now
+	Date.now = () => originalNow() + (wrapped ? 1_001 : 0)
+	let result: any
+	try {
+		result = await VoiceV4Session.prototype['postViaEntry'].call(
+			h.session, innerArmor, entry, realRelay, h.scope, h.snapshot, 1_000,
+		)
+	} finally { Date.now = originalNow }
+	assert.equal(result.delivery, 'retry')
+	assert.equal(result.transportFailure, true)
+	assert.equal(result.entryIneligible, undefined, 'budget expiry is not entry disqualification')
+	assert.ok(h.session.mediaEntryPool.snapshot().some((candidate: any) => candidate.domain === entry.domain),
+		'eligible entry remains in the real pool after budget expiry')
+}
+
+{
+	// An entry already removed from the route snapshot gets an ineligible outcome and is disqualified.
+	const h = realPostSession([realEntry, realRelay])
+	await h.session.mediaEntryPool.next(new Set([realRelay.domain]))
+	h.snapshot.entries = [realRelay]
+	const result = await VoiceV4Session.prototype['postViaEntry'].call(
+		h.session, innerArmor, realEntry, realRelay, h.scope, h.snapshot,
+	)
+	assert.equal(result.entryIneligible, true, 'post outcome identifies an entry missing from the route snapshot')
+	await VoiceV4Session.prototype['postMedia'].call(h.session, innerArmor, realRelay, h.scope, h.snapshot, false)
+	assert.equal(h.session.mediaEntryPool.snapshot().some((entry: any) => entry.domain === realEntry.domain), false,
+		'entry missing from the route snapshot is disqualified from the real pool')
+}
 
 {
 	// C1a: transport failures are settled at frame end with the frame-wide success bit.
