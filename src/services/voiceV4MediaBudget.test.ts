@@ -124,7 +124,7 @@ async function waitForFetchCount(fetch: jest.Mock, count: number) {
 function mediaMissingResponse() {
 	return {
 		ok: true, redirected: false, status: 200,
-		text: async () => JSON.stringify({ ok: false, error: 'target_voice_session_not_found' }),
+		text: async () => JSON.stringify({ ok: false, error: 'pool_full' }),
 	} as unknown as Response
 }
 
