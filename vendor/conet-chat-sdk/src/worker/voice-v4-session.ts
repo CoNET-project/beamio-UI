@@ -7,9 +7,10 @@ import { openVoiceV4Blob, sealVoiceV4Chunk, VoiceV4ReceiveWindow, forgetVoiceV4N
 import { buildPostBody, encryptOpaqueVoiceCommand, encryptVoiceChunkLiteral, wrapArmorToEntryRoute } from '../envelope.js'
 import { conetNodeUrl, mailboxDomainsFor, normalizeArmoredKey, pickVoiceV4Nodes } from '../nodes.js'
 import { VoiceEntryPool } from '../voice-entry-pool.js'
+import { voicePayText } from '../voice-v3.js'
 
 type Kind = 'voice' | 'video'
-type Own = { wire: VoiceV4RuntimeChannel; signedRelays: NodeInfo[]; relay: NodeInfo; abort: AbortController; ready: boolean; window: VoiceV4ReceiveWindow; lastControl: number; listenedRelay: NodeInfo | null }
+type Own = { wire: VoiceV4RuntimeChannel; signedRelays: NodeInfo[]; relay: NodeInfo; abort: AbortController; ready: boolean; window: VoiceV4ReceiveWindow; lastControl: number; listenedRelay: NodeInfo | null; videoListenReadyAtMs: number; lastValidVideoChunkAtMs: number }
 type Remote = { sid: string; key: Uint8Array; wk: Uint8Array; relay: NodeInfo | null; seq: number; controlSeq: number }
 type ReadyAnnounce = { voiceRelay: string; videoRelay: string; seq: number }
 const controlText = (v: { type: string; callId: string; sessionId: string; from: string; at: number; seq: number }) =>
@@ -171,6 +172,8 @@ export class VoiceV4Session {
   private readonly mediaEntryPool: VoiceEntryPool<NodeInfo>
   /** Read-only media counters for page diagnostics (M-1); no bridge / QA hooks. */
   private readonly mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
+  /** A single in-flight recovery is allowed for the existing video channel. */
+  private videoRecovery: Promise<void> | null = null
 
   constructor(
     readonly cfg: VoiceCallV4Config,
@@ -201,7 +204,8 @@ export class VoiceV4Session {
       const relay = announced ? signedRelays.find(n => n.domain.toLowerCase() === announced) : signedRelays[0]
       if (!relay) throw new Error('no_signed_v4_relay')
       return { wire, signedRelays, relay, abort:new AbortController(), ready:false,
-        window:new VoiceV4ReceiveWindow(), lastControl:0, listenedRelay:null }
+        window:new VoiceV4ReceiveWindow(), lastControl:0, listenedRelay:null,
+        videoListenReadyAtMs:0, lastValidVideoChunkAtMs:0 }
     }
     this.own = { voice:pick(cfg.own.voice), video:pick(cfg.own.video) }
     const remote = (c: VoiceCallV4Config['remote']['voice']): Remote => {
@@ -618,7 +622,8 @@ export class VoiceV4Session {
     for (const relay of signedRelays) {
       const command = channel.wire.listens[relay.domain]
       if (!scope.current()) return false
-      if (command?.sessionId !== channel.wire.sid || Math.abs(Date.now() - command.timestamp * 1000) > 60_000) continue
+      const recoveringVideo = which === 'video' && this.active && this.videoRecovery !== null
+      if (command?.sessionId !== channel.wire.sid || (!recoveringVideo && Math.abs(Date.now() - command.timestamp * 1000) > 60_000)) continue
       if (!this.eligible(snapshot, relay)) continue
       let inner: string
       try { inner = await within(scope.signal, () => encryptOpaqueVoiceCommand(command, relay.armoredPublicKey)) }
@@ -665,6 +670,7 @@ export class VoiceV4Session {
     const stream = new AbortController()
     channel.abort.abort()
     channel.abort = stream
+    channel.ready = false
     channel.relay = relay
     const attempt = budget(scope.signal, Math.min(scope.deadline, Date.now() + transportTimeout), stream)
     let ready = false
@@ -685,7 +691,7 @@ export class VoiceV4Session {
       const ok = await within(attempt.signal, () => new Promise<boolean>(resolve => {
         void this.readSse(which, body, stream, attempt, (done, refusal) => {
           // A listen answered voice_temp_reused ends the setup at once.
-          if (refusal === 'voice_temp_reused') this.failSetup('connection_lost')
+          if (refusal === 'voice_temp_reused' && !this.active) this.failSetup('connection_lost')
           resolve(done)
         }).catch(() => resolve(false))
       }))
@@ -723,6 +729,7 @@ export class VoiceV4Session {
             if (!channel.ready && opening.current() && frame.type === 'voice_ready' && frame.ok === true &&
                 frame.listen === 3 && frame.v === 2 && frame.sessionId === channel.wire.sid) {
               channel.ready = true
+              if (which === 'video') channel.videoListenReadyAtMs = Date.now()
               ready(true)
             } else if (channel.ready && frame.t === 'c' && typeof frame.d === 'string') {
               void this.receive(which, frame.d, stream)
@@ -860,14 +867,63 @@ export class VoiceV4Session {
         this.terminate('authenticated_peer_end')
         return
       }
+      if (opened.kind===1 && which==='video') own.lastValidVideoChunkAtMs=Date.now()
+      const recoverVideo = which==='video' && this.shouldRecoverVideoListen(control)
       const payload=await aesEncryptV1(this.uiKey,opened.data)
       if (!this.ownsStream(own, stream)) return
       this.emit({type:'voice_frame_v1',callId:this.cfg.callId,sessionId:this.remote.voice.sid,seq:opened.seq,
         timestamp:opened.captureMs,payload,
         ...(opened.kind===1?{mediaKind:'video'}:{})} as VoiceFrame)
+      if (recoverVideo) this.startVideoListenRecovery()
     } catch {
       // M-1: authentication or malformed frame.
       this.mediaStats.rxDecryptFail += 1
+    }
+  }
+
+  /** A valid authenticated enable control can repair a video listen stalled for at least 100 s. */
+  private shouldRecoverVideoListen(control: unknown, now = Date.now()): boolean {
+    if (!this.active || !control || typeof control !== 'object' || Array.isArray(control)) return false
+    const c = control as Record<string, unknown>
+    const own = this.own.video
+    if (c.type !== 'voice_video_enable_v1' || c.callId !== this.cfg.callId || c.sessionId !== this.cfg.sessionId ||
+        own.videoListenReadyAtMs <= 0) return false
+    const lastProgress = Math.max(own.videoListenReadyAtMs, own.lastValidVideoChunkAtMs)
+    return now - lastProgress >= 100_000
+  }
+
+  private startVideoListenRecovery(): void {
+    if (this.videoRecovery || !this.active || this.stopped) return
+    this.videoRecovery = this.recoverVideoListen().finally(() => { this.videoRecovery = null })
+  }
+
+  /** Re-listen on the already selected relay with the same sid and a fresh 48 h payment authorization. */
+  private async recoverVideoListen(): Promise<void> {
+    const channel = this.own.video
+    const relay = channel.relay
+    if (!relay || !this.active || this.stopped) return
+    const command = channel.wire.listens[relay.domain]
+    if (!command || command.sessionId !== channel.wire.sid || command.pay.payer.toLowerCase() !== this.cfg.self.toLowerCase()) return
+    // Stop the stalled SSE immediately while retaining this channel's in-memory listen handle.
+    channel.abort.abort()
+    channel.ready = false
+    try {
+      const notAfter = Math.floor(Date.now() / 1000) + 172_500
+      const sig = await this.sign(voicePayText(command.temp, notAfter, command.pay.maxBytes, command.pay.maxSeconds))
+      if (!this.active || this.stopped || channel.relay !== relay || channel.wire.sid !== command.sessionId) return
+      channel.wire.listens[relay.domain] = { ...command, pay: { ...command.pay, notAfter, sig } }
+    } catch { return }
+    let retry = 0
+    while (this.active && !this.stopped) {
+      const snapshot = this.routeSnapshot
+      const scope = budget(this.lifetime.signal, Date.now() + transportTimeout, undefined, snapshot.revoked)
+      let opened = false
+      try { opened = await this.openRound('video', scope, snapshot) }
+      finally { scope.release() }
+      if (opened || !this.active || this.stopped) return
+      const waitScope = budget(this.lifetime.signal, Date.now() + 8000)
+      try { await delay(Math.min(8000, 1000 * 2 ** retry++), waitScope) }
+      finally { waitScope.release() }
     }
   }
   async send(frame:Record<string,unknown>):Promise<boolean> {

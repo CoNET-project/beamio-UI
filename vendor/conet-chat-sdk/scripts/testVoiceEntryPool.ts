@@ -129,6 +129,72 @@ const acceptedOutcome = () => ({
 }
 
 {
+	// C6: only a matching enable control after 100 s without video progress starts recovery.
+	const session = Object.create(VoiceV4Session.prototype) as Record<string, any>
+	const relay = { domain: 'VIDEO-RELAY' }
+	const videoAbort = new AbortController()
+	const voiceAbort = new AbortController()
+	const videoWindow = { marker: 'video-window' }
+	const voiceWindow = { marker: 'voice-window' }
+	const voiceRelay = { domain: 'VOICE-RELAY' }
+	const command = {
+		command: 'voice_listen', v: 3, sessionId: 'same-video-sid', wk: 'wk', temp: '0xTEMP', timestamp: 1,
+		tempSig: 'same-temp-signature', pay: { payer: '0xself', notAfter: 100, maxBytes: 0, maxSeconds: 0, sig: 'old-pay' },
+	}
+	const videoWire = { sid: 'same-video-sid', listens: { [relay.domain]: command } }
+	const voiceWire = { sid: 'same-voice-sid', listens: {} }
+	const own = {
+		video: { wire: videoWire, relay, abort: videoAbort, ready: false, window: videoWindow,
+			lastControl: 77, videoListenReadyAtMs: 1000, lastValidVideoChunkAtMs: 0 },
+		voice: { wire: voiceWire, relay: voiceRelay, abort: voiceAbort, ready: true, window: voiceWindow },
+	}
+	const scopeSignal = new AbortController()
+	session.own = own
+	session.cfg = { callId: 'call-id', sessionId: 'call-session-id', self: '0xself' }
+	session.active = true
+	session.stopped = false
+	session.lifetime = scopeSignal
+	session.routeSnapshot = { revoked: new AbortController().signal }
+	let signedText = ''
+	session.sign = async (text: string) => { signedText = text; return 'fresh-pay-signature' }
+	let openedKind = ''
+	session.openRound = async (kind: string) => { openedKind = kind; return true }
+	const shouldRecover = (control: Record<string, unknown>, now: number) =>
+		VoiceV4Session.prototype['shouldRecoverVideoListen'].call(session, control, now)
+	const validEnable = { type: 'voice_video_enable_v1', callId: 'call-id', sessionId: 'call-session-id' }
+	assert.equal(shouldRecover(validEnable, 100_999), false, 'does not recover before the 100 s threshold')
+	assert.equal(shouldRecover({ ...validEnable, sessionId: 'other-session' }, 101_000), false,
+		'rejects enable controls for another session')
+	assert.equal(shouldRecover({ ...validEnable, callId: 'other-call' }, 101_000), false,
+		'rejects enable controls for another call')
+	assert.equal(shouldRecover({ ...validEnable, type: 'voice_video_disable_v1' }, 101_000), false,
+		'disable does not start recovery')
+	assert.equal(shouldRecover(validEnable, 101_000), true, 'matching authenticated enable after 100 s starts recovery')
+	VoiceV4Session.prototype['startVideoListenRecovery'].call(session)
+	VoiceV4Session.prototype['startVideoListenRecovery'].call(session)
+	await session.videoRecovery
+	assert.equal(openedKind, 'video', 'reopens only the video channel')
+	assert.match(signedText, /^conet\.voice\.sse\.pay\.v3\ntemp=0xtemp\nnotAfter=\d+\nmaxBytes=0\nmaxSeconds=0$/)
+	const signedNotAfter = Number(/\nnotAfter=(\d+)\n/.exec(signedText)?.[1])
+	assert.ok(signedNotAfter >= Math.floor(Date.now() / 1000) + 172_499 &&
+		signedNotAfter <= Math.floor(Date.now() / 1000) + 172_500, 'uses the P13 48 h minus 300 s expiry')
+	assert.equal(videoWire.sid, 'same-video-sid', 'keeps the existing video session id')
+	assert.equal(videoWire.listens[relay.domain].sessionId, 'same-video-sid')
+	assert.equal(videoWire.listens[relay.domain].tempSig, 'same-temp-signature', 'keeps the existing temporary listen signature')
+	assert.equal(videoWire.listens[relay.domain].pay.sig, 'fresh-pay-signature', 're-signs the payment authorization')
+	assert.equal(own.video.relay, relay, 'keeps the selected video relay')
+	assert.equal(own.video.abort, videoAbort, 'keeps the existing video listen handle')
+	assert.equal(videoAbort.signal.aborted, true, 'interrupts the stalled video SSE before re-listening')
+	assert.equal(own.video.ready, false, 'marks the stalled video stream unready')
+	assert.equal(own.video.window, videoWindow, 'preserves the video replay window')
+	assert.equal(own.video.lastControl, 77, 'preserves the video control sequence')
+	assert.equal(own.voice.wire.sid, 'same-voice-sid')
+	assert.equal(own.voice.relay, voiceRelay)
+	assert.equal(own.voice.abort, voiceAbort, 'leaves the audio stream untouched')
+	assert.equal(own.voice.window, voiceWindow)
+}
+
+{
 	// Warm-up: every entry carries frames until each can be measured.
 	const entries = ['a', 'b', 'c', 'd', 'e', 'f']
 	assert.deepEqual(entryLatencyBand(entries, ms([]), n([]), 0), entries)
