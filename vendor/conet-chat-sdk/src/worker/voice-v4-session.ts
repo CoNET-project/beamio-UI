@@ -47,6 +47,14 @@ const mediaAttemptTimeout = 1_500
 const mediaFrameTimeout = 2_000
 const mediaAttemptMinRemaining = 600
 type Delivery = 'accepted' | 'missing' | 'refused' | 'unavailable'
+type PostOutcome = {
+  delivery: Delivery | 'retry'
+  httpStatus: number | null
+  gotResponse: boolean
+  businessError: string | null
+  transportFailure: boolean
+  entryIneligible?: boolean
+}
 /** Relay answers whose outcome is unknown and retryable; only voice_temp_reused refuses outright. */
 const RETRYABLE_DELIVERY_ERRORS: ReadonlySet<string> = new Set([
   'unavailable', 'no_route', 'target_voice_session_closed', 'session_conflict', 'pool_full',
@@ -442,8 +450,8 @@ export class VoiceV4Session {
       const result = await this.postViaEntry(inner, entry, relay, scope, snapshot)
       // Soft 'retry' (RETRYABLE / transport) continues to the next entry; hard 'unavailable'
       // (unrecognized refusal) stops after this POST so signalling does not fan out.
-      if (result === 'retry') continue
-      return result
+      if (result.delivery === 'retry') continue
+      return result.delivery
     }
     return 'unavailable'
   }
@@ -457,6 +465,15 @@ export class VoiceV4Session {
   ): Promise<Delivery> {
     const tried = new Set<string>([relay.domain, ...this.excludedDomains])
     let outcome: Delivery = 'unavailable'
+    const pendingTransportFails: Array<Pick<PostOutcome, 'httpStatus' | 'gotResponse' | 'businessError'> & { domain: string }> = []
+    let frameHadSuccess = false
+    const settleTransportFails = () => {
+      for (const failure of pendingTransportFails) {
+        this.mediaEntryPool.record(failure.domain, 0, false, failure.httpStatus, failure.gotResponse,
+          failure.businessError, frameHadSuccess, Date.now())
+      }
+      pendingTransportFails.length = 0
+    }
     for (let wave = 0; wave < 3 && scope.current(); wave++) {
       const entry = await this.mediaEntryPool.next(tried)
       if (!entry) break
@@ -470,32 +487,46 @@ export class VoiceV4Session {
       const startedAt = Date.now()
       const attemptTimeout = mediaFrameBudget ? Math.min(mediaAttemptTimeout, remaining) : undefined
       const result = await this.postViaEntry(inner, entry, relay, scope, snapshot, attemptTimeout)
-      if (result === 'accepted') {
-        this.mediaEntryPool.record(entry.domain, Date.now() - startedAt, true)
-        this.mediaStats.txOk += 1
-        return result
-      }
-      if (result === 'refused') {
+      if (result.entryIneligible) {
         this.mediaEntryPool.record(entry.domain, 0, false)
-        this.mediaStats.txFail += 1
-        return result
-      }
-      if (result === 'missing') {
-        this.mediaEntryPool.record(entry.domain, Date.now() - startedAt, true)
-        outcome = result
         continue
       }
-      if (result === 'unavailable') {
-        // Hard stop: unrecognized refusal — do not burn further pool entries.
-        this.mediaEntryPool.record(entry.domain, 0, false)
-        this.mediaStats.txFail += 1
-        return 'unavailable'
+      if (result.delivery === 'accepted') {
+        frameHadSuccess = true
+        this.mediaEntryPool.record(entry.domain, Date.now() - startedAt, true)
+        this.mediaStats.txOk += 1
+        settleTransportFails()
+        return result.delivery
       }
-      // Soft retry (RETRYABLE / transport): count and try another entry.
-      this.mediaEntryPool.record(entry.domain, 0, false)
+      if (result.businessError) {
+        this.mediaEntryPool.record(entry.domain, 0, false, result.httpStatus, result.gotResponse,
+          result.businessError, false, Date.now())
+      }
+      if (result.delivery === 'refused') {
+        this.mediaStats.txFail += 1
+        settleTransportFails()
+        return result.delivery
+      }
+      if (result.delivery === 'missing') {
+        outcome = 'missing'
+        continue
+      }
+      if (result.delivery === 'unavailable') {
+        // Hard stop: unrecognized refusal — do not burn further pool entries.
+        this.mediaStats.txFail += 1
+        settleTransportFails()
+        return result.delivery
+      }
+      // Transport failures are settled only after the frame establishes whether a different
+      // entry succeeded. A 200 business response is never treated as an entry failure.
+      if (result.transportFailure) pendingTransportFails.push({
+        domain: entry.domain, httpStatus: result.httpStatus, gotResponse: result.gotResponse,
+        businessError: result.businessError,
+      })
       this.mediaStats.txRetry += 1
       outcome = 'unavailable'
     }
+    settleTransportFails()
     // Accepted / refused / hard unavailable already returned above; remaining waves end as missing or unavailable.
     this.mediaStats.txFail += 1
     return outcome
@@ -508,34 +539,47 @@ export class VoiceV4Session {
   private async postViaEntry(
     inner: string, entry: NodeInfo, relay: NodeInfo, scope: Budget, snapshot: RouteSnapshot,
     timeout = transportTimeout,
-  ): Promise<Delivery | 'retry'> {
+  ): Promise<PostOutcome> {
     const url = conetNodeUrl(entry.domain)
-    if (!url) return 'retry'
+    if (!url) return { delivery: 'retry', httpStatus: null, gotResponse: false, businessError: null, transportFailure: true }
     const attempt = budget(scope.signal, Math.min(scope.deadline, Date.now() + timeout))
+    let httpStatus: number | null = null
+    let gotResponse = false
     try {
       const armor = await within(attempt.signal, () => wrapArmorToEntryRoute(inner, entry.armoredPublicKey))
-      if (!attempt.current() || !this.eligible(snapshot, entry) || !this.eligible(snapshot, relay)) return 'retry'
+      if (!attempt.current() || !this.eligible(snapshot, entry)) {
+        return { delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: false, entryIneligible: true }
+      }
+      if (!this.eligible(snapshot, relay)) return { delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: false }
       const response = await within(attempt.signal, () => fetch(url, {
         method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(buildPostBody(armor)),
         referrerPolicy:'no-referrer', redirect:'error', signal:attempt.signal,
       }))
-      if (!attempt.current() || !response.ok || response.redirected) return 'retry'
-      const text = await within(attempt.signal, () => response.text())
-      if (!attempt.current() || !this.eligible(snapshot, relay)) return 'retry'
-      const body = JSON.parse(text) as { ok?: unknown; error?: unknown } | null
-      if (body?.ok === true) return 'accepted'
-      if (body?.ok === false && typeof body.error === 'string') {
-        if (RETRYABLE_DELIVERY_ERRORS.has(body.error)) return 'retry'
-        if (body.error === 'voice_temp_reused') return 'refused'
-        if (body.error === 'target_voice_session_not_found') return 'missing'
-        return 'unavailable'
+      gotResponse = true
+      httpStatus = response.status
+      if (!attempt.current() || !response.ok || response.redirected) {
+        return { delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: true }
       }
+      const text = await within(attempt.signal, () => response.text())
+      if (!attempt.current()) return { delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: true }
+      if (!this.eligible(snapshot, relay)) return { delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: false }
+      let body: { ok?: unknown; error?: unknown } | null
+      try { body = JSON.parse(text) as { ok?: unknown; error?: unknown } | null }
+      catch { return { delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: true } }
+      if (body?.ok === true) return { delivery: 'accepted', httpStatus, gotResponse, businessError: null, transportFailure: false }
+      if (body?.ok === false && typeof body.error === 'string') {
+        if (RETRYABLE_DELIVERY_ERRORS.has(body.error)) return { delivery: 'retry', httpStatus, gotResponse, businessError: body.error, transportFailure: false }
+        if (body.error === 'voice_temp_reused') return { delivery: 'refused', httpStatus, gotResponse, businessError: body.error, transportFailure: false }
+        if (body.error === 'target_voice_session_not_found') return { delivery: 'missing', httpStatus, gotResponse, businessError: body.error, transportFailure: false }
+        return { delivery: 'unavailable', httpStatus, gotResponse, businessError: body.error, transportFailure: false }
+      }
+      return { delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: true }
     } catch { /* Transport failure or malformed response: soft retry. */ }
     finally {
       attempt.abort()
       attempt.release()
     }
-    return 'retry'
+    return { delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: true }
   }
 
   /** M-1: read-only media counters + entry-pool snapshot (no bridge / QA hooks). */

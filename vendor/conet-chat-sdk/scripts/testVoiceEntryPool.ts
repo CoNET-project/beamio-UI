@@ -10,9 +10,84 @@ import {
 	entryLatencyBand,
 	pickFromBand,
 } from '../src/voice-entry-pool.ts'
+import { VoiceV4Session } from '../src/worker/voice-v4-session.ts'
 
 const ms = (pairs: Array<[string, number]>) => new Map(pairs)
 const n = (pairs: Array<[string, number]>) => new Map(pairs)
+
+function mediaHarness(outcomes: Array<{ domain: string; result: Record<string, unknown> }>) {
+	const records: unknown[][] = []
+	const posts: string[] = []
+	const session = Object.create(VoiceV4Session.prototype) as Record<string, any>
+	let next = 0
+	const entries = outcomes.map(({ domain }) => ({ domain, armoredPublicKey: `key:${domain}` }))
+	session.excludedDomains = new Set()
+	session.eligible = () => true
+	session.mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
+	session.mediaEntryPool = {
+		next: async () => entries[next++] ?? null,
+		record: (...args: unknown[]) => { records.push(args) },
+		disqualify: (domain: string) => { records.push(['disqualify', domain]) },
+	}
+	session.postViaEntry = async (_inner: string, entry: { domain: string }) => {
+		posts.push(entry.domain)
+		return outcomes.find(value => value.domain === entry.domain)!.result
+	}
+	const scope = { current: () => true, deadline: Date.now() + 10_000 }
+	const snapshot = { entries, blockNumber: 1, blockHash: '0x', revoked: new AbortController().signal }
+	return { session, records, posts, scope, snapshot, relay: { domain: 'relay' } }
+}
+
+const transportOutcome = (httpStatus: number | null, gotResponse: boolean) => ({
+	delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: true,
+})
+const acceptedOutcome = () => ({
+	delivery: 'accepted', httpStatus: 200, gotResponse: true, businessError: null, transportFailure: false,
+})
+
+{
+	// C1a: transport failures are settled at frame end with the frame-wide success bit.
+	for (const [name, status, gotResponse] of [
+		['empty 200', 200, true], ['non-JSON 200', 200, true], ['4xx', 404, true],
+		['5xx', 503, true], ['timeout', null, false], ['disconnect', null, false],
+	] as Array<[string, number | null, boolean]>) {
+		const h = mediaHarness([
+			{ domain: 'entry-a', result: transportOutcome(status, gotResponse) },
+			{ domain: 'entry-b', result: acceptedOutcome() },
+		])
+		const result = await VoiceV4Session.prototype.postMedia.call(
+			h.session, 'packet', h.relay, h.scope, h.snapshot, false,
+		)
+		assert.equal(result, 'accepted', `${name} retries to a working entry`)
+		assert.deepEqual(h.posts, ['entry-a', 'entry-b'], `${name} tries the alternate entry`)
+		const failure = h.records.find(args => args[0] === 'entry-a')!
+		assert.equal(failure.length, 8, `${name} records all C1a dimensions`)
+		assert.equal(failure[3], status)
+		assert.equal(failure[4], gotResponse)
+		assert.equal(failure[6], true, `${name} counts only because the same frame succeeded elsewhere`)
+	}
+
+	const allFailed = mediaHarness([
+		{ domain: 'entry-a', result: transportOutcome(500, true) },
+		{ domain: 'entry-b', result: transportOutcome(null, false) },
+		{ domain: 'entry-c', result: transportOutcome(200, true) },
+	])
+	await VoiceV4Session.prototype.postMedia.call(allFailed.session, 'packet', allFailed.relay,
+		allFailed.scope, allFailed.snapshot, false)
+	assert.equal(allFailed.records.length, 3)
+	assert.ok(allFailed.records.every(args => args.length === 8 && args[6] === false),
+		'all-failed frames cool entries without counting a transport strike')
+
+	const business = mediaHarness([
+		{ domain: 'entry-a', result: { delivery: 'retry', httpStatus: 200, gotResponse: true,
+			businessError: 'pool_full', transportFailure: false } },
+		{ domain: 'entry-b', result: acceptedOutcome() },
+	])
+	assert.equal(await VoiceV4Session.prototype.postMedia.call(business.session, 'packet', business.relay,
+		business.scope, business.snapshot, false), 'accepted')
+	assert.ok(business.records.some(args => args[0] === 'entry-a' && args[3] === 200 && args[4] === true &&
+		args[5] === 'pool_full' && args[6] === false), 'HTTP 200 business errors are recorded as business outcomes')
+}
 
 {
 	// Warm-up: every entry carries frames until each can be measured.
