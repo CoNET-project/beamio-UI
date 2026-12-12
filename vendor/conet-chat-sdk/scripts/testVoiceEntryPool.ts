@@ -48,12 +48,14 @@ const acceptedOutcome = () => ({
 })
 
 const routeKey = await generateKey({ type: 'ecc', curve: 'curve25519Legacy' as never, userIDs: [{ name: 'entry-route' }] })
+const secondRouteKey = await generateKey({ type: 'ecc', curve: 'curve25519Legacy' as never, userIDs: [{ name: 'entry-route-b' }] })
 const innerKey = await generateKey({ type: 'ecc', curve: 'curve25519Legacy' as never, userIDs: [{ name: 'inner-route' }] })
 const innerArmor = await armorToString(await encrypt({
 	message: await createMessage({ text: 'synthetic voice post' }),
 	encryptionKeys: await readKey({ armoredKey: innerKey.publicKey }),
 }))
 const realEntry = { domain: 'entry-a', armoredPublicKey: routeKey.publicKey } as any
+const realEntryB = { domain: 'entry-b', armoredPublicKey: secondRouteKey.publicKey } as any
 const realRelay = { domain: 'relay-a', armoredPublicKey: innerKey.publicKey } as any
 
 function realPostSession(snapshotEntries: any[], poolEntries = [realEntry]) {
@@ -126,6 +128,96 @@ function realPostSession(snapshotEntries: any[], poolEntries = [realEntry]) {
 		assert.equal(business.delivery, 'retry')
 		assert.equal(business.transportFailure, false)
 		assert.equal(business.businessError, 'pool_full')
+	} finally { globalThis.fetch = originalFetch }
+}
+
+{
+	// Real postViaEntry classification with the real VoiceEntryPool present on the session.
+	const cases = [
+		{ name: 'empty 200', fetch: async () => new Response('', { status: 200 }), status: 200, gotResponse: true, businessError: null },
+		{ name: 'non-JSON 200', fetch: async () => new Response('not-json', { status: 200 }), status: 200, gotResponse: true, businessError: null },
+		{ name: '4xx', fetch: async () => new Response('rejected', { status: 404 }), status: 404, gotResponse: true, businessError: null },
+		{ name: '5xx', fetch: async () => new Response('failed', { status: 503 }), status: 503, gotResponse: true, businessError: null },
+		{ name: 'disconnect', fetch: async () => { throw new Error('synthetic disconnect') }, status: null, gotResponse: false, businessError: null },
+		{ name: '200 business code', fetch: async () => new Response(JSON.stringify({ ok: false, error: 'pool_full' }), { status: 200 }), status: 200, gotResponse: true, businessError: 'pool_full' },
+	] as const
+	const h = realPostSession([realEntry, realRelay])
+	const originalFetch = globalThis.fetch
+	try {
+		for (const item of cases) {
+			globalThis.fetch = (async () => item.fetch()) as typeof fetch
+			const result = await VoiceV4Session.prototype['postViaEntry'].call(
+				h.session, innerArmor, realEntry, realRelay, h.scope, h.snapshot,
+			)
+			assert.equal(result.delivery, 'retry', `${item.name} remains retryable`)
+			assert.equal(result.httpStatus, item.status, `${item.name} status classification`)
+			assert.equal(result.gotResponse, item.gotResponse, `${item.name} response classification`)
+			assert.equal(result.businessError, item.businessError, `${item.name} business classification`)
+			assert.equal(result.transportFailure, item.name !== '200 business code', `${item.name} transport classification`)
+		}
+		globalThis.fetch = ((_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+			const fail = () => reject(new Error('synthetic timeout'))
+			if (init?.signal?.aborted) fail()
+			else init?.signal?.addEventListener('abort', fail, { once: true })
+		})) as typeof fetch
+		const timedOut = await VoiceV4Session.prototype['postViaEntry'].call(
+			h.session, innerArmor, realEntry, realRelay, h.scope, h.snapshot, 20,
+		)
+		assert.equal(timedOut.delivery, 'retry')
+		assert.equal(timedOut.httpStatus, null)
+		assert.equal(timedOut.gotResponse, false)
+		assert.equal(timedOut.transportFailure, true)
+	} finally { globalThis.fetch = originalFetch }
+}
+
+{
+	// A frame with one successful alternate makes three repeated failures attributable and evicts the entry.
+	const h = realPostSession([realEntry, realEntryB, realRelay], [realEntry, realEntryB])
+	const originalFetch = globalThis.fetch
+	try {
+		for (let frame = 1; frame <= ENTRY_TRANSPORT_FAIL_LIMIT; frame += 1) {
+			const posted: string[] = []
+			globalThis.fetch = (async (url: RequestInfo | URL) => {
+				const domain = new URL(String(url)).hostname.split('.')[0]
+				posted.push(domain)
+				return domain === realEntry.domain
+					? new Response('unavailable', { status: 503 })
+					: new Response(JSON.stringify({ ok: true }), { status: 200 })
+			}) as typeof fetch
+			const result = await VoiceV4Session.prototype['postMedia'].call(
+				h.session, innerArmor, realRelay, h.scope, h.snapshot, false,
+			)
+			assert.equal(result, 'accepted')
+			assert.deepEqual(posted, [realEntry.domain, realEntryB.domain])
+			if (frame < ENTRY_TRANSPORT_FAIL_LIMIT) {
+				assert.equal(h.session.mediaEntryPool.transportFailCounts.get(realEntry.domain), frame)
+			} else {
+				assert.equal(h.session.mediaEntryPool.snapshot().some((entry: any) => entry.domain === realEntry.domain), false)
+			}
+			if (frame < ENTRY_TRANSPORT_FAIL_LIMIT) await new Promise(resolve => setTimeout(resolve, ENTRY_TRANSPORT_COOLDOWN_MS + 25))
+		}
+		assert.equal(h.session.mediaEntryPool.snapshot().some((entry: any) => entry.domain === realEntry.domain), false,
+			'three attributable transport failures remove the entry from the real pool')
+	} finally { globalThis.fetch = originalFetch }
+}
+
+{
+	// An all-transport-failed frame cools its three real entries without recording strikes.
+	const entries = [realEntry, realEntryB, { domain: 'entry-c', armoredPublicKey: innerKey.publicKey }]
+	const h = realPostSession([...entries, realRelay], entries)
+	const originalFetch = globalThis.fetch
+	globalThis.fetch = (async () => new Response('unavailable', { status: 503 })) as typeof fetch
+	try {
+		const result = await VoiceV4Session.prototype['postMedia'].call(
+			h.session, innerArmor, realRelay, h.scope, h.snapshot, false,
+		)
+		assert.equal(result, 'unavailable')
+		for (const entry of entries) {
+			assert.equal(h.session.mediaEntryPool.transportFailCounts.get(entry.domain) ?? 0, 0)
+			const remaining = h.session.mediaEntryPool.coolUntilMs.get(entry.domain)! - Date.now()
+			assert.ok(remaining > 0 && remaining <= ENTRY_TRANSPORT_COOLDOWN_MS,
+				'all-failed frame applies only the three-second cooldown')
+		}
 	} finally { globalThis.fetch = originalFetch }
 }
 
