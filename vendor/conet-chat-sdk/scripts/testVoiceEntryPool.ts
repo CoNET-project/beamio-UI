@@ -106,6 +106,30 @@ function realPostSession(snapshotEntries: any[], poolEntries = [realEntry]) {
 }
 
 {
+	// Only a non-empty HTTP 200 business error is classified as a business outcome.
+	const h = realPostSession([realEntry, realRelay])
+	const originalFetch = globalThis.fetch
+	try {
+		for (const [status, error] of [[200, ''], [200, '   '], [201, 'pool_full']] as const) {
+			globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, error }), { status })) as typeof fetch
+			const result = await VoiceV4Session.prototype['postViaEntry'].call(
+				h.session, innerArmor, realEntry, realRelay, h.scope, h.snapshot,
+			)
+			assert.equal(result.delivery, 'retry', `${status} error ${JSON.stringify(error)} retries as transport`)
+			assert.equal(result.transportFailure, true)
+			assert.equal(result.businessError, null)
+		}
+		globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, error: 'pool_full' }), { status: 200 })) as typeof fetch
+		const business = await VoiceV4Session.prototype['postViaEntry'].call(
+			h.session, innerArmor, realEntry, realRelay, h.scope, h.snapshot,
+		)
+		assert.equal(business.delivery, 'retry')
+		assert.equal(business.transportFailure, false)
+		assert.equal(business.businessError, 'pool_full')
+	} finally { globalThis.fetch = originalFetch }
+}
+
+{
 	// C1a: transport failures are settled at frame end with the frame-wide success bit.
 	for (const [name, status, gotResponse] of [
 		['empty 200', 200, true], ['non-JSON 200', 200, true], ['4xx', 404, true],

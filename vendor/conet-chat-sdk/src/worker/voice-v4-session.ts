@@ -575,7 +575,7 @@ export class VoiceV4Session {
       try { body = JSON.parse(text) as { ok?: unknown; error?: unknown } | null }
       catch { return { delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: true } }
       if (body?.ok === true) return { delivery: 'accepted', httpStatus, gotResponse, businessError: null, transportFailure: false }
-      if (body?.ok === false && typeof body.error === 'string') {
+      if (httpStatus === 200 && body?.ok === false && typeof body.error === 'string' && body.error.trim().length > 0) {
         if (RETRYABLE_DELIVERY_ERRORS.has(body.error)) return { delivery: 'retry', httpStatus, gotResponse, businessError: body.error, transportFailure: false }
         if (body.error === 'voice_temp_reused') return { delivery: 'refused', httpStatus, gotResponse, businessError: body.error, transportFailure: false }
         if (body.error === 'target_voice_session_not_found') return { delivery: 'missing', httpStatus, gotResponse, businessError: body.error, transportFailure: false }
