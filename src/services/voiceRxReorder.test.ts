@@ -595,6 +595,19 @@ describe('L1 接收端联动', () => {
 })
 
 describe('A-2 回归：定时器重置与按帧超时', () => {
+  it('头洞到期锚定全局最早暂存帧，而非最低序号帧', () => {
+    const h = harness()
+    expect(h.buf.accept(0, 0)).toBe('released')
+    expect(h.buf.accept(5, 5)).toBe('held') // t=0
+    h.advance(300)
+    expect(h.buf.accept(2, 2)).toBe('held') // t=300; lower sequence, later arrival
+    h.advance(HOLD - 310)
+    expect(h.released).toEqual([0])
+    h.advance(10)
+    expect(h.released).toEqual([0, 2])
+    expect(h.buf.stats.skippedByTimeout).toBe(1)
+  })
+
   it('头洞补齐后重置定时器：后方新洞不被旧定时器提前杀掉', () => {
     const h = harness()
     h.buf.accept(1, 1)

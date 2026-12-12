@@ -200,6 +200,14 @@ export class VoiceRxReorderBuffer<T> {
     return min
   }
 
+  private earliestHeldAt(): number {
+    let earliest = Number.POSITIVE_INFINITY
+    for (const slot of this.held.values()) {
+      if (slot.arrivedAt < earliest) earliest = slot.arrivedAt
+    }
+    return earliest
+  }
+
   /**
    * Align the timeout to the earliest held frame's arrivedAt + holdMs.
    * Always clear and reschedule so a filled head gap does not leave a stale timer
@@ -211,10 +219,9 @@ export class VoiceRxReorderBuffer<T> {
       this.timer = null
     }
     if (this.held.size === 0 || this.next === null) return
-    const minHeld = this.minHeldKey()
-    const head = this.held.get(minHeld)
-    if (!head) return
-    const delay = Math.max(0, head.arrivedAt + this.holdMs - Date.now())
+    const earliestHeldAt = this.earliestHeldAt()
+    if (!Number.isFinite(earliestHeldAt)) return
+    const delay = Math.max(0, earliestHeldAt + this.holdMs - Date.now())
     this.timer = setTimeout(() => this.flushHeadGap(), delay)
   }
 
@@ -223,9 +230,9 @@ export class VoiceRxReorderBuffer<T> {
     this.timer = null
     if (this.held.size === 0 || this.next === null) return
     const minHeld = this.minHeldKey()
-    const head = this.held.get(minHeld)
-    if (!head) return
-    if (Date.now() < head.arrivedAt + this.holdMs) {
+    const earliestHeldAt = this.earliestHeldAt()
+    if (!Number.isFinite(earliestHeldAt)) return
+    if (Date.now() < earliestHeldAt + this.holdMs) {
       this.syncTimer()
       return
     }
