@@ -97,13 +97,24 @@ export const startVoiceMuteHeartbeat = (
 	onFrame: (payload: string) => Promise<void> | void,
 	isMuted: () => boolean,
 	intervalMs = VOICE_MUTE_HEARTBEAT_MS,
+	isActive?: () => boolean,
+	onDrop?: (stage: string) => void,
 ): (() => void) => {
 	let closed = false
 	const timer = setInterval(() => {
 		if (closed || !isMuted()) return
+		if (isActive && !isActive()) {
+			onDrop?.('heartbeat_inactive')
+			return
+		}
 		void encryptVoiceFrame(key, encodeShortestSilentVoiceFrame())
 			.then((payload) => {
-				if (!closed && isMuted()) return onFrame(payload)
+				if (closed || !isMuted()) return
+				if (isActive && !isActive()) {
+					onDrop?.('heartbeat_encrypt_inactive')
+					return
+				}
+				return onFrame(payload)
 			})
 			.catch(() => { /* a dropped frame must not stop the mute heartbeat */ })
 	}, intervalMs)
@@ -112,6 +123,70 @@ export const startVoiceMuteHeartbeat = (
 		closed = true
 		clearInterval(timer)
 	}
+}
+
+export type CapsBurstScheduleOptions = {
+	burstMs: readonly number[]
+	isTokenValid: () => boolean
+	isActive: () => boolean
+	subscribe: (listener: () => void) => () => void
+	onBurst: (delayMs: number) => void
+}
+
+/** Schedule a media-caps burst only after real active is confirmed, cancelling cleanly if the call ends or changes token. */
+export const scheduleCapsBurstOnActive = (options: CapsBurstScheduleOptions): (() => void) => {
+	let cancelled = false
+	let started = false
+	let unsubscribe: (() => void) | null = null
+	const timers: Array<ReturnType<typeof setTimeout>> = []
+
+	const cancel = () => {
+		if (cancelled) return
+		cancelled = true
+		if (unsubscribe) {
+			unsubscribe()
+			unsubscribe = null
+		}
+		while (timers.length > 0) {
+			const timer = timers.pop()
+			if (timer !== undefined) clearTimeout(timer)
+		}
+	}
+
+	const startBurst = () => {
+		if (cancelled || started) return
+		if (!options.isTokenValid()) {
+			cancel()
+			return
+		}
+		if (!options.isActive()) return
+		started = true
+		if (unsubscribe) {
+			unsubscribe()
+			unsubscribe = null
+		}
+		for (const delay of options.burstMs) {
+			if (delay <= 0) {
+				if (!cancelled && options.isTokenValid() && options.isActive()) options.onBurst(delay)
+			} else {
+				timers.push(setTimeout(() => {
+					if (cancelled || !options.isTokenValid() || !options.isActive()) return
+					options.onBurst(delay)
+				}, delay))
+			}
+		}
+	}
+
+	if (!options.isTokenValid()) {
+		cancelled = true
+		return cancel
+	}
+	if (options.isActive()) {
+		startBurst()
+	} else {
+		unsubscribe = options.subscribe(startBurst)
+	}
+	return cancel
 }
 
 const hasBpcmMagic = (bytes: Uint8Array): boolean => (
@@ -287,6 +362,8 @@ export const startVoiceCapture = async (
 	shared?: VoiceCaptureGraph,
 	onDiag?: (phase: string, detail: Record<string, unknown>) => void,
 	isMuted?: () => boolean,
+	isActive?: () => boolean,
+	onDrop?: (stage: string) => void,
 ): Promise<() => void> => {
 	const Ctor = audioContextCtor()
 	if (!Ctor && !shared) throw new Error('voice_media_recorder_unsupported')
@@ -317,6 +394,11 @@ export const startVoiceCapture = async (
 	}
 	const consume = (input: Float32Array) => {
 		if (closed || !input.length) return
+		if (isActive && !isActive()) {
+			pending = new Int16Array(0)
+			onDrop?.('capture_inactive')
+			return
+		}
 		if (isMuted?.()) {
 			pending = new Int16Array(0)
 			return
@@ -327,7 +409,13 @@ export const startVoiceCapture = async (
 			pending = pending.subarray(samplesPerFrame)
 			const copy = new Int16Array(frame)
 			void encryptVoiceFrame(key, encodePcmVoiceFrame(copy, VOICE_PCM_SAMPLE_RATE))
-				.then(onFrame)
+				.then((payload) => {
+					if (closed || (isActive && !isActive())) {
+						onDrop?.('capture_encrypt_inactive')
+						return
+					}
+					return onFrame(payload)
+				})
 				.catch(() => { /* a dropped frame must not stop the microphone */ })
 		}
 	}
