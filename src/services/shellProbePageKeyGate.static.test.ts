@@ -28,6 +28,6 @@ describe('the shell probe is not stopped by a page key', () => {
 
 	it('the browser probe keeps its page key path: the key is still passed to the probe functions', () => {
 		expect(tagRefresh).toContain('refreshPeerNativeWakeable(addr, route, key)')
-		expect(chatPage).toContain('refreshPeerNativeWakeable(addr, route, key)')
+		expect(chatPage).toMatch(/refreshPeerNativeWakeable\(\s*addr,\s*route,\s*key\b/)
 	})
 })

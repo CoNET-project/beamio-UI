@@ -36,4 +36,44 @@ describe('ChatHeaderIOS call button', () => {
     render(<ChatHeaderIOS {...base} online={false} nativeWakeable onCall={() => undefined} />)
     expect(byLabel('Start voice call').disabled).toBe(false)
   })
+  it('unknown presence (not confirmed false on both probes): keeps neutral unavailable title and never claims peer is offline', () => {
+    render(
+      <ChatHeaderIOS
+        {...base}
+        online={false}
+        nativeWakeable={false}
+        {...({ onlineConfirmed: false, nativeWakeableConfirmed: false } as Record<string, unknown>)}
+        onCall={() => undefined}
+      />,
+    )
+    const b = byLabel('Voice call unavailable')
+    expect(b.disabled).toBe(true)
+    expect(b.title).toBe('Voice call unavailable')
+  })
+  it('confirmed offline and not native-wakeable: shows explicit offline title', () => {
+    render(
+      <ChatHeaderIOS
+        {...base}
+        online={false}
+        nativeWakeable={false}
+        {...({ onlineConfirmed: true, nativeWakeableConfirmed: true } as Record<string, unknown>)}
+        onCall={() => undefined}
+      />,
+    )
+    const b = byLabel('Voice call unavailable')
+    expect(b.disabled).toBe(true)
+    expect(b.title).toBe('Voice call unavailable (peer offline and not native-wakeable)')
+  })
+  it('unknown online with confirmed wakeable true: keeps call button enabled', () => {
+    render(
+      <ChatHeaderIOS
+        {...base}
+        online={false}
+        nativeWakeable
+        {...({ onlineConfirmed: false, nativeWakeableConfirmed: true } as Record<string, unknown>)}
+        onCall={() => undefined}
+      />,
+    )
+    expect(byLabel('Start voice call').disabled).toBe(false)
+  })
 })
