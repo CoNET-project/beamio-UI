@@ -347,13 +347,18 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		try {
 			const verified = accept as unknown as V4Accept
 			const pre = preListen
-			if (!pre || !activeSessionKey) return null
+			if (ended || !pre || !activeSessionKey) return null
+			const [voiceRelay, videoRelay] = await Promise.all([
+				relayLabelOfArmor(verified.ev.relayArmor),
+				relayLabelOfArmor(verified.eV.relayArmor),
+			])
+			if (ended || activeSignal !== offer || preListen !== pre || !activeSessionKey || !voiceRelay || !videoRelay) return null
 			// The accept supplies only the callee's remote channels and receiving relays; the caller's own listens stay as pre-listened.
 			const cfg: VoiceCallV4Config = {v:4,callId:pre.callId,sessionId:pre.sessionId,setupDeadline:pre.setupDeadline,role:pre.role,
 				self:pre.self,peer:pre.peer,uiKey:pre.uiKey,own:pre.own,avoidRoutes:pre.avoidRoutes,
-				remote:{voice:{...verified.ev,relay:await relayLabelOfArmor(verified.ev.relayArmor) ?? undefined},
-					video:{...verified.eV,relay:await relayLabelOfArmor(verified.eV.relayArmor) ?? undefined}}}
-			if (activeSignal !== offer) return null
+				remote:{voice:{...verified.ev,relay:voiceRelay},
+					video:{...verified.eV,relay:videoRelay}}}
+			if (ended || activeSignal !== offer) return null
 			activeAccept=verified
 			if (!await startWorkerVoiceListen(cfg.own.voice.sid,cfg) || activeSignal !== offer) return null
 			return {sessionId:cfg.own.voice.sid,peerSessionId:verified.ev.sid}
