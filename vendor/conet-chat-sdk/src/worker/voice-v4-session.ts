@@ -943,17 +943,20 @@ export class VoiceV4Session {
   private async announce(ready: ReadyAnnounce): Promise<boolean> {
     // A pre-listen has no remote to announce into; such an announcement does not count as a ready.
     if (this.remotePending) return false
-    if (ready.seq <= this.announcedSeq) return true
+    if (ready.seq < this.announcedSeq) return false
     const invalid = (): false => {
       if (!this.active) { this.setupScope?.abort(); this.setupScope?.release() }
       return false
     }
     const sameLabel = (a: string, b: string) => !!a && a.toLowerCase() === b.toLowerCase()
     if (!sameLabel(this.remoteLabel.voice, ready.voiceRelay) || !sameLabel(this.remoteLabel.video, ready.videoRelay)) return invalid()
+    if (ready.seq === this.announcedSeq) return true
     let voice = this.remote.voice.relay ?? this.findRelay(this.remoteLabel.voice)
     let video = this.remote.video.relay ?? this.findRelay(this.remoteLabel.video)
     if ((!voice || !video) && this.setupScope?.current()) {
       await this.refresh(this.setupScope)
+      if (this.stopped || ready.seq < this.announcedSeq) return false
+      if (ready.seq === this.announcedSeq) return true
       voice = this.remote.voice.relay ?? this.findRelay(this.remoteLabel.voice)
       video = this.remote.video.relay ?? this.findRelay(this.remoteLabel.video)
     }
