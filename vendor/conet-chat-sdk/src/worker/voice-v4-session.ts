@@ -883,9 +883,13 @@ export class VoiceV4Session {
         const startScope = this.setupScope
         const decision = await this.announce(which, stream, opened.seq, control as ReadyAnnounce)
         if (decision.kind === 'ignore') return
+        if (startScope && !startScope.current()) {
+          if (!this.active && !this.stopped && this.setupScope === startScope) this.failSetup()
+          return
+        }
         if (!this.ownsStream(own, stream) || this.stopped || this.remotePending ||
             verifiedControlSeq === null || verifiedControlSeq <= own.lastControl ||
-            (startScope && (this.setupScope !== startScope || !startScope.current())) ||
+            (startScope && this.setupScope !== startScope) ||
             (decision.kind === 'adopt' && decision.seq <= this.announcedSeq) ||
             (decision.kind === 'same' && decision.seq < this.announcedSeq)) return
         if (!own.window.accept(opened.seq)) {
