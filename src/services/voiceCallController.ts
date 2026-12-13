@@ -337,7 +337,10 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		if (!V4_RELAY_INTEROP_READY || !offer || !offerV4SchemaOk(offer)) return null
 		if (!await verifyAcceptV4(accept, offer) || activeSignal !== offer) return null
 		// A1-1 / F7: infrastructure miss → F7. Closed-set (missing relayArmor) is silent — verifyAcceptV4 already drops it; defense in depth.
-		const relayOutcome = await classifyAcceptRelays(accept as unknown as V4Accept)
+		const relayOutcome = await classifyAcceptRelays(accept as unknown as V4Accept, undefined, {
+			ownMailboxArmor: getOwnMailboxRouteArmor() ?? '',
+			peerMailboxArmor: options.peerRoute ?? '',
+		})
 		if (relayOutcome === 'closed_set') return null
 		if (relayOutcome === 'infra_fail') {
 			if (activeSignal === offer) await failOnRelayCheck(offer)

@@ -51,7 +51,7 @@ import MinimizedVoiceCallWindow from "@/components/MinimizedVoiceCallWindow"
 import PhoneHistoryPage from "./pages/Phone"
 import BeamioInstallOnboarding from "@/components/launchPage"
 import Browser from "@/pages/Browser"
-import { initChat, recoverChatSigner, createInboundChatSession, makeMessage, sendMessage, resumeGossipListenOnForeground, pauseGossipListenOnBackground, prepareGossipListenResume, getGossipDeliveryAckContext, getKeysFromCoNETPGPSC, lookupRecipientRecord, emptySearchResultForAddress, rememberRecipientRoute } from "@/services/chat"
+import { initChat, recoverChatSigner, createInboundChatSession, makeMessage, sendMessage, resumeGossipListenOnForeground, pauseGossipListenOnBackground, prepareGossipListenResume, getGossipDeliveryAckContext, getKeysFromCoNETPGPSC, lookupRecipientRecord, emptySearchResultForAddress, rememberRecipientRoute, getOwnMailboxRouteArmor, getVerifiedOwnMailbox } from "@/services/chat"
 import {
 	parseChatDeliveryReceiptV1,
 	extractInboundSendId,
@@ -2622,7 +2622,16 @@ function AppShell() {
 				const binding = nativeVoiceV4Bridge.callerBinding()
 				if (binding) {
 					const privateKey = resolveSigningPrivateKeyArmor(profile) || ''
+					const verifiedOwn = getVerifiedOwnMailbox(corpusAccountOf(profile))
+					const ownRoute = getOwnMailboxRouteArmor()
+					const ownMailboxArmor = (typeof verifiedOwn?.routeArmor === 'string' && verifiedOwn.routeArmor.trim())
+						|| (typeof ownRoute === 'string' ? ownRoute.trim() : '')
+					const chats = Array.isArray(profile.chats) ? profile.chats : []
 					void (async () => {
+						const peerMaterial = binding.offer.to
+							? await resolvePeerVoiceMaterialAsync(chats, binding.offer.to, privateKey, { hostSigned: !privateKey, recordFirstPin: false })
+								.catch(() => ({ peerPgp: '', peerRoute: '' }))
+							: { peerPgp: '', peerRoute: '' }
 						const gate = await gateShellAcceptRelaysBeforeForward({
 							accept: protectedVoice as V4Accept,
 							offer: {
@@ -2632,11 +2641,15 @@ function AppShell() {
 								expiresAt: binding.offer.expiresAt,
 							},
 							privateKey,
-							chats: Array.isArray(profile.chats) ? profile.chats : [],
+							chats,
 							nodes: allNodesForVoiceDeclineRef.current || [],
 							callRows: null,
 							send: sendMessage,
 							resolvePeer: resolvePeerVoiceMaterialAsync,
+							mailboxes: {
+								ownMailboxArmor,
+								peerMailboxArmor: peerMaterial.peerRoute,
+							},
 							endLocalAsConnectionLost: () => {
 								const terminal = {
 									callId: binding.callId,
@@ -2856,7 +2869,17 @@ function AppShell() {
 								const row = (current.chats || []).find((item: chatData) => item.address?.toLowerCase() === callerEoa)
 								return resolveTrustedRoute({ address: callerEoa, chatData: row?.chatData }, lookupRecipientRecord)
 							},
-							checkRelays: () => offerRelaysAreInfrastructure(signal as never),
+							checkRelays: trust => {
+								const current = CoNET_Data?.profiles?.[0] || profilesForVoiceDeclineRef.current?.[0] || profile
+								const verifiedOwn = getVerifiedOwnMailbox(corpusAccountOf(current))
+								const ownRoute = getOwnMailboxRouteArmor()
+								const ownMailboxArmor = (typeof verifiedOwn?.routeArmor === 'string' && verifiedOwn.routeArmor.trim())
+									|| (typeof ownRoute === 'string' ? ownRoute.trim() : '')
+								return offerRelaysAreInfrastructure(signal as never, undefined, {
+									ownMailboxArmor,
+									peerMailboxArmor: trust.routersArmoreds,
+								})
+							},
 						}).then(async outcome => {
 							if (outcome.kind === 'settled' || outcome.kind === 'unconfirmed') return
 							if (outcome.kind === 'key_mismatch') {

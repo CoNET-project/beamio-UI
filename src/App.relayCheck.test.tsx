@@ -55,6 +55,7 @@ jest.mock('@/utils/recipientPublicKey', () => ({
 
 const mockSendCalls: unknown[][] = []
 let mockOnChatLine: ((raw: string) => void) | undefined
+let mockOwnMailboxRouteArmor = ''
 const mockMailboxAck = jest.fn()
 const mockHistoryAppend = jest.fn()
 const mockSetMessageCount = jest.fn()
@@ -210,6 +211,8 @@ jest.mock('@/services/chat', () => new Proxy({
 	dedupeChatsByAddress: (chats: unknown) => chats,
 	refreshChatRoutes: async () => undefined,
 	sendMessage: (...args: unknown[]) => { mockSendCalls.push(args); return Promise.resolve(true) },
+	getOwnMailboxRouteArmor: () => mockOwnMailboxRouteArmor,
+	getVerifiedOwnMailbox: () => (mockOwnMailboxRouteArmor ? { routeKeyID: '', routeArmor: mockOwnMailboxRouteArmor, verifiedAt: Date.now() } : null),
 	retryShellChatNow: () => undefined,
 }, { get: (t: any, k: string) => (k in t ? t[k] : mockDeepStub()) }), { virtual: true })
 jest.mock('@/services/voiceCallController', () => {
@@ -278,6 +281,7 @@ describe('App incoming offer relay key check (Item 3)', () => {
 	let savedFetch: typeof globalThis.fetch
 	beforeEach(() => {
 		mockSendCalls.length = 0
+		mockOwnMailboxRouteArmor = ''
 		mockTrustedRoute.mockClear()
 		mockTrustedRoute.mockResolvedValue({
 			ok: true,
@@ -369,6 +373,56 @@ describe('App incoming offer relay key check (Item 3)', () => {
 			expect(lookupIncomingVoiceOffer(callId, sessionId)).toBeNull()
 			expect(mockSendCalls).toHaveLength(0)
 			expect(mockRecord.profiles[0].phoneCalls).toEqual([])
+		} finally {
+			forgetIncomingVoiceOffer(callId, sessionId)
+			view.unmount()
+		}
+	})
+
+	test('offer relay matching peer mailbox armor is declined even when infra check returns true', async () => {
+		mockInfraCheck.mockResolvedValue(true)
+		mockTrustedRoute.mockResolvedValue({
+			ok: true,
+			publicArmored: 'PEER-PGP',
+			routersArmoreds: RELAYS[0],
+			fingerprint: 'fp',
+			refreshed: { ok: true, changed: false, publicArmored: 'PEER-PGP', routersArmoreds: RELAYS[0], fingerprint: 'fp', fingerprintChanged: false, encryptionFingerprint: 'enc' },
+		} as any)
+		const callId = 'f8'.repeat(16)
+		const sessionId = 'f9'.repeat(16)
+		const nowMs = Date.now()
+		const offer = await buildSignedOffer(callId, sessionId, nowMs)
+		const view = renderApp()
+		try {
+			await waitFor(() => expect(mockOnChatLine).toBeDefined())
+			await act(async () => { mockOnChatLine?.(await signedOfferLine(offer, nowMs + 10, 'h5'.repeat(16))) })
+			await waitFor(() => expect(mockSendCalls.length).toBe(1), { timeout: 4000 })
+			expect(lookupIncomingVoiceOffer(callId, sessionId)).toBeNull()
+			expect(rememberedRingingV4Offers(mockEoa, mockPeer)).toEqual([])
+			expect(mockRecord.profiles[0].phoneCalls.filter((c: any) => c.callId === callId && c.status === 'declined')).toHaveLength(1)
+			expect(JSON.parse(String(mockSendCalls[0][1]))).toMatchObject({ type: 'voice_call_reject_v1', reason: 'declined', callId, to: mockPeer })
+		} finally {
+			forgetIncomingVoiceOffer(callId, sessionId)
+			view.unmount()
+		}
+	})
+
+	test('offer relay matching own mailbox armor is declined even when infra check returns true', async () => {
+		mockInfraCheck.mockResolvedValue(true)
+		mockOwnMailboxRouteArmor = RELAYS[1]
+		const callId = 'fa'.repeat(16)
+		const sessionId = 'fb'.repeat(16)
+		const nowMs = Date.now()
+		const offer = await buildSignedOffer(callId, sessionId, nowMs)
+		const view = renderApp()
+		try {
+			await waitFor(() => expect(mockOnChatLine).toBeDefined())
+			await act(async () => { mockOnChatLine?.(await signedOfferLine(offer, nowMs + 10, 'h6'.repeat(16))) })
+			await waitFor(() => expect(mockSendCalls.length).toBe(1), { timeout: 4000 })
+			expect(lookupIncomingVoiceOffer(callId, sessionId)).toBeNull()
+			expect(rememberedRingingV4Offers(mockEoa, mockPeer)).toEqual([])
+			expect(mockRecord.profiles[0].phoneCalls.filter((c: any) => c.callId === callId && c.status === 'declined')).toHaveLength(1)
+			expect(JSON.parse(String(mockSendCalls[0][1]))).toMatchObject({ type: 'voice_call_reject_v1', reason: 'declined', callId, to: mockPeer })
 		} finally {
 			forgetIncomingVoiceOffer(callId, sessionId)
 			view.unmount()
