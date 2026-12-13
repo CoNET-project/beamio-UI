@@ -160,6 +160,8 @@ export class VoiceV4Session {
   private announcedSeq = 0
   /** B6 §5: phase B (own ready probes, peer readiness, 60 s deadline) starts once. */
   private setupStarted = false
+  private readyProbesDone = false
+  private setupAbortCleanup: (() => void) | null = null
   private setupTimer: ReturnType<typeof setTimeout> | null = null
   /** True while a caller pre-listen waits for the accept's remote material (attach). Absent or false = remote known. */
   private remotePending = false
@@ -310,20 +312,45 @@ export class VoiceV4Session {
     const scope = this.setupScope
     if (this.setupStarted || this.stopped || this.active || !scope || this.remotePending) return
     this.setupStarted = true
+    this.readyProbesDone = false
+    if (!scope.current()) {
+      this.failSetup()
+      return
+    }
+    const onAbort = () => {
+      // Defer via microtask so an explicit failSetup(cause) that aborts setupScope finishes terminate(cause) first.
+      void Promise.resolve().then(() => {
+        if (!this.stopped && !this.active && this.setupScope === scope) this.failSetup()
+      })
+    }
+    scope.signal.addEventListener('abort', onAbort, { once: true })
+    this.setupAbortCleanup = () => scope.signal.removeEventListener('abort', onAbort)
     void (async () => {
       const results = await Promise.all(channels.map(which => this.readyProbe(which, scope)))
-      if (!results.every(Boolean)) return this.failSetup()
-      while (scope.current()) {
-        if (this.transportReady() && this.readySeen.size === channels.length) return this.completeSetup(scope)
-        await delay(50, scope)
-      }
-      this.failSetup()
+      if (this.stopped || this.active || this.setupScope !== scope) return
+      if (!scope.current() || !results.every(Boolean)) return this.failSetup()
+      this.readyProbesDone = true
+      this.tryCompleteSetup()
     })().catch(() => this.failSetup())
+  }
+
+  private tryCompleteSetup(): void {
+    const scope = this.setupScope
+    if (this.stopped || this.active || this.remotePending || !this.readyProbesDone || !scope) return
+    if (!scope.current()) {
+      this.failSetup()
+      return
+    }
+    if (this.transportReady() && this.readySeen.size === channels.length) {
+      this.completeSetup(scope)
+    }
   }
 
   private completeSetup(scope: Budget): void {
     if (this.stopped || this.active) return
     if (this.setupTimer) { clearTimeout(this.setupTimer); this.setupTimer = null }
+    this.setupAbortCleanup?.()
+    this.setupAbortCleanup = null
     this.active = true
     this.watchdog = setInterval(() => {
       const now = Date.now()
@@ -727,6 +754,7 @@ export class VoiceV4Session {
                 frame.listen === 3 && frame.v === 2 && frame.sessionId === channel.wire.sid) {
               channel.ready = true
               ready(true)
+              this.tryCompleteSetup()
             } else if (channel.ready && frame.t === 'c' && typeof frame.d === 'string') {
               void this.receive(which, frame.d, stream)
             }
@@ -856,6 +884,7 @@ export class VoiceV4Session {
           this.readySeen.add(which)
           // B6 §5 step 4: the callee's own ready goes out only after the peer's first verified ready.
           this.beginSetup()
+          this.tryCompleteSetup()
         }
         return
       }
