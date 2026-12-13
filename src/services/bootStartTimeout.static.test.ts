@@ -47,8 +47,8 @@ describe('start path: every boot request is bounded', () => {
 
 	test('the AA ensure (API and CoNET RPC steps) is bounded', () => {
 		expect(aa).toMatch(/ensureAAForEOAOnConet\?eoa=\$\{encodeURIComponent\(eoa\)\}`, \{ signal: timeout\.signal \}/)
-		expect(aa).toMatch(/withBootTimeout\(resolveBeamioAaOnConet\(conetProvider, norm\)\.catch\(\(\) => null\), BOOT_REQUEST_TIMEOUT_MS, null\)/)
-		expect(aa).toMatch(/withBootTimeout\(conetProvider\.getCode\(created\)\.catch\(\(\) => '0x'\), BOOT_REQUEST_TIMEOUT_MS, '0x'\)/)
+		expect(aa).toMatch(/withBootTimeout\(\s*resolveBeamioAaOnConet\(conetProvider, norm, \{ strict: true \}\),\s*BOOT_REQUEST_TIMEOUT_MS,/)
+		expect(aa).toMatch(/withBootTimeout\(conetProvider\.getCode\(created\), BOOT_REQUEST_TIMEOUT_MS,/)
 	})
 
 	test('the beamioTag worker fetches (card metadata, excluded list, search) are bounded and release their timers', () => {

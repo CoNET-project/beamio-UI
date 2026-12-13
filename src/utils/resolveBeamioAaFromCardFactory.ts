@@ -26,28 +26,34 @@ const isNetworkOrRpcError = (err: any): boolean => {
 	)
 }
 
-async function aaFromFactory(provider: ethers.Provider, eoa: string, factoryAddr: string): Promise<string | null> {
+async function aaFromFactory(
+	provider: ethers.Provider,
+	eoa: string,
+	factoryAddr: string,
+	opts?: { strict?: boolean },
+): Promise<string | null> {
+	const strict = opts?.strict === true
 	try {
 		const eoaAddr = ethers.getAddress(eoa)
 		const f = new ethers.Contract(factoryAddr, aaFactoryAbi, provider)
 		let a = await f.beamioAccountOf(eoaAddr).catch((err: any) => {
-			if (isNetworkOrRpcError(err)) throw err
+			if (strict || isNetworkOrRpcError(err)) throw err
 			return ethers.ZeroAddress
 		})
 		if (!a || a === ethers.ZeroAddress) {
 			a = await f.primaryAccountOf(eoaAddr).catch((err: any) => {
-				if (isNetworkOrRpcError(err)) throw err
+				if (strict || isNetworkOrRpcError(err)) throw err
 				return ethers.ZeroAddress
 			})
 		}
 		if (!a || a === ethers.ZeroAddress) return null
 		const code = await provider.getCode(a).catch((err: any) => {
-			if (isNetworkOrRpcError(err)) throw err
+			if (strict || isNetworkOrRpcError(err)) throw err
 			return '0x'
 		})
 		return code && code !== '0x' && code.length > 2 ? ethers.getAddress(a) : null
 	} catch (err: any) {
-		if (isNetworkOrRpcError(err)) {
+		if (strict || isNetworkOrRpcError(err)) {
 			throw err
 		}
 		return null
@@ -68,8 +74,12 @@ export async function resolveBeamioAaForEoaWithFallback(provider: ethers.Provide
 }
 
 /** CoNET 224422：V1 再 V2 Factory 查已部署 AA（须 getCode 非空）。 */
-export async function resolveBeamioAaOnConet(provider: ethers.Provider, eoa: string): Promise<string | null> {
-	const v1 = await aaFromFactory(provider, eoa, CONET_AA_FACTORY)
+export async function resolveBeamioAaOnConet(
+	provider: ethers.Provider,
+	eoa: string,
+	opts?: { strict?: boolean },
+): Promise<string | null> {
+	const v1 = await aaFromFactory(provider, eoa, CONET_AA_FACTORY, opts)
 	if (v1) return v1
-	return aaFromFactory(provider, eoa, CONET_AA_FACTORY_V2)
+	return aaFromFactory(provider, eoa, CONET_AA_FACTORY_V2, opts)
 }

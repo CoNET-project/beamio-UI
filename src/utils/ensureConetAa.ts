@@ -6,8 +6,20 @@ import { CoNET_Data, setCoNET_Data } from '@/utils/globals'
 import { flushStoreSystemData } from '@/services/beamio'
 import { abortAfter, BOOT_REQUEST_TIMEOUT_MS, withBootTimeout } from '@/utils/bootTimeout'
 import { createConetRpcProvider, destroyProviderSafely } from '@/utils/conetRpcLifecycle'
+import { SHELL_ENTRY_RESET_EVENT } from '@/services/shellEntryReset'
+import { VAULT_LOCKED_EVENT } from '@/services/walletVaultEvents'
 
 const conetEnsureInFlight = new Map<string, Promise<string | null>>()
+const CONET_ENSURE_TIMEOUT_SENTINEL = '__CONET_ENSURE_TIMEOUT__'
+
+let ensureSessionEpoch = 0
+if (typeof window !== 'undefined') {
+	const bumpEnsureSession = () => {
+		ensureSessionEpoch += 1
+	}
+	window.addEventListener(SHELL_ENTRY_RESET_EVENT, bumpEnsureSession)
+	window.addEventListener(VAULT_LOCKED_EVENT, bumpEnsureSession)
+}
 
 async function fetchEnsureConetAaFromApi(eoa: string): Promise<string | null> {
 	// the in-flight entry below is shared, so a stalled request must end (a failed call after the bound, never a hang).
@@ -35,15 +47,30 @@ export async function ensureConetAaForEoa(eoa: string): Promise<string | null> {
 	const task = (async (): Promise<string | null> => {
 		const conetProvider = createConetRpcProvider(CONET_RPC_URL)
 		try {
-			// an RPC that never answers is the same as an RPC error here (the API path below), after the bound.
-			const existing = await withBootTimeout(resolveBeamioAaOnConet(conetProvider, norm).catch(() => null), BOOT_REQUEST_TIMEOUT_MS, null)
+			// Distinguish confirmed absence (null) from RPC failure/timeout: never trigger AA creation on read fault.
+			let existing: string | null
+			try {
+				existing = await withBootTimeout(
+					resolveBeamioAaOnConet(conetProvider, norm, { strict: true }),
+					BOOT_REQUEST_TIMEOUT_MS,
+					CONET_ENSURE_TIMEOUT_SENTINEL as unknown as string | null,
+				)
+			} catch {
+				return null
+			}
+			if (existing === (CONET_ENSURE_TIMEOUT_SENTINEL as unknown as string)) return null
 			if (existing) return existing
 
 			const created = await fetchEnsureConetAaFromApi(norm)
 			if (!created) return null
 
-			const code = await withBootTimeout(conetProvider.getCode(created).catch(() => '0x'), BOOT_REQUEST_TIMEOUT_MS, '0x')
-			if (!code || code === '0x') return null
+			let code: string
+			try {
+				code = await withBootTimeout(conetProvider.getCode(created), BOOT_REQUEST_TIMEOUT_MS, CONET_ENSURE_TIMEOUT_SENTINEL)
+			} catch {
+				return null
+			}
+			if (code === CONET_ENSURE_TIMEOUT_SENTINEL || !code || code === '0x') return null
 			return created
 		} finally {
 			destroyProviderSafely(conetProvider)
@@ -54,7 +81,9 @@ export async function ensureConetAaForEoa(eoa: string): Promise<string | null> {
 	try {
 		return await task
 	} finally {
-		conetEnsureInFlight.delete(key)
+		if (conetEnsureInFlight.get(key) === task) {
+			conetEnsureInFlight.delete(key)
+		}
 	}
 }
 
@@ -66,10 +95,18 @@ export async function ensureConetAaForProfileAndPersist(
 	const eoa = profile?.keyID?.trim()
 	if (!eoa || !ethers.isAddress(eoa)) return null
 
+	const normalizedEoa = ethers.getAddress(eoa).toLowerCase()
+	const epochAtStart = ensureSessionEpoch
+	const hadActiveProfile = Boolean(CoNET_Data?.profiles?.[0]?.keyID?.trim())
+
 	const aa = await ensureConetAaForEoa(eoa)
 	if (!aa || aa.toLowerCase() === eoa.toLowerCase()) return null
+	if (epochAtStart !== ensureSessionEpoch) return null
 
 	const temp = CoNET_Data
+	const activeEoa = temp?.profiles?.[0]?.keyID?.trim().toLowerCase() ?? ''
+	if (hadActiveProfile && (!temp?.profiles?.length || activeEoa !== normalizedEoa)) return null
+	if (activeEoa && activeEoa !== normalizedEoa) return null
 	if (!temp?.profiles?.length) return aa
 
 	const current = temp.profiles[0].aaAccount?.toLowerCase() ?? ''

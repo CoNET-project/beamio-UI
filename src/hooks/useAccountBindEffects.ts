@@ -44,7 +44,7 @@ export function useAccountBindEffects(opts: {
 		) {
 			return
 		}
-		void ensureConetAaForProfileAndPersist(profile, setProfiles)
+		void Promise.resolve(ensureConetAaForProfileAndPersist(profile, setProfiles)).catch(() => undefined)
 	}, [isInitialLoading, profiles?.[0]?.keyID, profiles?.[0]?.aaAccount, setProfiles])
 
 	/** Agent invite `invite=0x` → offline RegisterReferrer under introducer. */

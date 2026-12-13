@@ -2,7 +2,7 @@ import { Contract, Wallet, getAddress, hexlify, keccak256, toUtf8Bytes, ZeroHash
 import { createMessage, encrypt, readKey } from 'openpgp'
 import { CONET_ADDRESS_PGP, CONET_CARD_FACTORY, CONET_RPC_URL } from '@/config/chainAddresses'
 import { displayFiatPrefixFromCode } from '@/services/currency'
-import { BOOT_REQUEST_TIMEOUT_MS } from '@/utils/bootTimeout'
+import { abortAfter, BOOT_REQUEST_TIMEOUT_MS } from '@/utils/bootTimeout'
 import { withConetRpcProvider } from '@/utils/conetRpcLifecycle'
 
 export type KycFieldMode = 'off' | 'optional' | 'required'
@@ -195,16 +195,30 @@ function armorFromStored(raw: string): string {
 
 export async function loadMembershipKycPolicy(cardAddress: string): Promise<MembershipKycFormPolicy | null> {
 	const card = getAddress(cardAddress)
-	const response = await fetch(`https://beamio.ca/api/cardMetadata?cardAddress=${card}`)
-	if (!response.ok) {
-		throw new Error('Could not load membership details.')
-	}
-	const body = (await response.json()) as {
+	const timeout = abortAfter(BOOT_REQUEST_TIMEOUT_MS)
+	let body: {
 		metadata_json?: unknown
 		metadata?: unknown
 		name?: string
 		cardCurrency?: string
 		currency?: string
+	}
+	try {
+		const response = await fetch(`https://beamio.ca/api/cardMetadata?cardAddress=${card}`, {
+			signal: timeout.signal,
+		})
+		if (!response.ok) {
+			throw new Error('Could not load membership details.')
+		}
+		body = (await response.json()) as {
+			metadata_json?: unknown
+			metadata?: unknown
+			name?: string
+			cardCurrency?: string
+			currency?: string
+		}
+	} finally {
+		timeout.done()
 	}
 	const meta = (body.metadata_json ?? body.metadata ?? body) as {
 		name?: string
@@ -286,18 +300,14 @@ export async function loadMembershipKycPolicy(cardAddress: string): Promise<Memb
 }
 
 async function walletAlreadyHoldsMembership(cardAddress: string, wallet: string): Promise<boolean> {
-	try {
-		return await withConetRpcProvider(
-			async (provider) => {
-				const card = new Contract(getAddress(cardAddress), CARD_ABI, provider)
-				const id = (await card.activeMembershipId(getAddress(wallet))) as bigint
-				return id >= 100n
-			},
-			{ timeoutMs: BOOT_REQUEST_TIMEOUT_MS, operation: 'walletAlreadyHoldsMembership' },
-		)
-	} catch {
-		return false
-	}
+	return withConetRpcProvider(
+		async (provider) => {
+			const card = new Contract(getAddress(cardAddress), CARD_ABI, provider)
+			const id = (await card.activeMembershipId(getAddress(wallet))) as bigint
+			return id >= 100n
+		},
+		{ timeoutMs: BOOT_REQUEST_TIMEOUT_MS, operation: 'walletAlreadyHoldsMembership' },
+	)
 }
 
 /** First membership on a KYC card. A previously stored ciphertext hash does not skip the form. */
@@ -320,18 +330,14 @@ export async function membershipIssueNeedsKyc(cardAddress: string, wallet: strin
 }
 
 export async function membershipKycAlreadyLinked(cardAddress: string, wallet: string): Promise<boolean> {
-	try {
-		return await withConetRpcProvider(
-			async (provider) => {
-				const card = new Contract(getAddress(cardAddress), CARD_ABI, provider)
-				const hash = (await card.kycIpfsHashOf(getAddress(wallet))) as string
-				return Boolean(hash) && hash !== ZeroHash
-			},
-			{ timeoutMs: BOOT_REQUEST_TIMEOUT_MS, operation: 'membershipKycAlreadyLinked' },
-		)
-	} catch {
-		return false
-	}
+	return withConetRpcProvider(
+		async (provider) => {
+			const card = new Contract(getAddress(cardAddress), CARD_ABI, provider)
+			const hash = (await card.kycIpfsHashOf(getAddress(wallet))) as string
+			return Boolean(hash) && hash !== ZeroHash
+		},
+		{ timeoutMs: BOOT_REQUEST_TIMEOUT_MS, operation: 'membershipKycAlreadyLinked' },
+	)
 }
 
 async function adminEncryptionKeys(cardAddress: string) {
@@ -341,17 +347,27 @@ async function adminEncryptionKeys(cardAddress: string) {
 			const pgp = new Contract(CONET_ADDRESS_PGP, PGP_ABI, provider)
 			const admins = (await card.getAdminListWithMetadata())[0] as string[]
 			const keys = []
+			let lastRpcError: unknown = null
 			for (const admin of admins) {
+				let row: unknown
 				try {
-					const row = await pgp.searchKey(getAddress(admin))
-					const armored = armorFromStored(String(row[1] || ''))
-					if (!armored) continue
+					row = await pgp.searchKey(getAddress(admin))
+				} catch (err) {
+					lastRpcError = err
+					continue
+				}
+				const armored = armorFromStored(String((row as Record<number, unknown>)[1] || ''))
+				if (!armored) continue
+				try {
 					keys.push(await readKey({ armoredKey: armored }))
 				} catch {
 					/* this admin has no usable public key */
 				}
 			}
 			if (keys.length === 0) {
+				if (lastRpcError) {
+					throw lastRpcError instanceof Error ? lastRpcError : new Error(String(lastRpcError))
+				}
 				throw new Error('No merchant admin has a registered encryption key.')
 			}
 			return keys
