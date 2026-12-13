@@ -695,6 +695,12 @@ export class VoicePlaybackBuffer {
 	private clipsInFlight = 0
 	private clipsPlayed = 0
 	private flushTimer: number | null = null
+	private readonly managedUrls = new Set<string>()
+	private activeClipSpeaker: HTMLAudioElement | null = null
+	private activeClipPlayPromise: Promise<void> | null = null
+	private activeClipAbort: (() => void) | null = null
+	private speakerUnlocking = false
+	private speakerSwitching = false
 	/** Adaptive prebuffer for both output paths (WebAudio and the desktop <audio>). */
 	private readonly lead = new VoicePlayoutLead()
 	/** Frames dropped by the latency cap (diagnostics). */
@@ -741,17 +747,53 @@ export class VoicePlaybackBuffer {
 		return speaker
 	}
 
+	private createManagedUrl(blob: Blob): string {
+		const url = URL.createObjectURL(blob)
+		this.managedUrls.add(url)
+		return url
+	}
+
+	private revokeManagedUrl(url: string): void {
+		this.managedUrls.delete(url)
+		revokeObjectUrlSafe(url)
+	}
+
+	private retireClipPlayback(): void {
+		if (this.flushTimer !== null) {
+			window.clearTimeout(this.flushTimer)
+			this.flushTimer = null
+		}
+		this.activeClipAbort?.()
+		this.activeClipAbort = null
+		this.activeClipSpeaker = null
+		this.activeClipPlayPromise = null
+		this.speakerUnlocking = false
+		this.speakerSwitching = false
+		for (const url of Array.from(this.managedUrls)) {
+			this.managedUrls.delete(url)
+			revokeObjectUrlSafe(url)
+		}
+	}
+
 	private unlockSpeaker(): void {
 		const speaker = this.ensureSpeaker()
 		if (!speaker) return
+		const generation = this.clipGeneration
 		const silent = encodeWavBlob(new Float32Array(160), VOICE_PCM_SAMPLE_RATE)
-		const url = URL.createObjectURL(silent)
+		const url = this.createManagedUrl(silent)
+		this.speakerUnlocking = true
 		speaker.src = url
 		const played = speaker.play()
 		if (played) {
-			played.then(() => revokeObjectUrlSafe(url)).catch(() => revokeObjectUrlSafe(url))
+			void played
+				.finally(() => {
+					if (generation === this.clipGeneration) this.speakerUnlocking = false
+					this.revokeManagedUrl(url)
+				})
+				.catch(() => { /* unlock failure is handled on clip playback */ })
 		} else {
-			revokeObjectUrlSafe(url)
+			this.speakerUnlocking = false
+			this.revokeManagedUrl(url)
 		}
 	}
 
@@ -811,12 +853,12 @@ export class VoicePlaybackBuffer {
 			return
 		}
 		const generation = this.clipGeneration
-		const url = URL.createObjectURL(encodeWavBlob(samples, sampleRate))
+		const url = this.createManagedUrl(encodeWavBlob(samples, sampleRate))
 		this.clipsInFlight += 1
 		this.clipsPlayed += 1
 		this.clipTail = this.clipTail.then(() => new Promise<void>((resolve) => {
-			if (generation !== this.clipGeneration) {
-				revokeObjectUrlSafe(url)
+			if (generation !== this.clipGeneration || this.speaker !== speaker) {
+				this.revokeManagedUrl(url)
 				resolve()
 				return
 			}
@@ -825,20 +867,37 @@ export class VoicePlaybackBuffer {
 			const done = () => {
 				if (settled) return
 				settled = true
+				if (this.activeClipAbort === done) this.activeClipAbort = null
+				if (this.activeClipSpeaker === speaker) this.activeClipSpeaker = null
+				this.activeClipPlayPromise = null
 				if (generation === this.clipGeneration) this.clipsInFlight = Math.max(0, this.clipsInFlight - 1)
 				window.clearTimeout(timer)
 				speaker.removeEventListener('ended', done)
 				speaker.removeEventListener('error', done)
-				revokeObjectUrlSafe(url)
+				this.revokeManagedUrl(url)
 				resolve()
 			}
+			this.activeClipAbort = done
+			this.activeClipSpeaker = speaker
 			timer = window.setTimeout(done, Math.ceil((samples.length / sampleRate) * 1000) + 350)
 			speaker.addEventListener('ended', done)
 			speaker.addEventListener('error', done)
+			this.speakerSwitching = true
 			speaker.src = url
+			this.speakerSwitching = false
 			const played = speaker.play()
+			this.activeClipPlayPromise = played ?? null
 			if (played) {
-				played.catch((error: unknown) => {
+				void played.then(() => {
+					if (generation === this.clipGeneration && this.activeClipPlayPromise === played) {
+						this.activeClipPlayPromise = null
+					}
+				}).catch((error: unknown) => {
+					if (generation !== this.clipGeneration) {
+						done()
+						return
+					}
+					if (this.activeClipPlayPromise === played) this.activeClipPlayPromise = null
 					const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
 					this.notePlayFail({ reason: 'play_rejected', message, samples: samples.length, sampleRate })
 					done()
@@ -866,7 +925,7 @@ export class VoicePlaybackBuffer {
 	/** Schedule PCM on WebAudio → destination (primary audible path). */
 	private scheduleWebAudioPcm(samples: Float32Array, sampleRate: number): void {
 		if (!this.context || !this.analyser || !samples.length) return
-		this.resume()
+		void this.context.resume().catch(() => {})
 		const now = this.context.currentTime
 		const nowMs = Date.now()
 		this.lead.maybeDecay(nowMs)
@@ -902,6 +961,7 @@ export class VoicePlaybackBuffer {
 	private mountGraph(): void {
 		const Ctor = audioContextCtor()
 		if (!Ctor) return
+		this.retireClipPlayback()
 		const previous = this.context
 		const previousSpeaker = this.speaker
 		for (const source of this.sources) {
@@ -935,8 +995,23 @@ export class VoicePlaybackBuffer {
 		void this.context?.resume().catch(() => {})
 		const speaker = this.speaker
 		if (!speaker || !speaker.src) return
-		if (!speaker.paused && !speaker.ended) return
-		void speaker.play().catch(() => {})
+		if (this.activeClipSpeaker !== speaker || this.speakerUnlocking || this.speakerSwitching) return
+		if (this.activeClipPlayPromise || !speaker.paused || speaker.ended) return
+		const generation = this.clipGeneration
+		const played = speaker.play()
+		this.activeClipPlayPromise = played ?? null
+		if (played) {
+			void played.then(() => {
+				if (generation === this.clipGeneration && this.activeClipPlayPromise === played) {
+					this.activeClipPlayPromise = null
+				}
+			}).catch((error: unknown) => {
+				if (generation !== this.clipGeneration) return
+				if (this.activeClipPlayPromise === played) this.activeClipPlayPromise = null
+				const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+				this.notePlayFail({ reason: 'play_rejected', message, source: 'resume' })
+			})
+		}
 	}
 
 	setOutputGain(value: number): void {
@@ -987,10 +1062,7 @@ export class VoicePlaybackBuffer {
 		this.pcmPending = new Float32Array(0)
 		this.clipGeneration += 1
 		this.clipTail = Promise.resolve()
-		if (this.flushTimer !== null) {
-			window.clearTimeout(this.flushTimer)
-			this.flushTimer = null
-		}
+		this.retireClipPlayback()
 		for (const source of this.sources) {
 			try { source.stop() } catch { /* already finished */ }
 		}

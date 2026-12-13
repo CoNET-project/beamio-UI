@@ -330,8 +330,8 @@ describe('single decrypt plaintext playback & element lifecycle', () => {
 			await flushMicrotasks()
 			speaker.play.mockClear()
 
-			// Enqueue enough samples to trigger clip 1 (>= 80ms @16k = 1280 samples)
-			const pcm = new Int16Array(1280).fill(500)
+			// Enqueue enough samples to flush clips immediately regardless of adaptive lead growth (<=300ms @16k)
+			const pcm = new Int16Array(4800).fill(500)
 			const frame = encodePcmVoiceFrame(pcm, VOICE_PCM_SAMPLE_RATE)
 			pb.setKey(new Uint8Array(32))
 			pb.pushPlain(frame, pb.generation)
@@ -372,7 +372,7 @@ describe('single decrypt plaintext playback & element lifecycle', () => {
 			const speaker1 = env.speakers[0]
 			let rejectClip1!: (e: Error) => void
 			speaker1.playImpl = () => new Promise<void>((_res, rej) => { rejectClip1 = rej })
-			const frame = encodePcmVoiceFrame(new Int16Array(1280).fill(100), VOICE_PCM_SAMPLE_RATE)
+			const frame = encodePcmVoiceFrame(new Int16Array(1920).fill(100), VOICE_PCM_SAMPLE_RATE)
 			pb.setKey(new Uint8Array(32))
 			pb.pushPlain(frame, pb.generation)
 			await flushMicrotasks()
@@ -381,6 +381,7 @@ describe('single decrypt plaintext playback & element lifecycle', () => {
 
 			// Re-arm for a new call before old play() settles
 			pb.armOutput()
+			await flushMicrotasks()
 			expect(speaker1.listenerCount('ended')).toBe(0)
 			expect(speaker1.listenerCount('error')).toBe(0)
 			expect(new Set(env.revokedUrls)).toEqual(new Set(env.createdUrls))
