@@ -11,7 +11,8 @@ import { VoiceEntryPool } from '../voice-entry-pool.js'
 type Kind = 'voice' | 'video'
 type Own = { wire: VoiceV4RuntimeChannel; signedRelays: NodeInfo[]; relay: NodeInfo; abort: AbortController; ready: boolean; window: VoiceV4ReceiveWindow; lastControl: number; listenedRelay: NodeInfo | null }
 type Remote = { sid: string; key: Uint8Array; wk: Uint8Array; relay: NodeInfo | null; seq: number; controlSeq: number }
-type ReadyAnnounce = { voiceRelay: string; videoRelay: string; seq: number }
+type ReadyAnnounce = { voiceRelay: string; videoRelay: string; seq: number; at: number }
+type ReadyDecision = { kind: 'ignore' } | { kind: 'same'; seq: number } | { kind: 'adopt'; seq: number; voice: NodeInfo; video: NodeInfo }
 const controlText = (v: { type: string; callId: string; sessionId: string; from: string; at: number; seq: number }) =>
   ['CoNET voice_frame_v2', `type:${v.type}`, `callId:${v.callId}`, `sessionId:${v.sessionId}`, `from:${v.from}`, `at:${v.at}`, `seq:${v.seq}`].join('\n')
 /** B6 r6: ready carries the sender's own voice and video receiving relays; both are signed (canonical lines after seq). */
@@ -874,6 +875,37 @@ export class VoiceV4Session {
         } else if (!pageControl(control,this.cfg.callId)) return
       }
       if (!this.ownsStream(own, stream) || (!this.active && verifiedControlSeq === null)) return
+      if ((control as {type?:string}|null)?.type==='voice_channel_ready_v3') {
+        if (!own.window.canAccept(opened.seq)) {
+          this.mediaStats.rxReplayDrop += 1
+          return
+        }
+        const startScope = this.setupScope
+        const decision = await this.announce(which, stream, opened.seq, control as ReadyAnnounce)
+        if (decision.kind === 'ignore') return
+        if (!this.ownsStream(own, stream) || this.stopped || this.remotePending ||
+            verifiedControlSeq === null || verifiedControlSeq <= own.lastControl ||
+            (startScope && (this.setupScope !== startScope || !startScope.current())) ||
+            (decision.kind === 'adopt' && decision.seq <= this.announcedSeq) ||
+            (decision.kind === 'same' && decision.seq < this.announcedSeq)) return
+        if (!own.window.accept(opened.seq)) {
+          // M-1: replay / out-of-window after decrypt succeeded.
+          this.mediaStats.rxReplayDrop += 1
+          return
+        }
+        own.lastControl = verifiedControlSeq
+        this.lastRxAt = Date.now()
+        if (decision.kind === 'adopt') {
+          this.announcedSeq = decision.seq
+          if (!this.remote.voice.relay) this.remote.voice.relay = decision.voice
+          if (!this.remote.video.relay) this.remote.video.relay = decision.video
+        }
+        this.readySeen.add(which)
+        // B6 §5 step 4: the callee's own ready goes out only after the peer's first verified ready.
+        this.beginSetup()
+        this.tryCompleteSetup()
+        return
+      }
       if (!own.window.accept(opened.seq)) {
         // M-1: replay / out-of-window after decrypt succeeded.
         this.mediaStats.rxReplayDrop += 1
@@ -881,15 +913,6 @@ export class VoiceV4Session {
       }
       if (verifiedControlSeq!==null) own.lastControl=verifiedControlSeq
       this.lastRxAt=Date.now()
-      if ((control as {type?:string}|null)?.type==='voice_channel_ready_v3') {
-        if (await this.announce(control as ReadyAnnounce)) {
-          this.readySeen.add(which)
-          // B6 §5 step 4: the callee's own ready goes out only after the peer's first verified ready.
-          this.beginSetup()
-          this.tryCompleteSetup()
-        }
-        return
-      }
       if ((control as {type?:string}|null)?.type==='voice_end_v1') {
         this.terminate('authenticated_peer_end')
         return
@@ -938,34 +961,44 @@ export class VoiceV4Session {
    * A verified ready names the sender's receiving relays by keyID. They must be the relays that sender announced
    * as public keys (offer cv/cV or accept ev/eV), already held as handles; any other value is an invalid announcement. Invalid
    * during setup fails the setup deadline (the same return-false path as a timeout); invalid after active is ignored and the
-   * current relays are kept. Returns false when the announcement must not count as a ready.
+   * current relays are kept. Returns 'ignore' when the announcement must not count as a ready.
    */
-  private async announce(ready: ReadyAnnounce): Promise<boolean> {
+  private async announce(
+    which: Kind,
+    stream: AbortController,
+    headerSeq: number,
+    ready: ReadyAnnounce,
+  ): Promise<ReadyDecision> {
+    const own = this.own[which]
     // A pre-listen has no remote to announce into; such an announcement does not count as a ready.
-    if (this.remotePending) return false
-    if (ready.seq < this.announcedSeq) return false
-    const invalid = (): false => {
+    if (this.remotePending) return { kind: 'ignore' }
+    if (ready.seq < this.announcedSeq) return { kind: 'ignore' }
+    const invalid = (): ReadyDecision => {
       if (!this.active) { this.setupScope?.abort(); this.setupScope?.release() }
-      return false
+      return { kind: 'ignore' }
     }
     const sameLabel = (a: string, b: string) => !!a && a.toLowerCase() === b.toLowerCase()
     if (!sameLabel(this.remoteLabel.voice, ready.voiceRelay) || !sameLabel(this.remoteLabel.video, ready.videoRelay)) return invalid()
-    if (ready.seq === this.announcedSeq) return true
+    if (ready.seq === this.announcedSeq) return { kind: 'same', seq: ready.seq }
     let voice = this.remote.voice.relay ?? this.findRelay(this.remoteLabel.voice)
     let video = this.remote.video.relay ?? this.findRelay(this.remoteLabel.video)
-    if ((!voice || !video) && this.setupScope?.current()) {
-      await this.refresh(this.setupScope)
-      if (this.stopped || ready.seq < this.announcedSeq) return false
-      if (ready.seq === this.announcedSeq) return true
-      voice = this.remote.voice.relay ?? this.findRelay(this.remoteLabel.voice)
-      video = this.remote.video.relay ?? this.findRelay(this.remoteLabel.video)
+    if (!voice || !video) {
+      const expectedScope = this.setupScope
+      if (expectedScope?.current()) {
+        await this.refresh(expectedScope)
+        if (!this.ownsStream(own, stream) || this.stopped || this.setupScope !== expectedScope || !expectedScope.current() ||
+            this.remotePending || ready.seq <= own.lastControl ||
+            ready.at < Date.now() - 60_000 || ready.at > Date.now() + 5_000 ||
+            !own.window.canAccept(headerSeq) ||
+            !sameLabel(this.remoteLabel.voice, ready.voiceRelay) || !sameLabel(this.remoteLabel.video, ready.videoRelay) ||
+            ready.seq < this.announcedSeq) return { kind: 'ignore' }
+        if (ready.seq === this.announcedSeq) return { kind: 'same', seq: ready.seq }
+        voice = this.remote.voice.relay ?? this.findRelay(this.remoteLabel.voice)
+        video = this.remote.video.relay ?? this.findRelay(this.remoteLabel.video)
+      }
     }
     if (!voice || !video) return invalid()
-    this.announcedSeq = ready.seq
-    // The handle is adopted once, during setup. A later announcement is ignored, never rewrites the handle.
-    if (!this.remote.voice.relay) this.remote.voice.relay = voice
-    if (!this.remote.video.relay) this.remote.video.relay = video
-    return true
+    return { kind: 'adopt', seq: ready.seq, voice, video }
   }
 
   private terminate(cause: VoiceV4Terminal['cause']): void {
