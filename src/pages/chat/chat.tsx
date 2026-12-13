@@ -4092,6 +4092,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			)
 			return
 		}
+		const answerAuthorizedAtMs = Date.now()
 		const browserCall = browserCallRef.current
 		armVoicePlayback()
 		incomingAcceptIdsRef.current = offer.callId && offer.sessionId ? { callId: offer.callId, sessionId: offer.sessionId } : null
@@ -4230,13 +4231,14 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				peerRoute: route,
 				allNodes,
 				bindBrowserCall: browserCall ? identity => bindBrowserVoiceCall(browserCall, identity) : undefined,
+				calleeAuthorizedAtMs: answerAuthorizedAtMs,
 			})
 			if (browserCall && !attachBrowserVoiceController(browserCall, controller)) {
 				failAccept(VOICE_RELAY_OPEN_ERROR)
 				return
 			}
 			if (!isCashTreesNativeWebView()) voiceControllerRef.current = controller
-			const channel = await controller.acceptIncoming(offer as VoiceCallSignal)
+			const channel = await controller.acceptIncoming(offer as VoiceCallSignal, answerAuthorizedAtMs)
 			if (answerEnded()) {
 				if (!browserCall) void controller.end(false)
 				failAccept(tu('pgp.temporary.body'))
