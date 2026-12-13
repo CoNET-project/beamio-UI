@@ -507,6 +507,37 @@ describe('chat presence nodes, strict boolean validation, shell signing, and bac
 		}
 		stop()
 	})
+
+	it('loadPresenceNodeTable returns invalid when all returned nodes have invalid domain (not masked by hasEntryPgpKey)', async () => {
+		const { loadPresenceNodeTable } = require('@/services/chat') as typeof import('@/services/chat')
+		const coNETNodeRead = require('@/services/coNETNodeRead') as typeof import('@/services/coNETNodeRead')
+		const readSpy = jest.spyOn(coNETNodeRead, 'loadCoNETNodesForPresence').mockResolvedValueOnce({
+			status: 'ok',
+			nodes: [
+				{
+					domain: 'invalid domain!',
+					ip_addr: '10.0.1.1',
+					region: 'na',
+					armoredPublicKey: entry1Key.publicKey,
+					nftNumber: 3,
+				},
+			],
+		})
+		try {
+			const outcome = await loadPresenceNodeTable()
+			expect(outcome).toEqual({ status: 'invalid' })
+		} finally {
+			readSpy.mockRestore()
+		}
+	})
+
+	it('loadPresenceNodeTable returns invalid when all returned nodes have empty armoredPublicKey in shell context', async () => {
+		const { loadPresenceNodeTable } = require('@/services/chat') as typeof import('@/services/chat')
+		shellState.active = true
+		segmentResponses = [[[3n, '', 'entry1', '10.0.1.1', 'na']], []]
+		const outcome = await loadPresenceNodeTable()
+		expect(outcome).toEqual({ status: 'invalid' })
+	})
 })
 
 async function readMessageSafe(armored: string) {
