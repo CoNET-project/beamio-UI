@@ -4,6 +4,7 @@
  */
 
 import { abortAfter, BOOT_REQUEST_TIMEOUT_MS } from '../../utils/bootTimeout'
+import { withConetRpcProvider } from '../../utils/conetRpcLifecycle'
 import { ethers } from 'ethers'
 import type { MerchantCardRecord } from './protocol'
 import {
@@ -188,15 +189,24 @@ async function fetchCardMetadataFromApi(cardChecksum: string): Promise<{
 	}
 }
 
-async function fetchCardMetadataFromUri(cardChecksum: string): Promise<CardMeta | null> {
+async function fetchCardMetadataFromUri(
+	cardChecksum: string,
+	timeoutMs = BOOT_REQUEST_TIMEOUT_MS,
+): Promise<CardMeta | null> {
 	try {
-		const provider = new ethers.JsonRpcProvider(MERCHANT_CARD_RPC_URL)
-		const card = new ethers.Contract(
-			cardChecksum,
-			['function uri(uint256) view returns (string)'],
-			provider,
+		const baseUri = await withConetRpcProvider(
+			(provider) =>
+				new ethers.Contract(
+					cardChecksum,
+					['function uri(uint256) view returns (string)'],
+					provider,
+				).uri(0),
+			{
+				url: MERCHANT_CARD_RPC_URL,
+				timeoutMs,
+				operation: 'merchantCardServerDb.fetchUri',
+			},
 		)
-		const baseUri = await card.uri(0)
 		if (!baseUri || typeof baseUri !== 'string') return null
 		const primaryUrl = resolveUriTemplate(baseUri, 0)
 		const hex40 = ethers.getAddress(cardChecksum).slice(2).toLowerCase()
@@ -350,7 +360,8 @@ export class MerchantCardServerDb {
 	async fetchRemote(cardAddress: string): Promise<MerchantCardRecord | null> {
 		const key = normalizeCardKey(cardAddress)
 		if (!key) return null
-		await loadExcludedCards()
+		const startedAt = Date.now()
+		if (!excludedCache) await loadExcludedCards()
 		if (isExcluded(key)) return null
 
 		const existing = this.inflight.get(key)
@@ -358,8 +369,9 @@ export class MerchantCardServerDb {
 
 		const task = (async () => {
 			const checksum = ethers.getAddress(key)
+			const remainingBudgetMs = Math.max(100, BOOT_REQUEST_TIMEOUT_MS - (Date.now() - startedAt))
 			const [fromUri, fromApi] = await Promise.all([
-				fetchCardMetadataFromUri(checksum),
+				fetchCardMetadataFromUri(checksum, remainingBudgetMs),
 				fetchCardMetadataFromApi(checksum),
 			])
 			const mergedRemote =
@@ -367,7 +379,7 @@ export class MerchantCardServerDb {
 			const meta =
 				mergeRicherMerchantCardMeta(this.map[key]?.meta, mergedRemote) ?? mergedRemote
 			const metadataRoot = fromApi.metadataRoot ?? this.map[key]?.metadataRoot
-			if (!meta?.name && !meta?.image && !meta?.icon && !metadataRoot && !fromUri && !fromApi.meta) {
+			if (!mergedRemote && !fromApi.metadataRoot) {
 				return null
 			}
 			return {
@@ -396,7 +408,7 @@ export class MerchantCardServerDb {
 	}> {
 		const maxPerTick = opts?.maxPerTick ?? MERCHANT_CARD_FETCH_MAX_PER_TICK
 		const now = Date.now()
-		await loadExcludedCards()
+		if (!excludedCache) await loadExcludedCards()
 
 		const need: string[] = []
 		const seen = new Set<string>()

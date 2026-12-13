@@ -1,7 +1,9 @@
-import { Contract, JsonRpcProvider, Wallet, getAddress, hexlify, keccak256, toUtf8Bytes, ZeroHash } from 'ethers'
+import { Contract, Wallet, getAddress, hexlify, keccak256, toUtf8Bytes, ZeroHash } from 'ethers'
 import { createMessage, encrypt, readKey } from 'openpgp'
 import { CONET_ADDRESS_PGP, CONET_CARD_FACTORY, CONET_RPC_URL } from '@/config/chainAddresses'
 import { displayFiatPrefixFromCode } from '@/services/currency'
+import { BOOT_REQUEST_TIMEOUT_MS } from '@/utils/bootTimeout'
+import { withConetRpcProvider } from '@/utils/conetRpcLifecycle'
 
 export type KycFieldMode = 'off' | 'optional' | 'required'
 
@@ -29,7 +31,6 @@ export type MembershipKycFormPolicy = {
 	offerReward: string
 }
 
-const provider = new JsonRpcProvider(CONET_RPC_URL)
 const CARD_ABI = [
 	'function kycIpfsHashOf(address) view returns (bytes32)',
 	'function activeMembershipId(address) view returns (uint256)',
@@ -286,9 +287,14 @@ export async function loadMembershipKycPolicy(cardAddress: string): Promise<Memb
 
 async function walletAlreadyHoldsMembership(cardAddress: string, wallet: string): Promise<boolean> {
 	try {
-		const card = new Contract(getAddress(cardAddress), CARD_ABI, provider)
-		const id = (await card.activeMembershipId(getAddress(wallet))) as bigint
-		return id >= 100n
+		return await withConetRpcProvider(
+			async (provider) => {
+				const card = new Contract(getAddress(cardAddress), CARD_ABI, provider)
+				const id = (await card.activeMembershipId(getAddress(wallet))) as bigint
+				return id >= 100n
+			},
+			{ timeoutMs: BOOT_REQUEST_TIMEOUT_MS, operation: 'walletAlreadyHoldsMembership' },
+		)
 	} catch {
 		return false
 	}
@@ -315,33 +321,43 @@ export async function membershipIssueNeedsKyc(cardAddress: string, wallet: strin
 
 export async function membershipKycAlreadyLinked(cardAddress: string, wallet: string): Promise<boolean> {
 	try {
-		const card = new Contract(getAddress(cardAddress), CARD_ABI, provider)
-		const hash = (await card.kycIpfsHashOf(getAddress(wallet))) as string
-		return Boolean(hash) && hash !== ZeroHash
+		return await withConetRpcProvider(
+			async (provider) => {
+				const card = new Contract(getAddress(cardAddress), CARD_ABI, provider)
+				const hash = (await card.kycIpfsHashOf(getAddress(wallet))) as string
+				return Boolean(hash) && hash !== ZeroHash
+			},
+			{ timeoutMs: BOOT_REQUEST_TIMEOUT_MS, operation: 'membershipKycAlreadyLinked' },
+		)
 	} catch {
 		return false
 	}
 }
 
 async function adminEncryptionKeys(cardAddress: string) {
-	const card = new Contract(getAddress(cardAddress), CARD_ABI, provider)
-	const pgp = new Contract(CONET_ADDRESS_PGP, PGP_ABI, provider)
-	const admins = (await card.getAdminListWithMetadata())[0] as string[]
-	const keys = []
-	for (const admin of admins) {
-		try {
-			const row = await pgp.searchKey(getAddress(admin))
-			const armored = armorFromStored(String(row[1] || ''))
-			if (!armored) continue
-			keys.push(await readKey({ armoredKey: armored }))
-		} catch {
-			/* this admin has no usable public key */
-		}
-	}
-	if (keys.length === 0) {
-		throw new Error('No merchant admin has a registered encryption key.')
-	}
-	return keys
+	return withConetRpcProvider(
+		async (provider) => {
+			const card = new Contract(getAddress(cardAddress), CARD_ABI, provider)
+			const pgp = new Contract(CONET_ADDRESS_PGP, PGP_ABI, provider)
+			const admins = (await card.getAdminListWithMetadata())[0] as string[]
+			const keys = []
+			for (const admin of admins) {
+				try {
+					const row = await pgp.searchKey(getAddress(admin))
+					const armored = armorFromStored(String(row[1] || ''))
+					if (!armored) continue
+					keys.push(await readKey({ armoredKey: armored }))
+				} catch {
+					/* this admin has no usable public key */
+				}
+			}
+			if (keys.length === 0) {
+				throw new Error('No merchant admin has a registered encryption key.')
+			}
+			return keys
+		},
+		{ timeoutMs: BOOT_REQUEST_TIMEOUT_MS, operation: 'adminEncryptionKeys' },
+	)
 }
 
 export async function saveMembershipKycAndLink(params: {
@@ -383,8 +399,13 @@ export async function saveMembershipKycAndLink(params: {
 	})
 	if (!uploaded.ok) throw new Error('Could not store the encrypted membership details.')
 	const ipfsHash = keccak256(toUtf8Bytes(String(armored)))
-	const card = new Contract(getAddress(params.cardAddress), CARD_ABI, provider)
-	const factory = (await card.factoryGateway()) as string
+	const factory = await withConetRpcProvider(
+		async (provider) => {
+			const card = new Contract(getAddress(params.cardAddress), CARD_ABI, provider)
+			return (await card.factoryGateway()) as string
+		},
+		{ timeoutMs: BOOT_REQUEST_TIMEOUT_MS, operation: 'saveMembershipKycAndLink.factoryGateway' },
+	)
 	const deadline = Math.floor(Date.now() / 1000) + 600
 	const nonce = BigInt(hexlify(crypto.getRandomValues(new Uint8Array(16))))
 	const domain = {

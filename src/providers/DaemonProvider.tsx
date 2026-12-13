@@ -5,6 +5,7 @@ import packageData from '../../package.json'
 import ScanButton, { type  ScanButtonHandle } from "@/components/scanBtn/ScanButton"
 import { applyBeamioUiLanguageFromProfile } from '@/locale/i18n'
 import { ethers } from 'ethers'
+import { createConetRpcProvider, destroyProviderSafely } from '@/utils/conetRpcLifecycle'
 import {
 	getCardsOfOwnerWithDetailsForProfile,
 	fetchMyBrandsCouponSeriesForUser,
@@ -1068,10 +1069,6 @@ export function DaemonProvider({ children }: DaemonProps) {
 
   const [currentBlock, setCurrentBlock] = useState(0)
 
-  const conetProviderRef = useRef<ethers.JsonRpcProvider | null>(null)
-  if (!conetProviderRef.current) {
-    conetProviderRef.current = new ethers.JsonRpcProvider(CONET_RPC_URL)
-  }
   const conetBlockRef = useRef(0)
 
   const [myBrandCards, setMyBrandCards] = useState<UserCardInfo[]>([])
@@ -1528,13 +1525,32 @@ export function DaemonProvider({ children }: DaemonProps) {
    * 需要 React 态时用 myBrandsFeedLastConetBlock（喂料节拍）或显式 setCurrentBlock。
    */
   useEffect(() => {
-    const p = conetProviderRef.current!
+    let disposed = false
+    const p = createConetRpcProvider(CONET_RPC_URL)
     const onBlock = (n: number) => {
+      if (disposed) return
       conetBlockRef.current = n
     }
-    p.on('block', onBlock)
+    void Promise.resolve(p.on('block', onBlock))
+      .then(() => {
+        if (disposed) {
+          try {
+            void Promise.resolve(p.off('block', onBlock)).catch(() => undefined)
+          } catch {
+            /* ignore */
+          }
+          destroyProviderSafely(p)
+        }
+      })
+      .catch(() => undefined)
     return () => {
-      p.off('block', onBlock)
+      disposed = true
+      try {
+        void Promise.resolve(p.off('block', onBlock)).catch(() => undefined)
+      } catch {
+        /* ignore */
+      }
+      destroyProviderSafely(p)
     }
   }, [])
 

@@ -5,8 +5,8 @@ import { resolveBeamioAaOnConet } from '@/utils/resolveBeamioAaFromCardFactory'
 import { CoNET_Data, setCoNET_Data } from '@/utils/globals'
 import { flushStoreSystemData } from '@/services/beamio'
 import { abortAfter, BOOT_REQUEST_TIMEOUT_MS, withBootTimeout } from '@/utils/bootTimeout'
+import { createConetRpcProvider, destroyProviderSafely } from '@/utils/conetRpcLifecycle'
 
-const conetProvider = new ethers.JsonRpcProvider(CONET_RPC_URL)
 const conetEnsureInFlight = new Map<string, Promise<string | null>>()
 
 async function fetchEnsureConetAaFromApi(eoa: string): Promise<string | null> {
@@ -33,16 +33,21 @@ export async function ensureConetAaForEoa(eoa: string): Promise<string | null> {
 	if (inflight) return inflight
 
 	const task = (async (): Promise<string | null> => {
-		// an RPC that never answers is the same as an RPC error here (the API path below), after the bound.
-		const existing = await withBootTimeout(resolveBeamioAaOnConet(conetProvider, norm).catch(() => null), BOOT_REQUEST_TIMEOUT_MS, null)
-		if (existing) return existing
+		const conetProvider = createConetRpcProvider(CONET_RPC_URL)
+		try {
+			// an RPC that never answers is the same as an RPC error here (the API path below), after the bound.
+			const existing = await withBootTimeout(resolveBeamioAaOnConet(conetProvider, norm).catch(() => null), BOOT_REQUEST_TIMEOUT_MS, null)
+			if (existing) return existing
 
-		const created = await fetchEnsureConetAaFromApi(norm)
-		if (!created) return null
+			const created = await fetchEnsureConetAaFromApi(norm)
+			if (!created) return null
 
-		const code = await withBootTimeout(conetProvider.getCode(created).catch(() => '0x'), BOOT_REQUEST_TIMEOUT_MS, '0x')
-		if (!code || code === '0x') return null
-		return created
+			const code = await withBootTimeout(conetProvider.getCode(created).catch(() => '0x'), BOOT_REQUEST_TIMEOUT_MS, '0x')
+			if (!code || code === '0x') return null
+			return created
+		} finally {
+			destroyProviderSafely(conetProvider)
+		}
 	})()
 
 	conetEnsureInFlight.set(key, task)

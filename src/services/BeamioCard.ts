@@ -12,6 +12,8 @@ import {
 import { resolveBeamioAaForEoaWithFallback, resolveBeamioAaOnConet } from "@/utils/resolveBeamioAaFromCardFactory";
 import { resolveAaHoldingReward13 } from "@/utils/topupReward13Plan";
 import { CONET_RPC_URL } from "@/config/chainAddresses";
+import { BOOT_REQUEST_TIMEOUT_MS } from "@/utils/bootTimeout";
+import { withConetRpcProvider } from "@/utils/conetRpcLifecycle";
 import { isRpcDegraded, reportRpcFailure, isRpcQuotaOrNetworkError } from "@/utils/rpcStatus";
 import {
 	peekCardBasicMetadata,
@@ -5001,49 +5003,40 @@ async function fetchAAAccountFromApi(eoa: string): Promise<string | null> {
 export const getAAAccount = async (profile: profile): Promise<string | null> => {
 	const eoa = profile?.keyID?.trim()
 	if (!eoa || !ethers.isAddress(eoa)) return null
-	const conetProvider = new ethers.JsonRpcProvider(CONET_RPC_URL)
+	const eoaAddr = ethers.getAddress(eoa)
 	try {
-		const eoaAddr = ethers.getAddress(eoa)
-		const f = new ethers.Contract(CONET_AA_FACTORY, [
-			'function beamioAccountOf(address) view returns (address)',
-			'function primaryAccountOf(address) view returns (address)'
-		], conetProvider)
+		return await withConetRpcProvider(
+			async (conetProvider) => {
+				const f = new ethers.Contract(CONET_AA_FACTORY, [
+					'function beamioAccountOf(address) view returns (address)',
+					'function primaryAccountOf(address) view returns (address)'
+				], conetProvider)
 
-		let account = await f.beamioAccountOf(eoaAddr).catch((err: any) => {
-			const msg = String(err?.message ?? '').toLowerCase()
-			if (msg.includes('network') || msg.includes('timeout') || msg.includes('abort') || msg.includes('fetch') || msg.includes('quota') || msg.includes('rate limit')) {
-				throw err
-			}
-			return ethers.ZeroAddress
-		})
-
-		if (!account || account === ethers.ZeroAddress) {
-			account = await f.primaryAccountOf(eoaAddr).catch((err: any) => {
-				const msg = String(err?.message ?? '').toLowerCase()
-				if (msg.includes('network') || msg.includes('timeout') || msg.includes('abort') || msg.includes('fetch') || msg.includes('quota') || msg.includes('rate limit')) {
-					throw err
+				let account = await f.beamioAccountOf(eoaAddr)
+				if (!account || account === ethers.ZeroAddress) {
+					account = await f.primaryAccountOf(eoaAddr)
 				}
-				return ethers.ZeroAddress
-			})
-		}
 
-		if (!account || account === ethers.ZeroAddress) {
-			return null
-		}
+				if (!account || account === ethers.ZeroAddress) {
+					return null
+				}
 
-		const code = await conetProvider.getCode(account)
-		const hasCode = code && code !== '0x' && code.length > 2
-		if (!hasCode) {
-			return null
-		}
+				const code = await conetProvider.getCode(account)
+				const hasCode = code && code !== '0x' && code.length > 2
+				if (!hasCode) {
+					return null
+				}
 
-		try {
-			const aa = new ethers.Contract(account, ['function factory() view returns (address)'], conetProvider)
-			await aa.factory()
-		} catch (e: any) {
-			throw new Error(`getAAAccount: factory() not available: ${e?.shortMessage ?? e?.message}`)
-		}
-		return account
+				try {
+					const aa = new ethers.Contract(account, ['function factory() view returns (address)'], conetProvider)
+					await aa.factory()
+				} catch (e: any) {
+					throw new Error(`getAAAccount: factory() not available: ${e?.shortMessage ?? e?.message}`)
+				}
+				return account
+			},
+			{ timeoutMs: BOOT_REQUEST_TIMEOUT_MS, operation: 'getAAAccount' },
+		)
 	} catch (error: any) {
 		console.warn(`[getAAAccount] CoNET RPC failed: ${error.message}`)
 		throw error
