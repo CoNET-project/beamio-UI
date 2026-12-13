@@ -46,7 +46,7 @@ jest.mock('./nativeIdentityPublic', () => ({ shellPublicEoaOrEmpty: () => '' }))
 jest.mock('./chat', () => ({
 	sendMessage: jest.fn(async () => true),
 	sendVoiceV4Offer: jest.fn(),
-	getOwnMailboxRouteArmor: () => 'OWN-ROUTE',
+	getOwnMailboxRouteArmor: jest.fn(() => 'OWN-ROUTE'),
 }))
 jest.mock('../../vendor/conet-chat-sdk/dist/nodes.js', () => ({
 	conetNodeUrl: () => '',
@@ -61,7 +61,7 @@ import { verifyOfferV4, verifyAcceptV4 } from './voiceV4Verification'
 import { buildVoiceV4Listen } from './voiceV4Relay'
 import { startWorkerVoiceListen, stopWorkerVoiceListen, forgetWorkerVoiceCall } from './chatWorkerBridge'
 import { retainOutgoingV4 } from './voiceV4Inbox'
-import { sendMessage, sendVoiceV4Offer } from './chat'
+import { sendMessage, sendVoiceV4Offer, getOwnMailboxRouteArmor } from './chat'
 import { browserVoiceEphemeralV4 } from './voiceEphemeralV4'
 import { relayArmorIsInfrastructureNode } from './infraNodeTable'
 import { declineWhenRelayCheckFails } from './voiceV4RelayCheck'
@@ -105,6 +105,7 @@ beforeEach(() => {
 	;(stopWorkerVoiceListen as jest.Mock).mockResolvedValue(undefined)
 	;(forgetWorkerVoiceCall as jest.Mock).mockReturnValue(undefined)
 	;(browserVoiceEphemeralV4.forget as jest.Mock).mockResolvedValue(undefined)
+	;(getOwnMailboxRouteArmor as jest.Mock).mockReturnValue('OWN-ROUTE')
 })
 
 const opts = (extra: object = {}) => ({ privateKey: KEY, localCallId: 'ab'.repeat(16), peerEoa: PEER, peerPgp: 'PEER-PGP', peerRoute: 'PEER-ROUTE', allNodes: [], ...extra })
@@ -150,6 +151,37 @@ describe('caller: the accept relay keys are checked (F7 on failure)', () => {
 		const ctrl = createVoiceCallController(opts({ onRelayCheckFailed: jest.fn() }) as never)
 		await ctrl.startOutgoing()
 		expect(await ctrl.applyAccept(fakeAccept(offerFrom(ME, PEER)) as never)).toBeNull()
+	})
+
+	test('accept relay matching own mailbox armor fails check and triggers F7 even if infra table accepts it', async () => {
+		;(relayArmorIsInfrastructureNode as jest.Mock).mockResolvedValue(true)
+		;(getOwnMailboxRouteArmor as jest.Mock).mockReturnValue(RELAYS[2])
+		const ownOffer = { ...offerFrom(ME, PEER), callId: 'c1'.repeat(16), sessionId: 'd1'.repeat(16) }
+		;(createOfferV4 as jest.Mock).mockResolvedValueOnce(ownOffer)
+		const onRelayCheckFailed = jest.fn()
+		const ctrl = createVoiceCallController(opts({ onRelayCheckFailed }) as never)
+		await ctrl.startOutgoing()
+		const sent0 = (sendMessage as jest.Mock).mock.calls.length
+		expect(await ctrl.applyAccept(fakeAccept(ownOffer) as never)).toBeNull()
+		expect(onRelayCheckFailed).toHaveBeenCalledTimes(1)
+		const calls = (sendMessage as jest.Mock).mock.calls.slice(sent0)
+		expect(calls).toHaveLength(1)
+		expect(JSON.parse(String(calls[0][1]))).toMatchObject({ type: 'voice_end_v1', proto: 4, callId: ownOffer.callId })
+	})
+
+	test('accept relay matching peer mailbox armor fails check and triggers F7 even if infra table accepts it', async () => {
+		;(relayArmorIsInfrastructureNode as jest.Mock).mockResolvedValue(true)
+		const peerOffer = { ...offerFrom(ME, PEER), callId: 'c2'.repeat(16), sessionId: 'd2'.repeat(16) }
+		;(createOfferV4 as jest.Mock).mockResolvedValueOnce(peerOffer)
+		const onRelayCheckFailed = jest.fn()
+		const ctrl = createVoiceCallController(opts({ peerRoute: RELAYS[3], onRelayCheckFailed }) as never)
+		await ctrl.startOutgoing()
+		const sent0 = (sendMessage as jest.Mock).mock.calls.length
+		expect(await ctrl.applyAccept(fakeAccept(peerOffer) as never)).toBeNull()
+		expect(onRelayCheckFailed).toHaveBeenCalledTimes(1)
+		const calls = (sendMessage as jest.Mock).mock.calls.slice(sent0)
+		expect(calls).toHaveLength(1)
+		expect(JSON.parse(String(calls[0][1]))).toMatchObject({ type: 'voice_end_v1', proto: 4, callId: peerOffer.callId })
 	})
 })
 

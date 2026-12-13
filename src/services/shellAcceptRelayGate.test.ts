@@ -167,6 +167,55 @@ describe('gateShellAcceptRelaysBeforeForward (shell F7 before acceptReceived)', 
 		expect(send).not.toHaveBeenCalled()
 		expect(endLocal).not.toHaveBeenCalled()
 	})
+
+	test('accept relay matching own mailbox armor blocks, sends F7, and ends local call', async () => {
+		const send = jest.fn(async () => true)
+		const endLocal = jest.fn()
+		const o = offer()
+		const accept = acceptOf(o, true)
+		mockShellEoa.mockReturnValue(callerAddress)
+		const result = await gateShellAcceptRelaysBeforeForward({
+			accept,
+			offer: o,
+			privateKey: '',
+			chats: [],
+			nodes: NODES,
+			callRows: null,
+			send,
+			resolvePeer: async () => ({ peerPgp: PEER_PGP, peerRoute: PEER_ROUTE }),
+			mailboxes: { ownMailboxArmor: accept.ev.relayArmor, peerMailboxArmor: PEER_ROUTE },
+			endLocalAsConnectionLost: endLocal,
+			isInfra: async () => true,
+		})
+		expect(result).toBe('blocked')
+		expect(send).toHaveBeenCalledTimes(1)
+		expect(endLocal).toHaveBeenCalledTimes(1)
+		releasePreconnectCancelSend(o.callId, o.sessionId)
+	})
+
+	test('accept relay matching peer mailbox armor blocks, sends F7, and ends local call', async () => {
+		const send = jest.fn(async () => true)
+		const endLocal = jest.fn()
+		const o = offer()
+		const accept = acceptOf(o, true)
+		mockShellEoa.mockReturnValue(callerAddress)
+		const result = await gateShellAcceptRelaysBeforeForward({
+			accept,
+			offer: o,
+			privateKey: '',
+			chats: [],
+			nodes: NODES,
+			callRows: null,
+			send,
+			resolvePeer: async () => ({ peerPgp: PEER_PGP, peerRoute: accept.eV.relayArmor }),
+			endLocalAsConnectionLost: endLocal,
+			isInfra: async () => true,
+		})
+		expect(result).toBe('blocked')
+		expect(send).toHaveBeenCalledTimes(1)
+		expect(endLocal).toHaveBeenCalledTimes(1)
+		releasePreconnectCancelSend(o.callId, o.sessionId)
+	})
 })
 
 describe('App.tsx wires the gate before acceptReceived', () => {
@@ -184,5 +233,6 @@ describe('App.tsx wires the gate before acceptReceived', () => {
 		// F7 flags live in the gate helper (sendPreconnectCancelOnce({shell:true,f7:true})).
 		expect(gateImpl).toContain('shell: true')
 		expect(gateImpl).toContain('f7: true')
+		expect(block).toContain('mailboxes')
 	})
 })

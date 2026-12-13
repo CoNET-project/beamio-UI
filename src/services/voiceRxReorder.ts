@@ -56,13 +56,24 @@ export class VoiceRxReorderBuffer<T> {
   private skippedByTimeoutCount = 0
   private invalidCount = 0
 
-  constructor(onRelease: (seq: number, item: T) => void, window: number = VOICE_RX_REORDER_WINDOW) {
+  constructor(
+    onRelease: (seq: number, item: T) => void,
+    window: number = VOICE_RX_REORDER_WINDOW,
+    initialNext?: number,
+  ) {
     if (!Number.isInteger(window) || window < VOICE_RX_WINDOW_MIN || window > VOICE_RX_WINDOW_MAX) {
       throw new RangeError(`voice rx reorder window must be an integer in ${VOICE_RX_WINDOW_MIN}..${VOICE_RX_WINDOW_MAX}`)
+    }
+    if (initialNext !== undefined && !isValidSeq(initialNext)) {
+      throw new RangeError(`voice rx initial seq must be an integer in 0..${VOICE_RX_SEQ_MAX}`)
     }
     this.onRelease = onRelease
     this.windowN = window
     this.holdMs = window * VOICE_RX_FRAME_MS
+    if (initialNext !== undefined) {
+      this.next = initialNext
+      this.highest = initialNext - 1
+    }
   }
 
   get generation(): number {
@@ -130,13 +141,21 @@ export class VoiceRxReorderBuffer<T> {
     this.drain()
   }
 
-  reset(): void {
+  reset(initialNext?: number): void {
+    if (initialNext !== undefined && !isValidSeq(initialNext)) {
+      throw new RangeError(`voice rx initial seq must be an integer in 0..${VOICE_RX_SEQ_MAX}`)
+    }
     if (this.timer !== null) {
       clearTimeout(this.timer)
       this.timer = null
     }
-    this.next = null
-    this.highest = -1
+    if (initialNext !== undefined) {
+      this.next = initialNext
+      this.highest = initialNext - 1
+    } else {
+      this.next = null
+      this.highest = -1
+    }
     this.held.clear()
     this.fillers.clear()
     this.done.clear()
@@ -200,6 +219,14 @@ export class VoiceRxReorderBuffer<T> {
     return min
   }
 
+  private earliestHeldAt(): number {
+    let earliest = Number.POSITIVE_INFINITY
+    for (const slot of this.held.values()) {
+      if (slot.arrivedAt < earliest) earliest = slot.arrivedAt
+    }
+    return earliest
+  }
+
   /**
    * Align the timeout to the earliest held frame's arrivedAt + holdMs.
    * Always clear and reschedule so a filled head gap does not leave a stale timer
@@ -211,10 +238,9 @@ export class VoiceRxReorderBuffer<T> {
       this.timer = null
     }
     if (this.held.size === 0 || this.next === null) return
-    const minHeld = this.minHeldKey()
-    const head = this.held.get(minHeld)
-    if (!head) return
-    const delay = Math.max(0, head.arrivedAt + this.holdMs - Date.now())
+    const earliestHeldAt = this.earliestHeldAt()
+    if (!Number.isFinite(earliestHeldAt)) return
+    const delay = Math.max(0, earliestHeldAt + this.holdMs - Date.now())
     this.timer = setTimeout(() => this.flushHeadGap(), delay)
   }
 
@@ -223,9 +249,9 @@ export class VoiceRxReorderBuffer<T> {
     this.timer = null
     if (this.held.size === 0 || this.next === null) return
     const minHeld = this.minHeldKey()
-    const head = this.held.get(minHeld)
-    if (!head) return
-    if (Date.now() < head.arrivedAt + this.holdMs) {
+    const earliestHeldAt = this.earliestHeldAt()
+    if (!Number.isFinite(earliestHeldAt)) return
+    if (Date.now() < earliestHeldAt + this.holdMs) {
       this.syncTimer()
       return
     }

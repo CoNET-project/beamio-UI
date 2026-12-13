@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createMessage, encrypt, generateKey, readKey } from 'openpgp'
 import {
 	ENTRY_BAND_PROBE_EVERY,
 	ENTRY_FALLBACK_MIN_AVAILABLE,
@@ -10,9 +11,321 @@ import {
 	entryLatencyBand,
 	pickFromBand,
 } from '../src/voice-entry-pool.ts'
+import { armorToString } from '../src/envelope.ts'
+import { VoiceV4Session } from '../src/worker/voice-v4-session.ts'
 
 const ms = (pairs: Array<[string, number]>) => new Map(pairs)
 const n = (pairs: Array<[string, number]>) => new Map(pairs)
+
+function mediaHarness(outcomes: Array<{ domain: string; result: Record<string, unknown> }>) {
+	const records: unknown[][] = []
+	const posts: string[] = []
+	const session = Object.create(VoiceV4Session.prototype) as Record<string, any>
+	let next = 0
+	const entries = outcomes.map(({ domain }) => ({ domain, armoredPublicKey: `key:${domain}` }))
+	session.excludedDomains = new Set()
+	session.eligible = () => true
+	session.mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
+	session.mediaEntryPool = {
+		next: async () => entries[next++] ?? null,
+		record: (...args: unknown[]) => { records.push(args) },
+		disqualify: (domain: string) => { records.push(['disqualify', domain]) },
+	}
+	session.postViaEntry = async (_inner: string, entry: { domain: string }) => {
+		posts.push(entry.domain)
+		return outcomes.find(value => value.domain === entry.domain)!.result
+	}
+	const scope = { current: () => true, deadline: Date.now() + 10_000 }
+	const snapshot = { entries, blockNumber: 1, blockHash: '0x', revoked: new AbortController().signal }
+	return { session, records, posts, scope, snapshot, relay: { domain: 'relay' } }
+}
+
+const transportOutcome = (httpStatus: number | null, gotResponse: boolean) => ({
+	delivery: 'retry', httpStatus, gotResponse, businessError: null, transportFailure: true,
+})
+const acceptedOutcome = () => ({
+	delivery: 'accepted', httpStatus: 200, gotResponse: true, businessError: null, transportFailure: false,
+})
+
+const routeKey = await generateKey({ type: 'ecc', curve: 'curve25519Legacy' as never, userIDs: [{ name: 'entry-route' }] })
+const secondRouteKey = await generateKey({ type: 'ecc', curve: 'curve25519Legacy' as never, userIDs: [{ name: 'entry-route-b' }] })
+const innerKey = await generateKey({ type: 'ecc', curve: 'curve25519Legacy' as never, userIDs: [{ name: 'inner-route' }] })
+const innerArmor = await armorToString(await encrypt({
+	message: await createMessage({ text: 'synthetic voice post' }),
+	encryptionKeys: await readKey({ armoredKey: innerKey.publicKey }),
+}))
+const realEntry = { domain: 'entry-a', armoredPublicKey: routeKey.publicKey } as any
+const realEntryB = { domain: 'entry-b', armoredPublicKey: secondRouteKey.publicKey } as any
+const realRelay = { domain: 'relay-a', armoredPublicKey: innerKey.publicKey } as any
+
+function realPostSession(snapshotEntries: any[], poolEntries = [realEntry]) {
+	const snapshot = { entries: snapshotEntries, blockNumber: 1, blockHash: '0x', revoked: new AbortController().signal }
+	const session = Object.create(VoiceV4Session.prototype) as Record<string, any>
+	session.excludedDomains = new Set()
+	session.mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
+	session.mediaEntryPool = new VoiceEntryPool(async (count, exclude) =>
+		poolEntries.filter(entry => !exclude.has(entry.domain)).slice(0, count), () => 0)
+	const scope = { signal: new AbortController().signal, deadline: Date.now() + 30_000, current: () => true }
+	return { session, snapshot, scope }
+}
+
+{
+	// The post wrap can outlive its attempt budget while the entry remains eligible.
+	let wrapped = false
+	const entry = { domain: realEntry.domain, get armoredPublicKey() {
+		wrapped = true
+		return routeKey.publicKey
+	} }
+	const h = realPostSession([entry, realRelay], [entry])
+	await h.session.mediaEntryPool.next(new Set([realRelay.domain]))
+	const originalNow = Date.now
+	Date.now = () => originalNow() + (wrapped ? 1_001 : 0)
+	let result: any
+	try {
+		result = await VoiceV4Session.prototype['postViaEntry'].call(
+			h.session, innerArmor, entry, realRelay, h.scope, h.snapshot, 1_000,
+		)
+	} finally { Date.now = originalNow }
+	assert.equal(result.delivery, 'retry')
+	assert.equal(result.transportFailure, true)
+	assert.equal(result.entryIneligible, undefined, 'budget expiry is not entry disqualification')
+	assert.ok(h.session.mediaEntryPool.snapshot().some((candidate: any) => candidate.domain === entry.domain),
+		'eligible entry remains in the real pool after budget expiry')
+}
+
+{
+	// An entry already removed from the route snapshot gets an ineligible outcome and is disqualified.
+	const h = realPostSession([realEntry, realRelay])
+	await h.session.mediaEntryPool.next(new Set([realRelay.domain]))
+	h.snapshot.entries = [realRelay]
+	const result = await VoiceV4Session.prototype['postViaEntry'].call(
+		h.session, innerArmor, realEntry, realRelay, h.scope, h.snapshot,
+	)
+	assert.equal(result.entryIneligible, true, 'post outcome identifies an entry missing from the route snapshot')
+	await VoiceV4Session.prototype['postMedia'].call(h.session, innerArmor, realRelay, h.scope, h.snapshot, false)
+	assert.equal(h.session.mediaEntryPool.snapshot().some((entry: any) => entry.domain === realEntry.domain), false,
+		'entry missing from the route snapshot is disqualified from the real pool')
+}
+
+{
+	// Only a non-empty HTTP 200 business error is classified as a business outcome.
+	const h = realPostSession([realEntry, realRelay])
+	const originalFetch = globalThis.fetch
+	try {
+		for (const [status, error] of [[200, ''], [200, '   '], [201, 'pool_full']] as const) {
+			globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, error }), { status })) as typeof fetch
+			const result = await VoiceV4Session.prototype['postViaEntry'].call(
+				h.session, innerArmor, realEntry, realRelay, h.scope, h.snapshot,
+			)
+			assert.equal(result.delivery, 'retry', `${status} error ${JSON.stringify(error)} retries as transport`)
+			assert.equal(result.transportFailure, true)
+			assert.equal(result.businessError, null)
+		}
+		globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, error: 'pool_full' }), { status: 200 })) as typeof fetch
+		const business = await VoiceV4Session.prototype['postViaEntry'].call(
+			h.session, innerArmor, realEntry, realRelay, h.scope, h.snapshot,
+		)
+		assert.equal(business.delivery, 'retry')
+		assert.equal(business.transportFailure, false)
+		assert.equal(business.businessError, 'pool_full')
+	} finally { globalThis.fetch = originalFetch }
+}
+
+{
+	// Real postViaEntry classification with the real VoiceEntryPool present on the session.
+	const cases = [
+		{ name: 'empty 200', fetch: async () => new Response('', { status: 200 }), status: 200, gotResponse: true, businessError: null },
+		{ name: 'non-JSON 200', fetch: async () => new Response('not-json', { status: 200 }), status: 200, gotResponse: true, businessError: null },
+		{ name: '4xx', fetch: async () => new Response('rejected', { status: 404 }), status: 404, gotResponse: true, businessError: null },
+		{ name: '5xx', fetch: async () => new Response('failed', { status: 503 }), status: 503, gotResponse: true, businessError: null },
+		{ name: 'disconnect', fetch: async () => { throw new Error('synthetic disconnect') }, status: null, gotResponse: false, businessError: null },
+		{ name: '200 business code', fetch: async () => new Response(JSON.stringify({ ok: false, error: 'pool_full' }), { status: 200 }), status: 200, gotResponse: true, businessError: 'pool_full' },
+	] as const
+	const h = realPostSession([realEntry, realRelay])
+	const originalFetch = globalThis.fetch
+	try {
+		for (const item of cases) {
+			globalThis.fetch = (async () => item.fetch()) as typeof fetch
+			const result = await VoiceV4Session.prototype['postViaEntry'].call(
+				h.session, innerArmor, realEntry, realRelay, h.scope, h.snapshot,
+			)
+			assert.equal(result.delivery, 'retry', `${item.name} remains retryable`)
+			assert.equal(result.httpStatus, item.status, `${item.name} status classification`)
+			assert.equal(result.gotResponse, item.gotResponse, `${item.name} response classification`)
+			assert.equal(result.businessError, item.businessError, `${item.name} business classification`)
+			assert.equal(result.transportFailure, item.name !== '200 business code', `${item.name} transport classification`)
+		}
+		globalThis.fetch = ((_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+			const fail = () => reject(new Error('synthetic timeout'))
+			if (init?.signal?.aborted) fail()
+			else init?.signal?.addEventListener('abort', fail, { once: true })
+		})) as typeof fetch
+		const timedOut = await VoiceV4Session.prototype['postViaEntry'].call(
+			h.session, innerArmor, realEntry, realRelay, h.scope, h.snapshot, 20,
+		)
+		assert.equal(timedOut.delivery, 'retry')
+		assert.equal(timedOut.httpStatus, null)
+		assert.equal(timedOut.gotResponse, false)
+		assert.equal(timedOut.transportFailure, true)
+	} finally { globalThis.fetch = originalFetch }
+}
+
+{
+	// A missing session is frame-local and does not disqualify the real entry.
+	const h = realPostSession([realEntry, realEntryB, realRelay], [realEntry, realEntryB])
+	const posted: string[] = []
+	const originalFetch = globalThis.fetch
+	globalThis.fetch = (async (url: RequestInfo | URL) => {
+		const domain = new URL(String(url)).hostname.split('.')[0]
+		posted.push(domain)
+		return domain === realEntry.domain
+			? new Response(JSON.stringify({ ok: false, error: 'target_voice_session_not_found' }), { status: 200 })
+			: new Response(JSON.stringify({ ok: true }), { status: 200 })
+	}) as typeof fetch
+	try {
+		const result = await VoiceV4Session.prototype['postMedia'].call(
+			h.session, innerArmor, realRelay, h.scope, h.snapshot, false,
+		)
+		assert.deepEqual(posted, [realEntry.domain], 'a missing session ends the frame after one real entry request')
+		assert.equal(result, 'missing')
+		assert.ok(h.session.mediaEntryPool.snapshot().some((entry: any) => entry.domain === realEntry.domain),
+			'a missing session does not disqualify the real entry')
+	} finally { globalThis.fetch = originalFetch }
+}
+
+{
+	// A frame with one successful alternate makes three repeated failures attributable and evicts the entry.
+	const h = realPostSession([realEntry, realEntryB, realRelay], [realEntry, realEntryB])
+	const originalFetch = globalThis.fetch
+	try {
+		for (let frame = 1; frame <= ENTRY_TRANSPORT_FAIL_LIMIT; frame += 1) {
+			const posted: string[] = []
+			globalThis.fetch = (async (url: RequestInfo | URL) => {
+				const domain = new URL(String(url)).hostname.split('.')[0]
+				posted.push(domain)
+				return domain === realEntry.domain
+					? new Response('unavailable', { status: 503 })
+					: new Response(JSON.stringify({ ok: true }), { status: 200 })
+			}) as typeof fetch
+			const result = await VoiceV4Session.prototype['postMedia'].call(
+				h.session, innerArmor, realRelay, h.scope, h.snapshot, false,
+			)
+			assert.equal(result, 'accepted')
+			assert.deepEqual(posted, [realEntry.domain, realEntryB.domain])
+			if (frame < ENTRY_TRANSPORT_FAIL_LIMIT) {
+				assert.equal(h.session.mediaEntryPool.transportFailCounts.get(realEntry.domain), frame)
+			} else {
+				assert.equal(h.session.mediaEntryPool.snapshot().some((entry: any) => entry.domain === realEntry.domain), false)
+			}
+			if (frame < ENTRY_TRANSPORT_FAIL_LIMIT) await new Promise(resolve => setTimeout(resolve, ENTRY_TRANSPORT_COOLDOWN_MS + 25))
+		}
+		assert.equal(h.session.mediaEntryPool.snapshot().some((entry: any) => entry.domain === realEntry.domain), false,
+			'three attributable transport failures remove the entry from the real pool')
+	} finally { globalThis.fetch = originalFetch }
+}
+
+{
+	// An all-transport-failed frame cools its three real entries without recording strikes.
+	const entries = [realEntry, realEntryB, { domain: 'entry-c', armoredPublicKey: innerKey.publicKey }]
+	const h = realPostSession([...entries, realRelay], entries)
+	const originalFetch = globalThis.fetch
+	globalThis.fetch = (async () => new Response('unavailable', { status: 503 })) as typeof fetch
+	try {
+		const result = await VoiceV4Session.prototype['postMedia'].call(
+			h.session, innerArmor, realRelay, h.scope, h.snapshot, false,
+		)
+		assert.equal(result, 'unavailable')
+		for (const entry of entries) {
+			assert.equal(h.session.mediaEntryPool.transportFailCounts.get(entry.domain) ?? 0, 0)
+			const remaining = h.session.mediaEntryPool.coolUntilMs.get(entry.domain)! - Date.now()
+			assert.ok(remaining > 0 && remaining <= ENTRY_TRANSPORT_COOLDOWN_MS,
+				'all-failed frame applies only the three-second cooldown')
+		}
+	} finally { globalThis.fetch = originalFetch }
+}
+
+{
+	// C1a: transport failures are settled at frame end with the frame-wide success bit.
+	for (const [name, status, gotResponse] of [
+		['empty 200', 200, true], ['non-JSON 200', 200, true], ['4xx', 404, true],
+		['5xx', 503, true], ['timeout', null, false], ['disconnect', null, false],
+	] as Array<[string, number | null, boolean]>) {
+		const h = mediaHarness([
+			{ domain: 'entry-a', result: transportOutcome(status, gotResponse) },
+			{ domain: 'entry-b', result: acceptedOutcome() },
+		])
+		const result = await VoiceV4Session.prototype.postMedia.call(
+			h.session, 'packet', h.relay, h.scope, h.snapshot, false,
+		)
+		assert.equal(result, 'accepted', `${name} retries to a working entry`)
+		assert.deepEqual(h.posts, ['entry-a', 'entry-b'], `${name} tries the alternate entry`)
+		const failure = h.records.find(args => args[0] === 'entry-a')!
+		assert.equal(failure.length, 8, `${name} records all C1a dimensions`)
+		assert.equal(failure[3], status)
+		assert.equal(failure[4], gotResponse)
+		assert.equal(failure[6], true, `${name} counts only because the same frame succeeded elsewhere`)
+	}
+
+	const allFailed = mediaHarness([
+		{ domain: 'entry-a', result: transportOutcome(500, true) },
+		{ domain: 'entry-b', result: transportOutcome(null, false) },
+		{ domain: 'entry-c', result: transportOutcome(200, true) },
+	])
+	await VoiceV4Session.prototype.postMedia.call(allFailed.session, 'packet', allFailed.relay,
+		allFailed.scope, allFailed.snapshot, false)
+	assert.equal(allFailed.records.length, 3)
+	assert.ok(allFailed.records.every(args => args.length === 8 && args[6] === false),
+		'all-failed frames cool entries without counting a transport strike')
+
+	const business = mediaHarness([
+		{ domain: 'entry-a', result: { delivery: 'retry', httpStatus: 200, gotResponse: true,
+			businessError: 'pool_full', transportFailure: false } },
+		{ domain: 'entry-b', result: acceptedOutcome() },
+	])
+	assert.equal(await VoiceV4Session.prototype.postMedia.call(business.session, 'packet', business.relay,
+		business.scope, business.snapshot, false), 'accepted')
+	assert.ok(business.records.some(args => args[0] === 'entry-a' && args[3] === 200 && args[4] === true &&
+		args[5] === 'pool_full' && args[6] === false), 'HTTP 200 business errors are recorded as business outcomes')
+}
+
+{
+	// C2: target_voice_session_not_found is a business outcome that ends this frame immediately.
+	const h = mediaHarness([
+		{ domain: 'entry-a', result: { delivery: 'missing', httpStatus: 200, gotResponse: true,
+			businessError: 'target_voice_session_not_found', transportFailure: false } },
+		{ domain: 'entry-b', result: acceptedOutcome() },
+	])
+	assert.equal(await VoiceV4Session.prototype.postMedia.call(h.session, 'packet', h.relay,
+		h.scope, h.snapshot, false), 'missing')
+	assert.deepEqual(h.posts, ['entry-a'], 'not_found does not fan out to another entry')
+	assert.ok(h.records.some(args => args[0] === 'entry-a' && args[1] === 0 && args[2] === false &&
+		args[3] === 200 && args[4] === true && args[5] === 'target_voice_session_not_found' && args[6] === false),
+		'not_found is recorded as a business result, without an EWMA success sample')
+	assert.ok(!h.records.some(args => args[2] === true), 'not_found never updates EWMA')
+}
+
+{
+	// C1a: an entry that is no longer eligible is removed without a transport strike.
+	const h = mediaHarness([
+		{ domain: 'entry-a', result: acceptedOutcome() },
+		{ domain: 'entry-b', result: acceptedOutcome() },
+	])
+	h.session.eligible = (_snapshot: unknown, entry: { domain: string }) => entry.domain !== 'entry-a'
+	assert.equal(await VoiceV4Session.prototype.postMedia.call(h.session, 'packet', h.relay,
+		h.scope, h.snapshot, false), 'accepted')
+	assert.deepEqual(h.posts, ['entry-b'], 'ineligible candidates are never posted')
+	assert.deepEqual(h.records.filter(args => args[0] === 'disqualify' || args[0] === 'entry-a'), [['disqualify', 'entry-a']],
+		'disqualification does not record a transport failure')
+
+	const staleDuringWrap = mediaHarness([
+		{ domain: 'entry-a', result: { ...acceptedOutcome(), delivery: 'retry', entryIneligible: true } },
+		{ domain: 'entry-b', result: acceptedOutcome() },
+	])
+	assert.equal(await VoiceV4Session.prototype.postMedia.call(staleDuringWrap.session, 'packet', staleDuringWrap.relay,
+		staleDuringWrap.scope, staleDuringWrap.snapshot, false), 'accepted')
+	assert.deepEqual(staleDuringWrap.records.filter(args => args[0] === 'disqualify' || args[0] === 'entry-a'),
+		[['disqualify', 'entry-a']])
+}
 
 {
 	// Warm-up: every entry carries frames until each can be measured.

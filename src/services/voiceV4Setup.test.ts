@@ -338,3 +338,77 @@ test('a canonical replacement aborts the entire routing epoch and cannot roll ba
 		expect(internal.routeSnapshot).toBe(replacement)
 	} finally { callerBudget.abort(); await session.stop(false) }
 })
+
+test('real VoiceV4Session setup completes to active when both channels announce same seq=1 and matching relays', async () => {
+	const { cfg, caller, callee } = material(2000)
+	cfg.remote.voice.relay = 'entrya'
+	cfg.remote.video.relay = 'entryb'
+	const streams = fetchAdapter(async () => ({ ok: true, redirected: false, text: async () => '{"ok":true}' } as Response))
+	const emitted = jest.fn()
+	const terminal = jest.fn()
+	const emitActive = jest.fn()
+	const session = new VoiceV4Session(
+		cfg,
+		nodes,
+		caller.address,
+		text => caller.signMessage(text),
+		emitted,
+		terminal,
+		undefined,
+		emitActive,
+	)
+	try {
+		expect(await session.start()).toBe(true)
+		for (let i = 0; i < 60 && streams.size < 2; i++) await wait(5)
+		expect(streams.size).toBe(2)
+		const control = async (which: 'voice' | 'video', seq: number) => {
+			const at = Date.now()
+			const voiceRelay = cfg.remote.voice.relay!.toUpperCase()
+			const videoRelay = cfg.remote.video.relay!.toUpperCase()
+			const unsigned = {
+				type: 'voice_channel_ready_v3',
+				callId: cfg.callId,
+				sessionId: cfg.sessionId,
+				from: cfg.peer,
+				at,
+				seq,
+				voiceRelay,
+				videoRelay,
+			}
+			const text = [
+				'CoNET voice_frame_v2',
+				'type:' + unsigned.type,
+				'callId:' + cfg.callId,
+				'sessionId:' + cfg.sessionId,
+				'from:' + cfg.peer,
+				'at:' + at,
+				'seq:' + seq,
+				'voiceRelay:' + voiceRelay,
+				'videoRelay:' + videoRelay,
+			].join('\n')
+			const data = new TextEncoder().encode(JSON.stringify({ ...unsigned, sig: await callee.signMessage(text) }))
+			const { sid, wk, key: ownKey } = cfg.own[which]
+			const literal = await sealVoiceV4Chunk({
+				sid,
+				key: Buffer.from(ownKey, 'base64'),
+				wk: Buffer.from(wk, 'base64'),
+				kind: 2,
+				role: 1,
+				seq,
+				captureMs: at,
+				frameId: 0,
+				data,
+			})
+			return { t: 'c', d: Buffer.from(literal.subarray(36)).toString('base64') }
+		}
+		streams.get(cfg.own.voice.sid)!(await control('voice', 1))
+		streams.get(cfg.own.video.sid)!(await control('video', 1))
+		await until(() => emitActive.mock.calls.length > 0, cfg.setupDeadline)
+		expect(emitActive).toHaveBeenCalledTimes(1)
+		expect(readyState(session).active).toBe(true)
+		expect([...readyState(session).readySeen].sort()).toEqual(['video', 'voice'])
+		expect(terminal).not.toHaveBeenCalled()
+	} finally {
+		await session.stop(false)
+	}
+})

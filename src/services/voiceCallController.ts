@@ -38,6 +38,8 @@ export type VoiceCallControllerOptions = {
 	bindBrowserCall?: (identity: VoiceV4CallIdentity) => boolean
 	/** F7: the accept's relay keys are not infrastructure node keys. The page ends the bound call as connection_lost. */
 	onRelayCheckFailed?: (identity: VoiceV4CallIdentity) => void
+	/** Callee setup deadline origin captured when the user's answer intent was authorized. */
+	calleeAuthorizedAtMs?: number
 }
 
 export type VoiceCallChannel = {
@@ -210,7 +212,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		const f = { role, temp: ch.temp, notAfter: Math.floor(expiresAt / 1000), maxBytes: 0, maxSeconds: 0 }
 		return { ...f, sig: await cachedWallet(options.privateKey).signMessage(voicePayText(f.temp, f.notAfter, f.maxBytes, f.maxSeconds)) }
 	}
-	const voiceConfig = async (offer: V4Offer, accept: V4Accept | null, role: 'caller' | 'callee', uiKey: Uint8Array, prelisten = false, reconnecting = false): Promise<VoiceCallV4Config> => {
+	const voiceConfig = async (offer: V4Offer, accept: V4Accept | null, role: 'caller' | 'callee', uiKey: Uint8Array, prelisten = false, reconnecting = false, originAtMs?: number): Promise<VoiceCallV4Config> => {
 		const ownRoute = getOwnMailboxRouteArmor()
 		if (!ownRoute || !options.peerRoute) throw new Error('voice_route_missing')
 		const relays = pickVoiceV4Nodes(allowedNodes, ownRoute, options.peerRoute)
@@ -218,6 +220,11 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		if (role === 'callee' && !accept) throw new Error('voice_accept_missing')
 		if (role === 'caller' && !prelisten && !accept) throw new Error('voice_accept_missing')
 		const nowMs = Date.now()
+		const setupOriginMs = role === 'caller'
+			? offer.createdAt
+			: (typeof originAtMs === 'number' && Number.isFinite(originAtMs) ? originAtMs : nowMs)
+		const setupDeadline = reconnecting ? nowMs + 60_000 : Math.min(offer.expiresAt, setupOriginMs + 60_000)
+		if (!reconnecting && setupDeadline <= nowMs) throw new Error('voice_setup_deadline_expired')
 		const payExpiresAt = reconnecting ? reconnectPayNotAfterSec(nowMs) * 1000 : offer.expiresAt
 		// P1′: each side authorizes its own listens: the caller cv and cV, the callee ev and eV.
 		const self = (role === 'caller' ? offer.from : accept!.from).toLowerCase()
@@ -245,10 +252,12 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			return {...ch,relay:label,listens}
 		}
 		const labeled = async (ch: V4Channel): Promise<V4Channel> => prelisten ? ch : {...ch,relay:await labelOf(ch)}
-		return {v:4,callId:offer.callId,sessionId:offer.sessionId,
-			setupDeadline:reconnecting ? nowMs + 60_000 : Math.min(offer.expiresAt,role==='caller'?offer.createdAt+60_000:nowMs+60_000),role,
+		const cfg: VoiceCallV4Config = {v:4,callId:offer.callId,sessionId:offer.sessionId,
+			setupDeadline,role,
 			self,peer,uiKey:toB64(uiKey),own:{voice:await withListens(own.voice,pay.voice),video:await withListens(own.video,pay.video)},
 			remote:{voice:await labeled(remote.voice),video:await labeled(remote.video)},avoidRoutes:[ownRoute,options.peerRoute],...(prelisten ? {prelisten:true as const} : {})}
+		if (!reconnecting && setupDeadline <= Date.now()) throw new Error('voice_setup_deadline_expired')
+		return cfg
 	}
 
 	/** Caller pre-listen: the own cv and cV listens open before the offer is sent (the caller's own relays and pay). */
@@ -337,7 +346,10 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		if (!V4_RELAY_INTEROP_READY || !offer || !offerV4SchemaOk(offer)) return null
 		if (!await verifyAcceptV4(accept, offer) || activeSignal !== offer) return null
 		// A1-1 / F7: infrastructure miss → F7. Closed-set (missing relayArmor) is silent — verifyAcceptV4 already drops it; defense in depth.
-		const relayOutcome = await classifyAcceptRelays(accept as unknown as V4Accept)
+		const relayOutcome = await classifyAcceptRelays(accept as unknown as V4Accept, undefined, {
+			ownMailboxArmor: getOwnMailboxRouteArmor() ?? '',
+			peerMailboxArmor: options.peerRoute ?? '',
+		})
 		if (relayOutcome === 'closed_set') return null
 		if (relayOutcome === 'infra_fail') {
 			if (activeSignal === offer) await failOnRelayCheck(offer)
@@ -347,13 +359,18 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 		try {
 			const verified = accept as unknown as V4Accept
 			const pre = preListen
-			if (!pre || !activeSessionKey) return null
+			if (ended || !pre || !activeSessionKey) return null
+			const [voiceRelay, videoRelay] = await Promise.all([
+				relayLabelOfArmor(verified.ev.relayArmor),
+				relayLabelOfArmor(verified.eV.relayArmor),
+			])
+			if (ended || activeSignal !== offer || preListen !== pre || !activeSessionKey || !voiceRelay || !videoRelay) return null
 			// The accept supplies only the callee's remote channels and receiving relays; the caller's own listens stay as pre-listened.
 			const cfg: VoiceCallV4Config = {v:4,callId:pre.callId,sessionId:pre.sessionId,setupDeadline:pre.setupDeadline,role:pre.role,
 				self:pre.self,peer:pre.peer,uiKey:pre.uiKey,own:pre.own,avoidRoutes:pre.avoidRoutes,
-				remote:{voice:{...verified.ev,relay:await relayLabelOfArmor(verified.ev.relayArmor) ?? undefined},
-					video:{...verified.eV,relay:await relayLabelOfArmor(verified.eV.relayArmor) ?? undefined}}}
-			if (activeSignal !== offer) return null
+				remote:{voice:{...verified.ev,relay:voiceRelay},
+					video:{...verified.eV,relay:videoRelay}}}
+			if (ended || activeSignal !== offer) return null
 			activeAccept=verified
 			if (!await startWorkerVoiceListen(cfg.own.voice.sid,cfg) || activeSignal !== offer) return null
 			return {sessionId:cfg.own.voice.sid,peerSessionId:verified.ev.sid}
@@ -361,9 +378,15 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 	}
 
 	/** V4 answer remains closed until the Worker and relay speak the same CVC2 bytes. */
-	const acceptIncoming = async (offer: VoiceCallSignal): Promise<VoiceCallChannel | null> => {
+	const acceptIncoming = async (offer: VoiceCallSignal, authorizedAtMs?: number): Promise<VoiceCallChannel | null> => {
+		const originAtMs = typeof authorizedAtMs === 'number' && Number.isFinite(authorizedAtMs)
+			? authorizedAtMs
+			: typeof options.calleeAuthorizedAtMs === 'number' && Number.isFinite(options.calleeAuthorizedAtMs)
+				? options.calleeAuthorizedAtMs
+				: Date.now()
 		if (ended || !V4_RELAY_INTEROP_READY || !callAllowed(getCallCapabilityState()) || !offerV4SchemaOk(offer)) return null
 		if (!await verifyOfferV4(offer, cachedWallet(options.privateKey).address) || ended) return null
+		if (Math.min(offer.expiresAt, originAtMs + 60_000) <= Date.now()) return null
 		// S1: native shell owns Accept; do not early-return solely because peerPgp/peerRoute is empty
 		// after a verified V4 offer (held first_fetch_pending may fill material before send).
 		if (isCashTreesNativeWebView()) return null
@@ -379,7 +402,7 @@ export function createVoiceCallController(options: VoiceCallControllerOptions) {
 			created=accept
 			if (ended) throw new Error('voice_answer_cancelled')
 			const key=createVoiceSessionKey()
-			const cfg=await voiceConfig(verified,accept,'callee',key)
+			const cfg=await voiceConfig(verified,accept,'callee',key,false,false,originAtMs)
 			if (ended) throw new Error('voice_answer_cancelled')
 			activeSignal=verified as VoiceCallSignal
 			activeAccept=accept

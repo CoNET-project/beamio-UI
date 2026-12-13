@@ -13,6 +13,7 @@ import {
 	bindBrowserVoiceCall,
 	finishBrowserVoiceCall,
 	isBrowserVoiceCallActive,
+	subscribeBrowserVoiceCall,
 } from './browserVoiceCallLifecycle'
 
 const EOA = '0x' + 'a'.repeat(40)
@@ -79,5 +80,19 @@ describe('J1025 一: the page records voiceV4Active for its bound call only', ()
 		const { media } = boundCall()
 		expect(acceptBrowserVoiceTerminal({ eoa: EOA, callId: CALL, sessionId: SESSION, generation: GEN, cause: 'voice_accept_or_relay_failed' })).toBe(true)
 		expect(media.close).toHaveBeenCalledWith(expect.objectContaining({ cause: 'voice_accept_or_relay_failed', notifyPeer: false }))
+	})
+
+	test('first valid active notifies subscribers once; duplicate active does not notify again', () => {
+		boundCall()
+		const listener = jest.fn()
+		const unsubscribe = subscribeBrowserVoiceCall(listener)
+		try {
+			expect(acceptBrowserVoiceActive({ eoa: EOA, callId: CALL, sessionId: SESSION, generation: GEN })).toBe(true)
+			expect(listener).toHaveBeenCalledTimes(1)
+			expect(acceptBrowserVoiceActive({ eoa: EOA, callId: CALL, sessionId: SESSION, generation: GEN })).toBe(true)
+			expect(listener).toHaveBeenCalledTimes(1)
+		} finally {
+			unsubscribe()
+		}
 	})
 })

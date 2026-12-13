@@ -226,4 +226,66 @@ describe('caller pay: signed by the caller, not by the callee', () => {
 		await ctrl.end(true)
 		expect(stopWorkerVoiceListen).toHaveBeenLastCalledWith(CV_SID, true)
 	})
+
+	test('applyAccept resolves voice and video relay labels in parallel, and aborts attach if one fails or call ends', async () => {
+		const relayKeyMod = require('./voiceV4RelayKey') as { relayLabelOfArmor: (armor: string) => Promise<string | null> }
+		let spy = jest.spyOn(relayKeyMod, 'relayLabelOfArmor')
+		try {
+			// 1. Both labels are initiated before either resolves
+			const ctrl = controller()
+			const offer = fakeOffer()
+			await ctrl.startOutgoing()
+			const pendingResolvers: Array<(v: string | null) => void> = []
+			let callCount = 0
+			spy.mockImplementation(() => {
+				callCount += 1
+				if (callCount <= 2) {
+					return new Promise<string | null>(resolve => { pendingResolvers.push(resolve) })
+				}
+				return Promise.resolve(LABELS[2])
+			})
+			const accept = fakeAccept(offer)
+			const applyPromise = ctrl.applyAccept(accept as never)
+			for (let i = 0; i < 40 && pendingResolvers.length < 2; i++) await Promise.resolve()
+			expect(pendingResolvers).toHaveLength(2)
+			expect(startWorkerVoiceListen).toHaveBeenCalledTimes(1)
+			pendingResolvers[0](LABELS[2])
+			pendingResolvers[1](LABELS[3])
+			const attached = await applyPromise
+			expect(attached).toEqual({ sessionId: CV_SID, peerSessionId: accept.ev.sid })
+			expect(startWorkerVoiceListen).toHaveBeenCalledTimes(2)
+			spy.mockRestore()
+
+			// 2. If one relay label returns null, applyAccept returns null without calling attach
+			const ctrlFail = controller()
+			await ctrlFail.startOutgoing()
+			;(startWorkerVoiceListen as jest.Mock).mockClear()
+			;(stopWorkerVoiceListen as jest.Mock).mockClear()
+			spy = jest.spyOn(relayKeyMod, 'relayLabelOfArmor')
+			spy.mockResolvedValueOnce(LABELS[2]).mockResolvedValueOnce(null)
+			expect(await ctrlFail.applyAccept(fakeAccept(offer) as never)).toBeNull()
+			expect(startWorkerVoiceListen).not.toHaveBeenCalled()
+			await ctrlFail.end(true)
+			expect(stopWorkerVoiceListen).toHaveBeenLastCalledWith(CV_SID, true)
+			spy.mockRestore()
+
+			// 3. If cancelled while parallel resolution is in flight, completing labels does not attach
+			const ctrlCancel = controller()
+			await ctrlCancel.startOutgoing()
+			;(startWorkerVoiceListen as jest.Mock).mockClear()
+			const cancelResolvers: Array<(v: string | null) => void> = []
+			spy = jest.spyOn(relayKeyMod, 'relayLabelOfArmor')
+			spy.mockImplementation(() => new Promise<string | null>(resolve => { cancelResolvers.push(resolve) }))
+			const cancelledApply = ctrlCancel.applyAccept(fakeAccept(offer) as never)
+			for (let i = 0; i < 40 && cancelResolvers.length < 2; i++) await Promise.resolve()
+			expect(cancelResolvers).toHaveLength(2)
+			await ctrlCancel.end(true)
+			cancelResolvers[0](LABELS[2])
+			cancelResolvers[1](LABELS[3])
+			expect(await cancelledApply).toBeNull()
+			expect(startWorkerVoiceListen).not.toHaveBeenCalled()
+		} finally {
+			spy.mockRestore()
+		}
+	})
 })

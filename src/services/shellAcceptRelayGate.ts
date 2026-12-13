@@ -6,7 +6,7 @@
  * Closed-set failures (missing relayArmor) block silently — no F7, no connection_lost end.
  * No new shell↔PWA interface.
  */
-import { classifyAcceptRelays } from './voiceV4RelayCheck'
+import { classifyAcceptRelays, type RelayMailboxExclude } from './voiceV4RelayCheck'
 import {
 	sendPreconnectCancelOnce,
 	type PreconnectCancelCallRow,
@@ -37,12 +37,22 @@ export async function gateShellAcceptRelaysBeforeForward<N>(args: {
 	endLocalAsConnectionLost: () => void
 	/** Re-check the accepted call binding after the async relay lookup, before F7 or forwarding. */
 	isStillBound?: () => boolean
+	/** Authenticated own and peer mailbox route armors excluded from valid relays. */
+	mailboxes?: RelayMailboxExclude
 	/** Test seam; production omits and uses the default table check. */
 	isInfra?: (armor: string) => Promise<boolean>
 }): Promise<ShellAcceptRelayGateResult> {
-	const outcome = args.isInfra
-		? await classifyAcceptRelays(args.accept, args.isInfra)
-		: await classifyAcceptRelays(args.accept)
+	const peerMailboxArmor = args.mailboxes?.peerMailboxArmor !== undefined
+		? args.mailboxes.peerMailboxArmor
+		: args.offer.to
+			? await args.resolvePeer(args.chats, args.offer.to, args.privateKey, { hostSigned: !args.privateKey })
+				.then(m => m.peerRoute, () => '')
+			: ''
+	const mailboxes: RelayMailboxExclude | undefined =
+		args.mailboxes?.ownMailboxArmor || peerMailboxArmor
+			? { ownMailboxArmor: args.mailboxes?.ownMailboxArmor, peerMailboxArmor }
+			: undefined
+	const outcome = await classifyAcceptRelays(args.accept, args.isInfra, mailboxes)
 	if (args.isStillBound && !args.isStillBound()) return 'blocked'
 	if (outcome === 'ok') return 'forward'
 	// Missing / non-PGP relayArmor: closed-set silent drop (continuation 6(b)). Do not F7 or end as connection_lost.

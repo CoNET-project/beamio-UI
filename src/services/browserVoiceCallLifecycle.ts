@@ -106,7 +106,11 @@ export function acceptBrowserVoiceActive(event: VoiceV4Active): boolean {
 	const id = current?.identity
 	if (!id || event.eoa !== id.eoa || event.callId !== id.callId || event.sessionId !== id.sessionId ||
 		event.generation !== id.generation) return false
-	activeCalls.add(activeKey(id.callId, id.sessionId))
+	const key = activeKey(id.callId, id.sessionId)
+	if (!activeCalls.has(key)) {
+		activeCalls.add(key)
+		notify()
+	}
 	return true
 }
 

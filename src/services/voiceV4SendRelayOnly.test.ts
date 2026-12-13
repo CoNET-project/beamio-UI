@@ -70,7 +70,7 @@ const scopeOf = () => {
 	return { signal: controller.signal, deadline: Date.now() + 5000, current: () => !controller.signal.aborted }
 }
 
-const replyWith = (body: string) => jest.fn(async () => ({ ok: true, redirected: false, text: async () => body }) as unknown as Response)
+const replyWith = (body: string) => jest.fn(async () => ({ ok: true, redirected: false, status: 200, text: async () => body }) as unknown as Response)
 
 describe('voice v4 send path: only the announced relay (D540 R7)', () => {
 	test('target.relay outside the snapshot or empty: nothing is sent, unavailable', async () => {

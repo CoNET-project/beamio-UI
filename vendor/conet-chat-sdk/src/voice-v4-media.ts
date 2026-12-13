@@ -132,8 +132,11 @@ export async function openVoiceV4Blob(blob: Uint8Array, key: Uint8Array, sid: st
 export class VoiceV4ReceiveWindow {
   private seen = new Set<number>()
   private highest = -1
+  canAccept(seq: number): boolean {
+    return validUInt(seq, 0xfffffffe) && !this.seen.has(seq) && seq >= this.highest - 63
+  }
   accept(seq: number): boolean {
-    if (!validUInt(seq, 0xfffffffe) || this.seen.has(seq) || seq < this.highest - 63) return false
+    if (!this.canAccept(seq)) return false
     this.seen.add(seq); this.highest = Math.max(this.highest, seq)
     for (const n of this.seen) if (n < this.highest - 63) this.seen.delete(n)
     return true
