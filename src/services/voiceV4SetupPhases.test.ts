@@ -886,6 +886,7 @@ describe('Post-announce recheck order and cleanup boundaries', () => {
     assert.equal(successorScope.release.mock.calls.length, 0, 'superseded setup scope must not enter beginSetup for its successor')
     assert.equal(s.setupScope, successorScope)
     assert.equal(s.emitTerminal.mock.calls.length, 0)
+    oldScope.release()
     cleanupSession(s)
   })
 
