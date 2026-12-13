@@ -28,7 +28,12 @@ import { getHomeHandoffEgressGeneration, homeHandoffAllowsEgress, homeHandoffCan
 import type { SendArmorContext, SendReceipt } from './sendAnswer'
 import { NATIVE_CLIENT_HAS_LOCAL_LIBRARY } from './historyCapability'
 import { readVoiceV4NodeSnapshot } from './coNETNodeRead'
-import { infraNodeRoster } from './infraNodeTable'
+import {
+	beginBrowserInfraNodeSession,
+	isBrowserInfraNodeSessionCurrent,
+	startInfraNodeRosterForSession,
+	stopInfraNodeRoster,
+} from './infraNodeTable'
 import {
 	createBeamioChatClient,
 	runFirstOpenInWorker,
@@ -1077,6 +1082,7 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 		throw new Error('native WebView shell detected but no Conet Chat Module path resolved')
 	}
 	let client: ChatWorkerClient
+	let ownedInfraSessionEpoch: number | null = null
 	if (useIosNative) {
 		client = createNativeConetChatClient(config)
 		p.onLog?.('info', 'chat listen: iOS native Conet Chat Module (no TS Worker)')
@@ -1088,7 +1094,6 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 		if (process.env.REACT_APP_SHELL_BUILD === 'true') {
 			throw new Error('shell build: the TypeScript gossip client is not part of the shell target')
 		} else {
-			void infraNodeRoster().start()
 			const browserConfig: BeamioChatConfig = {
 				...config,
 				getVoiceV4Nodes: (deadline) => readVoiceV4NodeSnapshot(deadline, p.rootSignal),
@@ -1099,6 +1104,10 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 				client = createBeamioChatClient(browserConfig, { workerFactory })
 			} catch (error) {
 				throw error
+			}
+			ownedInfraSessionEpoch = beginBrowserInfraNodeSession()
+			if (!p.rootSignal.aborted) {
+				void startInfraNodeRosterForSession(ownedInfraSessionEpoch)
 			}
 		}
 		p.onLog?.('info', 'chat listen: TypeScript gossip Worker (browser)')
@@ -1230,6 +1239,9 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 			activeClient = null
 			activeClientEoa = null
 		}
+		if (ownedInfraSessionEpoch !== null && isBrowserInfraNodeSessionCurrent(ownedInfraSessionEpoch)) {
+			stopInfraNodeRoster()
+		}
 		p.rootSignal.removeEventListener('abort', teardown)
 	}
 	p.rootSignal.addEventListener('abort', teardown)
@@ -1239,7 +1251,11 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 		// (a native client has no worker start to bound: it is awaited as before)
 		await (client.startStep !== undefined ? withWorkerReadyWatchdog(client.init(), () => client.startStep ?? '') : client.init())
 		initLatch.noteReady()
-		if (p.rootSignal.aborted) {
+		if (
+			p.rootSignal.aborted ||
+			activeClient !== client ||
+			(ownedInfraSessionEpoch !== null && !isBrowserInfraNodeSessionCurrent(ownedInfraSessionEpoch))
+		) {
 			teardown()
 			return false
 		}
@@ -1283,15 +1299,7 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 		if (ex instanceof WorkerReadyTimeout) {
 			// the stall is logged with its class and step only; the client is torn down so no half-started worker stays
 			p.onLog?.('error', `chat worker not ready: class=${WORKER_READY_TIMEOUT} step=${ex.step}`)
-			try {
-				client.destroy()
-			} catch {
-				/* ignore */
-			}
-			if (activeClient === client) {
-				activeClient = null
-				activeClientEoa = null
-			}
+			teardown()
 			return false
 		}
 		//the native restore answered a failure code; it is kept for the Chat route and never retried by the page.

@@ -56,7 +56,6 @@ export type RosterDeps = { readers: ChainReaders; store: RosterStore; now: () =>
 type TrustedTable = { blockNumber: number; blockHash: string; nodes: nodeInfo[] }
 
 const contractAddress = (): string => String(GuardianNodesMainnet.target)
-const neverAborted = (): AbortSignal => new AbortController().signal
 
 /** The ip rule of the SDKs (BeamioSiCipherPost.normalizeIp): IPv4 with four 0–255 parts and no leading zeros, or IPv6 without a dot. */
 export function normalizeInfraIp(raw: string): string | null {
@@ -240,18 +239,42 @@ const storageHashOf = (value: unknown): string | null => {
 }
 
 /** The storage root of the registry contract at the same block from both RPCs; null unless both answer and agree. */
-async function crossCheckStorageRoot(readers: ChainReaders, blockNumber: number): Promise<string | null> {
+async function crossCheckStorageRoot(
+	readers: ChainReaders,
+	blockNumber: number,
+	stopAt: number,
+	signal: AbortSignal,
+	now: () => number,
+): Promise<string | null> {
+	if (signal.aborted) return null
 	const to = contractAddress()
 	const tag = `0x${blockNumber.toString(16)}`
+	let timer: ReturnType<typeof setTimeout> | undefined
+	let cancel: () => void = () => {}
 	try {
-		const [first, second] = await Promise.all([
+		const proofPromise = Promise.all([
 			readers.primary.send('eth_getProof', [to, [], tag]),
 			readers.secondary.send('eth_getProof', [to, [], tag]),
 		])
+		// Silence late rejections if aborted or timed out first.
+		proofPromise.catch(() => undefined)
+		const raceResult = await Promise.race([
+			proofPromise,
+			new Promise<null>(resolve => {
+				cancel = () => resolve(null)
+				timer = setTimeout(cancel, Math.max(0, stopAt - now()))
+				signal.addEventListener('abort', cancel, { once: true })
+			}),
+		])
+		if (!raceResult || signal.aborted) return null
+		const [first, second] = raceResult
 		const a = storageHashOf(first)
 		return a !== null && a === storageHashOf(second) ? a : null
 	} catch {
 		return null
+	} finally {
+		if (timer !== undefined) clearTimeout(timer)
+		signal.removeEventListener('abort', cancel)
 	}
 }
 
@@ -289,6 +312,11 @@ export class InfraNodeRoster {
 	private failures = 0
 	private blockedUntil = 0
 	private started = false
+	private intervalHandle: ReturnType<typeof setInterval> | null = null
+	private visibilityListener: (() => void) | null = null
+	private generation = 0
+	private backgroundControllers = new Set<AbortController>()
+	private saveChain: Promise<void> = Promise.resolve()
 
 	constructor(private readonly deps: RosterDeps) {}
 
@@ -296,13 +324,38 @@ export class InfraNodeRoster {
 	start(): Promise<boolean> {
 		if (this.started) return Promise.resolve(false)
 		this.started = true
-		setInterval(() => void this.refresh(), PERIOD_MS)
+		this.intervalHandle = setInterval(() => void this.refresh(), PERIOD_MS)
 		if (typeof document !== 'undefined') {
-			document.addEventListener('visibilitychange', () => {
+			const listener = () => {
 				if (document.visibilityState === 'visible') void this.foreground()
-			})
+			}
+			this.visibilityListener = listener
+			document.addEventListener('visibilitychange', listener)
 		}
 		return this.refresh()
+	}
+
+	/** Idempotent teardown: stops periodic/visibility background refresh and invalidates any in-flight refresh. */
+	stop(): void {
+		this.generation += 1
+		this.inflight = null
+		for (const ctrl of [...this.backgroundControllers]) {
+			try {
+				ctrl.abort()
+			} catch {
+				/* ignore */
+			}
+		}
+		this.backgroundControllers.clear()
+		this.started = false
+		if (this.intervalHandle !== null) {
+			clearInterval(this.intervalHandle)
+			this.intervalHandle = null
+		}
+		if (this.visibilityListener && typeof document !== 'undefined') {
+			document.removeEventListener('visibilitychange', this.visibilityListener)
+		}
+		this.visibilityListener = null
 	}
 
 	foreground(): Promise<boolean> {
@@ -340,12 +393,19 @@ export class InfraNodeRoster {
 	 * is not mis-rejected for up to 60s / 15min.
 	 */
 	async refresh(budgetMs = READ_BUDGET_MS, opts: { onDemand?: boolean } = {}): Promise<boolean> {
+		const gen = this.generation
 		await this.ensureLoaded()
+		if (gen !== this.generation) return false
 		if (this.inflight) return this.inflight
 		if (!opts.onDemand && !this.allowed(this.deps.now())) return false
-		const run: Promise<boolean> = this.run(budgetMs).catch(() => false).finally(() => {
-			if (this.inflight === run) this.inflight = null
-		})
+		const controller = new AbortController()
+		if (!opts.onDemand) this.backgroundControllers.add(controller)
+		const run: Promise<boolean> = this.run(budgetMs, gen, controller.signal)
+			.catch(() => false)
+			.finally(() => {
+				if (!opts.onDemand) this.backgroundControllers.delete(controller)
+				if (this.inflight === run) this.inflight = null
+			})
 		this.inflight = run
 		return run
 	}
@@ -356,23 +416,26 @@ export class InfraNodeRoster {
 		return true
 	}
 
-	private async run(budgetMs: number): Promise<boolean> {
+	private async run(budgetMs: number, gen: number, signal: AbortSignal): Promise<boolean> {
 		const { now, readers } = this.deps
+		const current = () => !signal.aborted && this.generation === gen
+		if (!current()) return false
+		const stopAt = now() + budgetMs
 		this.lastAttemptAt = now()
-		const table = await readTrustedGuardianTable(readers.primary, { stopAt: now() + budgetMs, signal: neverAborted(), now })
-		if (!table) return this.fail()
+		const table = await readTrustedGuardianTable(readers.primary, { stopAt, signal, now })
+		if (!table || !current()) return current() ? this.fail(gen) : false
 		const prev = this.state
 		if (prev && sameNodes(prev.nodes, table.nodes)) {
-			await this.save({ ...prev, fetchedAt: now(), pendingShrink: null })
-			return this.succeed()
+			await this.save({ ...prev, fetchedAt: now(), pendingShrink: null }, gen)
+			return current() ? this.succeed(gen) : false
 		}
 		const decision = shrinkDecision(prev?.nodes.length ?? 0, table.nodes.length, prev?.pendingShrink ?? null, now())
 		if (!decision.accept) {
-			if (prev) await this.save({ ...prev, pendingShrink: decision.pending })
+			if (prev && current()) await this.save({ ...prev, pendingShrink: decision.pending }, gen)
 			return false
 		}
-		const storageRoot = await crossCheckStorageRoot(readers, table.blockNumber)
-		if (!storageRoot) return this.fail()
+		const storageRoot = await crossCheckStorageRoot(readers, table.blockNumber, stopAt, signal, now)
+		if (!storageRoot || !current()) return current() ? this.fail(gen) : false
 		await this.save({
 			schema: SCHEMA,
 			chainId: CONET_MAINNET_CHAIN_ID,
@@ -383,27 +446,35 @@ export class InfraNodeRoster {
 			fetchedAt: now(),
 			nodes: table.nodes,
 			pendingShrink: null,
-		})
-		return this.succeed()
+		}, gen)
+		return current() ? this.succeed(gen) : false
 	}
 
-	private succeed(): boolean {
+	private succeed(gen: number): boolean {
+		if (this.generation !== gen) return false
 		this.failures = 0
 		this.blockedUntil = 0
 		return true
 	}
 
-	private fail(): boolean {
+	private fail(gen: number): boolean {
+		if (this.generation !== gen) return false
 		this.failures += 1
 		const backoff = Math.min(FAIL_BACKOFF_MAX_MS, FAIL_BACKOFF_BASE_MS * 2 ** (this.failures - 1))
 		this.blockedUntil = this.deps.now() + backoff
 		return false
 	}
 
-	private async save(state: StoredRoster): Promise<void> {
+	private async save(state: StoredRoster, gen: number): Promise<void> {
+		if (this.generation !== gen) return
 		this.state = state
-		try {
+		const next = this.saveChain.then(async () => {
+			if (this.generation !== gen) return
 			await this.deps.store.save(state)
+		})
+		this.saveChain = next.catch(() => undefined)
+		try {
+			await next
 		} catch {
 			// The verified table stays in memory for this page even when persistence fails.
 		}
@@ -535,13 +606,57 @@ function defaultDeps(overrides: Partial<RosterDeps>): RosterDeps {
 }
 
 let singleton: InfraNodeRoster | null = null
+let browserSessionEpoch = 0
+let browserSessionRevoked = false
+
+const INFRA_NODE_SESSION_INVALIDATE_SYMBOL = Symbol.for('beamio:infraNodeSessionInvalidate')
 
 export function infraNodeRoster(): InfraNodeRoster {
 	if (!singleton) singleton = new InfraNodeRoster(defaultDeps({}))
 	return singleton
 }
 
+/** Stop the active infra node roster without triggering lazy creation. */
+export function stopInfraNodeRoster(): void {
+	if (!singleton) return
+	singleton.stop()
+}
+
+export function beginBrowserInfraNodeSession(): number {
+	browserSessionRevoked = false
+	browserSessionEpoch += 1
+	return browserSessionEpoch
+}
+
+export function clearBrowserInfraNodeSessionRevocation(): void {
+	browserSessionRevoked = false
+}
+
+export function isBrowserInfraNodeSessionRevoked(): boolean {
+	return browserSessionRevoked
+}
+
+export function isBrowserInfraNodeSessionCurrent(epoch: number): boolean {
+	return !browserSessionRevoked && browserSessionEpoch === epoch
+}
+
+export function startInfraNodeRosterForSession(epoch: number): Promise<boolean> {
+	if (!isBrowserInfraNodeSessionCurrent(epoch)) return Promise.resolve(false)
+	return infraNodeRoster().start()
+}
+
+export function invalidateBrowserInfraNodeSession(_reason?: string): void {
+	browserSessionRevoked = true
+	browserSessionEpoch += 1
+	stopInfraNodeRoster()
+}
+
+;(globalThis as Record<symbol, unknown>)[INFRA_NODE_SESSION_INVALIDATE_SYMBOL] = invalidateBrowserInfraNodeSession
+
 /** Test-only: replace the roster and its sources. Not a host or shell API. */
 export function resetInfraNodeTableForTests(overrides: Partial<RosterDeps> = {}): void {
+	singleton?.stop()
+	browserSessionEpoch = 0
+	browserSessionRevoked = false
 	singleton = new InfraNodeRoster(defaultDeps(overrides))
 }

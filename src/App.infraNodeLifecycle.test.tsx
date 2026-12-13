@@ -101,7 +101,7 @@ const makeRecord = (eoa: string) => ({
 		type: 'ethereum',
 		webFilter: true,
 		tokens: [],
-		privateKeyArmor: `0x${'11'.repeat(32)}`,
+		privateKeyArmor: eoa === EOA_B ? `0x${'22'.repeat(32)}` : `0x${'11'.repeat(32)}`,
 		chats: [],
 	}],
 	mnemonicPhrase: mockState.phrase,
@@ -123,7 +123,7 @@ jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: jest.fn
 jest.mock('@/utils/cashTreesPushBind', () => ({
 	ensureNativePushBoundForWallet: jest.fn(),
 	ensurePushDeviceTokenListener: jest.fn(),
-	syncChatBadgeToApi: jest.fn(async () => undefined),
+	syncChatBadgeToApi: async () => undefined,
 }))
 jest.mock('@/utils/cashTreesNativeAppStateBridge', () => ({ syncNativeFooterChatBadge: jest.fn(), clearOfflineChatAlertsViaBridge: jest.fn() }))
 jest.mock('openpgp', () => ({
@@ -179,9 +179,9 @@ jest.mock('@/services/beamio', () => ({
 }))
 
 jest.mock('@/services/chatLocalMigration', () => ({
-	refreshEvidenceOnWorkerReady: jest.fn(async () => null),
-	runChatLocalMigration: jest.fn(async () => 'already_purged'),
-	lockChatLocalOnLogout: jest.fn(async () => true),
+	refreshEvidenceOnWorkerReady: async () => null,
+	runChatLocalMigration: async () => 'already_purged',
+	lockChatLocalOnLogout: async () => true,
 }))
 
 let mockCurrentGossipSignal: AbortController | null = null
@@ -219,22 +219,22 @@ jest.mock('@/services/chat', () => {
 		createInboundChatSession: jest.fn(),
 		makeMessage: jest.fn(),
 		sendMessage: jest.fn(),
-		resumeGossipListenOnForeground: jest.fn(async (setProfiles: unknown, setAllNodes: unknown, setGossip: (b: boolean) => void) => {
+		resumeGossipListenOnForeground: async (setProfiles: unknown, setAllNodes: unknown, setGossip: (b: boolean) => void) => {
 			if (!mockCurrentGossipSignal && !mockState.locked && mockState.eoa) {
 				await initChat(setProfiles, setAllNodes, setGossip)
 			}
-		}),
-		pauseGossipListenOnBackground: jest.fn((setGossip: (b: boolean) => void) => {
+		},
+		pauseGossipListenOnBackground: (setGossip: (b: boolean) => void) => {
 			mockCurrentGossipSignal?.abort()
 			mockCurrentGossipSignal = null
 			require('@/services/chatWorkerBridge').stopWorkerGossip()
 			setGossip(false)
-		}),
-		prepareGossipListenResume: jest.fn(() => {
+		},
+		prepareGossipListenResume: () => {
 			mockCurrentGossipSignal?.abort()
 			mockCurrentGossipSignal = null
 			require('@/services/chatWorkerBridge').stopWorkerGossip()
-		}),
+		},
 		getGossipDeliveryAckContext: () => null,
 		getKeysFromCoNETPGPSC: async () => null,
 		lookupRecipientRecord: async () => null,

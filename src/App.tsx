@@ -74,7 +74,8 @@ import { waitForHistoryMerge } from '@/services/historyMergeWait'
 import { shellPublicEoaOrEmpty, onShellPublicEoaChange } from '@/services/nativeIdentityPublic'
 import { nativeRoutes } from "@/services/chatWorkerBridge"
 import { nativeReceiptPath } from "@/services/receiptCapability"
-import { awaitWorkerHistoryTail, onHistoryBuffer, loadWorkerHistory, resumeNativeChatListen, onWorkerReady, readDecryptedChatHistory, boundAccountOfActiveClient, setCurrentAccountGetter, captureInboundAckTarget, nativeAckAfterAppendActive, releaseInboundLines, inboundAckIsBrowser, inboundArmorHashesOf, isInboundLineMarked } from "@/services/chatWorkerBridge"
+import { awaitWorkerHistoryTail, onHistoryBuffer, loadWorkerHistory, resumeNativeChatListen, onWorkerReady, readDecryptedChatHistory, boundAccountOfActiveClient, setCurrentAccountGetter, captureInboundAckTarget, nativeAckAfterAppendActive, releaseInboundLines, inboundAckIsBrowser, inboundArmorHashesOf, isInboundLineMarked, isWorkerGossipActive, isNativeChatListenOwner } from "@/services/chatWorkerBridge"
+import { clearBrowserInfraNodeSessionRevocation, infraNodeRoster, invalidateBrowserInfraNodeSession, isBrowserInfraNodeSessionRevoked, stopInfraNodeRoster } from '@/services/infraNodeTable'
 import { settleInboundBatch } from "@/services/inboundBatchSettle"
 import { createQueueStore } from "@/services/sendQueue"
 import { createReceiptStore, persistBatchReceipts, persistReceiptEvidence } from "@/services/receiptEvidence"
@@ -1079,6 +1080,10 @@ function AppShell() {
 		if (gossipActiveRef.current && gossipStartDecision({ gossip: true, bound: boundAccountOfActiveClient(), account: historyAccountNow(), shell: isShellContext() }) === 'skip') {
 			// Onboard LoadingPage may have already started gossip — still bind push here.
 			publishNativePwaLog('info', '[AppShell] init skip chat (gossip active); ensuring push bind')
+			if (!isShellContext()) {
+				clearBrowserInfraNodeSessionRevocation()
+				if (isWorkerGossipActive() && !isNativeChatListenOwner()) void infraNodeRoster().start()
+			}
 			setCoNET_Data(temp)
 			setProfiles(profiles)
 			ensurePushDeviceTokenListener()
@@ -1090,6 +1095,7 @@ function AppShell() {
 			return
 		}
 
+		if (!isShellContext()) clearBrowserInfraNodeSessionRevocation()
 		publishNativePwaLog('info', '[AppShell] init proceeding → initChat')
 
 		setCoNET_Data(temp)
@@ -1212,6 +1218,7 @@ function AppShell() {
 	useEffect(() => {
 		//a lock or a sign-out also stops a pending account read (its epoch changes) and clears the notice.
 		const forget = () => {
+			if (!isShellContext()) invalidateBrowserInfraNodeSession('vault_or_shell_reset')
 			shellEnteredAccountRef.current = null
 			accountInfoEpochRef.current += 1
 			setAccountInfoUnavailable(null)
@@ -1228,17 +1235,20 @@ function AppShell() {
 	// The unlock callback claims it before init(); init then skips its own initChat (src/services/unlockChatRestart.ts).
 	useEffect(() => {
 		// the branch choice lives in unlockChatRestart.ts (injected deps, unit-tested): a shell with a native listen never tears it down.
-		registerUnlockChatRestart(() => runUnlockChatStart({
-			isShell: isShellContext(),
-			resumeNativeListen: resumeNativeChatListen,
-			reloadHistory: () => { void loadWorkerHistory(undefined, 'historyEoa_change') },
-			setGossip,
-			prepareListenResume: prepareGossipListenResume,
-			initChat: (gossip) => initChat(setProfiles, setAllNodes, setGossip, gossip, handleInitChatLine),
-			log: (msg) => publishNativePwaLog('info', `[AppShell] ${msg}`),
-		}).catch((err) => {
-			publishNativePwaLog('error', `[AppShell] chat restart after unlock failed: ${err instanceof Error ? err.message : String(err)}`)
-		}))
+		registerUnlockChatRestart(() => {
+			if (!isShellContext()) clearBrowserInfraNodeSessionRevocation()
+			return runUnlockChatStart({
+				isShell: isShellContext(),
+				resumeNativeListen: resumeNativeChatListen,
+				reloadHistory: () => { void loadWorkerHistory(undefined, 'historyEoa_change') },
+				setGossip,
+				prepareListenResume: prepareGossipListenResume,
+				initChat: (gossip) => initChat(setProfiles, setAllNodes, setGossip, gossip, handleInitChatLine),
+				log: (msg) => publishNativePwaLog('info', `[AppShell] ${msg}`),
+			}).catch((err) => {
+				publishNativePwaLog('error', `[AppShell] chat restart after unlock failed: ${err instanceof Error ? err.message : String(err)}`)
+			})
+		})
 		return () => registerUnlockChatRestart(null)
 	}, [handleInitChatLine, setGossip])
 
@@ -1255,8 +1265,12 @@ function AppShell() {
 	useEffect(() => {
 		void init('mount')
     const removePwaLifecycleRecovery = installPwaLifecycleRecovery()
+		if (!isShellContext() && !isBrowserInfraNodeSessionRevoked() && isWorkerGossipActive() && !isNativeChatListenOwner()) {
+			void infraNodeRoster().start()
+		}
 
 		const onWalletReady = () => {
+			if (!isShellContext()) clearBrowserInfraNodeSessionRevocation()
 			void init('wallet-ready')
 		}
 		window.addEventListener(BEAMIO_WALLET_READY_EVENT, onWalletReady)
@@ -1318,6 +1332,9 @@ function AppShell() {
 		const onPageShow = (ev: PageTransitionEvent) => {
 			// bfcache restore or shell bring-to-front — do not abort a connecting stream
 			if (ev.persisted || document.visibilityState === 'visible') onForegroundResume()
+			if (!isShellContext() && !isBrowserInfraNodeSessionRevoked() && isWorkerGossipActive() && !isNativeChatListenOwner()) {
+				void infraNodeRoster().start()
+			}
 		}
 		document.addEventListener('visibilitychange', onVisibility)
 		window.addEventListener('pageshow', onPageShow)
@@ -1325,6 +1342,7 @@ function AppShell() {
 			closeBrowserVoiceCall('page_reload')
 			// True unload / bfcache — drop listen so mailbox can saveLocal + APNs for killed app.
 			pauseGossipListenOnBackground(setGossip)
+			stopInfraNodeRoster()
 		}
 		window.addEventListener('pagehide', onPageHide)
 
@@ -1335,6 +1353,7 @@ function AppShell() {
 			window.removeEventListener('pagehide', onPageHide)
 			window.removeEventListener('cashtreesandroid', onNativeMailboxWake)
 			removePwaLifecycleRecovery()
+			stopInfraNodeRoster()
 			// Do NOT abort gossip / setGossip(false) here.
 			// React StrictMode remount + LoadingPage/AppShell dual init previously killed the
 			// SSE, which made mailbox B call setUserOnlineOnMe true/false in a tight loop.
@@ -2179,6 +2198,7 @@ function AppShell() {
 		switchBrowserVoiceAccount(browserVoiceEoa)
 	}, [browserVoiceEoa])
 	const prevHistoryEoaRef = useRef('')
+	const prevProfileKeyIdRef = useRef('')
 	// The recipient's pending delivery receipts (receiptOutbox.ts): recorded per account and sent again until one send succeeds. Browser page only: a shell's native module sends its own receipts.
 	const receiptOutboxRef = useRef<{ account: string; outbox: ReceiptOutbox } | null>(null)
 	const receiptNodesRef = useRef<nodeInfo[]>([])
@@ -2238,9 +2258,19 @@ function AppShell() {
 	// (reviewer, conditional blocker B): an account change while a live client of the OLD account is running. Nothing else starts the
 	// client of the new account (App init runs at mount and at wallet-ready only), so the change itself starts it. The decision is the same
 	// as in initChat: a live browser client bound to another account is stopped and the start goes on. Shells keep their own listen.
+	const currentProfileKeyId = (profiles?.[0]?.keyID || '').trim().toLowerCase()
 	useEffect(() => {
+		const previousProfileKeyId = prevProfileKeyIdRef.current
+		prevProfileKeyIdRef.current = currentProfileKeyId
 		const previousAccount = prevHistoryEoaRef.current
 		prevHistoryEoaRef.current = historyEoa
+		if (
+			!isShellContext() &&
+			((previousAccount && (!historyEoa || previousAccount.toLowerCase() !== historyEoa.toLowerCase())) ||
+				(previousProfileKeyId && (!currentProfileKeyId || previousProfileKeyId !== currentProfileKeyId)))
+		) {
+			invalidateBrowserInfraNodeSession('account_changed')
+		}
 		const action = accountChangeAction({
 			previousAccount,
 			account: historyEoa,
@@ -2251,7 +2281,7 @@ function AppShell() {
 		if (action !== 'restart') return
 		publishNativePwaLog('warn', '[AppShell] account changed while the listen of another account is live: restarting the listen')
 		void initChat(setProfiles, setAllNodes, setGossip, false, handleInitChatLine)
-	}, [historyEoa, setProfiles, setAllNodes, setGossip, handleInitChatLine])
+	}, [historyEoa, currentProfileKeyId, setProfiles, setAllNodes, setGossip, handleInitChatLine])
 	// the full corpus read (historyCorpusRead.ts). It runs once per account, key and worker client: at mount with a key, when the key
 	// arrives later, after a restore or a re-import, and when the worker is ready. A load or a buffer batch does not run it.
 	const [workerEpoch, setWorkerEpoch] = useState(0)

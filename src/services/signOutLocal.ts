@@ -13,7 +13,10 @@ import { releaseShellSessionSignerHold } from './shellSessionSigner'
 import { releaseAllPasscodeHolds } from './coldStartSync'
 import { forgetNativeEoa } from './nativeWallet'
 
+const INFRA_NODE_SESSION_INVALIDATE_SYMBOL = Symbol.for('beamio:infraNodeSessionInvalidate')
+
 export async function signOutLocalWallet(): Promise<void> {
+	;(globalThis as Record<symbol, (() => void) | undefined>)[INFRA_NODE_SESSION_INVALIDATE_SYMBOL]?.()
 	// the page-session key leaves memory first: a sign-out holds no account key.
 	// hold-only release: the profile in memory is not blanked (the sign-out deletes no wallet; see the review)
 	releaseShellSessionSignerHold()
