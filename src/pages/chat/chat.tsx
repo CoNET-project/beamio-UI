@@ -5834,10 +5834,14 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					notePeerRx({ drop: 'no_key', seq: frame.seq })
 					return
 				}
+				const rxGenBeforeDecrypt = voiceRxReorderRef.current?.generation
+				const pbGenBeforeDecrypt = voicePlaybackRef.current?.generation
 				const plain = await decryptVoiceFrame(
 					key,
 					frame.payload as string,
 				)
+				if (rxGenBeforeDecrypt !== undefined && rxGenBeforeDecrypt !== voiceRxReorderRef.current?.generation) return
+				if (pbGenBeforeDecrypt !== undefined && pbGenBeforeDecrypt !== voicePlaybackRef.current?.generation) return
 				notePeerRx({
 					seq: frame.seq,
 					decrypt: 'ok',
@@ -6007,10 +6011,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 							rxDroppedLate: voicePlaybackRef.current?.droppedLate,
 						})
 						const playback = voicePlaybackRef.current
-						playback?.setKey(voiceCallKeyRef.current || new Uint8Array())
 						// Soft resume before push — Dial armed the graph; Accept must not remount.
 						void playback?.resume()
-						await playback?.push(frame.payload as string)
+						playback?.pushPlain(plain, pbGenBeforeDecrypt)
 						const playFail = (window as Window & { __voicePlayFail?: Record<string, unknown> }).__voicePlayFail
 						notePeerRx({
 							...rxCounters(),

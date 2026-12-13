@@ -627,6 +627,14 @@ const desktopUsesAudioElementSpeaker = (): boolean => {
 	return !/Android/i.test(navigator.userAgent)
 }
 
+const revokeObjectUrlSafe = (url: string): void => {
+	try {
+		if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+	} catch {
+		/* ignore */
+	}
+}
+
 const encodeWavBlob = (samples: Float32Array, sampleRate: number): Blob => {
 	const bytes = new ArrayBuffer(44 + samples.length * 2)
 	const view = new DataView(bytes)
@@ -714,6 +722,10 @@ export class VoicePlaybackBuffer {
 		return this.clipsInFlight
 	}
 
+	get generation(): number {
+		return this.clipGeneration
+	}
+
 	private prefersElementSpeaker(): boolean {
 		return desktopUsesAudioElementSpeaker()
 	}
@@ -737,9 +749,9 @@ export class VoicePlaybackBuffer {
 		speaker.src = url
 		const played = speaker.play()
 		if (played) {
-			played.then(() => URL.revokeObjectURL(url)).catch(() => URL.revokeObjectURL(url))
+			played.then(() => revokeObjectUrlSafe(url)).catch(() => revokeObjectUrlSafe(url))
 		} else {
-			URL.revokeObjectURL(url)
+			revokeObjectUrlSafe(url)
 		}
 	}
 
@@ -804,7 +816,7 @@ export class VoicePlaybackBuffer {
 		this.clipsPlayed += 1
 		this.clipTail = this.clipTail.then(() => new Promise<void>((resolve) => {
 			if (generation !== this.clipGeneration) {
-				URL.revokeObjectURL(url)
+				revokeObjectUrlSafe(url)
 				resolve()
 				return
 			}
@@ -817,7 +829,7 @@ export class VoicePlaybackBuffer {
 				window.clearTimeout(timer)
 				speaker.removeEventListener('ended', done)
 				speaker.removeEventListener('error', done)
-				URL.revokeObjectURL(url)
+				revokeObjectUrlSafe(url)
 				resolve()
 			}
 			timer = window.setTimeout(done, Math.ceil((samples.length / sampleRate) * 1000) + 350)
@@ -844,6 +856,7 @@ export class VoicePlaybackBuffer {
 	 * element `play()` stayed blocked after Accept.
 	 */
 	armOutput(): void {
+		this.clipGeneration += 1
 		this.mountGraph()
 		if (this.prefersElementSpeaker()) {
 			this.unlockSpeaker()
@@ -934,8 +947,8 @@ export class VoicePlaybackBuffer {
 
 	setKey(key: Uint8Array): void { this.key = key }
 
-	async push(payload: string): Promise<void> {
-		if (!this.key) throw new Error('voice_playback_key_missing')
+	pushPlain(decrypted: Uint8Array, expectedGeneration?: number): void {
+		if (expectedGeneration !== undefined && expectedGeneration !== this.clipGeneration) return
 		// Dial already armed the graph; if mid-call remount cleared it, rebuild
 		// without waiting for another gesture (resume may still be suspended).
 		if (!this.context || !this.analyser) {
@@ -943,7 +956,7 @@ export class VoicePlaybackBuffer {
 			if (this.prefersElementSpeaker()) this.unlockSpeaker()
 		}
 		if (!this.context || !this.analyser) throw new Error('voice_playback_key_missing')
-		const decoded = decodePcmVoiceFrame(await decryptVoiceFrame(this.key, payload))
+		const decoded = decodePcmVoiceFrame(decrypted)
 		if (!decoded || !decoded.samples.length) throw new Error('voice_pcm_frame_invalid')
 		// Always drive WebAudio → destination (gesture-unlocked via armOutput).
 		this.scheduleWebAudioPcm(decoded.samples, decoded.sampleRate)
@@ -953,6 +966,14 @@ export class VoicePlaybackBuffer {
 			if (!this.speaker) this.unlockSpeaker()
 			this.enqueueSpeakerPcm(decoded.samples, decoded.sampleRate)
 		}
+	}
+
+	async push(payload: string): Promise<void> {
+		if (!this.key) throw new Error('voice_playback_key_missing')
+		const gen = this.clipGeneration
+		const decrypted = await decryptVoiceFrame(this.key, payload)
+		if (gen !== this.clipGeneration) return
+		this.pushPlain(decrypted, gen)
 	}
 
 	/** Stop queued audio and keep the player ready for the next call. */
