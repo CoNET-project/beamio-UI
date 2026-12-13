@@ -76,6 +76,8 @@ function loadPositiveV4(): VoiceCallSignal {
 }
 
 describe('P6 caller material trust', () => {
+	let nowSpy: jest.SpyInstance<number, []> | undefined
+
 	beforeEach(() => {
 		jest.clearAllMocks()
 		mockIsNative.mockReturnValue(false)
@@ -84,6 +86,11 @@ describe('P6 caller material trust', () => {
 		mockCreateAcceptV4.mockImplementation(async () => {
 			throw new Error('s1_probe_reached_createAcceptV4')
 		})
+	})
+
+	afterEach(() => {
+		nowSpy?.mockRestore()
+		nowSpy = undefined
 	})
 
 	it('fixture sha256 unchanged', () => {
@@ -120,10 +127,29 @@ describe('P6 caller material trust', () => {
 			peerRoute: '',
 			allNodes: [],
 		})
+		nowSpy = jest.spyOn(Date, 'now').mockReturnValue(offer.createdAt + 1_000)
 		const result = await ctrl.acceptIncoming(offer)
 		expect(result).toBeNull()
 		expect(mockVerifyOfferV4).toHaveBeenCalled()
 		expect(mockCreateAcceptV4).toHaveBeenCalled()
+	})
+
+	it('rejects expired offer at offer.expiresAt without calling createAcceptV4', async () => {
+		const offer = loadPositiveV4()
+		expect(recoverVoiceCallOfferSigner(offer)).toBeTruthy()
+		nowSpy = jest.spyOn(Date, 'now').mockReturnValue(offer.expiresAt)
+		const ctrl = createVoiceCallController({
+			privateKey: '0x' + '11'.repeat(32),
+			localCallId: offer.callId,
+			peerEoa: offer.from,
+			peerPgp: '',
+			peerRoute: '',
+			allNodes: [],
+		})
+		const result = await ctrl.acceptIncoming(offer)
+		expect(result).toBeNull()
+		expect(mockVerifyOfferV4).toHaveBeenCalled()
+		expect(mockCreateAcceptV4).not.toHaveBeenCalled()
 	})
 
 	it('recover address ≠ from must not answer', () => {
