@@ -243,3 +243,45 @@ test('B1: invalid announce during setup releases setupScope while keeping setupS
 	expect(priv.setupScope).toBeNull()
 	expect(priv.setupTimer).toBeNull()
 })
+
+test('B1: aborted setupScope cleanup via beginSetup does not commit second valid ready receive state', async () => {
+	const assert = require('node:assert/strict') as typeof import('node:assert/strict')
+	const streams = installSseFetch()
+	const { cfg, selfWallet, peerWallet } = setupMaterial('callee')
+	let resolveTerminal!: () => void
+	const terminalDone = new Promise<void>(resolve => { resolveTerminal = resolve })
+	const terminal = jest.fn(() => resolveTerminal())
+	const session = new VoiceV4Session(cfg, NODES, selfWallet.address, text => selfWallet.signMessage(text), jest.fn(), terminal)
+	expect(await session.start()).toBe(true)
+
+	const priv = session as unknown as SessionInternal & {
+		own: { voice: { lastControl: number; window: { canAccept: (seq: number) => boolean } } }
+		readySeen: Set<string>
+		announcedSeq: number
+	}
+	const keptScope = priv.setupScope!
+	expect(keptScope).not.toBeNull()
+	const abortDone = new Promise<void>(resolve => {
+		if (keptScope.signal.aborted) resolve()
+		else keptScope.signal.addEventListener('abort', () => resolve(), { once: true })
+	})
+
+	streams.get(cfg.own.voice.sid)!(
+		await sealPeerControl(cfg, peerWallet, 'voice', 1, { type: 'voice_channel_ready_v3', voiceRelay: 'WRONGRELAY', videoRelay: 'ENTRYB' }),
+	)
+	await abortDone
+
+	streams.get(cfg.own.voice.sid)!(
+		await sealPeerControl(cfg, peerWallet, 'voice', 2, { type: 'voice_channel_ready_v3', voiceRelay: 'ENTRYA', videoRelay: 'ENTRYB' }),
+	)
+	await terminalDone
+
+	assert.equal(priv.own.voice.lastControl, 0, 'aborted candidate must not commit lastControl')
+	assert.equal(priv.announcedSeq, 0, 'aborted candidate must not commit announcedSeq')
+	assert.equal(priv.readySeen.size, 0, 'aborted candidate must not commit readySeen')
+	assert.equal(priv.own.voice.window.canAccept(2), true, 'aborted candidate must not commit receive window')
+	expect(priv.setupScope).toBeNull()
+	expect(priv.setupTimer).toBeNull()
+	expect(terminal).toHaveBeenCalledTimes(1)
+	expect(terminal).toHaveBeenCalledWith(expect.objectContaining({ cause: 'voice_accept_or_relay_failed' }))
+})

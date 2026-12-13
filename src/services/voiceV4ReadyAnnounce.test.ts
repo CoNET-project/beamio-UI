@@ -278,3 +278,126 @@ describe('C5 & D2 receive state consistency after rejected or replayed ready', (
     expect(h.s.mediaStats.rxReplayDrop).toBe(1)
   })
 })
+
+describe('Post-announce receive state & scope boundary checks', () => {
+  test('e2_evicted_header_seq_with_aborted_scope_must_not_initiate_setup_cleanup', async () => {
+    const h = makeSession(false)
+    h.s.remotePending = false
+    h.s.setupStarted = false
+    h.s.readyProbesDone = false
+    h.s.setupTimer = null
+    h.s.lastTxOkAt = Date.now()
+    h.s.stop = jest.fn(async () => {
+      h.s.stopped = true
+      h.s.setupScope = null
+    })
+
+    const origAnnounce = h.s.announce.bind(h.s)
+    let intercept = true
+    let resumeReq1!: () => void
+    let markPaused!: () => void
+    const paused = new Promise<void>(resolve => { markPaused = resolve })
+    h.s.announce = (...args: unknown[]) => {
+      const p = origAnnounce(...args)
+      if (!intercept) return p
+      intercept = false
+      return new Promise((resolve, reject) => {
+        p.then((decision: unknown) => {
+          resumeReq1 = () => resolve(decision)
+          markPaused()
+        }, reject)
+      })
+    }
+
+    const body1 = await readyBlob(h, 'voice', 'RELAY-A', 'RELAY-B', 5)
+    const req1 = h.s.receive('voice', body1, h.s.own.voice.abort)
+    await paused
+
+    // Accept a lower control seq at header seq 64 so header seq 0 is evicted from the 64-position window,
+    // while verifiedControlSeq=5 > lastControl=2 and decision.seq=5 > announcedSeq=2 remain true.
+    const ownVoice = h.s.own.voice.wire
+    const unsigned2 = {
+      type: 'voice_channel_ready_v3',
+      callId: CALL_ID,
+      sessionId: SESSION_ID,
+      from: h.caller.address.toLowerCase(),
+      at: Date.now(),
+      seq: 2,
+      voiceRelay: 'RELAY-A',
+      videoRelay: 'RELAY-B',
+    }
+    const text2 = [
+      'CoNET voice_frame_v2',
+      `type:${unsigned2.type}`,
+      `callId:${CALL_ID}`,
+      `sessionId:${SESSION_ID}`,
+      `from:${unsigned2.from}`,
+      `at:${unsigned2.at}`,
+      `seq:${unsigned2.seq}`,
+      'voiceRelay:RELAY-A',
+      'videoRelay:RELAY-B',
+    ].join('\n')
+    const sig2 = await h.caller.signMessage(text2)
+    const data2 = new TextEncoder().encode(JSON.stringify({ ...unsigned2, sig: sig2 }))
+    const literal2 = await sealVoiceV4Chunk({
+      sid: ownVoice.sid,
+      key: base64ToBytes(ownVoice.key),
+      wk: base64ToBytes(ownVoice.wk),
+      kind: 2,
+      role: 0,
+      seq: 64,
+      captureMs: Date.now(),
+      frameId: 0,
+      data: data2,
+    })
+    await h.s.receive('voice', b64(literal2.slice(36)), h.s.own.voice.abort)
+    assert.equal(h.s.own.voice.window.canAccept(0), false)
+    assert.equal(h.s.own.voice.lastControl, 2)
+    assert.equal(h.s.announcedSeq, 2)
+
+    let inObsoleteCallback = false
+    let cleanupCallsDuringCallback = 0
+    const origBeginSetup = h.s.beginSetup.bind(h.s)
+    const origFailSetup = h.s.failSetup.bind(h.s)
+    h.s.beginSetup = () => {
+      if (inObsoleteCallback) cleanupCallsDuringCallback += 1
+      return origBeginSetup()
+    }
+    h.s.failSetup = (cause?: unknown) => {
+      if (inObsoleteCallback) cleanupCallsDuringCallback += 1
+      return origFailSetup(cause)
+    }
+
+    inObsoleteCallback = true
+    resumeReq1()
+    void Promise.resolve().then(() => { inObsoleteCallback = false })
+    h.scope.abort()
+    await req1
+
+    assert.equal(cleanupCallsDuringCallback, 0, 'evicted ready must not initiate setup cleanup')
+    assert.equal(h.s.own.voice.lastControl, 2, 'evicted ready must not overwrite lastControl')
+    assert.equal(h.s.announcedSeq, 2, 'evicted ready must not overwrite announcedSeq')
+    assert.equal(h.s.own.voice.window.canAccept(0), false)
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+
+  test('c2_active_with_null_setup_scope_processes_valid_and_ignores_invalid_ready', async () => {
+    const h = makeSession(true)
+    expect(h.s.setupScope).toBeNull()
+
+    await deliver(h, 'voice', 'RELAY-A', 'RELAY-B', 1)
+    assert.equal(h.s.announcedSeq, 1)
+    assert.equal(h.s.remote.voice.relay.domain, 'RELAY-A')
+    assert.equal(h.s.emitTerminal.mock.calls.length, 0)
+
+    await deliver(h, 'voice', 'NO-SUCH-RELAY', 'RELAY-B', 2)
+    assert.equal(h.s.announcedSeq, 1)
+    assert.equal(h.s.stopped, false)
+    assert.equal(h.s.emitTerminal.mock.calls.length, 0)
+
+    await deliver(h, 'voice', 'RELAY-A', 'RELAY-B', 3)
+    assert.equal(h.s.announcedSeq, 3)
+    assert.equal(h.s.emitTerminal.mock.calls.length, 0)
+  })
+})

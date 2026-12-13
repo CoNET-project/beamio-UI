@@ -721,6 +721,126 @@ await runCase('d14_new_call_must_not_inherit_receive_state_or_late_callbacks', a
   assert.equal(call2.s.own.voice.window.accept(0), true, 'a new call must not inherit receive state or late callbacks')
 })
 
+function pauseNextAnnounce(ss: Record<string, any>) {
+  const origAnnounce = ss.announce.bind(ss)
+  let intercept = true
+  let resume!: () => void
+  let markPaused!: () => void
+  const paused = new Promise<void>(resolve => { markPaused = resolve })
+  ss.announce = (...args: unknown[]) => {
+    const p = origAnnounce(...args)
+    if (!intercept) return p
+    intercept = false
+    return new Promise((resolve, reject) => {
+      p.then((decision: unknown) => {
+        resume = () => resolve(decision)
+        markPaused()
+      }, reject)
+    })
+  }
+  return { paused, resume: () => resume() }
+}
+
+await runCase('b1_post_announce_superseded_control_seq_with_aborted_scope', async () => {
+  const st = createStubSession()
+  const gate = pauseNextAnnounce(st.s)
+  const req1 = st.deliverFrame({ which: 'voice', voiceRelay: 'RELAY-A', videoRelay: 'RELAY-B', seq: 1, headerSeq: 0 })
+  await gate.paused
+
+  await st.deliverFrame({ which: 'voice', voiceRelay: 'RELAY-A', videoRelay: 'RELAY-B', seq: 2, headerSeq: 1 })
+  assert.equal(st.s.own.voice.lastControl, 2)
+  assert.equal(st.s.announcedSeq, 2)
+
+  let inObsoleteCallback = false
+  let obsoleteCleanupCalls = 0
+  const origBeginSetup = st.s.beginSetup.bind(st.s)
+  const origFailSetup = st.s.failSetup.bind(st.s)
+  st.s.beginSetup = () => {
+    if (inObsoleteCallback) obsoleteCleanupCalls += 1
+    return origBeginSetup()
+  }
+  st.s.failSetup = (cause?: unknown) => {
+    if (inObsoleteCallback) obsoleteCleanupCalls += 1
+    return origFailSetup(cause)
+  }
+
+  inObsoleteCallback = true
+  gate.resume()
+  void Promise.resolve().then(() => { inObsoleteCallback = false })
+  st.scope.abort()
+  await req1
+
+  assert.equal(obsoleteCleanupCalls, 0, 'obsolete ready must not initiate setup cleanup')
+  assert.equal(st.s.own.voice.lastControl, 2, 'obsolete ready must not initiate setup cleanup')
+  assert.equal(st.s.announcedSeq, 2, 'obsolete ready must not initiate setup cleanup')
+  await Promise.resolve()
+  await Promise.resolve()
+  await st.s.stop(false)
+})
+
+await runCase('b2_post_announce_cross_channel_higher_announced_seq_with_aborted_scope', async () => {
+  const st = createStubSession()
+  const gate = pauseNextAnnounce(st.s)
+  const req1 = st.deliverFrame({ which: 'voice', voiceRelay: 'RELAY-A', videoRelay: 'RELAY-B', seq: 1, headerSeq: 0 })
+  await gate.paused
+
+  // Deliver higher seq=2 on video channel so voice.lastControl stays 0 while announcedSeq becomes 2.
+  await st.deliverFrame({ which: 'video', voiceRelay: 'RELAY-A', videoRelay: 'RELAY-B', seq: 2, headerSeq: 0 })
+  assert.equal(st.s.own.voice.lastControl, 0)
+  assert.equal(st.s.announcedSeq, 2)
+
+  let inObsoleteCallback = false
+  let obsoleteCleanupCalls = 0
+  const origBeginSetup = st.s.beginSetup.bind(st.s)
+  const origFailSetup = st.s.failSetup.bind(st.s)
+  st.s.beginSetup = () => {
+    if (inObsoleteCallback) obsoleteCleanupCalls += 1
+    return origBeginSetup()
+  }
+  st.s.failSetup = (cause?: unknown) => {
+    if (inObsoleteCallback) obsoleteCleanupCalls += 1
+    return origFailSetup(cause)
+  }
+
+  inObsoleteCallback = true
+  gate.resume()
+  void Promise.resolve().then(() => { inObsoleteCallback = false })
+  st.scope.abort()
+  await req1
+
+  assert.equal(obsoleteCleanupCalls, 0, 'obsolete ready must not initiate setup cleanup')
+  assert.equal(st.s.own.voice.lastControl, 0)
+  assert.equal(st.s.announcedSeq, 2)
+  assert.equal(st.s.readySeen.has('voice'), false)
+  assert.equal(st.s.readySeen.has('video'), true)
+  await Promise.resolve()
+  await Promise.resolve()
+  await st.s.stop(false)
+})
+
+await runCase('normal_dual_channel_same_seq_ready_activates_once', async () => {
+  const st = createStubSession()
+  let emitActiveCalls = 0
+  st.s.emitActive = () => { emitActiveCalls += 1 }
+  st.s.own.voice.ready = true
+  st.s.own.video.ready = true
+  st.s.readyProbe = async () => true
+
+  await st.deliver('voice', 'RELAY-A', 'RELAY-B', 1)
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(st.s.active, false)
+  assert.equal(emitActiveCalls, 0)
+
+  await st.deliver('video', 'RELAY-A', 'RELAY-B', 1)
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(st.s.active, true)
+  assert.equal(emitActiveCalls, 1)
+  assert.equal(st.aborted, 0)
+  await st.s.stop(false)
+})
+
 console.log(`ready announce seq summary: ${passedCount}/${passedCount + failures.length} passed, ${failures.length} failed`)
 if (failures.length > 0) {
   throw failures[0].err
