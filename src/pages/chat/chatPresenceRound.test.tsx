@@ -233,7 +233,8 @@ const { decrypt, generateKey, readMessage, readPrivateKey } = require('openpgp')
 const Chat = (require('@/pages/chat/chat') as typeof import('@/pages/chat/chat')).default
 const { GuardianNodesMainnet } = require('@/utils/constants') as typeof import('@/utils/constants')
 const contracts = (require('@/utils/contracts') as typeof import('@/utils/contracts')).default
-const { CoNET_Data, setCoNET_Data } = require('@/utils/globals') as typeof import('@/utils/globals')
+const globalsMod = require('@/utils/globals') as typeof import('@/utils/globals')
+const { setCoNET_Data } = globalsMod
 const {
 	clearBrowserInfraNodeSessionRevocation,
 	invalidateBrowserInfraNodeSession,
@@ -812,7 +813,7 @@ describe('chat page presence round lifecycle and deduplication', () => {
 			await advanceAndFlush(60, 15)
 		})
 		// Old account's resolved read must not write into Account A or Account B
-		expect((CoNET_Data?.profiles?.[0]?.keyID || '').toLowerCase()).toBe(EOA_B)
+		expect((globalsMod.CoNET_Data?.profiles?.[0]?.keyID || '').toLowerCase()).toBe(EOA_B)
 		view4.unmount()
 	})
 
