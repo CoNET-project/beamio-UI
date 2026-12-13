@@ -11,6 +11,7 @@ if (!(globalThis as { crypto?: unknown }).crypto) (globalThis as { crypto?: unkn
 const { VoiceV4Session } = require("../../vendor/conet-chat-sdk/dist/worker/voice-v4-session.js") as typeof import("../../vendor/conet-chat-sdk/src/worker/voice-v4-session")
 const { VoiceV4ReceiveWindow, sealVoiceV4Chunk } = require("../../vendor/conet-chat-sdk/dist/voice-v4-media.js") as typeof import("../../vendor/conet-chat-sdk/src/voice-v4-media")
 const { base64ToBytes } = require("../../vendor/conet-chat-sdk/dist/voice-channel-v2.js") as typeof import("../../vendor/conet-chat-sdk/src/voice-channel-v2")
+const assert = require('node:assert/strict') as typeof import('node:assert/strict')
 
 const rand = (n: number): Uint8Array => webcrypto.getRandomValues(new Uint8Array(n))
 const hex16 = (): string => Buffer.from(rand(16)).toString('hex')
@@ -166,5 +167,114 @@ describe('B6 ready relay announcement (§14.3–14.5)', () => {
     expect(h.scope.abort).not.toHaveBeenCalled()
     expect(h.s.remote.voice.relay).toBeNull()
     expect(h.s.readySeen.size).toBe(0)
+  })
+})
+
+describe('C5 & D2 receive state consistency after rejected or replayed ready', () => {
+  async function deliverWithHeader(
+    h: Harness,
+    which: 'voice' | 'video',
+    kind: 0 | 1 | 2,
+    headerSeq: number,
+    payload: Uint8Array,
+  ) {
+    const own = h.s.own[which].wire
+    const literal = await sealVoiceV4Chunk({
+      sid: own.sid,
+      key: base64ToBytes(own.key),
+      wk: base64ToBytes(own.wk),
+      kind,
+      role: 0,
+      seq: headerSeq,
+      captureMs: Date.now(),
+      frameId: 0,
+      data: payload,
+    })
+    await h.s.receive(which, b64(literal.slice(36)), h.s.own[which].abort)
+  }
+
+  async function readyPayload(h: Harness, voiceRelay: string, videoRelay: string, seq: number): Promise<Uint8Array> {
+    const unsigned = {
+      type: 'voice_channel_ready_v3',
+      callId: CALL_ID,
+      sessionId: SESSION_ID,
+      from: h.caller.address.toLowerCase(),
+      at: Date.now(),
+      seq,
+      voiceRelay,
+      videoRelay,
+    }
+    const text = [
+      'CoNET voice_frame_v2',
+      `type:${unsigned.type}`,
+      `callId:${CALL_ID}`,
+      `sessionId:${SESSION_ID}`,
+      `from:${unsigned.from}`,
+      `at:${unsigned.at}`,
+      `seq:${seq}`,
+      `voiceRelay:${voiceRelay}`,
+      `videoRelay:${videoRelay}`,
+    ].join('\n')
+    const sig = await h.caller.signMessage(text)
+    return new TextEncoder().encode(JSON.stringify({ ...unsigned, sig }))
+  }
+
+  async function runCase5Media(which: 'voice' | 'video', kind: 0 | 1, mediaBytes: Uint8Array) {
+    const h = makeSession(true)
+    h.s.uiKey = rand(32)
+    // Establish window highest = 63; replay of 63 must drop, while unseen 0 = H - 63 remains admissible.
+    await deliverWithHeader(h, which, kind, 63, mediaBytes)
+    expect(h.s.emit).toHaveBeenCalledTimes(1)
+    await deliverWithHeader(h, which, kind, 63, mediaBytes)
+    assert.equal(h.s.emit.mock.calls.length, 1, 'accepted media must consume exactly one header sequence')
+    assert.equal(h.s.mediaStats.rxReplayDrop, 1, 'accepted media must consume exactly one header sequence')
+
+    // Rejected ready (bad relay) at header seq 64 must not advance window or evict H - 63 (0).
+    await deliverWithHeader(h, which, 2, 64, await readyPayload(h, 'NO-SUCH-RELAY', 'RELAY-B', 1))
+
+    // Unseen media frame at H - 63 (0) must still be accepted cleanly.
+    h.s.emit.mockClear()
+    await deliverWithHeader(h, which, kind, 0, mediaBytes)
+    assert.equal(h.s.emit.mock.calls.length, 1, 'a rejected ready must not evict an otherwise admissible media frame')
+    expect(h.s.own[which].lastControl).toBe(0)
+    expect(h.s.readySeen.size).toBe(0)
+  }
+
+  test('c5_audio_admissible_media_not_evicted_by_rejected_ready', async () => {
+    await runCase5Media('voice', 0, new Uint8Array([1, 2, 3, 4]))
+  })
+
+  test('c5_video_admissible_media_not_evicted_by_rejected_ready', async () => {
+    await runCase5Media('video', 1, new Uint8Array([5, 6, 7, 8]))
+  })
+
+  test('c5_silent_bpcm_admissible_media_not_evicted_by_rejected_ready', async () => {
+    await runCase5Media('voice', 0, new Uint8Array([66, 80, 67, 77, 0x80, 0xbb, 0, 0, 0, 0]))
+  })
+
+  test('c5_guard_unseen_h_minus_63_admissible', async () => {
+    const h = makeSession(true)
+    h.s.uiKey = rand(32)
+    await deliverWithHeader(h, 'voice', 0, 63, new Uint8Array([1, 2]))
+    h.s.emit.mockClear()
+    await deliverWithHeader(h, 'voice', 0, 0, new Uint8Array([3, 4]))
+    assert.equal(h.s.emit.mock.calls.length, 1, 'an unseen header at H minus 63 must remain admissible')
+  })
+
+  test('d2_replayed_ready_must_not_invoke_announcement_side_effects', async () => {
+    const h = makeSession(false)
+    h.s.remoteLabel = { voice: 'NEW-RELAY', video: 'RELAY-B' }
+    h.refresh.mockImplementation(async () => {
+      h.s.routeSnapshot = { ...h.s.routeSnapshot, entries: [...h.s.routeSnapshot.entries, node('NEW-RELAY')] }
+    })
+    await deliverWithHeader(h, 'voice', 2, 0, await readyPayload(h, 'NEW-RELAY', 'RELAY-B', 1))
+    expect(h.refresh).toHaveBeenCalledTimes(1)
+    h.refresh.mockClear()
+
+    // Replayed header seq=0 with invalid relay must be dropped by read-only window check before announce().
+    await deliverWithHeader(h, 'voice', 2, 0, await readyPayload(h, 'NO-SUCH-RELAY', 'RELAY-B', 2))
+    assert.equal(h.refresh.mock.calls.length, 0, 'replayed ready must not invoke announcement side effects')
+    assert.equal(h.scope.abort.mock.calls.length, 0, 'replayed ready must not invoke announcement side effects')
+    expect(h.s.mediaStats.rxReplayDrop).toBe(1)
   })
 })

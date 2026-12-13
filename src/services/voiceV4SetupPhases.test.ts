@@ -437,3 +437,237 @@ describe('event-driven setup convergence without fixed polling', () => {
     expect(s.emitActive).not.toHaveBeenCalled()
   })
 })
+
+describe('QRV E & D13 establish() lifecycle and atomic ready receive', () => {
+  const { sealVoiceV4Chunk } = require('../../vendor/conet-chat-sdk/dist/voice-v4-media.js') as typeof import('../../vendor/conet-chat-sdk/src/voice-v4-media')
+  const { base64ToBytes } = require('../../vendor/conet-chat-sdk/dist/voice-channel-v2.js') as typeof import('../../vendor/conet-chat-sdk/src/voice-channel-v2')
+  const assert = require('node:assert/strict') as typeof import('node:assert/strict')
+
+  function makeRealEstSession(role: 'caller' | 'callee', announced: string | null, deadlineMs = 5_000) {
+    const me = Wallet.createRandom()
+    const peer = Wallet.createRandom()
+    const s = Object.create(VoiceV4Session.prototype) as Record<string, any>
+    const deadline = Date.now() + deadlineMs
+    const wire = () => ({ sid: hex16(), key: b64(rand(32)), wk: b64(rand(32)), listens: {} })
+    const own = () => ({
+      wire: wire(),
+      signedRelays: [],
+      relay: node('MY-RELAY'),
+      abort: new AbortController(),
+      ready: false,
+      window: new VoiceV4ReceiveWindow(),
+      lastControl: 0,
+    })
+    const remote = (relay: unknown) => ({ sid: hex16(), key: rand(32), wk: rand(32), relay, seq: 0, controlSeq: 0 })
+    s.cfg = {
+      v: 4,
+      callId: hex16(),
+      sessionId: hex16(),
+      self: me.address.toLowerCase(),
+      peer: peer.address.toLowerCase(),
+      role,
+      setupDeadline: deadline,
+      uiKey: b64(rand(32)),
+    }
+    s.uiKey = rand(32)
+    s.deadline = deadline
+    s.lifetime = new AbortController()
+    s.stopped = false
+    s.active = false
+    s.readySeen = new Set<string>()
+    s.lastRxAt = Date.now()
+    s.lastTxOkAt = Date.now()
+    s.emit = jest.fn()
+    s.emitTerminal = jest.fn()
+    s.emitActive = jest.fn()
+    s.own = { voice: own(), video: own() }
+    s.remote = {
+      voice: remote(announced ? node(announced) : null),
+      video: remote(announced ? node(announced) : null),
+    }
+    s.remoteLabel = { voice: 'RELAY-A', video: 'RELAY-B' }
+    s.routeSnapshot = { entries: [node('RELAY-A'), node('RELAY-B')], blockNumber: 1, blockHash: '0x', revoked: new AbortController().signal }
+    s.excludedDomains = new Set<string>()
+    s.announcedSeq = 0
+    s.mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
+    s.mediaEntryPool = { next: async () => null, record: () => {}, snapshot: () => [] }
+    s.open = jest.fn(async () => true)
+    s.readyProbe = jest.fn(() => new Promise<boolean>(() => {}))
+    createdSessions.push(s)
+
+    async function deliver(which: 'voice' | 'video', voiceRelay: string, videoRelay: string, seq: number, headerSeq: number) {
+      const at = Date.now()
+      const unsigned = {
+        type: 'voice_channel_ready_v3',
+        callId: s.cfg.callId,
+        sessionId: s.cfg.sessionId,
+        from: peer.address.toLowerCase(),
+        at,
+        seq,
+        voiceRelay,
+        videoRelay,
+      }
+      const text = [
+        'CoNET voice_frame_v2',
+        `type:${unsigned.type}`,
+        `callId:${s.cfg.callId}`,
+        `sessionId:${s.cfg.sessionId}`,
+        `from:${unsigned.from}`,
+        `at:${at}`,
+        `seq:${seq}`,
+        `voiceRelay:${voiceRelay}`,
+        `videoRelay:${videoRelay}`,
+      ].join('\n')
+      const sig = await peer.signMessage(text)
+      const data = new TextEncoder().encode(JSON.stringify({ ...unsigned, sig }))
+      const ownCh = s.own[which].wire
+      const literal = await sealVoiceV4Chunk({
+        sid: ownCh.sid,
+        key: base64ToBytes(ownCh.key),
+        wk: base64ToBytes(ownCh.wk),
+        kind: 2,
+        role: role === 'caller' ? 1 : 0,
+        seq: headerSeq,
+        captureMs: at,
+        frameId: 0,
+        data,
+      })
+      await s.receive(which, b64(literal.slice(36)), s.own[which].abort)
+    }
+
+    return { s, deliver }
+  }
+
+  it('e1_callee_first_ready_invalid_after_establish_preserves_window_and_aborts_budget', async () => {
+    const { s, deliver } = makeRealEstSession('callee', 'RELAY-A', 120)
+    expect(await s.establish()).toBe(true)
+    const scope = s.setupScope
+    expect(scope).not.toBeNull()
+
+    await deliver('voice', 'NO-SUCH-RELAY', 'RELAY-B', 1, 0)
+    expect(scope.signal.aborted).toBe(true)
+    assert.equal(s.own.voice.lastControl, 0, 'rejected ready must not advance lastControl')
+    assert.equal(s.readySeen.size, 0)
+    assert.equal(s.own.voice.window.accept(0), true, 'rejected ready must not advance the CVC2 receive window')
+
+    await new Promise(r => setTimeout(r, 160))
+    expect(s.emitTerminal).toHaveBeenCalledTimes(1)
+    expect(s.emitTerminal).toHaveBeenCalledWith(expect.objectContaining({ cause: 'voice_accept_or_relay_failed' }))
+    expect(s.setupTimer).toBeNull()
+    expect(s.setupScope).toBeNull()
+  })
+
+  it('e2_first_valid_second_invalid_aborts_immediately_via_onAbort', async () => {
+    const { s, deliver } = makeRealEstSession('callee', 'RELAY-A', 5_000)
+    s.remote.video.relay = node('RELAY-B')
+    expect(await s.establish()).toBe(true)
+
+    await deliver('voice', 'RELAY-A', 'RELAY-B', 1, 0)
+    expect(s.readySeen.has('voice')).toBe(true)
+    expect(s.stopped).toBe(false)
+
+    await deliver('video', 'NO-SUCH-RELAY', 'RELAY-B', 1, 0)
+    await new Promise(r => setTimeout(r, 10))
+    expect(s.stopped).toBe(true)
+    expect(s.emitTerminal).toHaveBeenCalledTimes(1)
+    expect(s.setupTimer).toBeNull()
+    expect(s.setupScope).toBeNull()
+    assert.equal(s.own.video.lastControl, 0, 'rejected ready must not advance lastControl')
+    assert.equal(s.readySeen.has('video'), false)
+    assert.equal(s.own.video.window.accept(0), true, 'rejected ready must not advance the CVC2 receive window')
+  })
+
+  it('e3_stop_during_pending_refresh_aborts_and_ignores_late_ready', async () => {
+    let refreshCalls = 0
+    let releaseRefresh!: () => void
+    const refreshPending = new Promise<void>(resolve => { releaseRefresh = resolve })
+    const { s, deliver } = makeRealEstSession('callee', null, 5_000)
+    s.routeSnapshot = { entries: [node('RELAY-B')], blockNumber: 1, blockHash: '0x', revoked: new AbortController().signal }
+    s.refresh = jest.fn(async () => {
+      refreshCalls += 1
+      await refreshPending
+    })
+    expect(await s.establish()).toBe(true)
+
+    const req = deliver('voice', 'RELAY-A', 'RELAY-B', 1, 0)
+    for (let i = 0; i < 500 && refreshCalls < 1; i++) await new Promise(r => setTimeout(r, 1))
+    expect(refreshCalls).toBe(1)
+
+    await s.stop(false)
+    expect(s.stopped).toBe(true)
+    expect(s.setupTimer).toBeNull()
+    expect(s.setupScope).toBeNull()
+
+    s.routeSnapshot = { entries: [node('RELAY-A'), node('RELAY-B')], blockNumber: 2, blockHash: '0x', revoked: new AbortController().signal }
+    releaseRefresh()
+    await req
+
+    expect(s.active).toBe(false)
+    expect(s.emitActive).not.toHaveBeenCalled()
+    assert.equal(s.readySeen.size, 0, 'superseded stream must not commit a ready result')
+    assert.equal(s.own.voice.lastControl, 0, 'superseded stream must not commit a ready result')
+  })
+
+  it('e4_d8_late_ready_past_setup_deadline_must_not_revive_or_mutate', async () => {
+    let refreshCalls = 0
+    let releaseRefresh!: () => void
+    const refreshPending = new Promise<void>(resolve => { releaseRefresh = resolve })
+    const { s, deliver } = makeRealEstSession('callee', null, 80)
+    s.routeSnapshot = { entries: [node('RELAY-B')], blockNumber: 1, blockHash: '0x', revoked: new AbortController().signal }
+    s.refresh = jest.fn(async () => {
+      refreshCalls += 1
+      await refreshPending
+    })
+    expect(await s.establish()).toBe(true)
+
+    const req = deliver('voice', 'RELAY-A', 'RELAY-B', 1, 0)
+    for (let i = 0; i < 500 && refreshCalls < 1; i++) await new Promise(r => setTimeout(r, 1))
+    await new Promise(r => setTimeout(r, 120))
+
+    s.routeSnapshot = { entries: [node('RELAY-A'), node('RELAY-B')], blockNumber: 2, blockHash: '0x', revoked: new AbortController().signal }
+    releaseRefresh()
+    await req
+
+    assert.equal(s.active, false, 'late ready must not extend or revive setup')
+    assert.equal(s.emitActive.mock.calls.length, 0, 'late ready must not extend or revive setup')
+    assert.equal(s.readySeen.size, 0, 'late ready must not extend or revive setup')
+    assert.equal(s.own.voice.lastControl, 0, 'late ready must not extend or revive setup')
+    assert.equal(s.own.voice.window.accept(0), true, 'late ready must not extend or revive setup')
+  })
+
+  it('e5_invalid_reannounce_when_active_does_not_terminate_or_mutate', async () => {
+    const { s, deliver } = makeRealEstSession('caller', 'RELAY-A', 5_000)
+    s.remote.video.relay = node('RELAY-B')
+    s.active = true
+    s.announcedSeq = 1
+    s.readySeen = new Set(['voice', 'video'])
+
+    await deliver('voice', 'NO-SUCH-RELAY', 'RELAY-B', 2, 10)
+    expect(s.active).toBe(true)
+    expect(s.stopped).toBe(false)
+    expect(s.emitTerminal).not.toHaveBeenCalled()
+    assert.equal(s.own.voice.lastControl, 0, 'rejected ready must not advance lastControl')
+    assert.equal(s.own.voice.window.accept(10), true, 'rejected ready must not advance the CVC2 receive window')
+  })
+
+  it('d13_active_requires_both_verified_ready_channels_and_fires_once', async () => {
+    const { s, deliver } = makeRealEstSession('callee', null, 5_000)
+    s.own.voice.ready = true
+    s.own.video.ready = true
+    s.readyProbe = jest.fn(async () => true)
+    expect(await s.establish()).toBe(true)
+
+    await deliver('voice', 'RELAY-A', 'RELAY-B', 1, 0)
+    await new Promise(r => setTimeout(r, 10))
+    assert.equal(s.active, false, 'active requires both verified ready channels and fires once')
+    assert.equal(s.emitActive.mock.calls.length, 0, 'active requires both verified ready channels and fires once')
+
+    await deliver('video', 'RELAY-A', 'RELAY-B', 1, 0)
+    await new Promise(r => setTimeout(r, 10))
+    assert.equal(s.active, true, 'active requires both verified ready channels and fires once')
+    assert.equal(s.emitActive.mock.calls.length, 1, 'active requires both verified ready channels and fires once')
+
+    await deliver('voice', 'RELAY-A', 'RELAY-B', 2, 1)
+    assert.equal(s.emitActive.mock.calls.length, 1, 'active requires both verified ready channels and fires once')
+  })
+})

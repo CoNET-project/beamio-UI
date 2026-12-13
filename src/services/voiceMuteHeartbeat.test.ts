@@ -281,3 +281,198 @@ describe('chat.tsx mute heartbeat wiring (B6 §16)', () => {
 		expect(chat).toContain('voiceCallMutedRef')
 	})
 })
+
+describe('QRV D9–D11 watchdog lastRxAt isolation on replay, invalid announce, and mute heartbeat', () => {
+	const { sealVoiceV4Chunk } = require('../../vendor/conet-chat-sdk/dist/voice-v4-media.js') as typeof import('../../vendor/conet-chat-sdk/src/voice-v4-media')
+	const { base64ToBytes } = require('../../vendor/conet-chat-sdk/dist/voice-channel-v2.js') as typeof import('../../vendor/conet-chat-sdk/src/voice-channel-v2')
+	const assert = require('node:assert/strict') as typeof import('node:assert/strict')
+
+	afterEach(() => {
+		jest.useRealTimers()
+	})
+
+	function makeWatchedCallee(t0: number) {
+		const caller = Wallet.createRandom()
+		const callee = Wallet.createRandom()
+		const audioKey = rand(32)
+		const audioWk = rand(32)
+		const calleeSid = hex16()
+		const callerSid = hex16()
+		const callId = hex16()
+		const sessionId = hex16()
+		const calleeUiKey = rand(32)
+		const calleeEmit = jest.fn()
+		const calleeTerminal = jest.fn()
+		const calleeStream = new AbortController()
+		const calleeSession = Object.create(VoiceV4Session.prototype) as any
+		calleeSession.cfg = {
+			v: 4,
+			callId,
+			sessionId,
+			self: callee.address.toLowerCase(),
+			peer: caller.address.toLowerCase(),
+			role: 'callee',
+			setupDeadline: t0 + 60_000,
+			uiKey: b64(calleeUiKey),
+		}
+		calleeSession.uiKey = calleeUiKey
+		calleeSession.deadline = t0 + 60_000
+		calleeSession.lifetime = new AbortController()
+		calleeSession.stopped = false
+		calleeSession.active = false
+		calleeSession.lastRxAt = t0
+		calleeSession.lastTxOkAt = t0
+		calleeSession.readySeen = new Set(['voice', 'video'])
+		calleeSession.announcedSeq = 0
+		calleeSession.remoteLabel = { voice: 'RELAY-C', video: 'RELAY-D' }
+		calleeSession.mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
+		calleeSession.setupScope = null
+		calleeSession.emit = calleeEmit
+		calleeSession.emitTerminal = calleeTerminal
+		calleeSession.terminate = (cause: string) => {
+			calleeSession.stopped = true
+			calleeTerminal({ eoa: callee.address.toLowerCase(), callId, sessionId, generation: calleeSid, cause })
+		}
+		calleeSession.own = {
+			voice: {
+				wire: { sid: calleeSid, key: b64(audioKey), wk: b64(audioWk), listens: {} },
+				relay: node('RELAY-A'),
+				abort: calleeStream,
+				ready: true,
+				window: new VoiceV4ReceiveWindow(),
+				lastControl: 0,
+			},
+			video: {
+				wire: { sid: hex16(), key: b64(rand(32)), wk: b64(rand(32)), listens: {} },
+				relay: node('RELAY-B'),
+				abort: new AbortController(),
+				ready: true,
+				window: new VoiceV4ReceiveWindow(),
+				lastControl: 0,
+			},
+		}
+		calleeSession.remote = {
+			voice: { sid: callerSid, key: audioKey, wk: audioWk, relay: node('RELAY-C'), seq: 0, controlSeq: 0 },
+			video: { sid: hex16(), key: rand(32), wk: rand(32), relay: node('RELAY-D'), seq: 0, controlSeq: 0 },
+		}
+		calleeSession.completeSetup({ current: () => false, abort: () => {}, release: () => {} })
+
+		async function deliverReady(voiceRelay: string, videoRelay: string, seq: number, headerSeq: number) {
+			const at = Date.now()
+			const unsigned = {
+				type: 'voice_channel_ready_v3',
+				callId,
+				sessionId,
+				from: caller.address.toLowerCase(),
+				at,
+				seq,
+				voiceRelay,
+				videoRelay,
+			}
+			const text = [
+				'CoNET voice_frame_v2',
+				`type:${unsigned.type}`,
+				`callId:${callId}`,
+				`sessionId:${sessionId}`,
+				`from:${unsigned.from}`,
+				`at:${at}`,
+				`seq:${seq}`,
+				`voiceRelay:${voiceRelay}`,
+				`videoRelay:${videoRelay}`,
+			].join('\n')
+			const sig = await caller.signMessage(text)
+			const data = new TextEncoder().encode(JSON.stringify({ ...unsigned, sig }))
+			const literal = await sealVoiceV4Chunk({
+				sid: calleeSid,
+				key: base64ToBytes(b64(audioKey)),
+				wk: base64ToBytes(b64(audioWk)),
+				kind: 2,
+				role: 0,
+				seq: headerSeq,
+				captureMs: at,
+				frameId: 0,
+				data,
+			})
+			await calleeSession.receive('voice', Buffer.from(literal.slice(36)).toString('base64'), calleeStream)
+		}
+
+		async function deliverMute(headerSeq: number) {
+			const literal = await sealVoiceV4Chunk({
+				sid: calleeSid,
+				key: audioKey,
+				wk: audioWk,
+				kind: 0,
+				role: 0,
+				seq: headerSeq,
+				captureMs: Date.now(),
+				frameId: 0,
+				data: encodeShortestSilentVoiceFrame(),
+			})
+			await calleeSession.receive('voice', Buffer.from(literal.slice(36)).toString('base64'), calleeStream)
+		}
+
+		return { calleeSession, calleeTerminal, calleeEmit, deliverReady, deliverMute }
+	}
+
+	test('d9_replayed_control_must_not_reset_receive_watchdog', async () => {
+		jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] })
+		const t0 = 1_800_000_000_000
+		jest.setSystemTime(t0)
+		const { calleeSession, calleeTerminal, deliverReady } = makeWatchedCallee(t0)
+		try {
+			await deliverReady('RELAY-C', 'RELAY-D', 1, 1)
+			expect(calleeSession.lastRxAt).toBe(t0)
+
+			jest.advanceTimersByTime(20_000)
+			await deliverReady('RELAY-C', 'RELAY-D', 2, 1)
+			assert.equal(calleeSession.lastRxAt, t0, 'replayed control must not reset the receive watchdog')
+			expect(calleeSession.mediaStats.rxReplayDrop).toBe(1)
+
+			jest.advanceTimersByTime(5_000)
+			await flushAsyncWork(2)
+			expect(calleeTerminal).toHaveBeenCalledTimes(1)
+			expect(calleeTerminal).toHaveBeenCalledWith(expect.objectContaining({ cause: 'connection_lost' }))
+		} finally {
+			if (calleeSession.watchdog) clearInterval(calleeSession.watchdog)
+		}
+	})
+
+	test('d10_invalid_announcement_must_not_postpone_dual_idle_termination', async () => {
+		jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] })
+		const t0 = 1_800_000_000_000
+		jest.setSystemTime(t0)
+		const { calleeSession, calleeTerminal, deliverReady } = makeWatchedCallee(t0)
+		try {
+			jest.advanceTimersByTime(15_000)
+			await deliverReady('NO-SUCH-RELAY', 'RELAY-D', 2, 2)
+			assert.equal(calleeSession.lastRxAt, t0, 'invalid announcement must not postpone dual-idle termination')
+
+			jest.advanceTimersByTime(10_000)
+			await flushAsyncWork(2)
+			assert.equal(calleeTerminal.mock.calls.length, 1, 'invalid announcement must not postpone dual-idle termination')
+			expect(calleeTerminal).toHaveBeenCalledWith(expect.objectContaining({ cause: 'connection_lost' }))
+		} finally {
+			if (calleeSession.watchdog) clearInterval(calleeSession.watchdog)
+		}
+	})
+
+	test('d11_authenticated_mute_heartbeat_preserves_media_liveness', async () => {
+		jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] })
+		const t0 = 1_800_000_000_000
+		jest.setSystemTime(t0)
+		const { calleeSession, calleeTerminal, calleeEmit, deliverMute } = makeWatchedCallee(t0)
+		try {
+			jest.advanceTimersByTime(20_000)
+			await deliverMute(10)
+			assert.equal(calleeSession.lastRxAt, t0 + 20_000, 'authenticated mute heartbeat must preserve media liveness')
+			expect(calleeSession.own.voice.lastControl).toBe(0)
+			expect(calleeEmit).toHaveBeenCalledTimes(1)
+
+			jest.advanceTimersByTime(10_000)
+			await flushAsyncWork(2)
+			assert.equal(calleeTerminal.mock.calls.length, 0, 'authenticated mute heartbeat must preserve media liveness')
+		} finally {
+			if (calleeSession.watchdog) clearInterval(calleeSession.watchdog)
+		}
+	})
+})

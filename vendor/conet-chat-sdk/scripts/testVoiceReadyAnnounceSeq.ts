@@ -148,6 +148,7 @@ assert.equal(s.mediaStats.rxDecryptFail, 0, 'rxDecryptFail must remain 0')
 
 function createStubSession(opts?: {
   active?: boolean
+  remotePending?: boolean
   routeDomains?: string[]
   refresh?: () => Promise<void>
 }) {
@@ -158,6 +159,7 @@ function createStubSession(opts?: {
   const localDeadline = Date.now() + 60_000
   const ss = Object.create(VoiceV4Session.prototype) as Record<string, any>
   const terminals: string[] = []
+  const emitted: unknown[] = []
   let localAborted = 0
   let localReleased = 0
   const localAc = new AbortController()
@@ -183,13 +185,15 @@ function createStubSession(opts?: {
     setupDeadline: localDeadline,
     uiKey: b64(rand(32)),
   }
+  ss.uiKey = rand(32)
   ss.deadline = localDeadline
   ss.lifetime = new AbortController()
   ss.stopped = false
   ss.active = Boolean(opts?.active)
+  ss.remotePending = Boolean(opts?.remotePending)
   ss.readySeen = new Set<string>()
   ss.lastRxAt = Date.now()
-  ss.emit = () => {}
+  ss.emit = (frame: unknown) => { emitted.push(frame) }
   ss.emitTerminal = (ev: { cause: string }) => { terminals.push(ev.cause) }
   ss.own = { voice: own(), video: own() }
   ss.remote = { voice: remote(), video: remote() }
@@ -207,51 +211,82 @@ function createStubSession(opts?: {
   ss.refresh = opts?.refresh ?? (async () => undefined)
   ss.readyProbe = () => new Promise<boolean>(() => {})
   let localSealSeq = 0
-  async function sendReady(which: 'voice' | 'video', voiceRelay: string, videoRelay: string, seq: number) {
-    const unsigned = {
-      type: 'voice_channel_ready_v3',
-      callId,
-      sessionId,
-      from: localCaller.address.toLowerCase(),
-      at: Date.now(),
-      seq,
-      voiceRelay,
-      videoRelay,
+  async function sendFrame(args: {
+    which: 'voice' | 'video'
+    kind?: 0 | 1 | 2
+    role?: 0 | 1
+    type?: 'voice_channel_ready_v3' | 'voice_end_v1'
+    voiceRelay?: string
+    videoRelay?: string
+    seq: number
+    headerSeq?: number
+    at?: number
+    signer?: Wallet
+    data?: Uint8Array
+    stream?: AbortController
+  }) {
+    const kind = args.kind ?? 2
+    const role = args.role ?? 0
+    const headerSeq = args.headerSeq ?? localSealSeq++
+    const signer = args.signer ?? localCaller
+    const at = args.at ?? Date.now()
+    let data = args.data
+    if (!data) {
+      const frameType = args.type ?? 'voice_channel_ready_v3'
+      const unsigned: Record<string, unknown> = {
+        type: frameType,
+        callId,
+        sessionId,
+        from: localCaller.address.toLowerCase(),
+        at,
+        seq: args.seq,
+      }
+      const lines = [
+        'CoNET voice_frame_v2',
+        `type:${frameType}`,
+        `callId:${callId}`,
+        `sessionId:${sessionId}`,
+        `from:${unsigned.from}`,
+        `at:${at}`,
+        `seq:${args.seq}`,
+      ]
+      if (frameType === 'voice_channel_ready_v3') {
+        const vRelay = args.voiceRelay ?? 'RELAY-A'
+        const vidRelay = args.videoRelay ?? 'RELAY-B'
+        unsigned.voiceRelay = vRelay
+        unsigned.videoRelay = vidRelay
+        lines.push(`voiceRelay:${vRelay}`, `videoRelay:${vidRelay}`)
+      }
+      const sig = await signer.signMessage(lines.join('\n'))
+      data = new TextEncoder().encode(JSON.stringify({ ...unsigned, sig }))
     }
-    const text = [
-      'CoNET voice_frame_v2',
-      `type:${unsigned.type}`,
-      `callId:${callId}`,
-      `sessionId:${sessionId}`,
-      `from:${unsigned.from}`,
-      `at:${unsigned.at}`,
-      `seq:${seq}`,
-      `voiceRelay:${voiceRelay}`,
-      `videoRelay:${videoRelay}`,
-    ].join('\n')
-    const sig = await localCaller.signMessage(text)
-    const data = new TextEncoder().encode(JSON.stringify({ ...unsigned, sig }))
-    const ownCh = ss.own[which].wire
+    const ownCh = ss.own[args.which].wire
     const literal = await sealVoiceV4Chunk({
       sid: ownCh.sid,
       key: base64ToBytes(ownCh.key),
       wk: base64ToBytes(ownCh.wk),
-      kind: 2,
-      role: 0,
-      seq: localSealSeq++,
-      captureMs: Date.now(),
+      kind,
+      role,
+      seq: headerSeq,
+      captureMs: at,
       frameId: 0,
       data,
     })
-    await ss.receive(which, b64(literal.slice(36)), ss.own[which].abort)
+    await ss.receive(args.which, b64(literal.slice(36)), args.stream ?? ss.own[args.which].abort)
+  }
+  async function sendReady(which: 'voice' | 'video', voiceRelay: string, videoRelay: string, seq: number) {
+    await sendFrame({ which, voiceRelay, videoRelay, seq })
   }
   return {
     s: ss,
     deliver: sendReady,
+    deliverFrame: sendFrame,
     get aborted() { return localAborted },
     get released() { return localReleased },
     scopeAc: localAc,
+    scope: localScope,
     terminals,
+    emitted,
   }
 }
 
@@ -411,6 +446,279 @@ await runCase('async_refresh_higher_seq_finishes_first_lower_seq_no_overwrite', 
   assert.equal(st.s.readySeen.has('voice'), false, 'resumed lower seq=1 must not mark voice ready')
   assert.equal(st.aborted, 0)
   assert.equal(st.s.mediaStats.rxDecryptFail, 0)
+})
+
+const realDateNow = Date.now
+
+await runCase('c1_signature_rejection_followed_by_invalid_ready_preserves_window', async () => {
+  const st = createStubSession({ active: true })
+  const t0 = 1_800_000_000_000
+  Date.now = () => t0
+  try {
+    await st.deliverFrame({ which: 'voice', seq: 1, headerSeq: 0, at: t0 })
+    assert.equal(st.s.readySeen.has('voice'), true)
+    Date.now = () => t0 + 100
+    const stranger = Wallet.createRandom()
+    await st.deliverFrame({ which: 'voice', seq: 2, headerSeq: 1, at: t0 + 100, signer: stranger })
+    assert.equal(st.s.own.voice.lastControl, 1, 'invalid signature must not change any receive state')
+    assert.equal(st.s.lastRxAt, t0, 'invalid signature must not change any receive state')
+    assert.equal(st.s.mediaStats.rxDecryptFail, 0, 'invalid signature must not change any receive state')
+
+    await st.deliverFrame({ which: 'voice', voiceRelay: 'NO-SUCH-RELAY', videoRelay: 'RELAY-B', seq: 2, headerSeq: 1, at: t0 + 100 })
+    await st.deliverFrame({ which: 'voice', voiceRelay: 'RELAY-A', videoRelay: 'RELAY-B', seq: 2, headerSeq: 1, at: t0 + 100 })
+    assert.equal(
+      st.s.announcedSeq,
+      2,
+      'signature rejection followed by invalid ready must preserve the accepted receive window',
+    )
+    assert.equal(
+      st.s.mediaStats.rxReplayDrop,
+      0,
+      'signature rejection followed by invalid ready must preserve the accepted receive window',
+    )
+  } finally {
+    Date.now = realDateNow
+  }
+})
+
+await runCase('c2_direction_or_staleness_and_rejected_controls_preserve_lastRxAt', async () => {
+  const st = createStubSession({ active: true })
+  let nowMs = 1_800_000_000_000
+  Date.now = () => nowMs
+  try {
+    await st.deliverFrame({ which: 'voice', seq: 1, headerSeq: 0, at: nowMs })
+    const baselineRxAt = st.s.lastRxAt
+    nowMs += 100
+    await st.deliverFrame({ which: 'voice', role: 1, seq: 2, headerSeq: 1, at: nowMs })
+    await st.deliverFrame({ which: 'voice', kind: 1, seq: 2, headerSeq: 2, at: nowMs })
+    await st.deliverFrame({ which: 'voice', seq: 2, headerSeq: 3, at: nowMs - 60_001 })
+    await st.deliverFrame({ which: 'voice', seq: 2, headerSeq: 4, at: nowMs + 5_001 })
+    assert.equal(st.s.own.voice.lastControl, 1, 'wrong direction or stale control must be rejected before state mutation')
+    assert.equal(st.s.lastRxAt, baselineRxAt, 'wrong direction or stale control must be rejected before state mutation')
+
+    const bPast = createStubSession({ active: true })
+    await bPast.deliverFrame({ which: 'voice', seq: 1, headerSeq: 0, at: nowMs - 60_000 })
+    assert.equal(bPast.s.announcedSeq, 1, 'at = now - 60000 boundary must remain accepted')
+    const bFuture = createStubSession({ active: true })
+    await bFuture.deliverFrame({ which: 'voice', seq: 1, headerSeq: 0, at: nowMs + 5_000 })
+    assert.equal(bFuture.s.announcedSeq, 1, 'at = now + 5000 boundary must remain accepted')
+
+    nowMs += 2_000
+    await st.deliverFrame({ which: 'voice', voiceRelay: 'NO-SUCH-RELAY', videoRelay: 'RELAY-B', seq: 2, headerSeq: 5, at: nowMs })
+    assert.equal(
+      st.s.lastRxAt,
+      baselineRxAt,
+      'rejected controls must not refresh the last authenticated receive time',
+    )
+  } finally {
+    Date.now = realDateNow
+  }
+})
+
+await runCase('c3_1_rejected_ready_must_not_advance_window', async () => {
+  const st = createStubSession({ active: true })
+  const t0 = 1_800_000_000_000
+  Date.now = () => t0
+  try {
+    await st.deliverFrame({ which: 'voice', seq: 1, headerSeq: 0, at: t0 })
+    Date.now = () => t0 + 3_000
+    await st.deliverFrame({ which: 'voice', voiceRelay: 'NO-SUCH-RELAY', videoRelay: 'RELAY-B', seq: 2, headerSeq: 1, at: t0 + 3_000 })
+    await st.deliverFrame({ which: 'voice', voiceRelay: 'RELAY-A', videoRelay: 'RELAY-B', seq: 2, headerSeq: 1, at: t0 + 3_000 })
+    assert.equal(st.s.mediaStats.rxReplayDrop, 0, 'rejected ready must not advance the CVC2 receive window')
+    assert.equal(st.s.announcedSeq, 2, 'rejected ready must not advance the CVC2 receive window')
+  } finally {
+    Date.now = realDateNow
+  }
+})
+
+await runCase('c3_2_rejected_ready_must_not_advance_lastControl', async () => {
+  const st = createStubSession({ active: true })
+  const t0 = 1_800_000_000_000
+  Date.now = () => t0
+  try {
+    await st.deliverFrame({ which: 'voice', seq: 1, headerSeq: 0, at: t0 })
+    Date.now = () => t0 + 3_000
+    await st.deliverFrame({ which: 'voice', voiceRelay: 'NO-SUCH-RELAY', videoRelay: 'RELAY-B', seq: 2, headerSeq: 1, at: t0 + 3_000 })
+    assert.equal(st.s.own.voice.lastControl, 1, 'rejected ready must not advance lastControl')
+  } finally {
+    Date.now = realDateNow
+  }
+})
+
+await runCase('c3_3_rejected_ready_must_not_refresh_lastRxAt_and_pending_missing', async () => {
+  const st = createStubSession({ active: true })
+  const t0 = 1_800_000_000_000
+  Date.now = () => t0
+  try {
+    await st.deliverFrame({ which: 'voice', seq: 1, headerSeq: 0, at: t0 })
+    Date.now = () => t0 + 3_000
+    await st.deliverFrame({ which: 'voice', voiceRelay: 'NO-SUCH-RELAY', videoRelay: 'RELAY-B', seq: 2, headerSeq: 1, at: t0 + 3_000 })
+    assert.equal(st.s.lastRxAt, t0, 'rejected ready must not refresh lastRxAt')
+    assert.equal(st.terminals.length, 0)
+
+    const pending = createStubSession({ remotePending: true })
+    await pending.deliverFrame({ which: 'voice', seq: 1, headerSeq: 0, at: t0 + 3_000 })
+    assert.equal(pending.s.own.voice.lastControl, 0, 'rejected ready must not advance lastControl')
+    assert.equal(pending.s.readySeen.size, 0)
+
+    const missing = createStubSession({ routeDomains: [] })
+    await missing.deliverFrame({ which: 'voice', seq: 1, headerSeq: 0, at: t0 + 3_000 })
+    assert.equal(missing.s.own.voice.lastControl, 0, 'rejected ready must not advance lastControl')
+    assert.equal(missing.aborted, 1)
+    assert.ok(missing.released >= 1)
+  } finally {
+    Date.now = realDateNow
+  }
+})
+
+await runCase('c4_1_valid_ready_after_rejected_announcement', async () => {
+  const stReady = createStubSession({ active: true })
+  await stReady.deliverFrame({ which: 'voice', seq: 1, headerSeq: 0 })
+  await stReady.deliverFrame({ which: 'voice', voiceRelay: 'NO-SUCH-RELAY', videoRelay: 'RELAY-B', seq: 2, headerSeq: 1 })
+  await stReady.deliverFrame({ which: 'voice', voiceRelay: 'RELAY-A', videoRelay: 'RELAY-B', seq: 2, headerSeq: 2 })
+  assert.equal(stReady.s.announcedSeq, 2, 'a valid ready after a rejected announcement must still be accepted')
+  assert.equal(stReady.s.own.voice.lastControl, 2, 'a valid ready after a rejected announcement must still be accepted')
+})
+
+await runCase('c4_2_valid_end_after_rejected_ready', async () => {
+  const stEnd = createStubSession({ active: true })
+  await stEnd.deliverFrame({ which: 'voice', seq: 1, headerSeq: 0 })
+  await stEnd.deliverFrame({ which: 'voice', voiceRelay: 'NO-SUCH-RELAY', videoRelay: 'RELAY-B', seq: 2, headerSeq: 1 })
+  await stEnd.deliverFrame({ which: 'voice', type: 'voice_end_v1', seq: 2, headerSeq: 2 })
+  assert.deepEqual(
+    stEnd.terminals,
+    ['authenticated_peer_end'],
+    'a valid authenticated end after a rejected ready must terminate exactly once',
+  )
+})
+
+await runCase('d1_d3_window_eligibility_and_64_boundary', async () => {
+  const win = new VoiceV4ReceiveWindow() as VoiceV4ReceiveWindow & { canAccept?: (seq: number) => boolean }
+  if (typeof win.canAccept === 'function') {
+    assert.equal(win.canAccept(5), true, 'window eligibility check must not mutate receive state')
+    assert.equal(win.canAccept(5), true, 'window eligibility check must not mutate receive state')
+    assert.equal(win.accept(5), true, 'window eligibility check must not mutate receive state')
+    assert.equal(win.canAccept(5), false, 'window eligibility check must not mutate receive state')
+  }
+  const bound = new VoiceV4ReceiveWindow() as VoiceV4ReceiveWindow & { canAccept?: (seq: number) => boolean }
+  assert.equal(bound.accept(63), true, 'receive window must preserve its exact 64-position boundary')
+  assert.equal(bound.accept(0), true, 'receive window must preserve its exact 64-position boundary')
+  assert.equal(bound.accept(64), true, 'receive window must preserve its exact 64-position boundary')
+  assert.equal(bound.accept(0), false, 'receive window must preserve its exact 64-position boundary')
+  assert.equal(bound.accept(1), true, 'receive window must preserve its exact 64-position boundary')
+  assert.equal(bound.accept(0xffffffff), false, 'receive window must preserve its exact 64-position boundary')
+  if (typeof bound.canAccept === 'function') {
+    assert.equal(bound.canAccept(0), false, 'receive window must preserve its exact 64-position boundary')
+    assert.equal(bound.canAccept(2), true, 'receive window must preserve its exact 64-position boundary')
+    assert.equal(bound.canAccept(2), true, 'receive window must preserve its exact 64-position boundary')
+    assert.equal(bound.canAccept(0xffffffff), false, 'receive window must preserve its exact 64-position boundary')
+  }
+})
+
+await runCase('d6_stale_ready_candidate_must_not_mutate_relay_or_readiness', async () => {
+  let refreshCalls = 0
+  let releaseRefresh!: () => void
+  const refreshPending = new Promise<void>(resolve => { releaseRefresh = resolve })
+  const st = createStubSession({
+    active: true,
+    routeDomains: ['RELAY-B'],
+    refresh: async () => {
+      refreshCalls += 1
+      if (refreshCalls === 1) await refreshPending
+    },
+  })
+  st.s.setupScope = st.scope
+  const req1 = st.deliverFrame({ which: 'voice', voiceRelay: 'RELAY-A', videoRelay: 'RELAY-B', seq: 1, headerSeq: 0 })
+  for (let i = 0; i < 500 && refreshCalls < 1; i++) await new Promise(r => setTimeout(r, 1))
+  assert.equal(refreshCalls, 1)
+
+  await st.deliverFrame({ which: 'voice', kind: 0, seq: 1, headerSeq: 0, data: new Uint8Array([1, 2, 3, 4]) })
+  st.s.routeSnapshot = { ...st.s.routeSnapshot, entries: [node('RELAY-A'), node('RELAY-B')] }
+  releaseRefresh()
+  await req1
+
+  assert.equal(st.emitted.length, 1, 'stale ready candidate must not mutate relay or readiness state')
+  assert.equal(st.s.remote.voice.relay, null, 'stale ready candidate must not mutate relay or readiness state')
+  assert.equal(st.s.readySeen.has('voice'), false, 'stale ready candidate must not mutate relay or readiness state')
+  assert.equal(st.s.announcedSeq, 0, 'stale ready candidate must not mutate relay or readiness state')
+})
+
+await runCase('d7_superseded_stream_must_not_commit_ready_result', async () => {
+  let refreshCalls = 0
+  let releaseRefresh!: () => void
+  const refreshPending = new Promise<void>(resolve => { releaseRefresh = resolve })
+  const st = createStubSession({
+    routeDomains: ['RELAY-B'],
+    refresh: async () => {
+      refreshCalls += 1
+      await refreshPending
+    },
+  })
+  const origStream = st.s.own.voice.abort
+  const req1 = st.deliverFrame({ which: 'voice', voiceRelay: 'RELAY-A', videoRelay: 'RELAY-B', seq: 1, headerSeq: 0, stream: origStream })
+  for (let i = 0; i < 500 && refreshCalls < 1; i++) await new Promise(r => setTimeout(r, 1))
+  assert.equal(refreshCalls, 1)
+
+  origStream.abort()
+  st.s.own.voice.abort = new AbortController()
+  st.s.routeSnapshot = { ...st.s.routeSnapshot, entries: [node('RELAY-A'), node('RELAY-B')] }
+  releaseRefresh()
+  await req1
+
+  assert.equal(st.s.readySeen.has('voice'), false, 'superseded stream must not commit a ready result')
+  assert.equal(st.s.own.voice.lastControl, 0, 'superseded stream must not commit a ready result')
+  assert.equal(st.s.remote.voice.relay, null, 'superseded stream must not commit a ready result')
+})
+
+await runCase('d12_authenticated_end_must_not_wait_for_pending_ready_refresh', async () => {
+  let refreshCalls = 0
+  let releaseRefresh!: () => void
+  const refreshPending = new Promise<void>(resolve => { releaseRefresh = resolve })
+  const st = createStubSession({
+    routeDomains: ['RELAY-B'],
+    refresh: async () => {
+      refreshCalls += 1
+      await refreshPending
+    },
+  })
+  const req1 = st.deliverFrame({ which: 'voice', voiceRelay: 'RELAY-A', videoRelay: 'RELAY-B', seq: 1, headerSeq: 0 })
+  for (let i = 0; i < 500 && refreshCalls < 1; i++) await new Promise(r => setTimeout(r, 1))
+  assert.equal(refreshCalls, 1)
+
+  try {
+    await st.deliverFrame({ which: 'voice', type: 'voice_end_v1', seq: 1, headerSeq: 1 })
+    assert.deepEqual(st.terminals, ['authenticated_peer_end'], 'authenticated end must not wait for a pending ready refresh')
+    assert.equal(st.s.stopped, true, 'authenticated end must not wait for a pending ready refresh')
+  } finally {
+    releaseRefresh()
+    await req1
+  }
+})
+
+await runCase('d14_new_call_must_not_inherit_receive_state_or_late_callbacks', async () => {
+  let refreshCalls = 0
+  let releaseLate!: () => void
+  const latePending = new Promise<void>(resolve => { releaseLate = resolve })
+  const call1 = createStubSession({
+    routeDomains: ['RELAY-B'],
+    refresh: async () => {
+      refreshCalls += 1
+      await latePending
+    },
+  })
+  const pendingReq = call1.deliverFrame({ which: 'voice', seq: 5, headerSeq: 5 })
+  for (let i = 0; i < 500 && refreshCalls < 1; i++) await new Promise(r => setTimeout(r, 1))
+  await call1.s.stop(false)
+
+  const call2 = createStubSession()
+  call1.s.routeSnapshot = { ...call1.s.routeSnapshot, entries: [node('RELAY-A'), node('RELAY-B')] }
+  releaseLate()
+  await pendingReq
+
+  assert.equal(call2.s.announcedSeq, 0, 'a new call must not inherit receive state or late callbacks')
+  assert.equal(call2.s.own.voice.lastControl, 0, 'a new call must not inherit receive state or late callbacks')
+  assert.equal(call2.s.readySeen.size, 0, 'a new call must not inherit receive state or late callbacks')
+  assert.equal(call2.s.own.voice.window.accept(0), true, 'a new call must not inherit receive state or late callbacks')
 })
 
 console.log(`ready announce seq summary: ${passedCount}/${passedCount + failures.length} passed, ${failures.length} failed`)
