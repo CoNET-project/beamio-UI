@@ -645,3 +645,76 @@ describe('A-2 回归：定时器重置与按帧超时', () => {
     expect(h.buf.stats.skippedByWindow).toBe(0)
   })
 })
+
+describe('首帧起窗（可选 initialNext=1，默认构造行为不变）', () => {
+  it('initialNext=1 时 2,1,3 与 3,2,1 在窗内均按 1,2,3 放行', () => {
+    const relA: number[] = []
+    const bufA = new VoiceRxReorderBuffer<number>((_seq, item) => relA.push(item), VOICE_RX_REORDER_WINDOW, 1)
+    expect(bufA.accept(2, 2)).toBe('held')
+    expect(bufA.accept(1, 1)).toBe('released')
+    expect(bufA.accept(3, 3)).toBe('released')
+    expect(relA).toEqual([1, 2, 3])
+
+    const relB: number[] = []
+    const bufB = new VoiceRxReorderBuffer<number>((_seq, item) => relB.push(item), VOICE_RX_REORDER_WINDOW, 1)
+    expect(bufB.accept(3, 3)).toBe('held')
+    expect(bufB.accept(2, 2)).toBe('held')
+    expect(bufB.accept(1, 1)).toBe('released')
+    expect(relB).toEqual([1, 2, 3])
+  })
+
+  it('initialNext=1 时首个 1 立即放行且不启定时器', () => {
+    const rel: number[] = []
+    const buf = new VoiceRxReorderBuffer<number>((_seq, item) => rel.push(item), VOICE_RX_REORDER_WINDOW, 1)
+    expect(buf.accept(1, 1)).toBe('released')
+    expect(rel).toEqual([1])
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
+  it('initialNext=1 时控制占 1（markNonAudio）后音频 2 正常放行', () => {
+    const rel1: number[] = []
+    const buf1 = new VoiceRxReorderBuffer<number>((_seq, item) => rel1.push(item), VOICE_RX_REORDER_WINDOW, 1)
+    buf1.markNonAudio(1)
+    expect(buf1.accept(2, 2)).toBe('released')
+    expect(rel1).toEqual([2])
+
+    const rel2: number[] = []
+    const buf2 = new VoiceRxReorderBuffer<number>((_seq, item) => rel2.push(item), VOICE_RX_REORDER_WINDOW, 1)
+    expect(buf2.accept(2, 2)).toBe('held')
+    buf2.markNonAudio(1)
+    expect(rel2).toEqual([2])
+  })
+
+  it('initialNext=1 时真实缺 1 按原 8 帧窗口与 640ms HOLD 跳洞，过期 1 判 late 不得强行恢复', () => {
+    const relW: number[] = []
+    const bufW = new VoiceRxReorderBuffer<number>((_seq, item) => relW.push(item), VOICE_RX_REORDER_WINDOW, 1)
+    for (let s = 2; s <= 9; s++) bufW.accept(s, s)
+    expect(relW).toEqual([2, 3, 4, 5, 6, 7, 8, 9])
+    expect(bufW.stats.skippedByWindow).toBe(1)
+    expect(bufW.accept(1, 1)).toBe('late')
+    expect(relW).toEqual([2, 3, 4, 5, 6, 7, 8, 9])
+
+    const relT: number[] = []
+    const bufT = new VoiceRxReorderBuffer<number>((_seq, item) => relT.push(item), VOICE_RX_REORDER_WINDOW, 1)
+    expect(bufT.accept(2, 2)).toBe('held')
+    jest.advanceTimersByTime(HOLD)
+    expect(relT).toEqual([2])
+    expect(bufT.stats.skippedByTimeout).toBe(1)
+    expect(bufT.accept(1, 1)).toBe('late')
+    expect(relT).toEqual([2])
+  })
+
+  it('reset(1) 切换新会话起窗并递增 generation；默认构造器仍按首到音频起窗', () => {
+    const relDefault: number[] = []
+    const bufDefault = new VoiceRxReorderBuffer<number>((_seq, item) => relDefault.push(item))
+    expect(bufDefault.accept(2, 2)).toBe('released')
+    expect(bufDefault.accept(1, 1)).toBe('late')
+
+    const gen0 = bufDefault.generation
+    bufDefault.reset(1)
+    expect(bufDefault.generation).toBe(gen0 + 1)
+    expect(bufDefault.accept(2, 2)).toBe('held')
+    expect(bufDefault.accept(1, 1)).toBe('released')
+    expect(relDefault).toEqual([2, 1, 2])
+  })
+})

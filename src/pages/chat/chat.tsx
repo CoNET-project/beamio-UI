@@ -2397,7 +2397,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const voiceRxReorderRef = useRef<VoiceRxReorderBuffer<() => Promise<void>> | null>(null)
 	const voiceRxQueueRef = useRef<VoiceRxSerialQueue | null>(null)
 	const resetVoiceRx = () => {
-		voiceRxReorderRef.current?.reset()
+		const initialNext = voiceCallOfferRef.current?.proto === 4 && voiceReceiveSessionRef.current ? 1 : undefined
+		voiceRxReorderRef.current?.reset(initialNext)
 		voiceRxQueueRef.current?.clear()
 	}
 	const nativeV4ActiveAppliedRef = useRef('')
@@ -3989,6 +3990,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				}
 				voiceCallSessionRef.current = opened.sessionId
 				voiceCallPeerSessionRef.current = opened.peerSessionId
+				if (!sameCallId(voiceReceiveSessionRef.current, opened.peerSessionId)) {
+					voiceReceiveSessionRef.current = opened.peerSessionId
+					voiceRxReorderRef.current?.reset(1)
+					voiceRxQueueRef.current?.clear()
+				}
 				voiceCallLiveRef.current = true
 				setVoiceCallAnswered(true)
 				setVoiceCallMinimized(false)
@@ -4212,6 +4218,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				from: offer.from,
 				timestamp: offer.timestamp,
 				expiresAt: offer.expiresAt,
+			}
+			if (!nativeShellOwnsAccept && offer.proto === 4 && voiceCallPeerSessionRef.current &&
+				!sameCallId(voiceReceiveSessionRef.current, voiceCallPeerSessionRef.current)) {
+				voiceReceiveSessionRef.current = voiceCallPeerSessionRef.current
+				voiceRxReorderRef.current?.reset(1)
+				voiceRxQueueRef.current?.clear()
 			}
 			setLiveVoiceSessionId(dialerSessionId)
 			setVoiceCallAnswered(true)
