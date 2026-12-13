@@ -370,6 +370,8 @@ export class VoiceV4Session {
     if (this.stopped || this.active) return
     if (this.setupTimer) { clearTimeout(this.setupTimer); this.setupTimer = null }
     this.setupScope?.abort()
+    this.setupScope?.release()
+    this.setupScope = null
     this.terminate(cause)
   }
 
@@ -943,7 +945,7 @@ export class VoiceV4Session {
     if (this.remotePending) return false
     if (ready.seq <= this.announcedSeq) return true
     const invalid = (): false => {
-      if (!this.active) this.setupScope?.abort()
+      if (!this.active) { this.setupScope?.abort(); this.setupScope?.release() }
       return false
     }
     const sameLabel = (a: string, b: string) => !!a && a.toLowerCase() === b.toLowerCase()
@@ -974,6 +976,10 @@ export class VoiceV4Session {
     if (this.stopped) return
     this.stopped=true
     this.lifetime.abort()
+    if (this.setupTimer) { clearTimeout(this.setupTimer); this.setupTimer = null }
+    this.setupScope?.abort()
+    this.setupScope?.release()
+    this.setupScope = null
     if (this.watchdog) clearInterval(this.watchdog)
     for (const which of channels) this.own[which].abort.abort()
     try {
