@@ -43,7 +43,7 @@ import { nextPeerChatData, routeFieldsDiffer, applyPeerRouteToRows, pinnedChatDa
 import { IpfsImg } from '@/components/IpfsImg'
 import {
 	acceptBrowserVoiceTerminal, beginBrowserVoiceCall, bindBrowserVoiceCall, attachBrowserVoiceController, finishBrowserVoiceCall,
-	hasBrowserVoiceCall, isBrowserVoiceCallActive, setBrowserVoiceWindow, subscribeBrowserVoiceCall, type BrowserCallEnd, type BrowserVoiceCall,
+	hasBrowserVoiceCall, isBrowserVoiceCallActive, isBrowserVoiceCallLeaseActive, setBrowserVoiceWindow, subscribeBrowserVoiceCall, type BrowserCallEnd, type BrowserVoiceCall,
 } from '@/services/browserVoiceCallLifecycle'
 import {
   ArrowUp,
@@ -2103,6 +2103,14 @@ function resolvePresenceOwnerAccount(
 	return profileKeyId
 }
 
+function stopTracksSafely(stream: MediaStream | null): void {
+	let tracks: MediaStreamTrack[] = []
+	try { tracks = stream?.getTracks() || [] } catch { return }
+	for (const track of tracks) {
+		try { track.stop() } catch { /* keep releasing the remaining tracks */ }
+	}
+}
+
 function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, autoVoiceCallOffer, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, handoffVoiceError, onHandoffVoiceErrorConsumed, onVoiceCallActive, onShowThread, threadHidden = false }: ChatProps) {
 	const navigate = useNavigate()
 	const chatRouteVisible = useLocation().pathname.toLowerCase() === '/chat'
@@ -2434,7 +2442,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const nativeV4ActiveAppliedRef = useRef('')
 	const voiceControllerRef = useRef<VoiceCallController | null>(null)
 	const browserCallRef = useRef<BrowserVoiceCall | null>(null)
-	const stopBrowserMediaRef = useRef(() => {})
+	const stopBrowserMediaRef = useRef((_reason?: 'lock' | 'logout') => {})
+	const accessLossEndedCallsRef = useRef(new WeakSet<BrowserVoiceCall>())
 	const closeBrowserViewRef = useRef<(reason: BrowserCallEnd) => void>(() => {})
 	const voiceCallStartingRef = useRef(false)
 	/**
@@ -2776,7 +2785,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const beginCall = useCallback(() => {
 		if (isCashTreesNativeWebView()) return true
 		const call = beginBrowserVoiceCall(walletEoa, {
-			stop: () => stopBrowserMediaRef.current(),
+			stop: reason => {
+				if (reason) accessLossEndedCallsRef.current.add(call)
+				stopBrowserMediaRef.current(reason)
+			},
 			close: reason => closeBrowserViewRef.current(reason),
 		})
 		if (!call) return false
@@ -2807,27 +2819,28 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				hasPeerSession: Boolean(voiceCallPeerSessionRef.current),
 				hasLocalSession: Boolean(voiceCallSessionRef.current),
 			})
-			preopenedStream?.getTracks().forEach((track) => track.stop())
+			stopTracksSafely(preopenedStream ?? null)
 			return
 		}
 		if (voiceMediaStartingRef.current) {
 			logMicDiag('skip_already_starting', {})
-			preopenedStream?.getTracks().forEach((track) => track.stop())
+			stopTracksSafely(preopenedStream ?? null)
 			return
 		}
 		if (!navigator.mediaDevices?.getUserMedia) {
 			setVoiceError('Voice calling is not supported by this browser.')
-			preopenedStream?.getTracks().forEach((track) => track.stop())
+			stopTracksSafely(preopenedStream ?? null)
 			return
 		}
 		const route = voicePeerRouteRef.current || chatData.chatData?.routersArmoreds?.trim() || ''
 		if (!route) {
 			setVoiceError('Voice audio relay is unavailable. Please try the call again.')
-			preopenedStream?.getTracks().forEach((track) => track.stop())
+			stopTracksSafely(preopenedStream ?? null)
 			return
 		}
 		voiceMediaStartingRef.current = true
 		const mediaToken = voiceStartTokenRef.current
+		const mediaLease = browserCallRef.current
 		const mediaEnded = () => mediaToken !== voiceStartTokenRef.current
 		// Tell the peer once per call that this page takes split-seq video, even if
 		// neither side turns video on first (the peer otherwise sends the old format).
@@ -2901,7 +2914,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				})
 				return warmed
 			}
-			warmed?.getTracks().forEach((track) => track.stop())
+			stopTracksSafely(warmed ?? null)
 			outgoingMicPreopenRef.current = null
 			const livePreopened = preopenedStream?.getAudioTracks().some((t) => t.readyState === 'live')
 				? preopenedStream
@@ -2912,7 +2925,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				})
 				return livePreopened
 			}
-			preopenedStream?.getTracks().forEach((track) => track.stop())
+			stopTracksSafely(preopenedStream ?? null)
 			// Self-managed Telecom Answer flips MODE_IN_COMMUNICATION a few
 			// hundred ms before WebView getUserMedia is stable. First attempts
 			// often surface as NotFound/NotReadable even though a mic exists.
@@ -2952,7 +2965,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			void voicePlaybackRef.current?.resume()
 			let stream = await openMicStream()
 			if (mediaEnded()) {
-				stream.getTracks().forEach(track => track.stop())
+				stopTracksSafely(stream)
 				return
 			}
 			voiceCallStreamRef.current = stream
@@ -2966,7 +2979,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const targetSessionId = voiceCallPeerSessionRef.current
 			const callId = voiceCallOfferRef.current?.callId || ''
 			if (!key || !targetSessionId) {
-				stream.getTracks().forEach((track) => track.stop())
+				stopTracksSafely(stream)
 				return
 			}
 			// Promote Android Telecom to ACTIVE only after mic is live — not after
@@ -2984,7 +2997,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const isCallMediaActive = () => {
 				const offer = voiceCallOfferRef.current
 				if (offer?.proto === 4 && !isCashTreesNativeWebView()) {
-					return isBrowserVoiceCallActive(offer.callId, offer.sessionId)
+					return !!mediaLease && isBrowserVoiceCallLeaseActive(mediaLease)
+						&& isBrowserVoiceCallActive(offer.callId, offer.sessionId)
 				}
 				return voiceCallLiveRef.current
 			}
@@ -3020,6 +3034,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					timestamp: Math.floor(Date.now() / 1000),
 					payload,
 				})
+				if (mediaEnded() || !isCallMediaActive()) return
 				if (!sent) {
 					// Not accepted: before the peer's relay is known, or while its channel
 					// reopens. Warn only once nothing has gone through for a while; the
@@ -3045,11 +3060,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			// WebView getUserMedia is digital silence in MODE_IN_COMMUNICATION.
 			// Release those tracks, then record with the app AudioRecord.
 			if (getCashTreesNativeNfcHost() === 'android') {
-				androidIncomingMicPrewarmRef.current?.getTracks().forEach((track) => track.stop())
+				stopTracksSafely(androidIncomingMicPrewarmRef.current)
 				androidIncomingMicPrewarmRef.current = null
 				androidIncomingMicPrewarmSessionRef.current = null
-				voiceCallStreamRef.current?.getTracks().forEach((track) => track.stop())
-				stream.getTracks().forEach((track) => track.stop())
+				stopTracksSafely(voiceCallStreamRef.current)
+				stopTracksSafely(stream)
 				await sleepMs(200)
 				if (mediaEnded()) return
 				const stopNative = await startAndroidNativeMicCapture(
@@ -3102,12 +3117,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				try {
 					const fresh = await navigator.mediaDevices.getUserMedia(voiceCaptureConstraints(true))
 					if (mediaEnded()) {
-						fresh.getTracks().forEach(track => track.stop())
+						stopTracksSafely(fresh)
 						return
 					}
 					const previous = stream
 					stream = fresh
-					previous.getTracks().forEach((track) => track.stop())
+					stopTracksSafely(previous)
 					const track = fresh.getAudioTracks()[0]
 					logMicDiag('reopen_after_active', {
 						tracks: track?.label || track?.id || '0',
@@ -3276,6 +3291,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		voiceCallStartingRef.current = true
 		const startToken = ++voiceStartTokenRef.current
 		const cancelledWhileStarting = () => voiceStartTokenRef.current !== startToken
+		const cancelledByAccessLoss = () => !!browserCall && accessLossEndedCallsRef.current.has(browserCall)
 		let audioPrewarmed = false
 		const prewarmAudio = () => {
 			if (audioPrewarmed || !voiceCallLiveRef.current || cancelledWhileStarting()) return
@@ -3284,12 +3300,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			if (getCashTreesNativeNfcHost() !== 'android' && navigator.mediaDevices?.getUserMedia) {
 				void navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
 					if (!voiceCallLiveRef.current || cancelledWhileStarting()) {
-						stream.getTracks().forEach((track) => track.stop())
+						stopTracksSafely(stream)
 						return
 					}
 					const previous = outgoingMicPreopenRef.current
 					outgoingMicPreopenRef.current = stream
-					previous?.getTracks().forEach((track) => track.stop())
+					stopTracksSafely(previous ?? null)
 				}).catch(() => { /* answer-time open is the fallback */ })
 			}
 		}
@@ -3328,7 +3344,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			setVoiceCallConnecting(false)
 			voiceCallStartingRef.current = false
 			voiceCallLiveRef.current = false
-			outgoingMicPreopenRef.current?.getTracks().forEach((track) => track.stop())
+			stopTracksSafely(outgoingMicPreopenRef.current)
 			outgoingMicPreopenRef.current = null
 			if (isCashTreesNativeWebView()) {
 				setVoiceCallState('idle')
@@ -3452,6 +3468,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			if (channel && !cancelledWhileStarting()) dialState.settle()
 			if (nativePrepared) window.setTimeout(prewarmAudio, 0)
 			if (cancelledWhileStarting()) {
+				if (cancelledByAccessLoss()) return
 				// Cancel was pressed while the offer was being posted. The callee's
 				// phone may already be ringing, so end the call properly: it tells
 				// the callee, stops the mailbox listen, and records the attempt.
@@ -3575,6 +3592,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	 * chat page does not re-render on every frame.
 	 */
 	const showRemoteVideoFrame = useCallback((decoded: BjpgDecodedFrame) => {
+		const videoGeneration = softVideoToggleGenRef.current
 		const stats = softVideoStatsRef.current
 		const noteLateDrop = () => {
 			const host = window as Window & { __voicePeerVideo?: Record<string, unknown> }
@@ -3587,6 +3605,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			return
 		}
 		const display = () => {
+			if (videoGeneration !== softVideoToggleGenRef.current) return
 			// The camera may have gone off while this frame waited for its slot.
 			if (isStalePeerFrame(peerVideoGateRef.current, decoded.captureMs)) {
 				noteLateDrop()
@@ -3646,7 +3665,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const stopSoftLocalVideo = useCallback(() => {
 		try { softVideoCaptureStopRef.current?.() } catch { /* already stopped */ }
 		softVideoCaptureStopRef.current = null
-		softLocalVideoStreamRef.current?.getTracks().forEach((track) => track.stop())
+		stopTracksSafely(softLocalVideoStreamRef.current)
 		softLocalVideoStreamRef.current = null
 		if (softLocalVideoElRef.current) {
 			softLocalVideoElRef.current.srcObject = null
@@ -3655,7 +3674,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		setVoiceVideoNote(null)
 	}, [])
 
-	const stopVoiceDevices = useCallback(() => {
+	const stopVoiceDevices = useCallback((accessLossReason?: 'lock' | 'logout') => {
+		if (accessLossReason && browserCallRef.current) accessLossEndedCallsRef.current.add(browserCallRef.current)
 		voiceCallLiveRef.current = false
 		voiceCallStartingRef.current = false
 		voiceStartTokenRef.current += 1
@@ -3664,23 +3684,36 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		try { voiceCaptureStopRef.current?.() } catch { /* already stopped */ }
 		voiceCaptureStopRef.current = null
 		softVideoToggleGenRef.current += 1
-		stopSoftLocalVideo()
-		clearSoftRemoteVideo()
-		outgoingMicPreopenRef.current?.getTracks().forEach(track => track.stop())
+		try { stopSoftLocalVideo() } catch { /* continue releasing voice resources */ }
+		try { clearSoftRemoteVideo() } catch { /* continue releasing voice resources */ }
+		stopTracksSafely(outgoingMicPreopenRef.current)
 		outgoingMicPreopenRef.current = null
-		voiceCallStreamRef.current?.getTracks().forEach(track => track.stop())
+		try {
+			for (const track of voiceCallStreamRef.current?.getTracks() || []) {
+				try { track.stop() } catch { /* keep releasing the remaining tracks */ }
+			}
+		} catch { /* continue releasing capture and playback resources */ }
 		voiceCallStreamRef.current = null
-		stopAndroidIncomingMicPrewarm()
+		try { stopAndroidIncomingMicPrewarm() } catch { /* continue with browser resources */ }
 		voiceMediaStartingRef.current = false
 		if (voiceLevelRafRef.current !== null) {
-			window.cancelAnimationFrame(voiceLevelRafRef.current)
+			try { window.cancelAnimationFrame(voiceLevelRafRef.current) } catch { /* continue releasing audio resources */ }
 			voiceLevelRafRef.current = null
 		}
 		voiceAnalyserRef.current = null
 		const context = voiceAudioContextRef.current
 		voiceAudioContextRef.current = null
-		if (context) void context.close().catch(() => {})
-		voicePlaybackRef.current?.reset()
+		if (accessLossReason) {
+			remoteVoiceAudioContextRef.current = null
+			remoteVoiceAnalyserRef.current = null
+		}
+		if (context) {
+			try { void context.close().catch(() => {}) } catch { /* continue closing playback */ }
+		}
+		if (accessLossReason) {
+			try { void voicePlaybackRef.current?.destroyForAccessLoss().catch(() => {}) } catch { /* remain locally ended */ }
+		}
+		else voicePlaybackRef.current?.reset()
 	}, [clearSoftRemoteVideo, stopAndroidIncomingMicPrewarm, stopSoftLocalVideo])
 	stopBrowserMediaRef.current = stopVoiceDevices
 
@@ -3694,11 +3727,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		seqOverride?: number,
 	): Promise<boolean> => {
 		const offer = voiceCallOfferRef.current
+		const sendLease = browserCallRef.current
 		const sendToken = voiceStartTokenRef.current
 		const sendAllowed = () => {
 			if (sendToken !== voiceStartTokenRef.current || !voiceCallLiveRef.current) return false
 			if (offer?.proto === 4 && !isCashTreesNativeWebView()) {
-				return isBrowserVoiceCallActive(offer.callId, offer.sessionId)
+				return !!sendLease && isBrowserVoiceCallLeaseActive(sendLease)
+					&& isBrowserVoiceCallActive(offer.callId, offer.sessionId)
 			}
 			return true
 		}
@@ -3904,6 +3939,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 							// 320 px long edge and ≤ 8.8 KB, like the shells: the relay
 							// rejects larger payloads, so full 640×480 frames never arrived.
 							const encoded = await encodeSoftVideoJpeg(probe, canvas, ctx)
+							if (cancelled || videoGeneration !== softVideoToggleGenRef.current) return
 							stats.txEncodeMs += Date.now() - captureMs
 							if (!encoded) {
 								stats.txOversize += 1
@@ -3926,6 +3962,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 							void sendSoftVoiceUplink(framed, 'video', seqOverride)
 								.catch(() => false)
 								.then((sent) => {
+									if (cancelled || videoGeneration !== softVideoToggleGenRef.current) return
 									const done = softVideoStatsRef.current
 									done.txSendMs += Date.now() - sendStarted
 									if (sent) {
@@ -3941,11 +3978,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 									videoInFlight -= 1
 								})
 						} catch (error) {
+							if (cancelled || videoGeneration !== softVideoToggleGenRef.current) return
 							notePeerVideo({
 								localCaptureFail: error instanceof Error ? error.message : String(error),
 							})
 						} finally {
-							if (!cancelled) schedule()
+							if (!cancelled && videoGeneration === softVideoToggleGenRef.current) schedule()
 						}
 					})()
 				}, 200)
@@ -4134,11 +4172,17 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		// flip MODE_IN_COMMUNICATION ~3.4s after Answer even with deferred setActive.
 		const answerToken = ++voiceStartTokenRef.current
 		const answerEnded = () => answerToken !== voiceStartTokenRef.current
+		const cancelledByAccessLoss = () => !!browserCall && accessLossEndedCallsRef.current.has(browserCall)
 		let earlyMicStream: MediaStream | null = null
 		/** S2: never leave incomingVoiceAction stuck on 'accepting' without a visible alert. */
 		const failAccept = (message: string) => {
+			if (cancelledByAccessLoss()) {
+				stopTracksSafely(earlyMicStream)
+				earlyMicStream = null
+				return
+			}
 			discardCallSetup(browserCall)
-			earlyMicStream?.getTracks().forEach((track) => track.stop())
+			stopTracksSafely(earlyMicStream)
 			earlyMicStream = null
 			setVoiceError(message)
 			setVoiceCallConnecting(false)
@@ -5790,7 +5834,18 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}, [])
 
 	useEffect(() => onVoiceFrame((frame) => {
+		const receiveLease = browserCallRef.current
+		const receiveOffer = voiceCallOfferRef.current
+		const receiveOwnerCurrent = () => {
+			if (!receiveOffer || !sameCallId(receiveOffer.callId, voiceCallOfferRef.current?.callId) ||
+				!sameCallId(receiveOffer.sessionId, voiceCallOfferRef.current?.sessionId)) return false
+			if (receiveOffer.proto === 4 && !isCashTreesNativeWebView()) {
+				return !!receiveLease && browserCallRef.current === receiveLease && isBrowserVoiceCallLeaseActive(receiveLease)
+			}
+			return true
+		}
 		if (
+			!receiveOwnerCurrent() ||
 			voiceCallState !== 'outgoing' ||
 			frame.type !== 'voice_frame_v1' ||
 			typeof frame.payload !== 'string' ||
@@ -5850,6 +5905,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			}
 		}
 		const reportVoiceRxFail = (error: unknown, seqForNote: unknown) => {
+			if (!receiveOwnerCurrent()) return
 			const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
 			;(window as Window & { __voiceDecodeFail?: string }).__voiceDecodeFail = message
 			notePeerRx({ decodeFail: message, seq: seqForNote })
@@ -5870,6 +5926,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					key,
 					frame.payload as string,
 				)
+				if (!receiveOwnerCurrent()) return
 				if (rxGenBeforeDecrypt !== undefined && rxGenBeforeDecrypt !== voiceRxReorderRef.current?.generation) return
 				if (pbGenBeforeDecrypt !== undefined && pbGenBeforeDecrypt !== voicePlaybackRef.current?.generation) return
 				notePeerRx({
@@ -5990,7 +6047,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				if (!rx) return
 				const gen = rx.generation
 				const deliver = async (): Promise<void> => {
-					if (gen !== voiceRxReorderRef.current?.generation) return
+					if (!receiveOwnerCurrent() || gen !== voiceRxReorderRef.current?.generation) return
 					try {
 						const frameMediaKind = String(
 							(frame as { mediaKind?: string }).mediaKind || '',

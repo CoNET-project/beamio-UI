@@ -1087,4 +1087,27 @@ export class VoicePlaybackBuffer {
 		}
 		if (context) void context.close().catch(() => {})
 	}
+
+	/** Close the current output graph for lock/logout; armOutput() remounts it on the next call. */
+	async destroyForAccessLoss(): Promise<void> {
+		this.reset()
+		const context = this.context
+		const analyser = this.analyser
+		const gain = this.gain
+		const speaker = this.speaker
+		this.context = null
+		this.analyser = null
+		this.gain = null
+		this.speaker = null
+		try { analyser?.disconnect() } catch { /* already detached */ }
+		try { gain?.disconnect() } catch { /* already detached */ }
+		if (speaker) {
+			speaker.pause()
+			speaker.srcObject = null
+			speaker.remove()
+		}
+		if (context && context.state !== 'closed') {
+			try { await context.close() } catch { /* state remains observable to the caller */ }
+		}
+	}
 }

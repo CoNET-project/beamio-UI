@@ -59,6 +59,7 @@ import { PrereadPasscodeUnlock } from '@/components/PrereadPasscodeUnlock'
 import { nativePrereadRoundInFlight } from '@/services/prereadRound'
 
 import { VAULT_LOCKED_EVENT } from '@/services/walletVaultEvents'
+import { endBrowserVoiceForAccessLoss, isBrowserVoiceLogoutLockEvent } from '@/services/browserVoiceCallLifecycle'
 import { clearChatAccessState, lockChatAccess } from '@/services/passcode/chatAccessGuard'
 import SplashScreen from '@/components/SplashScreen'
 import { EmbeddedPwaUpdateBanner } from '@/components/EmbeddedPwaUpdateBanner'
@@ -2811,7 +2812,8 @@ export default function AppEntryGate() {
 		window.addEventListener(NATIVE_WALLET_READY_EVENT, onNativeWalletReady)
 
 		// Sign-out with a passcode set: drop the app content and ask for the passcode again.
-		const onVaultLocked = () => {
+		const onVaultLocked = (event: Event) => {
+			if (!isBrowserVoiceLogoutLockEvent(event)) endBrowserVoiceForAccessLoss('lock')
 			releaseShellSessionSignerHold()
 			markDecided()
 			setSplashVisible(false)
