@@ -45,6 +45,7 @@ import {
 	acceptBrowserVoiceTerminal, beginBrowserVoiceCall, bindBrowserVoiceCall, attachBrowserVoiceController, finishBrowserVoiceCall,
 	hasBrowserVoiceCall, isBrowserVoiceCallActive, isBrowserVoiceCallLeaseActive, setBrowserVoiceWindow, subscribeBrowserVoiceCall, type BrowserCallEnd, type BrowserVoiceCall,
 } from '@/services/browserVoiceCallLifecycle'
+import { browserVoiceAccessGeneration } from '@/services/browserVoiceAccess'
 import {
   ArrowUp,
   ChevronDown,
@@ -2786,7 +2787,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		if (isCashTreesNativeWebView()) return true
 		const call = beginBrowserVoiceCall(walletEoa, {
 			stop: reason => {
-				if (reason) accessLossEndedCallsRef.current.add(call)
+				if (reason && call) accessLossEndedCallsRef.current.add(call)
 				stopBrowserMediaRef.current(reason)
 			},
 			close: reason => closeBrowserViewRef.current(reason),
@@ -2841,7 +2842,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		voiceMediaStartingRef.current = true
 		const mediaToken = voiceStartTokenRef.current
 		const mediaLease = browserCallRef.current
-		const mediaEnded = () => mediaToken !== voiceStartTokenRef.current
+		const mediaAccess = browserVoiceAccessGeneration()
+		const accessLost = () => mediaAccess !== browserVoiceAccessGeneration()
+		const mediaEnded = () => mediaToken !== voiceStartTokenRef.current || accessLost()
 		// Tell the peer once per call that this page takes split-seq video, even if
 		// neither side turns video on first (the peer otherwise sends the old format).
 		const connectedCallId = voiceCallOfferRef.current?.callId || ''
@@ -2898,7 +2901,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					androidShell,
 					deviceSummary: await summarizeMicDevices(),
 				})
-				if (!retryable) throw primaryError
+				if (!retryable || (mediaLease ? mediaEnded() : accessLost())) throw primaryError
 				logMicDiag('fallback_getUserMedia_secondary', {
 					secondary: androidShell ? 'preferred' : 'plain',
 				})
@@ -2956,7 +2959,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 						canRetry,
 						deviceSummary: await summarizeMicDevices(),
 					})
-					if (!canRetry) throw error
+					if (!canRetry || (mediaLease ? mediaEnded() : accessLost())) throw error
 				}
 			}
 			throw lastError instanceof Error ? lastError : new Error('getUserMedia_failed')
@@ -3260,6 +3263,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}
 		if (!beginCall()) return
 		const browserCall = browserCallRef.current
+		const dialAccess = browserVoiceAccessGeneration()
 		const timing = beginCallTiming(event?.timeStamp)
 		// The call screen covers the chat: close the keyboard. In the iOS shell an
 		// open keyboard during a lock hung the app snapshot and got the dial killed.
@@ -3441,7 +3445,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				allNodes,
 				onOfferHanded: dialState.offerHanded,
 				// The call ended after its offer was handed to the relay: that offer's pre-connect cancel is sent here.
-				onEndedAfterOffer: offer => void sendPreconnectCancelRef.current(offer, true),
+				onEndedAfterOffer: offer => {
+					if (browserCall && dialAccess !== browserVoiceAccessGeneration()) return
+					void sendPreconnectCancelRef.current(offer, true)
+				},
 				bindBrowserCall: browserCall ? identity => bindBrowserVoiceCall(browserCall, identity) : undefined,
 				// F7: the accept's relay keys failed the infrastructure check. The bound browser call ends as connection_lost.
 				onRelayCheckFailed: browserCall ? identity => { acceptBrowserVoiceTerminal({ ...identity, cause: 'connection_lost' }) } : undefined,
@@ -3468,7 +3475,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			if (channel && !cancelledWhileStarting()) dialState.settle()
 			if (nativePrepared) window.setTimeout(prewarmAudio, 0)
 			if (cancelledWhileStarting()) {
-				if (cancelledByAccessLoss()) return
+				if (cancelledByAccessLoss() || (browserCall && dialAccess !== browserVoiceAccessGeneration())) return
 				// Cancel was pressed while the offer was being posted. The callee's
 				// phone may already be ringing, so end the call properly: it tells
 				// the callee, stops the mailbox listen, and records the attempt.
@@ -4740,6 +4747,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		setVoiceCallAnswered(false)
 		setIncomingVoiceOffer(null)
 		setVoiceCallState('idle')
+		const endAccess = browserVoiceAccessGeneration()
 		finishVoiceCallLocally(() => {
 			if (!browserEnd) stopVoiceDevices()
 			setIncomingVoiceAction('idle')
@@ -4771,6 +4779,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				sendNativeV4HangupIntent(nativeOffer.callId, nativeOffer.sessionId, shellPublicEoaOrEmpty().toLowerCase())
 			}
 		}, async () => {
+			// The delivery microtask can run after a synchronous browser lock or logout.
+			if (endAccess !== browserVoiceAccessGeneration()) return
 			// Pre-connect cancel (Chat call protocol §5A): an unanswered caller's hang-up (page key or browser) or ring timeout sends the pre-connect cancel.
 			if (preconnectCancelDue({ browserEnd, proto: offerForHangup?.proto, wasConnected: wasActiveHangup, notifyPeer, requestedStatus })) {
 				await sendPreconnectCancelOnce({

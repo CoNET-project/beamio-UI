@@ -1,4 +1,5 @@
 /**
+ * Text checks can miss wiring mistakes and cannot locate the faulty branch. See App.infraNodeLifecycle.test.tsx for behavior.
  * Static wiring check for the unlock chat restart (route 2). Reads the source only; the claim protocol itself is run in
  * unlockChatRestart.test.ts. Rendering App is not done here (honest scope).
  */
@@ -16,7 +17,14 @@ describe('unlock chat restart wiring (static)', () => {
 		expect(head).toContain('const unlockOwnsChatStart = takeUnlockChatOwnership()')
 		expect(app).toContain('if (unlockOwnsChatStart) {')
 		expect(app).toContain('await initChat(setProfiles,setAllNodes, setGossip, gossipActiveRef.current, handleInitChatLine)')
-		expect(app).toContain("registerUnlockChatRestart(() => runUnlockChatStart({")
+		const callbackStart = app.indexOf('registerUnlockChatRestart(() => {')
+		const callbackEnd = app.indexOf('return () => registerUnlockChatRestart(null)', callbackStart)
+		const callback = callbackStart >= 0 && callbackEnd > callbackStart ? app.slice(callbackStart, callbackEnd) : ''
+		const clearIndex = callback.indexOf('clearBrowserInfraNodeSessionRevocation()')
+		const startIndex = callback.indexOf('runUnlockChatStart({')
+		expect(callback).toContain('runUnlockChatStart({', 'registered unlock callback must start chat')
+		expect(clearIndex >= 0 && startIndex >= 0 && clearIndex < startIndex).toBe(true, 'registered unlock callback must clear revocation before starting chat')
+		expect(callback).toContain('if (!isShellContext()) clearBrowserInfraNodeSessionRevocation()', 'revocation clear must be guarded by !isShellContext()')
 		expect(app).toContain('initChat: (gossip) => initChat(setProfiles, setAllNodes, setGossip, gossip, handleInitChatLine),')
 		expect(app).toContain('return () => registerUnlockChatRestart(null)')
 	})

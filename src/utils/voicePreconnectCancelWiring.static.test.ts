@@ -31,7 +31,10 @@ describe('caller: hang-up, ring timeout, dial and shell local hang-up send the c
 	})
 	test('the dial path sends once the offer has been handed (after the post result)', () => {
 		expect(chat).toContain('if (channel) void sendPreconnectCancelRef.current(')
-		expect(chat).toContain('onEndedAfterOffer: offer => void sendPreconnectCancelRef.current(offer, true)')
+		const callback = chat.slice(chat.indexOf('onEndedAfterOffer: offer => {'), chat.indexOf('bindBrowserCall: browserCall ?'))
+		const guard = callback.indexOf('if (browserCall && dialAccess !== browserVoiceAccessGeneration()) return')
+		expect(guard).toBeGreaterThanOrEqual(0)
+		expect(callback.indexOf('void sendPreconnectCancelRef.current(offer, true)')).toBeGreaterThan(guard)
 	})
 	test('the shell local hang-up before active sends (the active key, not the answered row, limits it); a relay-failure end (voice_accept_or_relay_failed, B6 §7) is not limited by it', () => {
 		expect(chat).toContain('preconnectCancelTerminalDecision({')

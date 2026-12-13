@@ -1,3 +1,4 @@
+import { onBrowserVoiceAccessLoss } from '@/services/browserVoiceAccess'
 import { parseVoiceCallSignal, type VoiceCallSignal } from './voiceCallSignal'
 import { verifyMessage } from 'ethers'
 import { offerV4Text, chansDigest } from '../../vendor/conet-chat-sdk/dist/voice-v4.js'
@@ -336,6 +337,13 @@ function notifyIncomingVoiceOfferChanged(): void {
 		queueMicrotask(() => window.dispatchEvent(new Event(INCOMING_VOICE_OFFER_AVAILABLE)))
 	}
 }
+
+// Ringing precedes a call lease. Drop the in-memory handles before the UI reads again.
+onBrowserVoiceAccessLoss(() => {
+	if (!incomingVoiceOffersByHandle.size) return
+	incomingVoiceOffersByHandle.clear()
+	notifyIncomingVoiceOfferChanged()
+})
 
 export function rememberedRingingV4Offers(eoa: string, peerEoa?: string): VoiceCallSignal[] {
 	const recipient = normalizeAddressKey(eoa)

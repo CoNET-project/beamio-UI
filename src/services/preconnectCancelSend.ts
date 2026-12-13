@@ -6,6 +6,7 @@
  * not an entry point to the chat page (identityEntryGuard). The fixes are described at each function.
  * Nothing else changes: no bridge command, field, reply code, event, storage key, screen or copy is added.
  */
+import { browserVoiceAccessGeneration } from '@/services/browserVoiceAccess'
 import { ethers } from 'ethers'
 import { shellPublicEoaOrEmpty } from './nativeIdentityPublic'
 import {
@@ -132,11 +133,12 @@ export async function sendPreconnectCancelOnce<N>(args: {
 	const from = shell ? shellPublicEoaOrEmpty() : new ethers.Wallet(privateKey).address
 	if (!from) return false
 	if (!claimPreconnectCancelSend(callId, sessionId)) return false
+	const accessGeneration = browserVoiceAccessGeneration()
 	let sent = false
 	try {
 		const { peerPgp, peerRoute } = await resolvePeer(chats, peer, privateKey, { hostSigned: shell && !privateKey })
 		// J1025 二: only to the relay the peer has announced. No announced relay means no send, never a guessed address.
-			if (peerPgp && peerRoute) {
+		if (peerPgp && peerRoute && (shell || accessGeneration === browserVoiceAccessGeneration())) {
 			const signal = args.f7 ? makeF7EndSignal({ callId, sessionId, from, to: peer }) : makePreconnectCancelSignal({ callId, sessionId, from, to: peer, expiresAt })
 			sent = await send(peerPgp, JSON.stringify(signal), privateKey, nodes, {
 				beamioNoPush: true,

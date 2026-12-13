@@ -1,3 +1,4 @@
+import { invalidateBrowserVoiceAccess } from '@/services/browserVoiceAccess'
 import type { VoiceV4Active, VoiceV4CallIdentity, VoiceV4Terminal } from '../../vendor/conet-chat-sdk/dist/voice-v4-runtime.js'
 import { publishMinimizedVoiceCallWindow, type MinimizedVoiceCallWindowState } from '@/utils/minimizedVoiceCallWindow'
 import { isShellContext } from '@/services/shellContext'
@@ -107,6 +108,7 @@ export function endBrowserVoiceForAccessLoss(reason: 'lock' | 'logout'): void {
 	} catch {
 		return
 	}
+	invalidateBrowserVoiceAccess()
 	const call = current
 	if (!call) return
 	finishBrowserVoiceCall(call.lease, {cause: 'local_hangup', notifyPeer: false, accessLossReason: reason})

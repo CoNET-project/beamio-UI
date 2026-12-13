@@ -34,6 +34,7 @@ jest.unmock('@/services/signOutLocal')
 
 const mockCreateChatSdkClient = jest.fn()
 const mockClientDestroy = jest.fn()
+let mockIsShell = false
 
 jest.mock('@/services/chatWorkerBridge', () => {
 	const fs = jest.requireActual<typeof import('fs')>('fs')
@@ -109,7 +110,7 @@ const makeRecord = (eoa: string) => ({
 	isReady: true,
 })
 
-jest.mock('@/services/shellContext', () => ({ isShellContext: () => false }))
+jest.mock('@/services/shellContext', () => ({ isShellContext: () => mockIsShell }))
 jest.mock('@/utils/cashTreesNativeNfc', () => ({
 	isCashTreesNativeWebView: () => false,
 	getCashTreesNativeNfcBridge: () => null,
@@ -253,11 +254,13 @@ import { MemoryRouter } from 'react-router-dom'
 const { GuardianNodesMainnet } = require('@/utils/constants') as typeof import('@/utils/constants')
 const { DaemonProvider, useDaemonContext } = require('@/providers/DaemonProvider') as typeof import('@/providers/DaemonProvider')
 const App = require('@/App').default as typeof import('@/App').default
-const { infraNodeRoster, resetInfraNodeTableForTests } = require('@/services/infraNodeTable') as typeof import('@/services/infraNodeTable')
+const infraNodeTableModule = require('@/services/infraNodeTable') as typeof import('@/services/infraNodeTable')
+const { infraNodeRoster, resetInfraNodeTableForTests, invalidateBrowserInfraNodeSession, isBrowserInfraNodeSessionRevoked } = infraNodeTableModule
 import type { ChainReader } from '@/services/infraNodeTable'
 const { signOutLocalWallet } = require('@/services/signOutLocal') as typeof import('@/services/signOutLocal')
 const { VAULT_LOCKED_EVENT } = require('@/services/walletVaultEvents') as typeof import('@/services/walletVaultEvents')
-const { requestChatRestartAfterUnlock } = require('@/services/unlockChatRestart') as typeof import('@/services/unlockChatRestart')
+const unlockChatRestartModule = require('@/services/unlockChatRestart') as typeof import('@/services/unlockChatRestart')
+const { requestChatRestartAfterUnlock, takeUnlockChatOwnership } = unlockChatRestartModule
 const { isWorkerGossipActive, stopWorkerGossip } = require('@/services/chatWorkerBridge') as typeof import('@/services/chatWorkerBridge')
 
 const EOA_A = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
@@ -308,6 +311,7 @@ describe('C2 App infra node table lifecycle', () => {
 
 	beforeEach(() => {
 		jest.useFakeTimers()
+		mockIsShell = false
 		mockState.eoa = EOA_A
 		mockState.locked = false
 		readCount = 0
@@ -382,7 +386,16 @@ describe('C2 App infra node table lifecycle', () => {
 		Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
 	})
 
+	const bridge = require('@/services/chatWorkerBridge') as typeof import('@/services/chatWorkerBridge')
+	const unlockSpies: jest.SpyInstance[] = []
+	function trackUnlockSpy<T extends jest.SpyInstance>(spy: T): T {
+		unlockSpies.push(spy)
+		return spy
+	}
+
 	afterEach(() => {
+		for (const spy of unlockSpies.splice(0).reverse()) spy.mockRestore()
+		takeUnlockChatOwnership()
 		mockCurrentGossipSignal?.abort()
 		mockCurrentGossipSignal = null
 		stopWorkerGossip()
@@ -414,6 +427,88 @@ describe('C2 App infra node table lifecycle', () => {
 			</MemoryRouter>,
 		)
 	}
+
+	test('browser unlock clears the revoked infra-node session before starting chat once', async () => {
+		mockIsShell = false
+		const resumeSpy = trackUnlockSpy(jest.spyOn(bridge, 'resumeNativeChatListen').mockReturnValue(true))
+		renderApp()
+		await act(async () => {
+			await advanceFakeMs(200)
+		})
+
+		window.dispatchEvent(new Event(VAULT_LOCKED_EVENT))
+		expect(isBrowserInfraNodeSessionRevoked()).toBe(true)
+
+		const clearSpy = trackUnlockSpy(jest.spyOn(infraNodeTableModule, 'clearBrowserInfraNodeSessionRevocation'))
+		let revokedWhenChatStartRan = true
+		const runSpy = trackUnlockSpy(jest.spyOn(unlockChatRestartModule, 'runUnlockChatStart')).mockImplementation(async () => {
+			revokedWhenChatStartRan = isBrowserInfraNodeSessionRevoked()
+		})
+		mockState.locked = false
+		await act(async () => {
+			expect(requestChatRestartAfterUnlock()).toBe(true)
+			await Promise.resolve()
+		})
+		expect(clearSpy).toHaveBeenCalledTimes(1)
+		expect(revokedWhenChatStartRan).toBe(false)
+		expect(runSpy).toHaveBeenCalledTimes(1)
+		expect(takeUnlockChatOwnership()).toBe(true)
+		const deps = runSpy.mock.calls[0][0]
+		expect(deps.isShell).toBe(mockIsShell)
+		resumeSpy.mockClear()
+		expect(deps.resumeNativeListen()).toBe(true)
+		expect(resumeSpy).toHaveBeenCalledTimes(1)
+		expect(deps.resumeNativeListen).toBe(bridge.resumeNativeChatListen)
+	})
+
+	test('shell unlock keeps the revoked infra-node session and starts chat once', async () => {
+		mockIsShell = true
+		const resumeSpy = trackUnlockSpy(jest.spyOn(bridge, 'resumeNativeChatListen').mockReturnValue(true))
+		renderApp()
+		await act(async () => {
+			await advanceFakeMs(200)
+		})
+
+		window.dispatchEvent(new Event(VAULT_LOCKED_EVENT))
+		invalidateBrowserInfraNodeSession('test_shell_unlock_precondition')
+		expect(isBrowserInfraNodeSessionRevoked()).toBe(true)
+
+		const clearSpy = trackUnlockSpy(jest.spyOn(infraNodeTableModule, 'clearBrowserInfraNodeSessionRevocation'))
+		const runSpy = trackUnlockSpy(jest.spyOn(unlockChatRestartModule, 'runUnlockChatStart')).mockResolvedValue(undefined)
+		mockState.locked = false
+		await act(async () => {
+			expect(requestChatRestartAfterUnlock()).toBe(true)
+			await Promise.resolve()
+		})
+
+		expect(runSpy).toHaveBeenCalledTimes(1)
+		expect(clearSpy).not.toHaveBeenCalled()
+		expect(isBrowserInfraNodeSessionRevoked()).toBe(true)
+		expect(takeUnlockChatOwnership()).toBe(true)
+		const deps = runSpy.mock.calls[0][0]
+		expect(deps.isShell).toBe(mockIsShell)
+		resumeSpy.mockClear()
+		expect(deps.resumeNativeListen()).toBe(true)
+		expect(resumeSpy).toHaveBeenCalledTimes(1)
+		expect(deps.resumeNativeListen).toBe(bridge.resumeNativeChatListen)
+	})
+
+	test('unmount unregisters the restart callback and cannot claim chat', async () => {
+		const view = renderApp()
+		await act(async () => { await advanceFakeMs(200) })
+		const clearSpy = trackUnlockSpy(jest.spyOn(infraNodeTableModule, 'clearBrowserInfraNodeSessionRevocation'))
+		const runSpy = trackUnlockSpy(jest.spyOn(unlockChatRestartModule, 'runUnlockChatStart').mockResolvedValue(undefined))
+		await act(async () => { expect(requestChatRestartAfterUnlock()).toBe(true) })
+		expect(runSpy).toHaveBeenCalledTimes(1)
+		expect(takeUnlockChatOwnership()).toBe(true)
+		runSpy.mockClear()
+		clearSpy.mockClear()
+		view.unmount()
+		expect(requestChatRestartAfterUnlock()).toBe(false)
+		expect(runSpy).not.toHaveBeenCalled()
+		expect(clearSpy).not.toHaveBeenCalled()
+		expect(takeUnlockChatOwnership()).toBe(false)
+	})
 
 	test('sign-out, independent VAULT_LOCKED_EVENT, same-account unlock, account switch, pagehide/pageshow, and StrictMode', async () => {
 		const view = renderApp()
