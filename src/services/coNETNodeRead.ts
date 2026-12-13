@@ -15,31 +15,59 @@ export async function readVoiceV4NodeSnapshot(deadline: number, signal: AbortSig
 
 export type NodeListOutcome = { ok: true; nodes: nodeInfo[] } | { ok: false }
 
-/** A read that succeeded (possibly with zero nodes) or failed (timeout, RPC error). */
-export const loadCoNETNodesOutcome = async (): Promise<{ ok: true; nodes: nodeInfo[] } | { ok: false }> => {
+export type PresenceNodeReadResult =
+	| { status: 'ok'; nodes: nodeInfo[] }
+	| { status: 'empty' }
+	| { status: 'failed'; reason: 'aborted' | 'read_failed' }
+
+async function readCoNETNodesOutcome(signal?: AbortSignal): Promise<PresenceNodeReadResult> {
+	if (signal?.aborted) {
+		return { status: 'failed', reason: 'aborted' }
+	}
 	let timer: ReturnType<typeof setTimeout> | undefined
+	let onAbort: (() => void) | undefined
 	try {
-		const _nodes = await Promise.race([
+		const raceBranches: Promise<unknown[]>[] = [
 			(async () => {
 				const [_nodes1, _nodes2] = await Promise.all([
 					GuardianNodesMainnet.getAllNodes(0, 400),
 					GuardianNodesMainnet.getAllNodes(400, 800),
 				])
+				if (!Array.isArray(_nodes1) || !Array.isArray(_nodes2)) {
+					throw new Error('invalid_node_rows')
+				}
 				return [..._nodes1, ..._nodes2]
 			})(),
 			new Promise<never>((_, reject) => {
 				timer = setTimeout(() => reject(new Error('getAllNodes timeout')), 15_000)
 			}),
-		])
+		]
+		if (signal) {
+			raceBranches.push(
+				new Promise<never>((_, reject) => {
+					onAbort = () => reject(new Error('aborted'))
+					signal.addEventListener('abort', onAbort, { once: true })
+				}),
+			)
+		}
+		const _nodes = await Promise.race(raceBranches)
+		if (signal?.aborted) {
+			return { status: 'failed', reason: 'aborted' }
+		}
 		const Guardian_Nodes: nodeInfo[] = []
 		for (let i = 0; i < _nodes.length; i++) {
-			const node = _nodes[i]
-			const domain: string = node[2]
+			const node = _nodes[i] as unknown[]
+			const domain = typeof node?.[2] === 'string' ? node[2] : ''
 			if (!conetNodeUrl(domain)) continue
-			const id = parseInt(node[0].toString())
-			const pgpString: string = Buffer.from(node[1], 'base64').toString()
-			const ipAddr: string = node[3]
-			const region: string = node[4]
+			const rawId = node[0]
+			const id = parseInt(
+				typeof rawId === 'bigint' || typeof rawId === 'number' || typeof rawId === 'string'
+					? rawId.toString()
+					: String(rawId ?? ''),
+			)
+			const pgpString = typeof node[1] === 'string' ? Buffer.from(node[1], 'base64').toString() : ''
+			const ipAddr = typeof node[3] === 'string' ? node[3] : ''
+			const region = typeof node[4] === 'string' ? node[4] : ''
 			Guardian_Nodes.push({
 				ip_addr: ipAddr,
 				armoredPublicKey: pgpString,
@@ -48,13 +76,32 @@ export const loadCoNETNodesOutcome = async (): Promise<{ ok: true; nodes: nodeIn
 				region,
 			})
 		}
-		return { ok: true, nodes: Guardian_Nodes }
+		if (!Guardian_Nodes.length) {
+			return { status: 'empty' }
+		}
+		return { status: 'ok', nodes: Guardian_Nodes }
 	} catch {
-		return { ok: false }
+		return { status: 'failed', reason: signal?.aborted ? 'aborted' : 'read_failed' }
 	} finally {
 		if (timer !== undefined) clearTimeout(timer)
+		if (signal && onAbort) signal.removeEventListener('abort', onAbort)
 	}
 }
+
+/** A read that succeeded (possibly with zero nodes) or failed (timeout, RPC error). */
+export const loadCoNETNodesOutcome = async (): Promise<NodeListOutcome> => {
+	const result = await readCoNETNodesOutcome()
+	if (result.status === 'ok') return { ok: true, nodes: result.nodes }
+	if (result.status === 'empty') return { ok: true, nodes: [] }
+	return { ok: false }
+}
+
+/**
+ * Presence-round registry read with cancellation support and explicit empty/failed discrimination.
+ * Never falls back to cached or last-good node lists.
+ */
+export const loadCoNETNodesForPresence = async (opts?: { signal?: AbortSignal }): Promise<PresenceNodeReadResult> =>
+	readCoNETNodesOutcome(opts?.signal)
 
 
 /**

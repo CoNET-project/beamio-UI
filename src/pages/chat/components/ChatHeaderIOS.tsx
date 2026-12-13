@@ -28,6 +28,8 @@ export function ChatHeaderIOS({
   layerRef,
   online,
   nativeWakeable,
+  onlineConfirmed,
+  nativeWakeableConfirmed,
   avatarSrc,
   onCall,
   onPhoneHistory,
@@ -52,10 +54,15 @@ export function ChatHeaderIOS({
   online: boolean
   /** Mailbox says a native shell can be woken, including while the listen session is offline. */
   nativeWakeable?: boolean
+  /** True only when a trusted probe response in this session confirmed `online`. */
+  onlineConfirmed?: boolean
+  /** True only when a trusted probe response in this session confirmed `nativeWakeable`. */
+  nativeWakeableConfirmed?: boolean
   avatarSrc: string
 }) {
   const view = callButtonView({ oldShell: !!oldShell, online, nativeWakeable, callBusy, nativeCallLive })
   const canPlaceCall = view.canPlaceCall
+  const confirmedOffline = onlineConfirmed === true && nativeWakeableConfirmed === true && !online && !nativeWakeable
   const tagText = useMemo(() => {
     if (!beamioer) return ""
     const u = (beamioer.username || "").trim()
@@ -111,7 +118,9 @@ export function ChatHeaderIOS({
                 view.label === 'update_app'
                   ? tu('call.upgrade.chat')
                   : view.label === 'unavailable'
-                    ? "Voice call unavailable (peer offline and not native-wakeable)"
+                    ? confirmedOffline
+                      ? "Voice call unavailable (peer offline and not native-wakeable)"
+                      : "Voice call unavailable"
                     : view.label === 'calling'
                       ? "Calling"
                       : "Start voice call"

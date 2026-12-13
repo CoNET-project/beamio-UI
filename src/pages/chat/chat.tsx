@@ -100,15 +100,23 @@ import {
 	lookupRecipientRecord,
 	sendMessage,
 	makeMessage,
+	loadPresenceNodeTable,
 	refreshChatMailboxPresence,
 	refreshPeerNativeWakeable,
 	alignLiveGossipRouteToChain,
 	mailboxAlignErrorMessage,
 	askShellChatStartForSend,
 	offerContactRoute,
+	type PresenceProbeOptions,
+	type PresenceRoundNodes,
 	type SendArmorContext,
 	type SendReceipt,
 } from '@/services/chat'
+import { isBrowserInfraNodeSessionRevoked } from '@/services/infraNodeTable'
+import { accountEoaFor } from '@/services/gossipAckSign'
+import { VAULT_LOCKED_EVENT } from '@/services/walletVaultEvents'
+import { SHELL_ENTRY_RESET_EVENT } from '@/services/shellEntryReset'
+import { BEAMIO_WALLET_READY_EVENT } from '@/utils/beamioWalletReadyEvent'
 import { nativeDialerCancelOutcome } from '@/utils/dialerCancelHandoff'
 import {
 	claimChatOnlineQuery,
@@ -2072,6 +2080,26 @@ async function encodeSoftVideoJpeg(
 
 const discardCallSetup = (call: BrowserVoiceCall | null) => {
 	if (call) finishBrowserVoiceCall(call, {cause: 'setup_failed', notifyPeer: false})
+}
+
+/** Resolve active account owner EOA for presence rounds; empty if missing/mismatched. */
+function resolvePresenceOwnerAccount(
+	profilesList: profile[] | undefined,
+	privateKeyArmor: string,
+	shell: boolean,
+): string {
+	const profileKeyId = (profilesList?.[0]?.keyID || '').trim().toLowerCase()
+	if (!profileKeyId || !ethers.isAddress(profileKeyId)) return ''
+	const storedKeyId = (CoNET_Data?.profiles?.[0]?.keyID || '').trim().toLowerCase()
+	if (storedKeyId && storedKeyId !== profileKeyId) return ''
+	if (!shell) {
+		const keyEoa = (accountEoaFor(privateKeyArmor) || '').trim().toLowerCase()
+		if (!keyEoa || keyEoa !== profileKeyId) return ''
+	} else {
+		const shellEoa = (shellPublicEoaOrEmpty() || '').trim().toLowerCase()
+		if (shellEoa && shellEoa !== profileKeyId) return ''
+	}
+	return profileKeyId
 }
 
 function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, autoVoiceCallOffer, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, handoffVoiceError, onHandoffVoiceErrorConsumed, onVoiceCallActive, onShowThread, threadHidden = false }: ChatProps) {
@@ -6265,6 +6293,16 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const [peerNativeWakeable, setPeerNativeWakeable] = useState(
 		typeof peerTag?.nativeWakeable === 'boolean' ? peerTag.nativeWakeable : !!chatData.chatData?.nativeWakeable,
 	)
+	const [peerOnlineConfirmed, setPeerOnlineConfirmed] = useState(false)
+	const [peerNativeWakeableConfirmed, setPeerNativeWakeableConfirmed] = useState(false)
+	const activePresenceOwner = resolvePresenceOwnerAccount(profiles, (privateKey || '').trim(), isShellContext())
+	const livePresenceOwnerRef = useRef(activePresenceOwner)
+	livePresenceOwnerRef.current = activePresenceOwner
+	const activePresencePeerRef = useRef((chatData.address || '').trim().toLowerCase())
+	activePresencePeerRef.current = (chatData.address || '').trim().toLowerCase()
+	const presenceProfilesRef = useRef(profiles)
+	presenceProfilesRef.current = profiles
+	const presenceInstanceSeqRef = useRef(0)
 
 	useEffect(() => {
 		if (typeof peerTag?.online === 'boolean') {
@@ -6703,11 +6741,57 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const key = (privateKey || '').trim()
 		// (a), a shell has no page key; its probe goes through mailboxProbeSign, not the page.
 		if (!addr || !route || !probeHasSigner(isShellContext(), key)) return
+		const shellNow = isShellContext()
+		const ownerAccount = resolvePresenceOwnerAccount(profiles, key, shellNow)
+		if (!ownerAccount) return
+		if (!shellNow && isBrowserInfraNodeSessionRevoked()) return
+
 		claimChatOnlineQuery(addr)
-		let cancelled = false
+		setPeerOnlineConfirmed(false)
+		setPeerNativeWakeableConfirmed(false)
+
+		const instanceSeq = ++presenceInstanceSeqRef.current
+		let effectDisposed = false
+		let sessionStopped = false
+		let roundSeq = 0
+		let activeRoundAbort: AbortController | null = null
+		let stopLoop: (() => void) | null = null
 		const PRESENCE_MS = 6_000
 
-		const persistPresence = (patch: { online?: boolean; nativeWakeable?: boolean }) => {
+		const isOwnerStillValid = (): boolean => {
+			if (effectDisposed || sessionStopped) return false
+			if (presenceInstanceSeqRef.current !== instanceSeq) return false
+			if (livePresenceOwnerRef.current !== ownerAccount) return false
+			if (activePresencePeerRef.current !== addr) return false
+			if ((CoNET_Data?.profiles?.[0]?.keyID || '').trim().toLowerCase() !== ownerAccount) return false
+			if (!shellNow && isBrowserInfraNodeSessionRevoked()) return false
+			return true
+		}
+
+		const isRoundCurrent = (seq: number, controller: AbortController): boolean => {
+			if (controller.signal.aborted || roundSeq !== seq) return false
+			if (!isOwnerStillValid()) return false
+			if (typeof navigator !== 'undefined' && navigator.onLine === false) return false
+			return true
+		}
+
+		const stopPresenceLoop = () => {
+			roundSeq += 1
+			activeRoundAbort?.abort()
+			activeRoundAbort = null
+			if (stopLoop) {
+				const stop = stopLoop
+				stopLoop = null
+				stop()
+			}
+		}
+
+		const persistPresence = (
+			seq: number,
+			controller: AbortController,
+			patch: { online?: boolean; nativeWakeable?: boolean },
+		) => {
+			if (!isRoundCurrent(seq, controller)) return
 			const apply = (chats: chatData[]): { next: chatData[]; changed: boolean } => {
 				let changed = false
 				const next = chats.map(row => {
@@ -6734,6 +6818,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			setProfiles(prev => {
 				if (!prev?.length) return prev
 				const cur = prev[0]
+				if ((cur?.keyID || '').trim().toLowerCase() !== ownerAccount) return prev
 				const chats = Array.isArray(cur?.chats) ? cur.chats : []
 				const { next, changed } = apply(chats)
 				if (!changed) return prev
@@ -6741,9 +6826,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				nextProfiles[0] = { ...cur, chats: next }
 				return nextProfiles
 			})
+			if (!isRoundCurrent(seq, controller)) return
 			const stored = CoNET_Data
 			if (!stored?.profiles?.length) return
 			const cur = stored.profiles[0]
+			if ((cur?.keyID || '').trim().toLowerCase() !== ownerAccount) return
 			const chats = Array.isArray(cur?.chats) ? cur.chats : []
 			const { next, changed } = apply(chats)
 			if (!changed) return
@@ -6756,52 +6843,115 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 
 		// True when at least one trusted reply came back.
 		const tick = async (): Promise<boolean> => {
-			if (cancelled) return false
+			if (!isOwnerStillValid()) return false
+			const seq = ++roundSeq
+			activeRoundAbort?.abort()
+			const controller = new AbortController()
+			activeRoundAbort = controller
+			const roundOk = () => isRoundCurrent(seq, controller)
 			let gotReply = false
 			try {
+				const tableOutcome = await loadPresenceNodeTable({
+					signal: controller.signal,
+					isRoundCurrent: roundOk,
+				})
+				if (!roundOk()) return false
+				if (tableOutcome.status !== 'ok') {
+					setPeerOnlineConfirmed(false)
+					setPeerNativeWakeableConfirmed(false)
+					return false
+				}
+				const roundOptions: PresenceProbeOptions = {
+					roundNodes: tableOutcome.roundNodes,
+					signal: controller.signal,
+				}
 				const onlineByAddr = await refreshChatMailboxPresence(
 					[{ address: addr, chatData: { ...chatData.chatData, routersArmoreds: route } } as chatData],
 					key,
+					roundOptions,
 				)
-				if (onlineByAddr.has(addr)) gotReply = true
-				if (!cancelled && onlineByAddr.has(addr)) {
+				if (!roundOk() || !tableOutcome.roundNodes.isValid()) return false
+				if (onlineByAddr.has(addr)) {
+					gotReply = true
 					const online = onlineByAddr.get(addr)!
 					setPeerOnline(current => (current === online ? current : online))
-					persistPresence({ online })
-					void rememberPeerOnline(addr, online)
+					setPeerOnlineConfirmed(true)
+					persistPresence(seq, controller, { online })
+					if (roundOk()) void rememberPeerOnline(addr, online)
+				} else {
+					setPeerOnlineConfirmed(false)
 				}
-				// After online (or if online failed): still probe native wake so
-				// offline iOS/Android shells keep the call button enabled.
-				if (cancelled) return gotReply
-				const wake = await refreshPeerNativeWakeable(addr, route, key)
-				if (wake?.ok) gotReply = true
-				if (!cancelled && wake?.ok) {
+				// After online (or if online failed): still probe native wake with the same round node table
+				// so offline iOS/Android shells keep the call button enabled.
+				if (!roundOk() || !tableOutcome.roundNodes.isValid()) return false
+				const wake = await refreshPeerNativeWakeable(addr, route, key, roundOptions)
+				if (!roundOk() || !tableOutcome.roundNodes.isValid()) return false
+				if (wake?.ok) {
+					gotReply = true
 					setPeerNativeWakeable(current =>
 						current === wake.nativeWakeable ? current : wake.nativeWakeable,
 					)
-					persistPresence({ nativeWakeable: wake.nativeWakeable })
-					void rememberPeerNativeWakeable(addr, wake.nativeWakeable)
+					setPeerNativeWakeableConfirmed(true)
+					persistPresence(seq, controller, { nativeWakeable: wake.nativeWakeable })
+					if (roundOk()) void rememberPeerNativeWakeable(addr, wake.nativeWakeable)
+				} else {
+					setPeerNativeWakeableConfirmed(false)
 				}
 			} catch {
 				// Counted as a failed round below.
+			} finally {
+				if (activeRoundAbort === controller) {
+					activeRoundAbort = null
+				}
 			}
 			return gotReply
 		}
-		const stopLoop = startNetworkAwareLoop({
-			probe: tick,
-			intervalMs: PRESENCE_MS,
-			maxBackoffMs: 60_000,
-			recoveryMinMs: 500,
-			recoveryMaxMs: 3_000,
-			onPause: () => console.info('[Chat] presence paused: no network'),
-			onResume: (ms) => console.info(`[Chat] presence resumes in ${ms} ms`),
-		})
-		return () => {
-			cancelled = true
-			releaseChatOnlineQuery(addr)
-			stopLoop()
+
+		const startPresenceLoopIfEligible = () => {
+			if (stopLoop || effectDisposed || sessionStopped || !isOwnerStillValid()) return
+			stopLoop = startNetworkAwareLoop({
+				probe: tick,
+				intervalMs: PRESENCE_MS,
+				maxBackoffMs: 60_000,
+				recoveryMinMs: 500,
+				recoveryMaxMs: 3_000,
+				onPause: () => console.info('[Chat] presence paused: no network'),
+				onResume: (ms) => console.info(`[Chat] presence resumes in ${ms} ms`),
+			})
 		}
-	}, [chatData.address, chatData.chatData?.routersArmoreds, privateKey, setProfiles])
+
+		const onSessionStop = () => {
+			sessionStopped = true
+			setPeerOnlineConfirmed(false)
+			setPeerNativeWakeableConfirmed(false)
+			stopPresenceLoop()
+		}
+
+		const onWalletReady = () => {
+			if (effectDisposed || stopLoop !== null) return
+			if (!shellNow && isBrowserInfraNodeSessionRevoked()) return
+			const currentOwner = resolvePresenceOwnerAccount(presenceProfilesRef.current, key, shellNow)
+			if (!currentOwner || currentOwner !== ownerAccount) return
+			sessionStopped = false
+			startPresenceLoopIfEligible()
+		}
+
+		window.addEventListener(VAULT_LOCKED_EVENT, onSessionStop)
+		window.addEventListener(SHELL_ENTRY_RESET_EVENT, onSessionStop)
+		window.addEventListener('beamio:chat-locked', onSessionStop)
+		window.addEventListener(BEAMIO_WALLET_READY_EVENT, onWalletReady)
+		startPresenceLoopIfEligible()
+
+		return () => {
+			effectDisposed = true
+			window.removeEventListener(VAULT_LOCKED_EVENT, onSessionStop)
+			window.removeEventListener(SHELL_ENTRY_RESET_EVENT, onSessionStop)
+			window.removeEventListener('beamio:chat-locked', onSessionStop)
+			window.removeEventListener(BEAMIO_WALLET_READY_EVENT, onWalletReady)
+			releaseChatOnlineQuery(addr)
+			stopPresenceLoop()
+		}
+	}, [chatData.address, chatData.chatData?.routersArmoreds, privateKey, activePresenceOwner, setProfiles])
 
 	const canSend = useMemo(() => {
 		return !!toAddress && !!hasRoute && (text.trim().length > 0 || !!voiceDraftBlob || fileJobs.some(job => job.status === 'ready'))
@@ -9163,6 +9313,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				}}
 				online={peerOnline}
 				nativeWakeable={peerNativeWakeable}
+				onlineConfirmed={peerOnlineConfirmed}
+				nativeWakeableConfirmed={peerNativeWakeableConfirmed}
 				avatarSrc={peerAvatar}
 				onCall={voiceCallState === 'outgoing' ? endOrDismissVoiceCall : startVoiceCall}
 				onPhoneHistory={() => navigate('/phone')}

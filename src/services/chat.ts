@@ -24,7 +24,7 @@ import { cachedWallet } from '@/utils/dialWalletCache'
 
 import {GuardianNodesMainnet, conetDepinProvider, beamioApi, mainChain_rpc} from '@/utils/constants'
 import { CONET_MAINNET_CHAIN_ID } from '@/config/chainAddresses'
-import { loadCoNETNodesOutcome } from './coNETNodeRead'
+import { loadCoNETNodesForPresence, loadCoNETNodesOutcome } from './coNETNodeRead'
 import contracts from '@/utils/contracts'
 import {ethers} from 'ethers'
 import {toBase64, fromBase64, storeSystemData, storeSystemDataAndWait, readStoredProfilesForVerify } from '@/services/beamio'
@@ -2891,92 +2891,135 @@ const probeSignedMessage = (
 		nowSeconds: () => Math.floor(Date.now() / 1000),
 	})
 
+const parseMailboxProbeResponseJson = async (res: Response): Promise<unknown | null> => {
+	if (res.ok !== true) return null
+	const text = await res.text()
+	const trimmed = (text || '').trim()
+	if (!trimmed) return null
+	try {
+		return JSON.parse(trimmed)
+	} catch {
+		const m = trimmed.match(/\{[\s\S]*\}/)
+		if (!m) return null
+		try {
+			return JSON.parse(m[0])
+		} catch {
+			return null
+		}
+	}
+}
+
+const parseMailboxProbeBooleanField = <K extends 'online' | 'nativeWakeable'>(
+	payload: unknown,
+	field: K,
+): boolean | null => {
+	if (!payload || typeof payload !== 'object') return null
+	const rec = payload as Record<string, unknown>
+	if (rec.ok !== true) return null
+	const value = rec[field]
+	return typeof value === 'boolean' ? value : null
+}
+
+const sendMailboxProbeEncrypted = async <K extends 'online' | 'nativeWakeable'>(opts: {
+	routerArmoredPublicKey: string
+	privateKeyArmor: string
+	entryNodes: nodeInfo[]
+	mailboxDomains: Set<string>
+	field: K
+	signal?: AbortSignal
+	sign: () => Promise<{ message: string; signMessage: string } | null>
+}): Promise<{ ok: true; value: boolean } | null> => {
+	const { routerArmoredPublicKey, privateKeyArmor, entryNodes, mailboxDomains, field, signal, sign } = opts
+	if (signal?.aborted) return null
+	// the entries leave out the contact's mailbox and this account's own; while the own one is unknown, nothing is asked
+	const own = await ownMailboxForQuery(queryOwnWallet(privateKeyArmor), entryNodes)
+	if (!own.known || signal?.aborted) return null
+	const excluded = new Set([...mailboxDomains, ...own.domains].map(domain => domain.toLowerCase()))
+	const signed = await sign()
+	if (!signed || signal?.aborted) return null
+	const { message, signMessage } = signed
+	const encryptionKeys = await readKey({ armoredKey: routerArmoredPublicKey })
+	if (signal?.aborted) return null
+	const pgpMsg = await createMessage({
+		text: Buffer.from(JSON.stringify({ message, signMessage })).toString('base64'),
+	})
+	const postData = await encrypt({
+		message: pgpMsg,
+		encryptionKeys,
+		config: { preferredCompressionAlgorithm: enums.compression.zlib },
+	})
+	if (signal?.aborted) return null
+	const armored = typeof postData === 'string' ? postData : String((postData as any)?.data ?? postData)
+	const viaShell = await postQueryViaNativeShell(armored, entryNodes, excluded)
+	if (signal?.aborted) return null
+	if (viaShell !== 'fallback') {
+		const val = parseMailboxProbeBooleanField(viaShell, field)
+		return val !== null ? { ok: true, value: val } : null
+	}
+	// Entries without a PGP key are skipped. Each target gets its own outer wrap; a
+	// failed wrap skips that target, and nothing is posted unwrapped (2.4).
+	const pool = entryNodes.filter(n => conetNodeUrl(n?.domain) && hasEntryPgpKey(n) && !excluded.has(n.domain.toLowerCase()))
+	if (!pool.length || signal?.aborted) return null
+	const entries = await pickGossipEntryNodesForSend(pool, 4, excluded)
+	if (signal?.aborted) return null
+	const targets = entries.length ? entries : getRandomNodes(pool, Math.min(4, pool.length))
+	if (!targets.length) return null
+	const results = await Promise.all(
+		targets.map(async node => {
+			if (signal?.aborted) return null
+			const url = conetNodeUrl(node.domain)
+			if (!url) return null
+			try {
+				const wrapped = await wrapArmorToEntryRoute(armored, node.armoredPublicKey)
+				if (signal?.aborted) return null
+				const res = await postWithTimeout(
+					url,
+					{
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ data: wrapped }),
+						referrerPolicy: 'no-referrer',
+					},
+					10_000,
+				)
+				return await parseMailboxProbeResponseJson(res)
+			} catch {
+				return null
+			}
+		}),
+	)
+	if (signal?.aborted) return null
+	for (const r of results) {
+		const val = parseMailboxProbeBooleanField(r, field)
+		if (val !== null) return { ok: true, value: val }
+	}
+	return null
+}
+
 export const queryMailboxWalletOnline = async (opts: {
 	targetWallet: string
 	routerArmoredPublicKey: string
 	privateKeyArmor: string
 	entryNodes: nodeInfo[]
 	mailboxDomains: Set<string>
+	signal?: AbortSignal
 }): Promise<{ online: boolean; ok: boolean } | null> => {
-	const { targetWallet, routerArmoredPublicKey, privateKeyArmor, entryNodes, mailboxDomains } = opts
+	const { targetWallet, routerArmoredPublicKey, privateKeyArmor, entryNodes, mailboxDomains, signal } = opts
+	if (signal?.aborted) return null
 	if (!ethers.isAddress(targetWallet) || !routerArmoredPublicKey?.trim()) return null
 	if (!probeHasSigner(isShellContext(), privateKeyArmor)) return null
 	if (!entryNodes?.length) return null
 	try {
-		// the entries leave out the contact's mailbox and this account's own; while the own one is unknown, nothing is asked
-		const own = await ownMailboxForQuery(queryOwnWallet(privateKeyArmor), entryNodes)
-		if (!own.known) return null
-		const excluded = new Set([...mailboxDomains, ...own.domains].map(domain => domain.toLowerCase()))
-		const signed = await probeSignedMessage('wallet_online_query', targetWallet, privateKeyArmor)
-		if (!signed) return null
-		const { message, signMessage } = signed
-		const encryptionKeys = await readKey({ armoredKey: routerArmoredPublicKey })
-		const pgpMsg = await createMessage({
-			text: Buffer.from(JSON.stringify({ message, signMessage })).toString('base64'),
+		const res = await sendMailboxProbeEncrypted({
+			routerArmoredPublicKey,
+			privateKeyArmor,
+			entryNodes,
+			mailboxDomains,
+			field: 'online',
+			signal,
+			sign: () => probeSignedMessage('wallet_online_query', targetWallet, privateKeyArmor),
 		})
-		const postData = await encrypt({
-			message: pgpMsg,
-			encryptionKeys,
-			config: { preferredCompressionAlgorithm: enums.compression.zlib },
-		})
-		const armored = typeof postData === 'string' ? postData : String((postData as any)?.data ?? postData)
-		const viaShell = await postQueryViaNativeShell(armored, entryNodes, excluded)
-		if (viaShell !== 'fallback') {
-			if (viaShell && typeof viaShell === 'object' && (viaShell as { ok?: boolean }).ok === true) {
-				return { ok: true, online: !!(viaShell as { online?: boolean }).online }
-			}
-			return null
-		}
-		// Entries without a PGP key are skipped. Each target gets its own outer wrap; a
-		// failed wrap skips that target, and nothing is posted unwrapped (2.4).
-		const pool = entryNodes.filter(n => conetNodeUrl(n?.domain) && hasEntryPgpKey(n) && !excluded.has(n.domain.toLowerCase()))
-		if (!pool.length) return null
-		const entries = await pickGossipEntryNodesForSend(pool, 4, excluded)
-		const targets = entries.length ? entries : getRandomNodes(pool, Math.min(4, pool.length))
-		if (!targets.length) return null
-		const results = await Promise.all(
-			targets.map(async node => {
-				const url = conetNodeUrl(node.domain)
-				if (!url) return null
-				try {
-					const wrapped = await wrapArmorToEntryRoute(armored, node.armoredPublicKey)
-					const res = await postWithTimeout(
-						url,
-						{
-							method: 'POST',
-							headers: { 'Content-Type': 'application/json' },
-							body: JSON.stringify({ data: wrapped }),
-							referrerPolicy: 'no-referrer',
-						},
-						10_000,
-					)
-					const text = await res.text()
-					const trimmed = (text || '').trim()
-					if (!trimmed) return null
-					try {
-						return JSON.parse(trimmed)
-					} catch {
-						const m = trimmed.match(/\{[\s\S]*\}/)
-						if (m) {
-							try {
-								return JSON.parse(m[0])
-							} catch {
-								return null
-							}
-						}
-						return null
-					}
-				} catch {
-					return null
-				}
-			}),
-		)
-		for (const r of results) {
-			if (r && typeof r === 'object' && (r as { ok?: boolean }).ok === true) {
-				return { ok: true, online: !!(r as { online?: boolean }).online }
-			}
-		}
-		return null
+		return res ? { ok: true, online: res.value } : null
 	} catch (e: any) {
 		console.warn('[queryMailboxWalletOnline]', e?.message ?? e)
 		return null
@@ -2987,7 +3030,7 @@ export const queryMailboxWalletOnline = async (opts: {
  * Ask the contact mailbox whether that wallet has a registered native shell
  * (iOS, Android, Windows, Linux, or macOS) that push can wake.
  * Encrypt to mailbox B route PGP; HTTP via entry C ≠ B.
- * Trusted only when ok === true. Failure returns null and must not clear the last value.
+ * Trusted only when ok === true and nativeWakeable is boolean. Failure returns null and must not clear the last value.
  * Call this after wallet_online_query.
  */
 export const queryMailboxNativeWakeable = async (opts: {
@@ -2996,86 +3039,24 @@ export const queryMailboxNativeWakeable = async (opts: {
 	privateKeyArmor: string
 	entryNodes: nodeInfo[]
 	mailboxDomains: Set<string>
+	signal?: AbortSignal
 }): Promise<{ nativeWakeable: boolean; ok: boolean } | null> => {
-	const { targetWallet, routerArmoredPublicKey, privateKeyArmor, entryNodes, mailboxDomains } = opts
+	const { targetWallet, routerArmoredPublicKey, privateKeyArmor, entryNodes, mailboxDomains, signal } = opts
+	if (signal?.aborted) return null
 	if (!ethers.isAddress(targetWallet) || !routerArmoredPublicKey?.trim()) return null
 	if (!probeHasSigner(isShellContext(), privateKeyArmor)) return null
 	if (!entryNodes?.length) return null
 	try {
-		// the entries leave out the contact's mailbox and this account's own; while the own one is unknown, nothing is asked
-		const own = await ownMailboxForQuery(queryOwnWallet(privateKeyArmor), entryNodes)
-		if (!own.known) return null
-		const excluded = new Set([...mailboxDomains, ...own.domains].map(domain => domain.toLowerCase()))
-		const signed = await probeSignedMessage('wallet_native_wake_query', targetWallet, privateKeyArmor)
-		if (!signed) return null
-		const { message, signMessage } = signed
-		const encryptionKeys = await readKey({ armoredKey: routerArmoredPublicKey })
-		const pgpMsg = await createMessage({
-			text: Buffer.from(JSON.stringify({ message, signMessage })).toString('base64'),
+		const res = await sendMailboxProbeEncrypted({
+			routerArmoredPublicKey,
+			privateKeyArmor,
+			entryNodes,
+			mailboxDomains,
+			field: 'nativeWakeable',
+			signal,
+			sign: () => probeSignedMessage('wallet_native_wake_query', targetWallet, privateKeyArmor),
 		})
-		const postData = await encrypt({
-			message: pgpMsg,
-			encryptionKeys,
-			config: { preferredCompressionAlgorithm: enums.compression.zlib },
-		})
-		const armored = typeof postData === 'string' ? postData : String((postData as any)?.data ?? postData)
-		const viaShell = await postQueryViaNativeShell(armored, entryNodes, excluded)
-		if (viaShell !== 'fallback') {
-			if (viaShell && typeof viaShell === 'object' && (viaShell as { ok?: boolean }).ok === true) {
-				return { ok: true, nativeWakeable: !!(viaShell as { nativeWakeable?: boolean }).nativeWakeable }
-			}
-			return null
-		}
-		// Entries without a PGP key are skipped. Each target gets its own outer wrap; a
-		// failed wrap skips that target, and nothing is posted unwrapped (2.4).
-		const pool = entryNodes.filter(n => conetNodeUrl(n?.domain) && hasEntryPgpKey(n) && !excluded.has(n.domain.toLowerCase()))
-		if (!pool.length) return null
-		const entries = await pickGossipEntryNodesForSend(pool, 4, excluded)
-		const targets = entries.length ? entries : getRandomNodes(pool, Math.min(4, pool.length))
-		if (!targets.length) return null
-		const results = await Promise.all(
-			targets.map(async node => {
-				const url = conetNodeUrl(node.domain)
-				if (!url) return null
-				try {
-					const wrapped = await wrapArmorToEntryRoute(armored, node.armoredPublicKey)
-					const res = await postWithTimeout(
-						url,
-						{
-							method: 'POST',
-							headers: { 'Content-Type': 'application/json' },
-							body: JSON.stringify({ data: wrapped }),
-							referrerPolicy: 'no-referrer',
-						},
-						10_000,
-					)
-					const text = await res.text()
-					const trimmed = (text || '').trim()
-					if (!trimmed) return null
-					try {
-						return JSON.parse(trimmed)
-					} catch {
-						const m = trimmed.match(/\{[\s\S]*\}/)
-						if (m) {
-							try {
-								return JSON.parse(m[0])
-							} catch {
-								return null
-							}
-						}
-						return null
-					}
-				} catch {
-					return null
-				}
-			}),
-		)
-		for (const r of results) {
-			if (r && typeof r === 'object' && (r as { ok?: boolean }).ok === true) {
-				return { ok: true, nativeWakeable: !!(r as { nativeWakeable?: boolean }).nativeWakeable }
-			}
-		}
-		return null
+		return res ? { ok: true, nativeWakeable: res.value } : null
 	} catch (e: any) {
 		console.warn('[queryMailboxNativeWakeable]', e?.message ?? e)
 		return null
@@ -3107,19 +3088,96 @@ export const sendVoiceCallOffer = async (opts: {
 	return true
 }
 
+export type PresenceRoundNodes = {
+	readonly nodes: nodeInfo[]
+	readonly signal?: AbortSignal
+	readonly isValid: () => boolean
+}
+
+export type PresenceNodeTableOutcome =
+	| { status: 'ok'; roundNodes: PresenceRoundNodes }
+	| { status: 'empty' }
+	| { status: 'invalid' }
+	| { status: 'aborted' }
+	| { status: 'read_failed' }
+
+export type PresenceProbeOptions = {
+	roundNodes?: PresenceRoundNodes
+	signal?: AbortSignal
+}
+
+const isValidPresenceRegistryNode = (node: nodeInfo): boolean => {
+	if (!node || typeof node !== 'object') return false
+	if (typeof node.domain !== 'string' || !conetNodeUrl(node.domain)) return false
+	if (typeof node.nftNumber !== 'number' || !Number.isFinite(node.nftNumber)) return false
+	if (typeof node.ip_addr !== 'string') return false
+	if (typeof node.armoredPublicKey !== 'string' || !node.armoredPublicKey.trim()) return false
+	return true
+}
+
+const hasUsablePresenceEntryNode = (nodes: nodeInfo[]): boolean =>
+	nodes.some((n) => (isShellContext() ? !!(n.ip_addr.trim() || hasEntryPgpKey(n)) : hasEntryPgpKey(n)))
+
+/**
+ * Load and purpose-validate one Guardian registry node table for a single presence round.
+ * Never falls back to lastGoodChatNodes or cached tables.
+ */
+export const loadPresenceNodeTable = async (opts?: {
+	signal?: AbortSignal
+	isRoundCurrent?: () => boolean
+}): Promise<PresenceNodeTableOutcome> => {
+	const signal = opts?.signal
+	const isRoundCurrent = opts?.isRoundCurrent ?? (() => true)
+	if (signal?.aborted || !isRoundCurrent()) return { status: 'aborted' }
+	const read = await loadCoNETNodesForPresence({ signal })
+	if (read.status === 'failed') {
+		return { status: read.reason === 'aborted' ? 'aborted' : 'read_failed' }
+	}
+	if (signal?.aborted || !isRoundCurrent()) return { status: 'aborted' }
+	if (read.status === 'empty') return { status: 'empty' }
+	const validNodes = read.nodes.filter(isValidPresenceRegistryNode)
+	if (!validNodes.length || !hasUsablePresenceEntryNode(validNodes)) {
+		return { status: 'invalid' }
+	}
+	const frozenNodes = Object.freeze([...validNodes]) as nodeInfo[]
+	return {
+		status: 'ok',
+		roundNodes: {
+			nodes: frozenNodes,
+			signal,
+			isValid: () => !signal?.aborted && isRoundCurrent(),
+		},
+	}
+}
+
+const resolveNodesForProbe = async (options?: PresenceProbeOptions): Promise<nodeInfo[] | null> => {
+	if (options !== undefined) {
+		if (options.signal?.aborted) return null
+		const rn = options.roundNodes
+		if (!rn || rn.signal?.aborted || !rn.isValid() || !rn.nodes.length) return null
+		return rn.nodes
+	}
+	const nodes = await getCoNETNodesForChat()
+	return nodes.length ? nodes : null
+}
+
 /**
  * Probe all chats with a mailbox route. Returns address(lower) → online for trusted replies only.
+ * When `options` is supplied, uses only that round's validated node table (no getCoNETNodesForChat / lastGoodChatNodes fallback).
  */
 export const refreshChatMailboxPresence = async (
 	chats: chatData[],
 	privateKeyArmor: string,
+	options?: PresenceProbeOptions,
 ): Promise<Map<string, boolean>> => {
 	const out = new Map<string, boolean>()
 	if (!chats?.length || !probeHasSigner(isShellContext(), privateKeyArmor)) return out
-	const nodes = await getCoNETNodesForChat()
-	if (!nodes.length) return out
+	const nodes = await resolveNodesForProbe(options)
+	if (!nodes) return out
+	const signal = options?.signal ?? options?.roundNodes?.signal
 	await Promise.all(
 		chats.map(async chat => {
+			if (signal?.aborted || (options?.roundNodes && !options.roundNodes.isValid())) return
 			const addr = (chat.address || '').trim().toLowerCase()
 			const route = chat.chatData?.routersArmoreds?.trim()
 			if (!addr || !ethers.isAddress(addr) || !route) return
@@ -3131,7 +3189,9 @@ export const refreshChatMailboxPresence = async (
 				privateKeyArmor,
 				entryNodes: nodes,
 				mailboxDomains,
+				signal,
 			})
+			if (options !== undefined && (signal?.aborted || !options.roundNodes?.isValid())) return
 			if (r?.ok) out.set(addr, r.online)
 		}),
 	)
@@ -3143,12 +3203,14 @@ export const refreshPeerNativeWakeable = async (
 	targetWallet: string,
 	routerArmoredPublicKey: string,
 	privateKeyArmor: string,
+	options?: PresenceProbeOptions,
 ): Promise<{ ok: true; nativeWakeable: boolean } | null> => {
 	const addr = (targetWallet || '').trim()
 	const route = (routerArmoredPublicKey || '').trim()
 	if (!addr || !ethers.isAddress(addr) || !route || !probeHasSigner(isShellContext(), privateKeyArmor)) return null
-	const nodes = await getCoNETNodesForChat()
-	if (!nodes.length) return null
+	const nodes = await resolveNodesForProbe(options)
+	if (!nodes) return null
+	const signal = options?.signal ?? options?.roundNodes?.signal
 	const routeNodes = pickRouteNodesByArmoredKey(nodes, route)
 	const mailboxDomains = new Set(routeNodes.map(n => n.domain).filter(Boolean))
 	const r = await queryMailboxNativeWakeable({
@@ -3157,7 +3219,9 @@ export const refreshPeerNativeWakeable = async (
 		privateKeyArmor,
 		entryNodes: nodes,
 		mailboxDomains,
+		signal,
 	})
+	if (options !== undefined && (signal?.aborted || !options.roundNodes?.isValid())) return null
 	if (!r?.ok) return null
 	return { ok: true, nativeWakeable: r.nativeWakeable }
 }
