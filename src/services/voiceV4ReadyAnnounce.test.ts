@@ -23,7 +23,7 @@ const SESSION_ID = hex16()
 type Harness = {
   s: Record<string, any>
   caller: Wallet
-  scope: { current: () => boolean; abort: jest.Mock; deadline: number }
+  scope: { signal: AbortSignal; current: () => boolean; abort: jest.Mock; release: jest.Mock; deadline: number }
   refresh: jest.Mock
   sealSeq: number
 }
@@ -58,8 +58,17 @@ function makeSession(active: boolean): Harness {
   s.announcedSeq = 0
   // R3-P1: the relays the peer announced (keyID labels of its relayArmor in the signed offer or accept).
   s.remoteLabel = { voice: 'RELAY-A', video: 'RELAY-B' }
-  const scope = { current: () => true, abort: jest.fn(), deadline }
+  const scopeAc = new AbortController()
+  const scope = {
+    signal: scopeAc.signal,
+    current: () => !scopeAc.signal.aborted,
+    abort: jest.fn(() => scopeAc.abort()),
+    release: jest.fn(),
+    deadline,
+  }
   s.setupScope = active ? null : scope
+  s.mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
+  s.readyProbe = jest.fn(() => new Promise<boolean>(() => {}))
   const refresh = jest.fn(async () => undefined)
   s.refresh = refresh
   return { s, caller, scope, refresh, sealSeq: 0 }
