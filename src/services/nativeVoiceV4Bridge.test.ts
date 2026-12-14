@@ -39,6 +39,16 @@ describe('r4 native bridge ledger', () => {
     expect(bridge.noteReady({eoa:offer.from,ready:false},offer.from)).toBe(false)
     expect(bridge.readyFor(offer.from)).toBe(false)
   })
+  it('uiReadyFor requires both the native runtime ready event and the page UI-ready account', () => {
+    const bridge = new NativeVoiceV4Bridge()
+    bridge.noteReady({...vector.nativeReady.payload,eoa:offer.to}, offer.to)
+    expect(bridge.readyFor(offer.to)).toBe(true)
+    expect(bridge.uiReadyFor(offer.to)).toBe(false)
+    bridge.noteUiReady(offer.to)
+    expect(bridge.uiReadyFor(offer.to)).toBe(true)
+    bridge.noteUiLocked()
+    expect(bridge.uiReadyFor(offer.to)).toBe(false)
+  })
   it('accepts one verified host accept and reuses it for the protected callback', async () => {
     const bridge = new NativeVoiceV4Bridge()
     bridge.noteReady({...vector.nativeReady.payload,eoa:offer.to}, offer.to)

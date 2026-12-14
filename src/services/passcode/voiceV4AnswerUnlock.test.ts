@@ -79,6 +79,19 @@ it('confirmV4AnswerUnlock: binds nativeIdentityCheck and rejects an ACK after th
 	})).toBe(true)
 })
 
+it('repeated bind and resume attempts for the same call generation send only one resume command', async () => {
+	const bridge = waitingBridge()
+	bridge.noteUiReady(call.eoa)
+	const command = resume()
+	expect(await bridge.resumeAnswer(call.eoa, command)).toBe(false)
+	expect(await confirmV4AnswerUnlock(call.eoa, bridge, async cmd => ({
+		type: 'ack', reqId: cmd.reqId, generation, ok: true, result: { match: true, eoa: call.eoa },
+	}))).toBe(true)
+	expect(await bridge.resumeAnswer(call.eoa, command)).toBe(true)
+	expect(await bridge.resumeAnswer(call.eoa, command)).toBe(true)
+	expect(command).toHaveBeenCalledTimes(1)
+})
+
 it.each(['lock', 'terminal', 'expired', 'account switch'] as const)('confirmV4AnswerUnlock revokes an in-flight unlock on %s', async reason => {
 	const bridge = waitingBridge()
 	bridge.noteUiReady(call.eoa)

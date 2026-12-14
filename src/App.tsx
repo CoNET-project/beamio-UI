@@ -1468,6 +1468,8 @@ function AppShell() {
 
 	useEffect(() => {
 		let observedEoa=shellPublicEoaOrEmpty().toLowerCase()
+		let unlockGeneration=0
+		let unresolvedUiReadyGeneration:number|null=null
 		let unlockInputOperable=false
 		const reportShown=()=>{
 			const eoa=shellPublicEoaOrEmpty().toLowerCase()
@@ -1492,8 +1494,11 @@ function AppShell() {
 		}
 		const onUiUnlocked=()=>{
 			unlockInputOperable=false
+			unlockGeneration+=1
+			unresolvedUiReadyGeneration=null
 			if(getChatAccessState().locked)return
 			const eoa=shellPublicEoaOrEmpty().toLowerCase()
+			if(!eoa)unresolvedUiReadyGeneration=unlockGeneration
 			nativeVoiceV4Bridge.noteUiReady(eoa)
 			bindPendingForCurrentAccount()
 			void resumeNativeV4Answer(eoa)
@@ -1604,18 +1609,32 @@ function AppShell() {
 		window.addEventListener('beamio-voice-v4-unlock-input',onUnlockInput)
 		window.addEventListener('beamio-voice-v4-ui-unlocked',onUiUnlocked)
 		const offChatAccess = subscribeChatAccess(() => {
-			if (getChatAccessState().locked) nativeVoiceV4Bridge.noteUiLocked()
+			if (getChatAccessState().locked) {
+				unlockGeneration+=1
+				unresolvedUiReadyGeneration=null
+				nativeVoiceV4Bridge.noteUiLocked()
+			}
 		})
 		const offIdentity=onShellPublicEoaChange(()=>{
 			const nextEoa=shellPublicEoaOrEmpty().toLowerCase()
+			const previousEoa=observedEoa
 			if(nextEoa!==observedEoa){
 				if (isCashTreesNativeWebView()) switchVoiceV4RecipientAccount(nextEoa)
 				if(observedEoa) nativeVoiceV4Bridge.clearReady()
+				if(observedEoa && nextEoa!==observedEoa) unresolvedUiReadyGeneration=null
 				observedEoa=nextEoa
 				unlockInputOperable=false
 				nativeV4CallbackArmorsRef.current.clear()
 			}
+			const compensateUiReady=previousEoa==='' && /^0x[0-9a-f]{40}$/.test(nextEoa) &&
+				unresolvedUiReadyGeneration!==null && unresolvedUiReadyGeneration===unlockGeneration &&
+				!getChatAccessState().locked
+			if(compensateUiReady){
+				nativeVoiceV4Bridge.noteUiReady(nextEoa)
+				unresolvedUiReadyGeneration=null
+			}
 			bindPendingForCurrentAccount()
+			if(compensateUiReady)void resumeNativeV4Answer(nextEoa)
 		})
 		bindPendingForCurrentAccount()
 		return () => {
