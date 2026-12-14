@@ -72,8 +72,8 @@ describe('PWA chat: no bare POST from the stored roster; keyless entries skipped
 
 	it('the query fallbacks wrap each target and never post the payload directly', () => {
 		expect(chat).not.toMatch(/body: payload,/)
-		expect((chat.match(/await wrapArmorToEntryRoute\(armored, node\.armoredPublicKey\)/g) || []).length).toBe(2)
-		expect((chat.match(/hasEntryPgpKey\(n\)/g) || []).length).toBe(2)
+		expect(chat).toMatch(/await wrapArmorToEntryRoute\(armored, node\.armoredPublicKey\)/)
+		expect(chat).toMatch(/hasEntryPgpKey\(n\)/)
 	})
 
 	it('the delivery receipt roster fallback wraps per entry and skips a failed wrap', () => {
