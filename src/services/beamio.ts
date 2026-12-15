@@ -2663,15 +2663,26 @@ export const persistPageIdbPasscodeRecord = async (record: Loose, phrase: string
 export const persistPageIdbMnemonic = async (record: Loose, phrase: string, eoa: string, opts?: { canCommit?: () => boolean; replaceDamaged?: boolean }): Promise<PageIdbWriteResult> => {
   const canCommit = opts?.canCommit
   const want = eoa.trim().toLowerCase()
+  const capRead = async <T>(p: Promise<T>): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeoutP = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('idb_timeout')), LEGACY_SHELL_READ_TIMEOUT_MS)
+    })
+    try {
+      return await Promise.race([p, timeoutP])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   const before = await readPageIdbInit()
-  if (before.status === 'unknown' && opts?.replaceDamaged !== true) return 'unknown_before'
+  if (before.status === 'unknown' && (opts?.replaceDamaged !== true || !isDeterministicDamage(before))) return 'unknown_before'
   if (before.status === 'valid' && before.eoa !== want) return 'refused_other_account'
   // one checked read of the account's own document: its state decides, its stored secrets keep their place on the wrap, and the write is bound
   // to its revision. A document that changed after this read is refused by the store (target_changed): never overwritten with a newer record.
   let target: PageIdbTarget
   let ownDoc: string
   try {
-    ownDoc = await docForRecord(record)
+    ownDoc = await capRead(docForRecord(record))
     target = await readPageIdbTarget(ownDoc)
   } catch {
     return 'unknown_before'
@@ -2686,7 +2697,7 @@ export const persistPageIdbMnemonic = async (record: Loose, phrase: string, eoa:
     // a damaged active record is replaced only when the active document is this account's own document
     let activeIsOwn = false
     try {
-      activeIsOwn = (await activeDoc()) === ownDoc
+      activeIsOwn = (await capRead(activeDoc())) === ownDoc
     } catch {
       activeIsOwn = false
     }

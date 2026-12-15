@@ -4,13 +4,15 @@ import { V4_RELAY_INTEROP_READY } from '@/services/voiceV4Media'
 import { VoiceRxReorderBuffer, VoiceRxSerialQueue } from '@/services/voiceRxReorder'
 import { nativeV4DialPayload, nativeV4HostRuntimeReady } from '@/services/nativeVoiceV4Handoff'
 import { nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
-import { shellPublicEoaOrEmpty } from '@/services/nativeIdentityPublic'
+import { onShellPublicEoaChange, shellPublicEoaOrEmpty } from '@/services/nativeIdentityPublic'
 import type { V4Offer } from '@/services/voiceV4Schema'
 import { resolveRecipientForSend, recordFirstPinFor, isHeldRouteCode, resolveTrustedRoute, decideTrustedRoute, refreshRecipient, sendWithFreshRoute, sendViaCachedRoute, sendWithPinnedRoute, type HeldKey, RECIPIENT_REFRESH_PERIOD_MS, RECIPIENT_ROUTE_RETRY_DELAYS_MS } from "@/utils/recipientPublicKey"
 import { chatHeldBannerText, chatHeldLabelText, callHeldText, sendFailedDetailText } from "@/services/recipientCopy"
 import { formatFingerprintForCompare, readStoredKeyFingerprint, storedKeyFingerprint } from "@/utils/pgpFingerprint"
 import { oneTimeVerifyPromptDue } from "@/services/verifyPrompt"
 import React, { useEffect, useMemo, useRef, useState, useLayoutEffect, useCallback, startTransition, useSyncExternalStore } from "react"
+import { getChatAccessState, subscribeChatAccess } from '@/services/passcode/chatAccessGuard'
+import { SHELL_SESSION_KEY_CLEARED_EVENT, shellSessionEoa, shellSessionPrivateKeyFor } from '@/services/shellSessionSigner'
 import { isShellContext } from '@/services/shellContext'
 import { getSigningPrivateKeyArmor } from '@/services/derivedSigningArmor'
 import { incomingCancelApplies, nativeV4ActiveKeyIsCall, preconnectCancelDue, preconnectCancelTerminalDecision, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
@@ -358,6 +360,92 @@ function formatVoiceBytes(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`
 	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
 	return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+// Bind before reading the file. A cleared session or a new access object ends
+// this upload even when the same account has already been unlocked again.
+function beginImageUpload(
+	boundOwner: string,
+	liveOwner: () => string,
+	controller: AbortController,
+): { valid: () => boolean; signingValue: () => string; dispose: () => void } {
+	const normalizeOwner = (value: string): string | null => {
+		const owner = value.trim().toLowerCase()
+		return /^0x[0-9a-f]{40}$/.test(owner) ? owner : null
+	}
+	const currentOwner = (): string | null => {
+		try {
+			return normalizeOwner(liveOwner())
+		} catch {
+			return null
+		}
+	}
+	const bound = normalizeOwner(boundOwner)
+	const startAccess = getChatAccessState()
+	const heldAtStart = shellSessionEoa()
+	const abortJob = (): void => {
+		if (!controller.signal.aborted) controller.abort()
+	}
+	// A native-validated entry may have no held signer. Pin the source for
+	// this job and only read from the live account, never the render snapshot.
+	const ownsSession = (): boolean => {
+		const nativeOwner = shellPublicEoaOrEmpty()
+		return !!bound && isShellContext() && currentOwner() === bound
+			&& (!nativeOwner || normalizeOwner(nativeOwner) === bound)
+			&& shellSessionEoa() === heldAtStart
+			&& (!heldAtStart || normalizeOwner(heldAtStart) === bound)
+	}
+	const liveArmor = (): string => getSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0])
+	const hadLiveArmor = !heldAtStart && !startAccess.locked && ownsSession() && !!liveArmor()
+	let disposed = false
+	let cleared = false
+	const valid = (): boolean => {
+		if (disposed) return false
+		const access = getChatAccessState()
+		const ok =
+			!cleared &&
+			!controller.signal.aborted &&
+			access === startAccess &&
+			!access.locked &&
+			ownsSession() &&
+			(!hadLiveArmor || !!liveArmor())
+		if (!ok) abortJob()
+		return ok
+	}
+	const onCleared = (): void => {
+		cleared = true
+		abortJob()
+	}
+	const onAccessChange = (): void => {
+		valid()
+	}
+	window.addEventListener(SHELL_SESSION_KEY_CLEARED_EVENT, onCleared)
+	const unsubscribe = subscribeChatAccess(onAccessChange)
+	const unsubscribeOwner = onShellPublicEoaChange(onAccessChange)
+	const dispose = (): void => {
+		if (disposed) return
+		disposed = true
+		window.removeEventListener(SHELL_SESSION_KEY_CLEARED_EVENT, onCleared)
+		unsubscribe()
+		unsubscribeOwner()
+	}
+	return {
+		valid,
+		signingValue: (): string => {
+			if (!bound || !valid()) throw new Error('signing key unavailable')
+			const key = heldAtStart ? shellSessionPrivateKeyFor(bound) : hadLiveArmor ? liveArmor() : ''
+			if (!key) throw new Error('signing key unavailable')
+			let matches = false
+			try {
+				matches = normalizeOwner(accountEoaFor(key)) === bound
+			} catch {
+				// Keep malformed key material out of the error shown by the job.
+			}
+			if (!matches || !valid()) throw new Error('signing key unavailable')
+			return key
+		},
+		dispose,
+	}
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -7102,139 +7190,165 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		// user action; keeping them would continue rendering their alert <p>.
 		setFileError(null)
 		const extraDirectoryNames = extraDirectoryNamesFromHint(dropFolderHint)
-		let readable: { files: File[]; stubNames: string[] }
-		try {
-			if (source === 'camera') {
-				// Native camera already returns a materialized File. Do not send
-				// it through the dropped-folder reader, which can classify the
-				// camera result as an unreadable directory in WebViews.
-				readable = {
-					files: incoming,
-					stubNames: [],
-				}
-			} else if (source === 'picker') {
-				readable = {
-					files: await materializePickedChatFiles(incoming),
-					stubNames: [],
-				}
-			} else {
-				readable = await materializeDroppedChatFiles(
-					sanitizeDroppedChatFiles(incoming, extraDirectoryNames),
-					extraDirectoryNames,
-				)
-			}
-		} catch (error) {
-			setFileError(source === 'picker'
-				? (error instanceof Error ? error.message : 'The selected file could not be read. Please choose it again.')
-				: chatFileReadErrorMessage(error))
-			return
-		}
-		const files = readable.files
-		const folderHint = resolveDropFolderHint({
-			files,
-			stubNames: readable.stubNames,
-			directoryNames: extraDirectoryNames,
-			singleItemManyFiles: incoming.length > 1 || Boolean(dropFolderHint),
-			firstDirectName: dropFolderHint || incoming[0]?.name,
-		}) || dropFolderHint || null
-		if (!files.length) {
-			setFileError('This folder could not be read. Drop the files inside it, or try again.')
-			return
-		}
-		setFileJobs(previous => previous.filter(job => job.status !== 'failed'))
-		const id = crypto.randomUUID()
-		const isPdfFile = files[0].type === 'application/pdf' || files[0].name.toLowerCase().endsWith('.pdf')
-		const isFolderSelection = Boolean(folderHint) || files.some(file => Boolean(file.webkitRelativePath && file.webkitRelativePath.includes('/')))
-		const bundleName = chatFileBundleDisplayName(files, folderHint)
-		const mediaFile = files.length === 1 && !isFolderSelection && (
-			files[0].type.startsWith('video/')
-			|| files[0].type.startsWith('image/')
-			|| isPdfFile
-		) ? files[0] : null
-		const previewMediaFile = mediaFile && (mediaFile.type.startsWith('video/') || mediaFile.type.startsWith('image/')) ? mediaFile : null
-		const videoFile = mediaFile?.type.startsWith('video/') ? mediaFile : null
+		const shellAtStart = isShellContext()
 		const controller = new AbortController()
-		holdUploadController(id, controller)
-		setFileJobs(previous => [
-			...previous,
-			{
-				id,
-				files,
-				name: bundleName,
-				progress: 0,
-				status: 'uploading',
-			},
-		])
-		if (source === 'camera') setNativeCameraProcessing(false)
-		let thumbnail: Blob | undefined
-		let mediaDimensions: { width: number; height: number } | undefined
+		const id = crypto.randomUUID()
+		let held = false
+		const imageGuard = shellAtStart && incoming.length === 1 && !dropFolderHint
+			&& !incoming[0].webkitRelativePath?.includes('/') && incoming[0].type.startsWith('image/')
+			? beginImageUpload(draftWallet, () => String(CoNET_Data?.profiles?.[0]?.keyID ?? ''), controller)
+			: null
 		try {
-			if (previewMediaFile && source !== 'camera') {
-				mediaDimensions = await readMediaDimensions(previewMediaFile)
+			if (imageGuard && !imageGuard.valid()) {
+				if (source === 'camera') setNativeCameraProcessing(false)
+				return
 			}
-			if (videoFile && source !== 'camera') {
-				setFileJobs(previous => previous.map(item => item.id === id ? { ...item, progress: 0.03 } : item))
-				thumbnail = await createVideoThumbnail(videoFile)
-				setFileJobs(previous => previous.map(item => item.id === id ? { ...item, progress: 0.08 } : item))
-			} else if (previewMediaFile) {
-				thumbnail = previewMediaFile
-				setFileJobs(previous => previous.map(item => item.id === id ? { ...item, progress: 0.08 } : item))
+			let readable: { files: File[]; stubNames: string[] }
+			try {
+				if (source === 'camera') {
+					// Native camera already returns a materialized File. Do not send
+					// it through the dropped-folder reader, which can classify the
+					// camera result as an unreadable directory in WebViews.
+					readable = {
+						files: incoming,
+						stubNames: [],
+					}
+				} else if (source === 'picker') {
+					readable = {
+						files: await materializePickedChatFiles(incoming),
+						stubNames: [],
+					}
+				} else {
+					readable = await materializeDroppedChatFiles(
+						sanitizeDroppedChatFiles(incoming, extraDirectoryNames),
+						extraDirectoryNames,
+					)
+				}
+			} catch (error) {
+				if (imageGuard && !imageGuard.valid()) return
+				setFileError(source === 'picker'
+					? (error instanceof Error ? error.message : 'The selected file could not be read. Please choose it again.')
+					: chatFileReadErrorMessage(error))
+				return
 			}
-		} catch (error) {
+			if (imageGuard && !imageGuard.valid()) return
+			const files = readable.files
+			const folderHint = resolveDropFolderHint({
+				files,
+				stubNames: readable.stubNames,
+				directoryNames: extraDirectoryNames,
+				singleItemManyFiles: incoming.length > 1 || Boolean(dropFolderHint),
+				firstDirectName: dropFolderHint || incoming[0]?.name,
+			}) || dropFolderHint || null
+			if (!files.length) {
+				setFileError('This folder could not be read. Drop the files inside it, or try again.')
+				return
+			}
+			setFileJobs(previous => previous.filter(job => job.status !== 'failed'))
+			const isPdfFile = files[0].type === 'application/pdf' || files[0].name.toLowerCase().endsWith('.pdf')
+			const isFolderSelection = Boolean(folderHint) || files.some(file => Boolean(file.webkitRelativePath && file.webkitRelativePath.includes('/')))
+			const bundleName = chatFileBundleDisplayName(files, folderHint)
+			const mediaFile = files.length === 1 && !isFolderSelection && (
+				files[0].type.startsWith('video/')
+				|| files[0].type.startsWith('image/')
+				|| isPdfFile
+			) ? files[0] : null
+			const previewMediaFile = mediaFile && (mediaFile.type.startsWith('video/') || mediaFile.type.startsWith('image/')) ? mediaFile : null
+			const videoFile = mediaFile?.type.startsWith('video/') ? mediaFile : null
+			// Fail closed if a selection unexpectedly materializes as a shell image.
+			if (!imageGuard && mediaFile?.type.startsWith('image/') && (shellAtStart || isShellContext())) return
+			holdUploadController(id, controller)
+			held = true
+			setFileJobs(previous => [
+				...previous,
+				{
+					id,
+					files,
+					name: bundleName,
+					progress: 0,
+					status: 'uploading',
+				},
+			])
 			if (source === 'camera') setNativeCameraProcessing(false)
-			if (!isNotFoundReadError(error)) {
-				setFileError(chatFileReadErrorMessage(error) || 'Video thumbnail could not be created.')
+			let thumbnail: Blob | undefined
+			let mediaDimensions: { width: number; height: number } | undefined
+			try {
+				if (previewMediaFile && source !== 'camera') {
+					mediaDimensions = await readMediaDimensions(previewMediaFile)
+					if (imageGuard && !imageGuard.valid()) return
+				}
+				if (videoFile && source !== 'camera') {
+					setFileJobs(previous => previous.map(item => item.id === id ? { ...item, progress: 0.03 } : item))
+					thumbnail = await createVideoThumbnail(videoFile)
+					setFileJobs(previous => previous.map(item => item.id === id ? { ...item, progress: 0.08 } : item))
+				} else if (previewMediaFile) {
+					thumbnail = previewMediaFile
+					setFileJobs(previous => previous.map(item => item.id === id ? { ...item, progress: 0.08 } : item))
+				}
+			} catch (error) {
+				if (imageGuard && !imageGuard.valid()) return
+				if (source === 'camera') setNativeCameraProcessing(false)
+				if (!isNotFoundReadError(error)) {
+					setFileError(chatFileReadErrorMessage(error) || 'Video thumbnail could not be created.')
+				}
+				// Keep the job alive and continue uploading; the receiver can still
+				// render the decrypted media when no local thumbnail is available.
 			}
-			// Keep the job alive and continue uploading; the receiver can still
-			// render the decrypted media when no local thumbnail is available.
-		}
-		if (controller.signal.aborted) {
-			forgetUploadController(id)
-			return
-		}
-		let thumbnailUrl: string | undefined
-		try {
-			thumbnailUrl = thumbnail ? URL.createObjectURL(thumbnail) : undefined
-		} catch (error) {
-			if (!isNotFoundReadError(error)) {
-				setFileError(chatFileReadErrorMessage(error))
+			if (controller.signal.aborted) return
+			let thumbnailUrl: string | undefined
+			try {
+				thumbnailUrl = thumbnail ? URL.createObjectURL(thumbnail) : undefined
+			} catch (error) {
+				if (!isNotFoundReadError(error)) {
+					setFileError(chatFileReadErrorMessage(error))
+				}
+				thumbnail = undefined
 			}
-			thumbnail = undefined
-		}
-		if (thumbnailUrl) {
-			setFileJobs(previous => previous.map(item => item.id === id ? { ...item, thumbnailUrl } : item))
-		}
-		try {
-			const encrypted = await encryptChatFiles(
-				files,
-				files.length > 1 || Boolean(folderHint)
-					? bundleName
-					: undefined,
-				thumbnail,
-				mediaDimensions,
-			)
-			// The pure getter. No key throws here inside this try, before any request; the catch below sets the job to failed (the existing path).
-				const fileKey = getSigningPrivateKeyArmor(profiles[0])
+			if (thumbnailUrl) {
+				setFileJobs(previous => previous.map(item => item.id === id ? { ...item, thumbnailUrl } : item))
+			}
+			try {
+				const encrypted = await encryptChatFiles(
+					files,
+					files.length > 1 || Boolean(folderHint)
+						? bundleName
+						: undefined,
+					thumbnail,
+					mediaDimensions,
+				)
+				const fileKey = imageGuard ? imageGuard.signingValue() : getSigningPrivateKeyArmor(profiles[0])
 				if (!fileKey) throw new Error('signing key unavailable')
 				const fragmentHash = await uploadEncryptedChatFileDataUrl(
-				fileKey,
-				encrypted.dataUrl,
-				progress => setFileJobs(previous => previous.map(item => item.id === id ? { ...item, progress } : item)),
-				controller.signal,
-			)
-			setFileJobs(previous => previous.map(item => item.id === id
-				? { ...item, status: 'ready', progress: 1, manifest: { ...encrypted.manifest, fragmentHash } }
-				: item))
-		} catch (error) {
-			if (error instanceof DOMException && error.name === 'AbortError') {
-				setFileJobs(previous => previous.filter(item => item.id !== id))
-			} else {
-				setFileJobs(previous => previous.map(item => item.id === id ? { ...item, status: 'failed', error: chatFileReadErrorMessage(error) } : item))
+					fileKey,
+					encrypted.dataUrl,
+					progress => {
+						if (imageGuard && !imageGuard.valid()) return
+						setFileJobs(previous => previous.map(item => item.id === id ? { ...item, progress } : item))
+					},
+					controller.signal,
+				)
+				if (imageGuard && !imageGuard.valid()) return
+				setFileJobs(previous => previous.map(item => item.id === id
+					? { ...item, status: 'ready', progress: 1, manifest: { ...encrypted.manifest, fragmentHash } }
+					: item))
+			} catch (error) {
+				if (imageGuard && !imageGuard.valid()) return
+				if (error instanceof DOMException && error.name === 'AbortError') {
+					setFileJobs(previous => previous.filter(item => item.id !== id))
+				} else {
+					setFileJobs(previous => previous.map(item => item.id === id ? { ...item, status: 'failed', error: chatFileReadErrorMessage(error) } : item))
+				}
 			}
 		} finally {
-			forgetUploadController(id)
+			imageGuard?.dispose()
+			if (held) {
+				forgetUploadController(id)
+				if (imageGuard && controller.signal.aborted) {
+					setFileJobs(previous => previous.filter(item => item.id !== id))
+				}
+			}
 		}
-	}, [hasRoute, profiles, setFileJobs])
+	}, [hasRoute, profiles, draftWallet, setFileJobs])
 	addChatFilesRef.current = addChatFiles
 
 	const handleChatFileDragEnter = useCallback((event: React.DragEvent) => {
