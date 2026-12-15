@@ -1,3 +1,4 @@
+import { probeNativeCapabilities } from '@/services/nativeChatRouteRegister'
 import { finishVoiceCallLocally } from '@/services/voiceCallTeardown'
 import { pendingBrowserV4Accept, VOICE_V4_SIGNAL_AVAILABLE } from '@/services/voiceV4Inbox'
 import { V4_RELAY_INTEROP_READY } from '@/services/voiceV4Media'
@@ -312,6 +313,7 @@ import {
 	decryptChatFileManifest,
 	chatFileManifestForDisplay,
 	encryptChatFiles,
+	uploadShellImage,
 	uploadEncryptedChatFileDataUrl,
 	type ChatFileMessageManifest,
 } from '@/utils/chatFileMessage'
@@ -2343,6 +2345,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	// the unsent recording and file drafts of this conversation live outside the component (mediaDraftHolder.ts)
 	const draftWallet = String(profiles?.[0]?.keyID || '')
 	const draftPeer = String(chatData?.address || '')
+	const imageJobs = useRef(new Set<AbortController>())
+	useLayoutEffect(() => {
+		const jobs = imageJobs.current
+		const cancel = () => { jobs.forEach(job => job.abort()); jobs.clear() }
+		window.addEventListener('pagehide', cancel)
+		return () => { window.removeEventListener('pagehide', cancel); cancel() }
+	}, [draftWallet, draftPeer])
 	const voiceHeld = useSyncExternalStore(subscribeDrafts, () => heldVoice(draftWallet, draftPeer))
 	const voiceDraftBlob = voiceHeld?.recording ?? null
 	const voiceSending = voiceHeld?.sending ?? false
@@ -7198,6 +7207,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			&& !incoming[0].webkitRelativePath?.includes('/') && incoming[0].type.startsWith('image/')
 			? beginImageUpload(draftWallet, () => String(CoNET_Data?.profiles?.[0]?.keyID ?? ''), controller)
 			: null
+		if (imageGuard) imageJobs.current.add(controller)
 		try {
 			if (imageGuard && !imageGuard.valid()) {
 				if (source === 'camera') setNativeCameraProcessing(false)
@@ -7316,17 +7326,22 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					thumbnail,
 					mediaDimensions,
 				)
-				const fileKey = imageGuard ? imageGuard.signingValue() : getSigningPrivateKeyArmor(profiles[0])
-				if (!fileKey) throw new Error('signing key unavailable')
-				const fragmentHash = await uploadEncryptedChatFileDataUrl(
-					fileKey,
-					encrypted.dataUrl,
-					progress => {
-						if (imageGuard && !imageGuard.valid()) return
-						setFileJobs(previous => previous.map(item => item.id === id ? { ...item, progress } : item))
-					},
-					controller.signal,
-				)
+				const progressUpdate = (progress: number) => {
+					if (imageGuard && !imageGuard.valid()) return
+					setFileJobs(previous => previous.map(item => item.id === id ? { ...item, progress } : item))
+				}
+				let fragmentHash: string
+				const hello = imageGuard ? await probeNativeCapabilities() : null
+				if (imageGuard && !imageGuard.valid()) return
+				if (imageGuard && !hello?.answered) throw new Error('signing key unavailable')
+				if (imageGuard && hello?.capabilities.includes('chat.imageUpload.v1')) {
+					if (encrypted.manifest.count !== 1 || encrypted.manifest.mediaKind !== 'image') throw new Error('invalid image')
+					fragmentHash = await uploadShellImage(draftWallet, draftPeer, encrypted.dataUrl, imageGuard.valid, controller.signal, progressUpdate)
+				} else {
+					const fileKey = imageGuard ? imageGuard.signingValue() : getSigningPrivateKeyArmor(profiles[0])
+					if (!fileKey) throw new Error('signing key unavailable')
+					fragmentHash = await uploadEncryptedChatFileDataUrl(fileKey, encrypted.dataUrl, progressUpdate, controller.signal)
+				}
 				if (imageGuard && !imageGuard.valid()) return
 				setFileJobs(previous => previous.map(item => item.id === id
 					? { ...item, status: 'ready', progress: 1, manifest: { ...encrypted.manifest, fragmentHash } }
@@ -7340,6 +7355,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				}
 			}
 		} finally {
+			imageJobs.current.delete(controller)
 			imageGuard?.dispose()
 			if (held) {
 				forgetUploadController(id)
@@ -7348,7 +7364,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				}
 			}
 		}
-	}, [hasRoute, profiles, draftWallet, setFileJobs])
+	}, [hasRoute, profiles, draftWallet, draftPeer, setFileJobs])
 	addChatFilesRef.current = addChatFiles
 
 	const handleChatFileDragEnter = useCallback((event: React.DragEvent) => {

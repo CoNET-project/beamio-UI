@@ -1,3 +1,5 @@
+import { keccak_256 } from '@noble/hashes/sha3'
+import { requestNativeAck } from '../services/nativeChatRouteRegister'
 import { zipSync } from 'fflate'
 import { runChatMediaTask } from './mediaFragment'
 import { PDF_BLOB_TYPE, imageBlobType, isRasterImageType, videoBlobType } from './attachmentBlobType'
@@ -232,4 +234,69 @@ export async function createChatFileArchive(
 		if (blob) entries[entry.name] = new Uint8Array(await blob.arrayBuffer())
 	}
 	return new Blob([zipSync(entries, { level: 6 })], { type: 'application/zip' })
+}
+
+export async function uploadShellImage(owner:string, peer:string, dataUrl:string, current:()=>boolean, signal:AbortSignal, progress:(p:number)=>void):Promise<string>{
+ const PREFIX='data:application/octet-stream;base64,'
+ const CHUNK=32768
+ const MAX_TOTAL=FILE_MAX_DATA_URL_CHARS
+ const STEP_MS=30000
+ const FINISH_MS=120000
+ const ADDR=/^0x[0-9a-f]{40}$/
+ type Ack={kind?:unknown; payload?:{type?:unknown; ok?:unknown; result?:{received?:unknown; fragmentHash?:unknown}}}
+ type Result={received?:unknown; fragmentHash?:unknown}
+ const ownerKey=owner.toLowerCase()
+ const peerKey=peer.toLowerCase()
+ if(typeof dataUrl!=='string'||!dataUrl.startsWith(PREFIX)||!/^[\x20-\x7e]+$/.test(dataUrl)||!ADDR.test(ownerKey)||!ADDR.test(peerKey)) throw new Error('invalid_input')
+ const total=dataUrl.length
+ if(total<=PREFIX.length||total>MAX_TOTAL) throw new Error('invalid_input')
+ const hasher = keccak_256.create()
+ for(let i=0;i<total;i+=CHUNK) hasher.update(dataUrl.slice(i,i+CHUNK))
+ const digest=ethers.hexlify(hasher.digest())
+ const uploadId=crypto.randomUUID().replace(/-/g,'').toLowerCase()
+ const guard=()=>{ if(signal.aborted||!current()) throw new Error('cancelled') }
+ const flat=(op:string)=>({type:'chatImageUpload',op,uploadId,owner:ownerKey,peer:peerKey,total,digest})
+ const send=async(body:Record<string,unknown>,timeoutMs:number):Promise<Result>=>{
+  const ack=await requestNativeAck(body,timeoutMs) as Ack
+  guard()
+  const payload=ack?.payload
+  if(ack?.kind!=='payload'||!payload||payload.type!=='ack'||payload.ok!==true||!payload.result) throw new Error('upload_failed')
+  return payload.result
+ }
+ let started=false
+ let finished=false
+ let sent=0
+ let cancelled=false
+ const cancel=()=>{
+  if(!started||finished||cancelled) return
+  cancelled=true
+  void requestNativeAck(flat('cancel'),STEP_MS).catch(()=>undefined)
+ }
+ signal.addEventListener('abort',cancel,{once:true})
+ try{
+  guard()
+  started=true
+  let r=await send(flat('begin'),STEP_MS)
+  if(r.received!==0) throw new Error('upload_failed')
+  progress(0)
+  while(sent<total){
+   guard()
+   const end=Math.min(total,sent+CHUNK)
+   r=await send({...flat('chunk'),offset:sent,data:btoa(dataUrl.slice(sent,end))},STEP_MS)
+   if(r.received!==end) throw new Error('upload_failed')
+   sent=end
+   progress(0.95*sent/total)
+  }
+  guard()
+  r=await send(flat('finish'),FINISH_MS)
+  if(r.received!==total||r.fragmentHash!==digest) throw new Error('upload_failed')
+  finished=true
+  progress(1)
+  return digest
+ }catch(e){
+  cancel()
+  throw e
+ }finally{
+  signal.removeEventListener('abort',cancel)
+ }
 }
