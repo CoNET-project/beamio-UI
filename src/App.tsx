@@ -74,7 +74,7 @@ import { waitForHistoryMerge } from '@/services/historyMergeWait'
 import { shellPublicEoaOrEmpty, onShellPublicEoaChange } from '@/services/nativeIdentityPublic'
 import { nativeRoutes } from "@/services/chatWorkerBridge"
 import { nativeReceiptPath } from "@/services/receiptCapability"
-import { awaitWorkerHistoryTail, onHistoryBuffer, loadWorkerHistory, resumeNativeChatListen, onWorkerReady, readDecryptedChatHistory, boundAccountOfActiveClient, setCurrentAccountGetter, captureInboundAckTarget, nativeAckAfterAppendActive, releaseInboundLines, inboundAckIsBrowser, inboundArmorHashesOf, isInboundLineMarked, isWorkerGossipActive, isNativeChatListenOwner } from "@/services/chatWorkerBridge"
+import { nativeSendReuseNegotiated, awaitWorkerHistoryTail, onHistoryBuffer, loadWorkerHistory, resumeNativeChatListen, onWorkerReady, readDecryptedChatHistory, boundAccountOfActiveClient, setCurrentAccountGetter, captureInboundAckTarget, nativeAckAfterAppendActive, releaseInboundLines, inboundAckIsBrowser, inboundArmorHashesOf, isInboundLineMarked, isWorkerGossipActive, isNativeChatListenOwner } from "@/services/chatWorkerBridge"
 import { clearBrowserInfraNodeSessionRevocation, infraNodeRoster, invalidateBrowserInfraNodeSession, isBrowserInfraNodeSessionRevoked, stopInfraNodeRoster } from '@/services/infraNodeTable'
 import { settleInboundBatch } from "@/services/inboundBatchSettle"
 import { createQueueStore } from "@/services/sendQueue"
@@ -1553,7 +1553,7 @@ function AppShell() {
 						if (shellPublicEoaOrEmpty().toLowerCase() !== eoa || stillBound?.sig !== originalOffer.sig) return false
 						const sent=await sendMessage(peer.publicArmored, armor, '', allNodesForVoiceDeclineRef.current || [],
 							{recipientRouteArmored:peer.routersArmoreds,armor:armorContext,
-								nativeSendId:`v4a-${callId}-${generation}`,requireNativeArmorReuse:true})
+								nativeSendId:`v4a-${callId}-${generation}`,requireNativeArmorReuse:nativeSendReuseNegotiated()})
 						if(sent)nativeV4CallbackArmorsRef.current.delete(intentKey)
 						return sent
 					}
