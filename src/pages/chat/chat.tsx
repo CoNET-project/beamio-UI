@@ -130,7 +130,8 @@ import {
 	rememberPeerNativeWakeable,
 } from '@/services/beamioTagMailboxRefresh'
 import { startNetworkAwareLoop } from '@/services/chatNetworkGate'
-import { capsSenderFor, VOICE_LOCAL_VIDEO_CODECS, type CapsOwner } from '@/services/voiceCapsSender'
+import { capsSenderFor, type CapsOwner } from '@/services/voiceCapsSender'
+import { Bv01VideoDownlink, Bv01VideoUplink, currentLocalVideoCaps, isBv01Plain, negotiateVideoSend, setBv01Fallback, startBv01Probe } from '@/services/voiceBv01Video'
 import {
 	startWorkerVoiceListen,
 	stopWorkerVoiceListen,
@@ -286,7 +287,6 @@ import {
 	encodeBjp2Frame,
 	encodeBjpgFrame,
 	hasBjpgMagic,
-	VOICE_LOCAL_VIDEO_CAPS,
 	VOICE_VIDEO_SEQ_BASE,
 	type BjpgDecodedFrame,
 	isLikelyVoiceMediaPlain,
@@ -2518,6 +2518,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const remoteVideoBlobUrlRef = useRef<string | null>(null)
 	/** Peer's announced video capability (`voice_media_caps_v1`); 0 = older peer. */
 	const peerVideoCapsRef = useRef(0)
+	/** Peer's declared video codecs (`voice_media_caps_v1`), preference order; empty = not announced. */
+	const peerVideoCodecsRef = useRef<string[]>([])
+	/** BV01 uplink and downlink for this call; null until negotiated or until the first BV01 packet arrives. */
+	const bv01UplinkRef = useRef<Bv01VideoUplink | null>(null)
+	const bv01DownlinkRef = useRef<Bv01VideoDownlink | null>(null)
+	const bv01StartingRef = useRef(false)
 	/** Next split-seq video number (offset from VOICE_VIDEO_SEQ_BASE). */
 	const softVideoSeqRef = useRef(0)
 	/** Remote frame pacing: capture time of the newest frame shown, fastest transit seen. */
@@ -3337,7 +3343,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				// r5: the Worker takes over the caps when it accepts the opt-in; a refusal keeps the page path.
 				const optInCallId = callId
 				capsOwnerRef.current = { callId: optInCallId, owner: 'pending' }
-				void enableWorkerVoiceAudioPath(optInCallId, VOICE_LOCAL_VIDEO_CAPS, [...VOICE_LOCAL_VIDEO_CODECS]).then((ok) => {
+				// Probe first: until it passes, the caps stay BJP2-only; a finished probe re-announces them.
+				void startBv01Probe().then(() => sendMediaCapsRef.current('bv01-probe'))
+				const localVideo = currentLocalVideoCaps()
+				void enableWorkerVoiceAudioPath(optInCallId, localVideo.video, [...localVideo.codecs]).then((ok) => {
 					capsOwnerRef.current = { callId: optInCallId, owner: ok ? 'worker' : 'page' }
 					// r8: an opted-in call pulls Opus playout regardless of the send mode.
 					if (ok) opusPlayoutStartRef.current?.(optInCallId)
@@ -3852,6 +3861,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}, [softLocalVideoOn])
 
 	const stopSoftLocalVideo = useCallback(() => {
+		bv01UplinkRef.current?.stop()
+		bv01UplinkRef.current = null
 		try { softVideoCaptureStopRef.current?.() } catch { /* already stopped */ }
 		softVideoCaptureStopRef.current = null
 		stopTracksSafely(softLocalVideoStreamRef.current)
@@ -3965,6 +3976,66 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	 * Announce what this page can receive (`voice_media_caps_v1`, AES control).
 	 * Only when the page itself carries the call media (not inside a native shell).
 	 */
+	/** Starts the BV01 uplink for the negotiated codec. Any failure or oversize at the smallest size falls back to BJP2. */
+	const startBv01Uplink = useCallback((codec: 'h264' | 'vp8') => {
+		bv01StartingRef.current = true
+		const up = new Bv01VideoUplink({
+			codec,
+			// One kind=1 frame per BV01 packet; seq from the page's video sequence (VOICE_VIDEO_SEQ_BASE range).
+			send: (packet) => sendSoftVoiceUplink(packet, 'video', VOICE_VIDEO_SEQ_BASE + (++softVideoSeqRef.current)),
+			onFallback: (reason) => {
+				bv01UplinkRef.current = null
+				setBv01Fallback(true)
+				console.info('[voice-video] bv01 fallback to bjp2', reason)
+				sendMediaCapsRef.current('bv01-fallback')
+			},
+		})
+		up.start().then(() => {
+			bv01UplinkRef.current = up
+			console.info('[voice-video] bv01 uplink started', codec)
+		}, (error: unknown) => {
+			setBv01Fallback(true)
+			console.info('[voice-video] bv01 start failed, bjp2', error instanceof Error ? error.message : String(error))
+			sendMediaCapsRef.current('bv01-fallback')
+		}).finally(() => {
+			bv01StartingRef.current = false
+		})
+	}, [sendSoftVoiceUplink])
+
+	/** Picture request to the peer (`voice_video_pli_v1`, rate limit is in the downlink). */
+	const sendBv01Pli = () => {
+		const callId = voiceCallOfferRef.current?.callId || ''
+		const sessionId = voiceCallSessionRef.current?.trim() || ''
+		if (!callId || !sessionId) return
+		void sendSoftVoiceUplink(new TextEncoder().encode(JSON.stringify({
+			type: 'voice_video_pli_v1',
+			callId,
+			sessionId,
+			at: Date.now(),
+		})))
+	}
+
+	/** BV01 packet from the wire (kind=1 by magic): reassembly, decode and the existing picture element. */
+	const handleBv01Rx = (plain: Uint8Array) => {
+		let dl = bv01DownlinkRef.current
+		if (!dl) {
+			const codec: 'h264' | 'vp8' = plain[4] === 2 ? 'vp8' : 'h264'
+			dl = new Bv01VideoDownlink({
+				codec,
+				onPicture: (jpeg, captureMs, width, height) => {
+					showRemoteVideoFrame({ width, height, frameId: 0, captureMs, jpeg })
+				},
+				sendPli: sendBv01Pli,
+			})
+			bv01DownlinkRef.current = dl
+			const started = dl
+			void started.start().catch(() => {
+				if (bv01DownlinkRef.current === started) bv01DownlinkRef.current = null
+			})
+		}
+		dl.push(plain)
+	}
+
 	sendMediaCapsRef.current = (reason: string) => {
 		if (isCashTreesNativeWebView()) return
 		const offer = voiceCallOfferRef.current
@@ -3974,7 +4045,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		if (offer?.proto === 4 && !isBrowserVoiceCallActive(callId, offer.sessionId)) return
 		if (capsSenderNow() === 'worker') {
 			// r5: the Worker builds and seals the caps; the page only asks it to announce again.
-			void sendWorkerVoiceCaps(callId, VOICE_LOCAL_VIDEO_CAPS, [...VOICE_LOCAL_VIDEO_CODECS])
+			const localVideo = currentLocalVideoCaps()
+			void sendWorkerVoiceCaps(callId, localVideo.video, [...localVideo.codecs])
 			console.info('[voice-video] media caps refresh requested', reason)
 			return
 		}
@@ -3985,7 +4057,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			callId,
 			sessionId: localSessionId,
 			at: Date.now(),
-			video: VOICE_LOCAL_VIDEO_CAPS,
+			video: currentLocalVideoCaps().video,
+			videoCodecs: currentLocalVideoCaps().codecs,
 		})))
 		void sendSoftVoiceUplink(body)
 		console.info('[voice-video] media caps sent', reason)
@@ -4084,7 +4157,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					callId,
 					sessionId: localSessionId,
 					// The peer learns our capability even if a caps frame was lost.
-					video: VOICE_LOCAL_VIDEO_CAPS,
+					video: currentLocalVideoCaps().video,
 					timestamp: Date.now(),
 				}))
 				void sendSoftVoiceUplink(body)
@@ -4130,6 +4203,27 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 							const stats = softVideoStatsRef.current
 							// Enough frames on the way: skip this one (no seq used), so a slow
 							// path costs frame rate instead of piling up stale frames.
+							// BV01 once both sides negotiated h264 or vp8; until the uplink is up the BJP2 path keeps running.
+							if (!bv01UplinkRef.current && !bv01StartingRef.current) {
+								const neg = negotiateVideoSend(
+									currentLocalVideoCaps(),
+									peerVideoCapsRef.current > 0 ? { video: peerVideoCapsRef.current, codecs: peerVideoCodecsRef.current } : null,
+								)
+								if ((neg === 'h264' || neg === 'vp8') && probe.videoWidth >= 2) startBv01Uplink(neg)
+							}
+							const bv = bv01UplinkRef.current
+							if (bv && probe.videoWidth >= 2) {
+								// Drawn at the uplink's current ladder size; the bounded in-flight check lives in the uplink.
+								const [bw, bh] = bv.size
+								if (canvas.width !== bw || canvas.height !== bh) {
+									canvas.width = bw
+									canvas.height = bh
+								}
+								ctx.drawImage(probe, 0, 0, bw, bh)
+								stats.txCap += 1
+								bv.submit(new VideoFrame(canvas, { timestamp: Date.now() * 1000 }))
+								return
+							}
 							if (videoInFlight >= SOFT_VIDEO_MAX_IN_FLIGHT) {
 								stats.txBusy += 1
 								return
@@ -4198,7 +4292,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					: 'Camera could not start.',
 			)
 		}
-	}, [sendSoftVoiceUplink, softLocalVideoOn, stopSoftLocalVideo, voiceCallState])
+	}, [sendSoftVoiceUplink, softLocalVideoOn, startBv01Uplink, stopSoftLocalVideo, voiceCallState])
 
 	const detachLocalVoiceCall = useCallback(() => {
 		const call = browserCallRef.current
@@ -4223,6 +4317,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		resetVoiceRx()
 		voiceMediaStartingRef.current = false
 		peerVideoCapsRef.current = 0
+		peerVideoCodecsRef.current = []
+		bv01UplinkRef.current?.stop()
+		bv01UplinkRef.current = null
+		bv01DownlinkRef.current?.close()
+		bv01DownlinkRef.current = null
+		setBv01Fallback(false)
 		peerVideoGateRef.current = newPeerVideoGate()
 		softVideoToggleGenRef.current += 1
 		softVideoSeqRef.current = 0
@@ -6177,7 +6277,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 						console.info('[voice-video] media caps rejected', capsParsed.reason)
 						return
 					}
+					// Before active: not this call yet (media-control vector before-active). Dropped; the burst repeats.
+					if (!voiceCallLiveRef.current || !voiceCallPeerSessionRef.current) {
+						console.info('[voice-video] media caps before active dropped')
+						return
+					}
 					const video = capsParsed.video
+					peerVideoCodecsRef.current = capsParsed.videoCodecs
 					if (video > 0) {
 						const first = peerVideoCapsRef.current === 0
 						peerVideoCapsRef.current = video
@@ -6186,6 +6292,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 						// r5: a V4 browser call's Worker replies to the first valid peer caps itself.
 						if (first && capsSenderNow() === 'page') sendMediaCapsRef.current('reply')
 					}
+					return
+				}
+				if (control?.type === 'voice_video_pli_v1') {
+					// Before active: ignored. Otherwise one key frame on the BV01 uplink (rate limit inside).
+					if (!voiceCallLiveRef.current || !voiceCallPeerSessionRef.current) return
+					bv01UplinkRef.current?.onPli()
 					return
 				}
 				if (control?.type === 'voice_video_enable_v1') {
@@ -6238,6 +6350,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				// already checked its video replay window; never compare it with PCM.
 				if (seq >= VOICE_VIDEO_SEQ_BASE ||
 					(voiceCallOfferRef.current?.proto === 4 && (frame as { mediaKind?: string }).mediaKind === 'video')) {
+					if (isBv01Plain(plain)) {
+						handleBv01Rx(plain)
+						return
+					}
 					const decoded = decodeBjpgFrame(plain)
 					const stats = softVideoStatsRef.current
 					if (!decoded) {

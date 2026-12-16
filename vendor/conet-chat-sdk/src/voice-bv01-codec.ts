@@ -4,7 +4,7 @@
  * completed BV01 frames from Bv01Reassembler. Browser only (VideoEncoder / VideoDecoder / EncodedVideoChunk).
  */
 import {
-	BV01_CODEC_H264, BV01_FLAG_CONFIG, BV01_FLAG_KEY, BV01_MAX_EDGE, planFragCnt, buildBv01Packets,
+	BV01_CODEC_H264, BV01_CODEC_VP8, BV01_FLAG_CONFIG, BV01_FLAG_KEY, BV01_MAX_EDGE, planFragCnt, buildBv01Packets,
 	h264HasInlineConfig, type Bv01Completed,
 } from './voice-bv01.js'
 
@@ -16,6 +16,8 @@ export type Bv01ProbeResult = {
 	h264Hardware: boolean
 	vp8: boolean
 	hasWebCodecs: boolean
+	/** VP8 needs both encode and decode to be declared (§3A.4 caps are only sent when the path works end to end). */
+	vp8Decode: boolean
 }
 
 /** Probes encoder and decoder support. Hardware preference is reported separately, never assumed. */
@@ -23,7 +25,7 @@ export async function probeBv01Codecs(width = 640, height = 480): Promise<Bv01Pr
 	const g = globalThis as unknown as Record<string, unknown>
 	const VE = g.VideoEncoder as undefined | { isConfigSupported: (c: unknown) => Promise<{ supported: boolean }> }
 	const VD = g.VideoDecoder as undefined | { isConfigSupported: (c: unknown) => Promise<{ supported: boolean }> }
-	if (!VE || !VD) return { h264: false, h264Hardware: false, vp8: false, hasWebCodecs: false }
+	if (!VE || !VD) return { h264: false, h264Hardware: false, vp8: false, vp8Decode: false, hasWebCodecs: false }
 	const enc = async (codec: string, hw: 'prefer-hardware' | 'no-preference'): Promise<boolean> => {
 		try {
 			const r = await VE.isConfigSupported({
@@ -46,11 +48,16 @@ export async function probeBv01Codecs(width = 640, height = 480): Promise<Bv01Pr
 	}
 	const h264 = (await enc(BV01_H264_CODEC_STRING, 'no-preference')) && (await decSupported(BV01_H264_CODEC_STRING))
 	const h264Hardware = h264 && (await enc(BV01_H264_CODEC_STRING, 'prefer-hardware'))
-	const vp8 = await enc(BV01_VP8_CODEC_STRING, 'no-preference')
-	return { h264, h264Hardware, vp8, hasWebCodecs: true }
+	const vp8Enc = await enc(BV01_VP8_CODEC_STRING, 'no-preference')
+	const vp8Dec = vp8Enc && (await decSupported(BV01_VP8_CODEC_STRING))
+	return { h264, h264Hardware, vp8: vp8Enc && vp8Dec, vp8Decode: vp8Dec, hasWebCodecs: true }
 }
 
+export type Bv01Codec = 'h264' | 'vp8'
+
 export type Bv01EncoderOptions = {
+	/** h264 (first choice) or vp8 (second choice, when h264 is not available). */
+	codec?: Bv01Codec
 	width: number
 	height: number
 	/** Largest fragment count to use (negotiated videoMaxFrag, 1..4). */
@@ -61,6 +68,8 @@ export type Bv01EncoderOptions = {
 	keyframeIntervalS?: number
 	hardwareAcceleration?: 'prefer-hardware' | 'no-preference'
 	onPacket: (packet: Uint8Array) => void
+	/** Optional: all packets of one access unit at once (lets the caller decide to drop a whole frame). */
+	onFrame?: (packets: Uint8Array[], key: boolean) => void
 	/** Called when a frame does not fit in maxFrag packets; the caller lowers the resolution and calls reconfigure. */
 	onOversize?: (frameBytes: number) => void
 	onError?: (error: unknown) => void
@@ -77,14 +86,23 @@ export class Bv01H264Encoder {
 	/** frames = handed to the encoder; chunks = access units the encoder output (rate control may drop input frames). */
 	stats = { frames: 0, chunks: 0, keyframes: 0, packets: 0, oversize: 0, hardwareAccel: '' as string }
 
+	private hw: VideoEncoderConfig['hardwareAcceleration'] | undefined
+
 	constructor(opts: Bv01EncoderOptions) {
 		this.opts = opts
 	}
 
 	async start(): Promise<void> {
-		const cfg = this.config(this.opts.width, this.opts.height)
-		const support = await VideoEncoder.isConfigSupported(cfg)
-		if (!support.supported) throw new Error('bv01_h264_encoder_unsupported')
+		let cfg = this.config(this.opts.width, this.opts.height)
+		let support = await VideoEncoder.isConfigSupported(cfg)
+		// The probe accepts either acceleration setting; a codec with no hardware path (VP8 here) falls back to software.
+		if (!support.supported && cfg.hardwareAcceleration !== 'no-preference') {
+			cfg = { ...cfg, hardwareAcceleration: 'no-preference' }
+			support = await VideoEncoder.isConfigSupported(cfg)
+		}
+		if (!support.supported) throw new Error(`bv01_${this.codec}_encoder_unsupported`)
+		// Reconfigure (degrade) must reuse the acceleration that start() settled on.
+		this.hw = cfg.hardwareAcceleration
 		this.enc = new VideoEncoder({
 			output: (chunk, meta) => this.onChunk(chunk, meta),
 			error: (e) => this.opts.onError?.(e),
@@ -94,16 +112,20 @@ export class Bv01H264Encoder {
 	}
 
 	private config(width: number, height: number): VideoEncoderConfig {
-		return {
-			codec: BV01_H264_CODEC_STRING,
+		const base = {
+			codec: this.codec === 'vp8' ? BV01_VP8_CODEC_STRING : BV01_H264_CODEC_STRING,
 			width,
 			height,
 			bitrate: this.opts.bitrate ?? 400_000,
 			framerate: this.opts.framerate ?? 15,
-			latencyMode: 'realtime',
-			hardwareAcceleration: this.opts.hardwareAcceleration ?? 'prefer-hardware',
-			avc: { format: 'annexb' },
+			latencyMode: 'realtime' as const,
+			hardwareAcceleration: this.hw ?? this.opts.hardwareAcceleration ?? ('prefer-hardware' as const),
 		}
+		return this.codec === 'vp8' ? base : { ...base, avc: { format: 'annexb' as const } }
+	}
+
+	private get codec(): Bv01Codec {
+		return this.opts.codec ?? 'h264'
 	}
 
 	/** Lowers or raises the resolution. The next frame is a keyframe. */
@@ -142,9 +164,11 @@ export class Bv01H264Encoder {
 			return
 		}
 		this.frameId = (this.frameId + 1) >>> 0
-		const flags = (key ? BV01_FLAG_KEY : 0) | (key && h264HasInlineConfig(payload) ? BV01_FLAG_CONFIG : 0)
+		// H.264 keys carry SPS+PPS inline (config bit). VP8 keys carry their own metadata in the frame, so the bit is set on keys.
+		const configured = this.codec === 'vp8' ? key : key && h264HasInlineConfig(payload)
+		const flags = (key ? BV01_FLAG_KEY : 0) | (configured ? BV01_FLAG_CONFIG : 0)
 		const packets = buildBv01Packets({
-			codec: BV01_CODEC_H264,
+			codec: this.codec === 'vp8' ? BV01_CODEC_VP8 : BV01_CODEC_H264,
 			flags,
 			width: this.opts.width,
 			height: this.opts.height,
@@ -153,10 +177,12 @@ export class Bv01H264Encoder {
 			payload,
 			fragCnt: plan,
 		})
-		for (const p of packets) {
-			this.stats.packets += 1
-			this.opts.onPacket(p)
+		this.stats.packets += packets.length
+		if (this.opts.onFrame) {
+			this.opts.onFrame(packets, key)
+			return
 		}
+		for (const p of packets) this.opts.onPacket(p)
 	}
 
 	/** Waits until every queued frame has produced its packets. */
@@ -170,22 +196,33 @@ export class Bv01H264Encoder {
 	}
 }
 
-/** H.264 BV01 decoder: completed frames in, VideoFrame out. The caller draws and closes each VideoFrame. */
-export class Bv01H264Decoder {
+/**
+ * BV01 decoder (H.264 or VP8). Completed frames in, VideoFrame out; the caller draws and closes each VideoFrame.
+ * Frames whose codec byte does not match the configured codec are skipped. A non-key frame waits for a key frame.
+ * H.264 keys must carry the config bit (SPS+PPS inline); the SPS profile, constraint and level bytes are not checked,
+ * so any Baseline stream the decoder accepts is decoded (CONTRACT-V4 §3A.2 wording: avc1.42e01e is the request, not a gate).
+ */
+export class Bv01Decoder {
 	private dec: VideoDecoder | undefined
 	private waitingKey = true
-	stats = { decoded: 0, skippedNoKey: 0, errors: 0 }
+	stats = { decoded: 0, skippedNoKey: 0, skippedCodec: 0, errors: 0 }
 
-	constructor(private readonly onFrame: (frame: VideoFrame, captureMs: number) => void, private readonly onError?: (e: unknown) => void) {}
+	constructor(
+		private readonly onFrame: (frame: VideoFrame, captureMs: number) => void,
+		private readonly onError?: (e: unknown) => void,
+		private readonly codec: Bv01Codec = 'h264',
+	) {}
 
 	async start(): Promise<void> {
-		const cfg: VideoDecoderConfig = { codec: BV01_H264_CODEC_STRING, optimizeForLatency: true }
+		const cfg: VideoDecoderConfig = this.codec === 'vp8'
+			? { codec: BV01_VP8_CODEC_STRING, optimizeForLatency: true }
+			: { codec: BV01_H264_CODEC_STRING, optimizeForLatency: true }
 		const support = await VideoDecoder.isConfigSupported(cfg)
-		if (!support.supported) throw new Error('bv01_h264_decoder_unsupported')
+		if (!support.supported) throw new Error(`bv01_${this.codec}_decoder_unsupported`)
 		this.dec = new VideoDecoder({
 			output: (frame) => {
 				this.stats.decoded += 1
-				this.onFrame(frame, Number(frame.timestamp) / 1000)
+				this.onFrame(frame, Math.round(Number(frame.timestamp) / 1000))
 			},
 			error: (e) => {
 				this.stats.errors += 1
@@ -196,15 +233,24 @@ export class Bv01H264Decoder {
 		this.dec.configure(support.config ?? cfg)
 	}
 
-	/** Feeds one completed BV01 frame. Non-key frames are dropped until the next keyframe (no reference). */
+	/** True when the next frame must be a key frame before anything can be decoded (drives PLI). */
+	needsKeyframe(): boolean {
+		return this.waitingKey
+	}
+
 	push(frame: Bv01Completed): void {
 		if (!this.dec) return
+		const wantCodec = this.codec === 'vp8' ? BV01_CODEC_VP8 : BV01_CODEC_H264
+		if (frame.codec !== wantCodec) {
+			this.stats.skippedCodec += 1
+			return
+		}
 		const key = (frame.flags & BV01_FLAG_KEY) !== 0
 		if (this.waitingKey && !key) {
 			this.stats.skippedNoKey += 1
 			return
 		}
-		if (key && (frame.flags & BV01_FLAG_CONFIG) === 0) {
+		if (key && this.codec === 'h264' && (frame.flags & BV01_FLAG_CONFIG) === 0) {
 			this.stats.skippedNoKey += 1
 			return
 		}
@@ -226,3 +272,9 @@ export class Bv01H264Decoder {
 		this.dec = undefined
 	}
 }
+
+/** Backward-compatible name for the H.264 decoder. */
+export const Bv01H264Decoder = Bv01Decoder
+
+/** Codec-neutral name for the encoder (H.264 first, VP8 second; see Bv01EncoderOptions.codec). */
+export const Bv01Encoder = Bv01H264Encoder

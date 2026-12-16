@@ -8,7 +8,7 @@
  */
 
 export type VoiceMediaCapsParse =
-	| { ok: true; at: number; audioCodecs: string[]; video: number }
+	| { ok: true; at: number; audioCodecs: string[]; video: number; videoCodecs: string[] }
 	| { ok: false; reason: string }
 
 export function parseVoiceMediaCapsV1(control: Record<string, unknown>): VoiceMediaCapsParse {
@@ -31,7 +31,15 @@ export function parseVoiceMediaCapsV1(control: Record<string, unknown>): VoiceMe
 			.filter((c) => c !== '')
 	}
 	const video = Number(control.video || 0)
-	return { ok: true, at, audioCodecs, video }
+	// No videoCodecs key: an older peer, treated as bjp2 only (same as negotiateVideoCaps).
+	let videoCodecs: string[] = ['bjp2']
+	if (control.videoCodecs !== undefined) {
+		if (!Array.isArray(control.videoCodecs)) return { ok: false, reason: 'caps_bad_video_codecs' }
+		videoCodecs = control.videoCodecs
+			.map((c) => (c && typeof c === 'object' ? String((c as { codec?: unknown }).codec || '') : ''))
+			.filter((c) => c !== '')
+	}
+	return { ok: true, at, audioCodecs, video, videoCodecs }
 }
 
 export function buildVoiceMediaCapsV1(input: {
@@ -39,13 +47,15 @@ export function buildVoiceMediaCapsV1(input: {
 	sessionId: string
 	at: number
 	video: number
+	/** Video codecs in preference order; default bjp2 only (the BJP2 path). */
+	videoCodecs?: readonly string[]
 }): Record<string, unknown> {
 	return {
 		type: 'voice_media_caps_v1',
 		callId: input.callId,
 		sessionId: input.sessionId,
 		audioCodecs: [{ codec: 'bpcm' }],
-		videoCodecs: [{ codec: 'bjp2' }],
+		videoCodecs: (input.videoCodecs ?? ['bjp2']).map((codec) => ({ codec })),
 		video: input.video,
 		at: input.at,
 	}
