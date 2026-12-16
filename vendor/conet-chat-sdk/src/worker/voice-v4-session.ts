@@ -4,6 +4,9 @@ import type { NodeInfo, VoiceFrame } from '../types.js'
 import type { VoiceCallV4Config, VoiceV4Active, VoiceV4NodeRefresh, VoiceV4RuntimeChannel, VoiceV4Terminal } from '../voice-v4-runtime.js'
 import { aesDecryptV1, aesEncryptV1, base64ToBytes } from '../voice-channel-v2.js'
 import { openVoiceV4Blob, sealVoiceV4Chunk, VoiceV4ReceiveWindow, forgetVoiceV4NonceSequence } from '../voice-v4-media.js'
+import { buildMediaCapsV1, chooseAudioMode, gateMediaCapsV1, VOICE_CAPS_TYPE } from '../voice-media-caps.js'
+import { loadOpusCodecModule, OPUS_SAMPLE_RATE_HZ, type OpusWasmEmscriptenModule } from '../opus/opusCodec.js'
+import { isBopuMagic, VoiceAudioPath } from '../opus/voiceAudioPath.js'
 import { buildPostBody, encryptOpaqueVoiceCommand, encryptVoiceChunkLiteral, wrapArmorToEntryRoute } from '../envelope.js'
 import { conetNodeUrl, mailboxDomainsFor, normalizeArmoredKey, pickVoiceV4Nodes } from '../nodes.js'
 import { VoiceEntryPool } from '../voice-entry-pool.js'
@@ -37,10 +40,32 @@ const validControl = (v: unknown, cfg: VoiceCallV4Config, last: number): v is {t
 const pageControl = (v:unknown, callId:string):boolean => {
   if (!v || typeof v!=='object' || Array.isArray(v)) return false
   const c=v as Record<string,unknown>
-  return c.callId===callId && Number.isSafeInteger(c.timestamp) &&
+  const timeOk = Number.isSafeInteger(c.timestamp) || (c.type===VOICE_CAPS_TYPE && Number.isSafeInteger(c.at))
+  return c.callId===callId && timeOk &&
     ['voice_media_caps_v1','voice_video_enable_v1','voice_video_disable_v1'].includes(String(c.type))
 }
 
+
+/** Opus is advertised only when the PCM path is live; until then this side reports bpcm only. */
+/** Caps burst after active (addendum r4 ruling c): the Worker owns the audio announcement timeline. */
+const CAPS_BURST_MS = [0, 500, 1500, 4000, 8000] as const
+/**
+ * r8 (addendum-heartbeat-shape-r2): silent BPCM heartbeat, the same rule on the three ends: `BPCM` magic, 4-byte rate,
+ * then 1..320 int16 samples (total 10..648 bytes, even length), all zero after the header. The page's own 10-byte heartbeat,
+ * Android's 328-byte and iOS's 648-byte silent frames all match. Heartbeats only count liveness; they never set the source.
+ */
+const BPCM_MAGIC_BYTES = [0x42, 0x50, 0x43, 0x4d] as const
+const isSilentBpcmHeartbeat = (d: Uint8Array): boolean => {
+  if (d.length < 10 || d.length > 8 + 2 * 320 || (d.length - 8) % 2 !== 0) return false
+  for (let i = 0; i < 4; i++) if (d[i] !== BPCM_MAGIC_BYTES[i]) return false
+  for (let i = 8; i < d.length; i++) if (d[i] !== 0) return false
+  return true
+}
+/** Local video capability value until the page hands its own over (page constant VOICE_LOCAL_VIDEO_CAPS = 2). */
+const VOICE_LOCAL_VIDEO_CAPS_WORKER = 2
+/** Video codec list until the page hands its own over (page constant VOICE_LOCAL_VIDEO_CODECS). */
+const VOICE_LOCAL_VIDEO_CODECS_WORKER: readonly string[] = ['bjp2']
+const CAPS_CODEC_LIMIT = 8
 
 const channels = ['voice', 'video'] as const
 const transportTimeout = 12_000
@@ -173,7 +198,27 @@ export class VoiceV4Session {
   /** Per-call entry pool for media frames only. Signalling still uses candidates(). */
   private readonly mediaEntryPool: VoiceEntryPool<NodeInfo>
   /** Read-only media counters for page diagnostics (M-1); no bridge / QA hooks. */
-  private readonly mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0 }
+  private readonly mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0, capsAccepted: 0, capsRejected: 0, bopuRx: 0, bopuRejected: 0, bopuNoPath: 0, pcmOk: 0, pcmDrop: 0, pullOk: 0, heartbeats: 0, heartbeatsWhileOpus: 0, sourceLateDrop: 0, sourceSwitch: 0 }
+  /** Peer audio list from its gated caps; null until the first valid caps arrives. */
+  private peerAudio: string[] | null = null
+  private audioMode: 'bopu' | 'bpcm' = 'bpcm'
+  /** The browser page opted in to the BOPU path. A native shell never does, so its caps stay bpcm. */
+  private opusOptIn = false
+  private opusModule: OpusWasmEmscriptenModule | null = null
+  private opusFailed = false
+  private audioPath: VoiceAudioPath | null = null
+  /** r8: the playback source, by the last non-heartbeat audio frame received (receive is not tied to the local send mode). */
+  private playSource: 'opus' | 'bpcm' | null = null
+  /** r8 addendum-2: CVC2 seq of the highest non-heartbeat audio frame; that frame's kind is playSource. */
+  private maxAudioSeq: number | null = null
+  private capsReplied = false
+  /** Created on first use: some harnesses build a session without the constructor. */
+  private capsTimers: ReturnType<typeof setTimeout>[] | undefined
+  /** r7: set once, when the call is both active and opted in to BOPU (the burst's start instant). */
+  private capsBurstStarted = false
+  /** r5: video caps the page hands over (written as given into this side's caps). */
+  private videoCaps: number = VOICE_LOCAL_VIDEO_CAPS_WORKER
+  private videoCodecs: string[] = [...VOICE_LOCAL_VIDEO_CODECS_WORKER]
 
   constructor(
     readonly cfg: VoiceCallV4Config,
@@ -352,7 +397,7 @@ export class VoiceV4Session {
     if (this.setupTimer) { clearTimeout(this.setupTimer); this.setupTimer = null }
     this.setupAbortCleanup?.()
     this.setupAbortCleanup = null
-    this.active = true
+    this.markActive()
     this.watchdog = setInterval(() => {
       const now = Date.now()
       if (now - this.lastRxAt >= 25_000 && now - this.lastTxOkAt >= 25_000) this.terminate('connection_lost')
@@ -790,11 +835,11 @@ export class VoiceV4Session {
     return within(scope.signal, () => this.seal(which, 2, data))
   }
 
-  private async seal(which: Kind, kind: number, data: Uint8Array): Promise<Uint8Array> {
+  private async seal(which: Kind, kind: number, data: Uint8Array, captureMs: number = Date.now()): Promise<Uint8Array> {
     const target = this.remote[which]
     if (target.seq >= 0xffffffff) throw new Error('v4_seq_exhausted')
     return sealVoiceV4Chunk({ sid:target.sid, key:target.key, wk:target.wk, kind, role:this.cfg.role === 'caller' ? 0 : 1,
-      seq:target.seq++, captureMs:Date.now(), frameId:0, data })
+      seq:target.seq++, captureMs, frameId:0, data })
   }
 
   private async sendTo(
@@ -874,6 +919,15 @@ export class VoiceV4Session {
           verifiedControlSeq=(control as {seq:number}).seq
         } else if (!pageControl(control,this.cfg.callId)) return
       }
+      if (opened.kind===2 && (control as {type?:unknown}|null)?.type===VOICE_CAPS_TYPE) {
+        const g=gateMediaCapsV1(control as Record<string,unknown>,{callId:this.cfg.callId,sessionId:this.cfg.sessionId,peer:this.cfg.peer,now:Date.now()})
+        if (!g.ok) { this.mediaStats.capsRejected+=1; return }
+        this.mediaStats.capsAccepted+=1
+        this.peerAudio=g.audio
+        // Reply once to the first valid peer caps (moved from the page, r4 ruling c).
+        if (this.opusOptIn && !this.capsReplied) { this.capsReplied = true; void this.announceCaps() }
+        this.negotiate()
+      }
       if (!this.ownsStream(own, stream) || (!this.active && verifiedControlSeq === null)) return
       if ((control as {type?:string}|null)?.type==='voice_channel_ready_v3') {
         if (!own.window.canAccept(opened.seq)) {
@@ -923,6 +977,18 @@ export class VoiceV4Session {
         this.terminate('authenticated_peer_end')
         return
       }
+      if (opened.kind===0 && isBopuMagic(opened.data)) {
+        this.receiveBopu(opened.captureMs, opened.seq, opened.data)
+        return
+      }
+      if (opened.kind===0) {
+        if (isSilentBpcmHeartbeat(opened.data)) {
+          this.mediaStats.heartbeats += 1
+          if (this.playSource==='opus') { this.mediaStats.heartbeatsWhileOpus += 1; return }
+        } else {
+          if (!this.admitAudio('bpcm', opened.seq)) return
+        }
+      }
       const payload=await aesEncryptV1(this.uiKey,opened.data)
       if (!this.ownsStream(own, stream)) return
       this.emit({type:'voice_frame_v1',callId:this.cfg.callId,sessionId:this.remote.voice.sid,seq:opened.seq,
@@ -933,6 +999,190 @@ export class VoiceV4Session {
       this.mediaStats.rxDecryptFail += 1
     }
   }
+  private localAudio(): string[] {
+    return this.opusReady() ? ['opus', 'bpcm'] : ['bpcm']
+  }
+  private opusReady(): boolean {
+    return this.opusOptIn && !this.opusFailed && this.opusModule !== null
+  }
+  /** Announces this side's own caps (locked r16 fields, from = local EOA). Best effort; the burst repeats it. */
+  private scheduleCapsBurst(): void {
+    this.capsTimers ??= []
+    for (const delay of CAPS_BURST_MS) this.capsTimers.push(setTimeout(() => { void this.announceCaps() }, delay))
+  }
+  private async announceCaps(): Promise<void> {
+    if (this.stopped || !this.active) return
+    const scope = budget(this.lifetime.signal, Date.now() + mediaFrameTimeout)
+    try {
+      const data = new TextEncoder().encode(JSON.stringify(this.ownCaps()))
+      const literal = await within(scope.signal, () => this.seal('voice', 2, data))
+      if (this.stopped || !scope.current()) return
+      await this.sendTo('voice', literal, scope, undefined, false)
+    } catch { /* best effort */ } finally {
+      scope.abort()
+      scope.release()
+    }
+  }
+  /** r7: the call is active. The caps burst starts when this and the Opus opt-in are both true (first time only). */
+  private markActive(): void {
+    this.active = true
+    this.maybeStartCapsBurst()
+  }
+  /** r7: the Opus opt-in. The caps burst starts when this and activation are both true (first time only). */
+  private markOptIn(): void {
+    this.opusOptIn = true
+    this.maybeStartCapsBurst()
+  }
+  /**
+   * r7: the burst (0, 500, 1500, 4000, 8000 ms) starts at the first instant where the call is active AND opted in,
+   * once per call. Native shells and other sessions (no opt-in) keep their traffic.
+   */
+  private maybeStartCapsBurst(): void {
+    if (this.capsBurstStarted || !this.active || !this.opusOptIn) return
+    this.capsBurstStarted = true
+    this.scheduleCapsBurst()
+  }
+  /**
+   * r7: the inline libopus module has loaded. If the caps burst had already started, the module came after it, so
+   * announce once more now (no second burst). Before the burst starts, the burst itself carries the announcement.
+   */
+  private onOpusModuleLoaded(M: OpusWasmEmscriptenModule): void {
+    this.opusModule = M
+    if (this.capsBurstStarted && this.active) void this.announceCaps()
+    this.negotiate()
+  }
+  /** Browser page opt-in: loads the inline libopus once, then advertises opus. */
+  enableOpusPath(callId: string, video: number, videoCodecs: readonly string[]): boolean {
+    if (this.stopped || callId !== this.cfg.callId) return false
+    if (!this.acceptVideoCaps(video, videoCodecs)) return false
+    if (this.opusOptIn) return true
+    this.markOptIn()
+    void loadOpusCodecModule().then((M) => {
+      if (this.stopped) return
+      this.onOpusModuleLoaded(M)
+    }).catch(() => {
+      if (!this.stopped) this.failOpus('opus_load')
+    })
+    return true
+  }
+  /** r5: the page hands over its video caps (value and codec list). Invalid input is refused and changes nothing. */
+  private acceptVideoCaps(video: number, videoCodecs: readonly string[]): boolean {
+    if (!Number.isSafeInteger(video) || video < 0) return false
+    if (!Array.isArray(videoCodecs) || videoCodecs.length > CAPS_CODEC_LIMIT) return false
+    if (!videoCodecs.every((c) => typeof c === 'string' && c.length > 0 && c.length <= 32)) return false
+    this.videoCaps = video
+    this.videoCodecs = [...videoCodecs]
+    return true
+  }
+  /** r5: page request (video on/off) to re-announce this side's caps now. Only for a browser call that opted in. */
+  setVoiceCaps(callId: string, video: number, videoCodecs: readonly string[]): boolean {
+    if (this.stopped || callId !== this.cfg.callId || !this.opusOptIn) return false
+    if (!this.acceptVideoCaps(video, videoCodecs)) return false
+    if (this.active) void this.announceCaps()
+    return true
+  }
+  /** Frame-boundary switch: BOPU only when both sides advertise opus and local wasm is ready. */
+  private negotiate(): void {
+    if (this.stopped) return
+    const mode = chooseAudioMode({ opusReady: this.opusReady(), audio: this.localAudio() }, this.peerAudio)
+    // r8: receive does not depend on the local send mode. The receive side exists as soon as local Opus is ready.
+    if (this.opusReady() && !this.audioPath && this.opusModule) {
+      try { this.audioPath = new VoiceAudioPath(this.opusModule) } catch { this.failOpus('opus_init'); return }
+    }
+    this.setAudioMode(mode === 'bopu' ? 'bopu' : 'bpcm')
+  }
+  private setAudioMode(mode: 'bopu' | 'bpcm'): void {
+    if (this.audioMode === mode) return
+    this.audioMode = mode
+    if (!this.stopped) this.emit({ type: 'voice_audio_mode_v1', callId: this.cfg.callId, mode } as unknown as VoiceFrame)
+  }
+  /** Local BOPU failure: back to bpcm and re-announce bpcm-only caps so the peer stops sending BOPU. */
+  private failOpus(_reason: string): void {
+    if (this.opusFailed) return
+    this.opusFailed = true
+    this.audioPath?.close()
+    this.audioPath = null
+    this.playSource = null
+    this.maxAudioSeq = null
+    this.setAudioMode('bpcm')
+    void this.announceCaps()
+  }
+  private receiveBopu(captureMs: number, seq: number, bytes: Uint8Array): void {
+    if (!this.audioPath) { this.mediaStats.bopuNoPath += 1; return }
+    if (!this.admitAudio('opus', seq)) return
+    try {
+      const r = this.audioPath.ingestFrame({ captureMs, seq }, bytes, Date.now())
+      this.mediaStats[r.ok ? 'bopuRx' : 'bopuRejected'] += 1
+    } catch { this.mediaStats.bopuRejected += 1 }
+  }
+  /**
+   * r8 addendum-2: the source is the kind of the non-heartbeat audio frame with the highest CVC2 seq (arrival order does
+   * not decide it). A frame of the other kind with a lower seq is a late frame from before the switch: dropped and
+   * counted, the source is unchanged. Same-kind frames go to their own path. Returns false when the frame is dropped.
+   */
+  private admitAudio(kind: 'opus' | 'bpcm', seq: number): boolean {
+    if (this.maxAudioSeq == null || seq > this.maxAudioSeq) {
+      this.maxAudioSeq = seq
+      this.setPlaySource(kind)
+      return true
+    }
+    if (kind === this.playSource || seq === this.maxAudioSeq) return true
+    this.mediaStats.sourceLateDrop += 1
+    return false
+  }
+  /**
+   * r8: the playback source follows the last non-heartbeat audio frame. Switching to BPCM clears the Opus buffer
+   * (the Opus playout stops handing out frames); switching to Opus starts from an empty buffer.
+   */
+  private setPlaySource(src: 'opus' | 'bpcm'): void {
+    if (this.playSource === src) return
+    this.playSource = src
+    this.mediaStats.sourceSwitch += 1
+    if (src === 'bpcm') { try { this.audioPath?.clear() } catch { /* closed */ } }
+  }
+  /** Page PCM for one 60 ms frame (48 kHz, 2880 samples). Sent only when negotiated as BOPU. */
+  async pcmFrame(frame: { callId: string; pcm: Int16Array }): Promise<boolean> {
+    if (this.stopped || !this.active || frame.callId !== this.cfg.callId || !this.audioPath || this.audioMode !== 'bopu') {
+      this.mediaStats.pcmDrop += 1
+      return false
+    }
+    const scope = budget(this.lifetime.signal, Date.now() + mediaFrameTimeout)
+    try {
+      const { tick, bytes } = this.audioPath.encode(frame.pcm, OPUS_SAMPLE_RATE_HZ, Date.now())
+      const literal = await within(scope.signal, () => this.seal('voice', 0, bytes, tick))
+      const ok = (await this.sendTo('voice', literal, scope, undefined, true)) === 'accepted'
+      this.mediaStats[ok ? 'pcmOk' : 'pcmDrop'] += 1
+      return ok
+    } catch (ex) {
+      this.mediaStats.pcmDrop += 1
+      const msg = (ex as Error)?.message ?? ''
+      if (msg !== 'voice_audio_bad_frame' && msg !== 'voice_audio_closed' && msg !== 'voice_operation_cancelled') this.failOpus(msg)
+      return false
+    } finally {
+      scope.abort()
+      scope.release()
+    }
+  }
+  /** One decoded 2880-sample frame when a playout slot is due at nowMs (page playout clock), else null. */
+  pullPcm(callId: string, nowMs: number): Int16Array | null {
+    if (this.stopped || callId !== this.cfg.callId || !this.audioPath || this.playSource !== 'opus') return null
+    try {
+      const pcm = this.audioPath.pull(nowMs)
+      if (pcm) this.mediaStats.pullOk += 1
+      return pcm
+    } catch (ex) {
+      this.failOpus((ex as Error)?.message ?? 'opus_pull')
+      return null
+    }
+  }
+  private ownCaps(): Record<string, unknown> {
+    return buildMediaCapsV1({ callId: this.cfg.callId, sessionId: this.cfg.sessionId, from: this.cfg.self,
+      at: Date.now(), audio: this.localAudio(), video: this.videoCaps, videoCodecs: this.videoCodecs })
+  }
+  /** Read-only negotiation state for diagnostics. */
+  negotiationState(): { audioMode: 'bopu' | 'bpcm'; peerAudio: string[] | null } {
+    return { audioMode: this.audioMode, peerAudio: this.peerAudio ? [...this.peerAudio] : null }
+  }
   async send(frame:Record<string,unknown>):Promise<boolean> {
     if (this.stopped || !this.active || frame.callId!==this.cfg.callId || typeof frame.payload!=='string') return false
     const sendStartedAt = Date.now()
@@ -940,9 +1190,18 @@ export class VoiceV4Session {
     let mediaScope: Budget | null = null
     const payload = frame.payload
     try {
-      const data = await within(scope.signal, () => aesDecryptV1(this.uiKey, payload))
+      let data = await within(scope.signal, () => aesDecryptV1(this.uiKey, payload))
       const which:Kind=frame.mediaKind==='video'?'video':'voice'
       let kind=which==='video'?1:0
+      if (which==='voice' && data[0]===123) {
+        try {
+          const page = JSON.parse(new TextDecoder().decode(data)) as Record<string, unknown>
+          if (page.type===VOICE_CAPS_TYPE && pageControl(page,this.cfg.callId)) {
+            // Caps content is built here: from = local EOA, audio list = local capability. Page fields are not used.
+            data = new TextEncoder().encode(JSON.stringify(this.ownCaps()))
+          }
+        } catch { /* binary audio */ }
+      }
       if (which==='voice' && data[0]===123) {
         try {if (pageControl(JSON.parse(new TextDecoder().decode(data)),this.cfg.callId)) kind=2} catch { /* binary audio */ }
       }
@@ -1018,6 +1277,12 @@ export class VoiceV4Session {
     if (this.stopped) return
     this.stopped=true
     this.lifetime.abort()
+    // Release the call's audio object and caps timers; late frames are refused (stopped / audioPath null).
+    for (const t of this.capsTimers ?? []) clearTimeout(t)
+    this.capsTimers = undefined
+    this.audioPath?.close()
+    this.audioPath = null
+    this.audioMode = 'bpcm'
     if (this.setupTimer) { clearTimeout(this.setupTimer); this.setupTimer = null }
     this.setupScope?.abort()
     this.setupScope?.release()

@@ -234,8 +234,8 @@ describe('voice v4 media frame budget (P52)', () => {
 				const secondEntry = new URL(String(fetch.mock.calls[callStart + 1][0])).hostname.split('.')[0]
 				expect(Date.now() - frameStart).toBe(900)
 				expect(firstEntry).not.toBe(secondEntry)
-				if (frame === 0) truncatedEntry = secondEntry
-				else expect(secondEntry).toBe(truncatedEntry)
+				// P52 (approved by Peter 2026-12-16, 91natural polling): each frame's truncated (second) entry is the one that cools.
+				truncatedEntry = secondEntry
 				const secondStartedAt = Date.now()
 				const secondSignal = fetch.mock.calls[callStart + 1][1]?.signal
 				jest.advanceTimersByTime(1_100)

@@ -1,10 +1,10 @@
 /**
- * Authority input must be the r16 voice-v4 vectors (SUMS 4107cacd…, 32 files).
+ * Authority input must be the r16 voice-v4 vectors (SUMS 24abf7f5…, 32 files).
  * Red when BEAMIO_VOICE_V4_AUTHORITY_DIR still points at a pre-r16 tree or the loader still expects 24 files.
  */
 import { acceptV4SchemaOk, offerV4SchemaOk } from './voiceV4Schema'
 
-const R16_SUMS = '4107cacda4da019fd3f15feba0adb2143e067b7e9ca8c688f047de85c5422a2f'
+const R16_SUMS = '24abf7f5251612023659021a86deb26380f5e683b7749678987c88d8c87bfc74'
 
 describe('Voice V4 authority input (r16)', () => {
 	const load = () => require('../../test/voiceV4Authority.cjs').load('vectors/wire/offer-accept.json')

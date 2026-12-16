@@ -7,6 +7,7 @@ import { nativeV4DialPayload, nativeV4HostRuntimeReady } from '@/services/native
 import { nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
 import { onShellPublicEoaChange, shellPublicEoaOrEmpty } from '@/services/nativeIdentityPublic'
 import type { V4Offer } from '@/services/voiceV4Schema'
+import { buildVoiceMediaCapsV1, parseVoiceMediaCapsV1 } from '@/services/voiceMediaCapsV1'
 import { resolveRecipientForSend, recordFirstPinFor, isHeldRouteCode, resolveTrustedRoute, decideTrustedRoute, refreshRecipient, sendWithFreshRoute, sendViaCachedRoute, sendWithPinnedRoute, type HeldKey, RECIPIENT_REFRESH_PERIOD_MS, RECIPIENT_ROUTE_RETRY_DELAYS_MS } from "@/utils/recipientPublicKey"
 import { chatHeldBannerText, chatHeldLabelText, callHeldText, sendFailedDetailText } from "@/services/recipientCopy"
 import { formatFingerprintForCompare, readStoredKeyFingerprint, storedKeyFingerprint } from "@/utils/pgpFingerprint"
@@ -129,10 +130,16 @@ import {
 	rememberPeerNativeWakeable,
 } from '@/services/beamioTagMailboxRefresh'
 import { startNetworkAwareLoop } from '@/services/chatNetworkGate'
+import { capsSenderFor, VOICE_LOCAL_VIDEO_CODECS, type CapsOwner } from '@/services/voiceCapsSender'
 import {
 	startWorkerVoiceListen,
 	stopWorkerVoiceListen,
 	sendWorkerVoiceFrame,
+	enableWorkerVoiceAudioPath,
+	sendWorkerVoiceCaps,
+	sendWorkerVoicePcm,
+	pullWorkerVoicePcm,
+	onVoiceAudioMode,
 	onVoiceFrame,
 	localChatLibraryCapable,
 	localChatMigrationState,
@@ -287,6 +294,8 @@ import {
 	startAndroidNativeMicCapture,
 	startVoiceCapture,
 	startVoiceMuteHeartbeat,
+	int16ToFloat32,
+	VOICE_OPUS_SAMPLE_RATE,
 	VoicePlaybackBuffer,
 	voiceCaptureConstraints,
 	voiceLevelFromPcmBytes,
@@ -2043,7 +2052,8 @@ const SOFT_VIDEO_MAX_IN_FLIGHT = 3
  * Control frames share the audio seq, and a late one is dropped by the reorder
  * buffer, so a single announcement was often lost.
  */
-const MEDIA_CAPS_BURST_MS = [0, 1500, 4000, 8000]
+// CONTRACT-V4 r16 §3A.4 (D2): 0 / 500 / 1500 / 4000 / 8000 ms after active.
+const MEDIA_CAPS_BURST_MS = [0, 500, 1500, 4000, 8000]
 
 /** Browser counterpart of the shells' `[VideoStats]` 2 s window. */
 function newSoftVideoStats() {
@@ -2521,12 +2531,66 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const announceMediaCapsRef = useRef<(reason: string) => void>(() => {})
 	/** callId whose connect announcement already went out. */
 	const mediaCapsAnnouncedCallRef = useRef('')
+	/** r5: who sends caps for one call (pending until the Worker answers the Opus opt-in). */
+	const capsOwnerRef = useRef<{ callId: string; owner: CapsOwner }>({ callId: '', owner: 'pending' })
+	const capsSenderNow = (): ReturnType<typeof capsSenderFor> => {
+		const offer = voiceCallOfferRef.current
+		const callId = offer?.callId || ''
+		const owner: CapsOwner = capsOwnerRef.current.callId && sameCallId(capsOwnerRef.current.callId, callId)
+			? capsOwnerRef.current.owner
+			: 'pending'
+		return capsSenderFor({ proto: offer?.proto, nativeWebView: isCashTreesNativeWebView(), owner })
+	}
 	const softVideoStatsRef = useRef(newSoftVideoStats())
 	const voiceCallStreamRef = useRef<MediaStream | null>(null)
 	/** Android: open mic while Telecom is still RINGING (MODE_RINGTONE). */
 	const androidIncomingMicPrewarmRef = useRef<MediaStream | null>(null)
 	const androidIncomingMicPrewarmSessionRef = useRef<string | null>(null)
 	const voicePlaybackRef = useRef<VoicePlaybackBuffer | null>(null)
+	/** r4: call audio mode reported by the Worker. 'bopu' switches the capture to PCM frames and the playout to a Worker pull. */
+	const voiceAudioModeRef = useRef<'bopu' | 'bpcm'>('bpcm')
+	const opusPlayoutRef = useRef<{ timer: number; busy: boolean } | null>(null)
+	/** r8: starts the Opus playout pull for a call that has opted in (the Worker answers empty while its source is BPCM). */
+	const opusPlayoutStartRef = useRef<((callId: string) => void) | null>(null)
+	useEffect(() => {
+		const stopPlayout = () => {
+			const current = opusPlayoutRef.current
+			if (current) window.clearInterval(current.timer)
+			opusPlayoutRef.current = null
+		}
+		const startPlayout = (eventCallId: string) => {
+			stopPlayout()
+			// Playout clock: pull due frames from the Worker (at most a few per tick) into the playback buffer.
+			const state: { timer: number; busy: boolean } = { timer: 0, busy: false }
+			state.timer = window.setInterval(() => {
+				if (state.busy || opusPlayoutRef.current !== state) return
+				state.busy = true
+				void (async () => {
+					try {
+						for (let i = 0; i < 4; i++) {
+							const pcm = await pullWorkerVoicePcm(eventCallId, Date.now())
+							if (!pcm || opusPlayoutRef.current !== state) break
+							voicePlaybackRef.current?.pushPcmSamples(int16ToFloat32(pcm), VOICE_OPUS_SAMPLE_RATE)
+						}
+					} finally {
+						state.busy = false
+					}
+				})()
+			}, 20)
+			opusPlayoutRef.current = state
+		}
+		opusPlayoutStartRef.current = startPlayout
+		const unsubscribe = onVoiceAudioMode(({ callId: eventCallId, mode }) => {
+			if (!sameCallId(eventCallId, voiceCallOfferRef.current?.callId)) return
+			voiceAudioModeRef.current = mode
+		})
+		return () => {
+			unsubscribe()
+			stopPlayout()
+			opusPlayoutStartRef.current = null
+			voiceAudioModeRef.current = 'bpcm'
+		}
+	}, [])
 	const voiceFrameSeqRef = useRef(0)
 	const voiceFrameSendFailuresRef = useRef(0)
 	const voiceReceiveSessionRef = useRef<string | null>(null)
@@ -3267,6 +3331,18 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				voiceReceiveSessionRef.current = receiveSessionId
 				resetVoiceRx()
 			}
+			// r4: browser capture opts the live V4 call into the BOPU path; the Worker negotiates and reports the mode.
+			voiceAudioModeRef.current = 'bpcm'
+			if (voiceCallOfferRef.current?.proto === 4) {
+				// r5: the Worker takes over the caps when it accepts the opt-in; a refusal keeps the page path.
+				const optInCallId = callId
+				capsOwnerRef.current = { callId: optInCallId, owner: 'pending' }
+				void enableWorkerVoiceAudioPath(optInCallId, VOICE_LOCAL_VIDEO_CAPS, [...VOICE_LOCAL_VIDEO_CODECS]).then((ok) => {
+					capsOwnerRef.current = { callId: optInCallId, owner: ok ? 'worker' : 'page' }
+					// r8: an opted-in call pulls Opus playout regardless of the send mode.
+					if (ok) opusPlayoutStartRef.current?.(optInCallId)
+				})
+			}
 			const stopCapture = await startVoiceCapture(
 				stream,
 				key,
@@ -3275,6 +3351,15 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				logMicDiag,
 				() => mediaEnded() || voiceCallMutedRef.current,
 				() => !mediaEnded() && isCallMediaActive(),
+				undefined,
+				{
+					isOn: () => voiceAudioModeRef.current === 'bopu',
+					onPcm: (pcm) => {
+						void sendWorkerVoicePcm(callId, pcm).then((sent) => {
+							if (sent) voiceLinkRef.current.lastTxOkAt = Date.now()
+						})
+					},
+				},
 			)
 			if (mediaEnded()) stopCapture()
 			else {
@@ -3887,13 +3972,21 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const localSessionId = voiceCallSessionRef.current?.trim() || ''
 		if (!callId || !localSessionId) return
 		if (offer?.proto === 4 && !isBrowserVoiceCallActive(callId, offer.sessionId)) return
-		const body = new TextEncoder().encode(JSON.stringify({
-			type: 'voice_media_caps_v1',
+		if (capsSenderNow() === 'worker') {
+			// r5: the Worker builds and seals the caps; the page only asks it to announce again.
+			void sendWorkerVoiceCaps(callId, VOICE_LOCAL_VIDEO_CAPS, [...VOICE_LOCAL_VIDEO_CODECS])
+			console.info('[voice-video] media caps refresh requested', reason)
+			return
+		}
+		if (capsSenderNow() === 'none') return
+		// Locked r16 fields only (addendum 8390c5e55013: no legacy `timestamp` on outgoing caps).
+		// The page has no Opus yet, so it reports only what it can receive now.
+		const body = new TextEncoder().encode(JSON.stringify(buildVoiceMediaCapsV1({
 			callId,
 			sessionId: localSessionId,
+			at: Date.now(),
 			video: VOICE_LOCAL_VIDEO_CAPS,
-			timestamp: Date.now(),
-		}))
+		})))
 		void sendSoftVoiceUplink(body)
 		console.info('[voice-video] media caps sent', reason)
 	}
@@ -3904,6 +3997,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const offer = voiceCallOfferRef.current
 		const callId = offer?.callId || ''
 		if (!callId) return
+		// r5: in a V4 browser call the Worker runs its own burst after activation; the page does not burst.
+		if (capsSenderNow() === 'worker') return
 		if (offer?.proto === 4 && !isCashTreesNativeWebView()) {
 			const burstToken = voiceStartTokenRef.current
 			const sessionId = offer.sessionId
@@ -3994,7 +4089,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				}))
 				void sendSoftVoiceUplink(body)
 				// The enable above can be dropped like any late control frame.
-				announceMediaCapsRef.current('video-on')
+				if (capsSenderNow() === 'worker') sendMediaCapsRef.current('video-on')
+				else announceMediaCapsRef.current('video-on')
 			}
 			const canvas = document.createElement('canvas')
 			const ctx = canvas.getContext('2d')
@@ -6075,13 +6171,20 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					return
 				}
 				if (control?.type === 'voice_media_caps_v1') {
-					const video = Number((control as { video?: unknown }).video || 0)
+					// Addendum 8390c5e55013: `at` first, legacy `timestamp` only if absent, `audio` key rejected.
+					const capsParsed = parseVoiceMediaCapsV1(control as Record<string, unknown>)
+					if (!capsParsed.ok) {
+						console.info('[voice-video] media caps rejected', capsParsed.reason)
+						return
+					}
+					const video = capsParsed.video
 					if (video > 0) {
 						const first = peerVideoCapsRef.current === 0
 						peerVideoCapsRef.current = video
 						console.info('[voice-video] peer media caps', video)
 						// Reply once so both sides know even if our first announcement was lost.
-						if (first) sendMediaCapsRef.current('reply')
+						// r5: a V4 browser call's Worker replies to the first valid peer caps itself.
+						if (first && capsSenderNow() === 'page') sendMediaCapsRef.current('reply')
 					}
 					return
 				}

@@ -1380,6 +1380,28 @@ export class GossipCore {
 		return null
 	}
 
+	/** r4: opt the live V4 call into the BOPU path (browser page only). r5: carries the page's video caps. */
+	enableVoiceAudioPath(callId: string, video: number, videoCodecs: readonly string[]): boolean {
+		return !!this.voiceV4 && this.voiceV4.cfg.callId === callId && this.voiceV4.enableOpusPath(callId, video, videoCodecs)
+	}
+
+	/** r5: page asks the Worker to re-announce caps now (video on/off). Refused unless the call opted in. */
+	setVoiceCaps(callId: string, video: number, videoCodecs: readonly string[]): boolean {
+		return !!this.voiceV4 && this.voiceV4.cfg.callId === callId && this.voiceV4.setVoiceCaps(callId, video, videoCodecs)
+	}
+
+	/** r4: page PCM for BOPU encoding; false when the call is not on BOPU or not live. r5: no page tick. */
+	async sendVoicePcm(callId: string, pcm: Int16Array): Promise<boolean> {
+		if (!this.voiceV4 || this.voiceV4.cfg.callId !== callId) return false
+		return this.voiceV4.pcmFrame({ callId, pcm })
+	}
+
+	/** r4: page playout clock pull; null when no decoded frame is due. */
+	pullVoicePcm(callId: string, nowMs: number): Int16Array | null {
+		if (!this.voiceV4 || this.voiceV4.cfg.callId !== callId) return null
+		return this.voiceV4.pullPcm(callId, nowMs)
+	}
+
 	async sendVoiceFrame(_routerArmoredPublicKey: string, frame: Record<string, unknown>): Promise<boolean> {
 		if (this.voiceV4 && frame.callId === this.voiceV4.cfg.callId) return this.voiceV4.send(frame)
 		const candidate = frame as Partial<VoiceFrame> & { targetSessionId?: string; mediaKind?: string }

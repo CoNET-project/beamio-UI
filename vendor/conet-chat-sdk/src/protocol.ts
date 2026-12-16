@@ -387,6 +387,36 @@ export interface OwnMailboxCommandCommand {
 	reqId: number
 	command: Record<string, unknown>
 }
+/** r4 internal (page to Worker, not a shell bridge): opt the call in to the BOPU audio path. r5: carries the page's video caps, which the Worker writes as given. */
+export interface VoiceAudioPathCommand {
+	type: 'voiceAudioPath'
+	reqId: number
+	callId: string
+	video: number
+	videoCodecs: string[]
+}
+/** r5 internal (page to Worker): the page asks the Worker to re-announce caps now (video on/off). The Worker is the only caps sender in a V4 browser call. */
+export interface VoiceCapsCommand {
+	type: 'voiceCaps'
+	reqId: number
+	callId: string
+	video: number
+	videoCodecs: string[]
+}
+/** r4 internal: one 60 ms page PCM frame (48 kHz, 2880 Int16 samples) for BOPU encoding in the Worker. r5: no page tick; the Worker takes the tick from its own clock. */
+export interface VoicePcmCommand {
+	type: 'voicePcm'
+	reqId: number
+	callId: string
+	pcm: Int16Array
+}
+/** r4 internal: page playout clock asks for one decoded PCM frame when a slot is due. */
+export interface VoicePullCommand {
+	type: 'voicePull'
+	reqId: number
+	callId: string
+	nowMs: number
+}
 export interface VoiceFrameCommand {
 	type: 'voiceFrame'
 	reqId: number
@@ -467,6 +497,10 @@ export type ChatDaemonCommand =
 	| MailboxCommandCommand
 	| OwnMailboxCommandCommand
 	| VoiceFrameCommand
+	| VoiceAudioPathCommand
+	| VoiceCapsCommand
+	| VoicePcmCommand
+	| VoicePullCommand
 	| VoiceListenCommand
 	| VoiceOfferCommand
 	| VoiceUnlistenCommand
@@ -809,6 +843,35 @@ export const COMMAND_PRIVACY: Record<ChatDaemonCommandType, CommandPrivacy> = {
 			'Peer channel relay: channel locator + MAC + opaque chunk (v3; no v1 fallback). Entry: rotating pool, never a relay or a mailbox.',
 		rules: [18, 20, 22, 23],
 		gap: 'Native: delegated to the native voice module.',
+	},
+	voiceAudioPath: {
+		walletSignature: [],
+		viaEntry: false,
+		nodeSees: 'Nothing. Local page-to-Worker call only; opts a live V4 call into the BOPU audio path.',
+		rules: [],
+		gap: 'Browser Worker only. Native shells never send it.',
+	},
+	voiceCaps: {
+		walletSignature: [],
+		viaEntry: false,
+		nodeSees: 'Nothing. Local page-to-Worker call; the Worker then sends its own voice_media_caps_v1 through the normal voice channel.',
+		rules: [],
+		gap: 'Browser Worker only. Native shells never send it.',
+	},
+	voicePcm: {
+		walletSignature: [],
+		viaEntry: true,
+		nodeSees:
+			'Peer channel relay: the same sealed media chunk as voiceFrame, carrying one BOPU container (audio time = captureMs). Entry: rotating pool.',
+		rules: [18, 20, 22, 23],
+		gap: 'Local page-to-Worker call carries decoded PCM; encoding happens in the Worker. Browser Worker only.',
+	},
+	voicePull: {
+		walletSignature: [],
+		viaEntry: false,
+		nodeSees: 'Nothing. Local Worker-to-page playout pull of decoded PCM.',
+		rules: [],
+		gap: 'Browser Worker only.',
 	},
 	voiceListen: {
 		walletSignature: ['recipientLayer'],

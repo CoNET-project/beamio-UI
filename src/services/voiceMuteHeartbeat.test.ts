@@ -168,6 +168,8 @@ describe('B6 §16 end-to-end peer VoiceV4Session + link watchdog during 30 s mut
 		calleeSession.active = false
 		calleeSession.lastRxAt = t0
 		calleeSession.lastTxOkAt = t0
+		// r8: the receive path counts heartbeats and source changes; the hand-built fixture must carry the same counters.
+		calleeSession.mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0, capsAccepted: 0, capsRejected: 0, bopuRx: 0, bopuRejected: 0, bopuNoPath: 0, pcmOk: 0, pcmDrop: 0, pullOk: 0, heartbeats: 0, heartbeatsWhileOpus: 0, sourceLateDrop: 0, sourceSwitch: 0 }
 		calleeSession.readySeen = new Set(['voice', 'video'])
 		calleeSession.emit = calleeEmit
 		calleeSession.emitTerminal = calleeTerminal
@@ -322,6 +324,8 @@ describe('QRV D9–D11 watchdog lastRxAt isolation on replay, invalid announce, 
 		calleeSession.active = false
 		calleeSession.lastRxAt = t0
 		calleeSession.lastTxOkAt = t0
+		// r8: the receive path counts heartbeats and source changes; the hand-built fixture must carry the same counters.
+		calleeSession.mediaStats = { rxDecryptFail: 0, rxReplayDrop: 0, txOk: 0, txFail: 0, txRetry: 0, capsAccepted: 0, capsRejected: 0, bopuRx: 0, bopuRejected: 0, bopuNoPath: 0, pcmOk: 0, pcmDrop: 0, pullOk: 0, heartbeats: 0, heartbeatsWhileOpus: 0, sourceLateDrop: 0, sourceSwitch: 0 }
 		calleeSession.readySeen = new Set(['voice', 'video'])
 		calleeSession.announcedSeq = 0
 		calleeSession.remoteLabel = { voice: 'RELAY-C', video: 'RELAY-D' }

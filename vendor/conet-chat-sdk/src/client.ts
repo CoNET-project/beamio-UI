@@ -430,6 +430,30 @@ class BeamioChatClientImpl implements BeamioChatClient {
 		return !!r?.sent
 	}
 
+	/** r4 internal: opt the call in to the BOPU audio path (browser page only). */
+	async enableVoiceAudioPath(callId: string, video: number, videoCodecs: string[]): Promise<boolean> {
+		const r = await this.request<{ enabled: boolean }>({ type: 'voiceAudioPath', reqId: 0, callId, video, videoCodecs })
+		return !!r?.enabled
+	}
+
+	/** r5 internal: page asks the Worker to re-announce its caps now (video on/off). */
+	async sendVoiceCaps(callId: string, video: number, videoCodecs: string[]): Promise<boolean> {
+		const r = await this.request<{ sent: boolean }>({ type: 'voiceCaps', reqId: 0, callId, video, videoCodecs })
+		return !!r?.sent
+	}
+
+	/** r4 internal: one 60 ms page PCM frame (48 kHz, 2880 samples) for BOPU encoding in the Worker. */
+	async sendVoicePcm(callId: string, pcm: Int16Array): Promise<boolean> {
+		const r = await this.request<{ sent: boolean }>({ type: 'voicePcm', reqId: 0, callId, pcm })
+		return !!r?.sent
+	}
+
+	/** r4 internal: playout clock pull of one decoded PCM frame, or null when none is due. */
+	async pullVoicePcm(callId: string, nowMs: number): Promise<Int16Array | null> {
+		const r = await this.request<{ pcm: Int16Array | null }>({ type: 'voicePull', reqId: 0, callId, nowMs })
+		return r?.pcm ?? null
+	}
+
 	async startVoiceListen(sessionId: string, call?: VoiceCallV3Config | VoiceCallV4Config): Promise<boolean> {
 		// Two relay handshakes (12 s each, a retry on another relay) can run past 25 s.
 		const r = await this.request<{ started: boolean }>({ type: 'voiceListen', reqId: 0, sessionId, call }, call && 'v' in call ? 70_000 : 45_000)

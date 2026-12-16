@@ -518,6 +518,14 @@ export interface BeamioChatClient {
 	): Promise<boolean>
 	postOwnMailboxCommand(command: Record<string, unknown>): Promise<boolean>
 	sendVoiceFrame(routerArmoredPublicKey: string, frame: Record<string, unknown>): Promise<boolean>
+	/** r4 internal (browser Worker): opt a live V4 call into the BOPU audio path. */
+	enableVoiceAudioPath?(callId: string, video: number, videoCodecs: string[]): Promise<boolean>
+	/** r5 internal: page asks the Worker to re-announce its caps now. The Worker is the only caps sender in a V4 browser call. */
+	sendVoiceCaps?(callId: string, video: number, videoCodecs: string[]): Promise<boolean>
+	/** r4 internal: one 60 ms page PCM frame (48 kHz, 2880 samples) for BOPU encoding in the Worker. r5: no page tick. */
+	sendVoicePcm?(callId: string, pcm: Int16Array): Promise<boolean>
+	/** r4 internal: playout clock pull of one decoded PCM frame, or null. */
+	pullVoicePcm?(callId: string, nowMs: number): Promise<Int16Array | null>
 	/**
 	 * Voice protocol v3: open this side's paid voice + video channels. With
 	 * `call` a new call starts; without it the same call's channels reopen.

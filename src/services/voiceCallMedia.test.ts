@@ -143,7 +143,7 @@ describe('active send gating (capture, mute heartbeat, media caps)', () => {
 		stop()
 	})
 
-	it('starts [0, 1500, 4000, 8000] caps burst only when real active arrives and cancels on expired token', () => {
+	it('starts [0, 500, 1500, 4000, 8000] caps burst only when real active arrives and cancels on expired token', () => {
 		jest.useFakeTimers()
 		const eoa = '0x' + 'a'.repeat(40)
 		const callId = 'c'.repeat(32)
@@ -155,7 +155,7 @@ describe('active send gating (capture, mute heartbeat, media caps)', () => {
 		let live = true
 		const sentAt: number[] = []
 		const cancel = scheduleCapsBurstOnActive({
-			burstMs: [0, 1500, 4000, 8000],
+			burstMs: [0, 500, 1500, 4000, 8000],
 			isTokenValid: () => token === 1 && live,
 			isActive: () => isBrowserVoiceCallActive(callId, sessionId),
 			subscribe: subscribeBrowserVoiceCall,
@@ -166,15 +166,17 @@ describe('active send gating (capture, mute heartbeat, media caps)', () => {
 			expect(sentAt).toEqual([])
 			acceptBrowserVoiceActive({ eoa, callId, sessionId, generation: gen })
 			expect(sentAt).toEqual([0])
-			jest.advanceTimersByTime(1500)
-			expect(sentAt).toEqual([0, 1500])
+			jest.advanceTimersByTime(500)
+			expect(sentAt).toEqual([0, 500])
+			jest.advanceTimersByTime(1000)
+			expect(sentAt).toEqual([0, 500, 1500])
 			// Duplicate active must not re-fire
 			acceptBrowserVoiceActive({ eoa, callId, sessionId, generation: gen })
-			expect(sentAt).toEqual([0, 1500])
+			expect(sentAt).toEqual([0, 500, 1500])
 			// Expiring token blocks 4000 and 8000
 			token = 2
 			jest.advanceTimersByTime(10000)
-			expect(sentAt).toEqual([0, 1500])
+			expect(sentAt).toEqual([0, 500, 1500])
 		} finally {
 			cancel()
 			finishBrowserVoiceCall(lease, { cause: 'local_hangup', notifyPeer: false })

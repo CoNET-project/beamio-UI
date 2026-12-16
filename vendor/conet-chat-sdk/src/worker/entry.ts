@@ -491,6 +491,30 @@ async function handle(cmd: WorkerInbound): Promise<void> {
 			}
 			return
 		}
+		case 'voiceAudioPath': {
+			const enabled = gossip ? gossip.enableVoiceAudioPath(cmd.callId, cmd.video, cmd.videoCodecs) : false
+			post({ type: 'ack', reqId: cmd.reqId, ok: true, result: { enabled } })
+			return
+		}
+		case 'voiceCaps': {
+			const sent = gossip ? gossip.setVoiceCaps(cmd.callId, cmd.video, cmd.videoCodecs) : false
+			post({ type: 'ack', reqId: cmd.reqId, ok: true, result: { sent } })
+			return
+		}
+		case 'voicePcm': {
+			try {
+				const sent = gossip ? await gossip.sendVoicePcm(cmd.callId, cmd.pcm) : false
+				post({ type: 'ack', reqId: cmd.reqId, ok: true, result: { sent } })
+			} catch (ex) {
+				post({ type: 'ack', reqId: cmd.reqId, ok: false, error: (ex as Error)?.message ?? String(ex) })
+			}
+			return
+		}
+		case 'voicePull': {
+			const pcm = gossip ? gossip.pullVoicePcm(cmd.callId, cmd.nowMs) : null
+			post({ type: 'ack', reqId: cmd.reqId, ok: true, result: { pcm } })
+			return
+		}
 		case 'voiceListen': {
 			try {
 				const ok = await gossip!.startVoiceListen(cmd.sessionId, cmd.call)

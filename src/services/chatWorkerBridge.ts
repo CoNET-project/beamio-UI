@@ -396,6 +396,13 @@ let voiceRelayOpenSessionId = ''
  */
 const historyBufferListeners = new Set<(batch: HistoryBufferEvent, boundEoa: string) => void>()
 const voiceFrameListeners = new Set<(frame: VoiceFrame) => void>()
+/** r4: the Worker tells the page which audio mode the call uses (frame-boundary switch). */
+export type VoiceAudioModeEvent = { callId: string; mode: 'bopu' | 'bpcm' }
+const voiceAudioModeListeners = new Set<(event: VoiceAudioModeEvent) => void>()
+export const onVoiceAudioMode = (cb: (event: VoiceAudioModeEvent) => void): (() => void) => {
+	voiceAudioModeListeners.add(cb)
+	return () => voiceAudioModeListeners.delete(cb)
+}
 const voiceGapListeners = new Set<(event: VoiceGapEvent) => void>()
 const voiceConflictListeners = new Set<(event: VoiceConflictEvent) => void>()
 const groupInboundListeners = new Set<(event: GroupInboundEvent) => void>()
@@ -1172,6 +1179,14 @@ const startWorkerGossipListenInternal = async (p: StartWorkerGossipParams): Prom
 		if (activeClient === client && event.eoa === activeClientEoa) acceptBrowserVoiceActive(event)
 	}))
 	unsubs.push(client.on('voiceFrame', (frame) => {
+		const raw = frame as unknown as { type?: string; callId?: string; mode?: string }
+		if (raw.type === 'voice_audio_mode_v1') {
+			const mode = raw.mode === 'bopu' ? 'bopu' : 'bpcm'
+			for (const cb of voiceAudioModeListeners) {
+				try { cb({ callId: String(raw.callId || ''), mode }) } catch { /* isolate voice UI listeners */ }
+			}
+			return
+		}
 		for (const cb of voiceFrameListeners) {
 			try { cb(frame) } catch { /* isolate voice UI listeners */ }
 		}
@@ -1493,6 +1508,46 @@ export const stopWorkerVoiceListen = async (sessionId: string, notifyPeer=true):
 		return await activeClient.stopVoiceListen(sessionId,notifyPeer)
 	} catch {
 		return false
+	}
+}
+
+/** r4: opt the live call into the BOPU path. r5: also hands the page's video caps to the Worker, which writes them as given. Returns false when no live browser call matches (the page then keeps the caps itself). */
+export const enableWorkerVoiceAudioPath = async (callId: string, video: number, videoCodecs: string[]): Promise<boolean> => {
+	if (!activeClient) return false
+	try {
+		return (await activeClient.enableVoiceAudioPath?.(callId, video, videoCodecs)) === true
+	} catch {
+		return false
+	}
+}
+
+/** r5: the page asks the Worker to re-announce its caps now (video on/off). The page does not seal caps in a V4 browser call. */
+export const sendWorkerVoiceCaps = async (callId: string, video: number, videoCodecs: string[]): Promise<boolean> => {
+	if (!activeClient) return false
+	try {
+		return (await activeClient.sendVoiceCaps?.(callId, video, videoCodecs)) === true
+	} catch {
+		return false
+	}
+}
+
+/** r4: one 60 ms PCM frame from the page capture (48 kHz, 2880 samples). r5: no page tick. */
+export const sendWorkerVoicePcm = async (callId: string, pcm: Int16Array): Promise<boolean> => {
+	if (!activeClient) return false
+	try {
+		return (await activeClient.sendVoicePcm?.(callId, pcm)) === true
+	} catch {
+		return false
+	}
+}
+
+/** r4: playout clock pull of one decoded PCM frame. */
+export const pullWorkerVoicePcm = async (callId: string, nowMs: number): Promise<Int16Array | null> => {
+	if (!activeClient) return null
+	try {
+		return (await activeClient.pullVoicePcm?.(callId, nowMs)) ?? null
+	} catch {
+		return null
 	}
 }
 

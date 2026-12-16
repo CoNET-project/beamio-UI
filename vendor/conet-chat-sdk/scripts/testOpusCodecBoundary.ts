@@ -1,26 +1,17 @@
 /**
- * libopus WASM boundary vectors (48 kHz / VOIP / 60 ms / CBR / FEC).
- * Loads public/vendor/libopus artifacts under Node via Jest.
+ * libopus 1.6.1 boundary checks on the inline SDK module (converted from the former jest test).
+ * Run: npx tsx scripts/testOpusCodecBoundary.ts
  */
-import { createHash } from 'crypto'
-import {
-	OPUS_APPLICATION_VOIP,
-	OPUS_BOUNDARY_FIRST_960_SHA256,
-	OPUS_BOUNDARY_FRAME_COUNT,
-	OPUS_BOUNDARY_FRAME_SAMPLES,
-	OPUS_CBR_PACKET_BYTES,
-	OPUS_FRAME_SAMPLES,
-	OPUS_MAX_PACKET_BYTES,
-	OPUS_PACKET_LOSS_PERC,
-	OPUS_SAMPLE_RATE_HZ,
-	OpusWasmDecoder,
-	OpusWasmEncoder,
-	clampOpusBitrateBps,
-	concatenatePacketsLengthPrefixed,
-	loadOpusWasmModule,
-	makeOpusBoundaryPcm,
-} from './index'
-import type { OpusWasmEmscriptenModule } from './opusWasmModule'
+import { createHash } from 'node:crypto'
+import { describe, beforeAll, it, expect, run as runSpecs } from './miniSpec.ts'
+import { OpusEncoder as OpusWasmEncoder, OpusDecoder as OpusWasmDecoder, loadOpusCodecModule, clampOpusBitrateBps, concatenatePacketsLengthPrefixed, OPUS_APPLICATION_VOIP, OPUS_SAMPLE_RATE_HZ, OPUS_FRAME_SAMPLES, OPUS_MAX_PACKET_BYTES, OPUS_PACKET_LOSS_PERC, OPUS_CBR_PACKET_BYTES, type OpusWasmEmscriptenModule } from '../src/opus/opusCodec.ts'
+import { OPUS_BOUNDARY_FRAME_COUNT, OPUS_BOUNDARY_FRAME_SAMPLES, OPUS_BOUNDARY_FIRST_960_SHA256, makeOpusBoundaryPcm } from './opusBoundarySignal.ts'
+
+/** Node harness: CJS glue plus wasm bytes read from the same public asset directory. */
+// Inline SDK module: bytes come from the generated base64 wasm, no asset directory and no fetch.
+export function loadNodeOpusModule(): Promise<OpusWasmEmscriptenModule> {
+	return loadOpusCodecModule()
+}
 
 const PACKETS_24K_SHA256 =
 	'524f001cf9bd1b7708e3c19b426e6dd6e3c5dfb0be5af0f5f701a5915d068b76'
@@ -36,14 +27,13 @@ function sha256First960(pcm: Int16Array): string {
 	return sha256Hex(buf)
 }
 
-jest.setTimeout(180_000)
 
 describe('opusWasm (libopus 1.6.1 fixed_point)', () => {
 	let Module: OpusWasmEmscriptenModule
 	let pcm: Int16Array
 
 	beforeAll(async () => {
-		Module = await loadOpusWasmModule({ forceReload: true })
+		Module = await loadNodeOpusModule()
 		pcm = makeOpusBoundaryPcm()
 	})
 
@@ -164,3 +154,5 @@ describe('opusWasm (libopus 1.6.1 fixed_point)', () => {
 		}
 	})
 })
+
+await runSpecs()

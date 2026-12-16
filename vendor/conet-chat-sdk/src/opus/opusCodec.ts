@@ -1,10 +1,10 @@
 /**
- * Lazy-loaded libopus 1.6.1 WASM encode/decode wrapper (VOIP / 48 kHz / mono / 60 ms).
- * Does not wire into the call path; caps / BOPU are a later segment.
+ * libopus 1.6.1 fixed-point codec for the voice path (VOIP / 48 kHz / mono / 60 ms).
+ * The wasm bytes are inline (generated module), instantiated once, never fetched.
+ * Encoder/Decoder logic carried over from the retired src/utils/opusWasm loader.
  */
-
-import { createRequire } from 'module'
-import path from 'path'
+import createOpusModule from './opusWasmGlue.js'
+import { OPUS_WASM_B64, OPUS_WASM_SHA256 } from './opusWasmInline.js'
 
 export const OPUS_APPLICATION_VOIP = 2048
 export const OPUS_SAMPLE_RATE_HZ = 48000
@@ -19,13 +19,6 @@ export const OPUS_COMPLEXITY = 5
 export const OPUS_PACKET_LOSS_PERC = 10
 export const OPUS_INBAND_FEC = true
 export const OPUS_CBR = true
-
-/** Expected CBR packet sizes (60 ms) for locked bitrates. */
-export const OPUS_CBR_PACKET_BYTES: Readonly<Record<number, number>> = {
-	16000: 120,
-	20000: 150,
-	24000: 180,
-}
 
 export type OpusWasmEmscriptenModule = {
 	HEAP8: Int8Array
@@ -43,18 +36,9 @@ export type OpusWasmEmscriptenModule = {
 	_opus_wasm_encode: (enc: number, pcm: number, frame: number, out: number, max: number) => number
 	_opus_wasm_decoder_create: (sr: number, ch: number, errPtr: number) => number
 	_opus_wasm_decoder_destroy: (dec: number) => void
-	_opus_wasm_decode: (
-		dec: number,
-		data: number,
-		len: number,
-		pcm: number,
-		frame: number,
-		decodeFec: number,
-	) => number
+	_opus_wasm_decode: (dec: number, data: number, len: number, pcm: number, frame: number, decodeFec: number) => number
 	_opus_wasm_packet_get_nb_samples: (data: number, len: number, sr: number) => number
 }
-
-export type CreateOpusModuleFn = (arg?: Record<string, unknown>) => Promise<OpusWasmEmscriptenModule>
 
 export function clampOpusBitrateBps(bitrateBps: number): number {
 	if (!Number.isFinite(bitrateBps)) return OPUS_BITRATE_DEFAULT_BPS
@@ -64,60 +48,42 @@ export function clampOpusBitrateBps(bitrateBps: number): number {
 	return n
 }
 
-/** True for Node / Jest (jsdom still has window). */
-function loadOpusFromFilesystem(): boolean {
-	if (typeof process === 'undefined' || !process.versions?.node) return false
-	if (process.env.JEST_WORKER_ID) return true
-	return typeof window === 'undefined'
+/** Decodes the inline base64 wasm into bytes (no network). */
+export function decodeInlineOpusWasm(): Uint8Array {
+	const bin = atob(OPUS_WASM_B64)
+	const out = new Uint8Array(bin.length)
+	for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+	return out
 }
 
-/** Directory that holds opus_wasm.{mjs,wasm} for the current runtime. */
-export function resolveOpusWasmAssetDir(): string {
-	if (loadOpusFromFilesystem()) {
-		return path.join(process.cwd(), 'public', 'vendor', 'libopus')
-	}
-	const pub = (typeof process !== 'undefined' && process.env && process.env.PUBLIC_URL) || ''
-	const trimmed = String(pub).replace(/\/$/, '')
-	return `${trimmed}/vendor/libopus`
-}
+let loading: Promise<OpusWasmEmscriptenModule> | null = null
 
-let loadPromise: Promise<OpusWasmEmscriptenModule> | null = null
-
-export async function loadOpusWasmModule(
-	opts?: { assetDir?: string; forceReload?: boolean },
-): Promise<OpusWasmEmscriptenModule> {
-	if (loadPromise && !opts?.forceReload) return loadPromise
-	const assetDir = opts?.assetDir ?? resolveOpusWasmAssetDir()
-	const fromFs = loadOpusFromFilesystem()
-	loadPromise = (async () => {
-		let create: CreateOpusModuleFn
-		if (fromFs) {
-			// Jest CJS cannot dynamic-import ESM; load the CJS glue (same wasm).
-			const req = createRequire(path.join(process.cwd(), 'package.json'))
-			create = req(path.join(assetDir, 'opus_wasm.js')) as CreateOpusModuleFn
-		} else {
-			const href = `${assetDir}/opus_wasm.mjs`
-			const mod = await import(/* webpackIgnore: true */ href)
-			create = (mod.default || mod) as CreateOpusModuleFn
-		}
-		return create({
-			locateFile: (file: string) => {
-				if (fromFs) return path.join(assetDir, file)
-				return `${assetDir}/${file}`
-			},
-		})
-	})().catch((err) => {
-		loadPromise = null
-		throw err
+/** r5: instantiates the libopus glue from the given bytes only. The glue is always handed bytes, so it never fetches a .wasm. */
+export function loadOpusCodecModuleFrom(wasmBinary: Uint8Array): Promise<OpusWasmEmscriptenModule> {
+	return (createOpusModule as unknown as (a: Record<string, unknown>) => Promise<OpusWasmEmscriptenModule>)({
+		wasmBinary,
+		locateFile: (file: string) => file,
 	})
-	return loadPromise
 }
+
+/** Instantiates the libopus module once from the inline wasm bytes. */
+export function loadOpusCodecModule(): Promise<OpusWasmEmscriptenModule> {
+	if (!loading) {
+		loading = loadOpusCodecModuleFrom(decodeInlineOpusWasm()).catch((err) => {
+			loading = null
+			throw err
+		})
+	}
+	return loading
+}
+
+export { OPUS_WASM_SHA256 }
 
 function readI32(Module: OpusWasmEmscriptenModule, ptr: number): number {
 	return Module.HEAP32[ptr >> 2]
 }
 
-export class OpusWasmEncoder {
+export class OpusEncoder {
 	private readonly Module: OpusWasmEmscriptenModule
 	private enc: number
 	readonly bitrateBps: number
@@ -128,22 +94,11 @@ export class OpusWasmEncoder {
 		this.bitrateBps = bitrateBps
 	}
 
-	/**
-	 * Create a VOIP encoder with locked CBR / complexity / FEC / packet-loss settings.
-	 * Bitrate is clamped to 16–24 kbps (default 20 kbps).
-	 */
-	static create(
-		Module: OpusWasmEmscriptenModule,
-		bitrateBps: number = OPUS_BITRATE_DEFAULT_BPS,
-	): OpusWasmEncoder {
+	/** VOIP encoder with locked CBR / complexity / FEC / packet-loss. Bitrate clamped to 16–24 kbps. */
+	static create(Module: OpusWasmEmscriptenModule, bitrateBps: number = OPUS_BITRATE_DEFAULT_BPS): OpusEncoder {
 		const bps = clampOpusBitrateBps(bitrateBps)
 		const errPtr = Module._malloc(4)
-		const enc = Module._opus_wasm_encoder_create(
-			OPUS_SAMPLE_RATE_HZ,
-			OPUS_CHANNELS,
-			OPUS_APPLICATION_VOIP,
-			errPtr,
-		)
+		const enc = Module._opus_wasm_encoder_create(OPUS_SAMPLE_RATE_HZ, OPUS_CHANNELS, OPUS_APPLICATION_VOIP, errPtr)
 		const err = readI32(Module, errPtr)
 		Module._free(errPtr)
 		if (!enc || err !== 0) throw new Error(`opus encoder create failed (${err})`)
@@ -162,18 +117,12 @@ export class OpusWasmEncoder {
 			Module._opus_wasm_encoder_destroy(enc)
 			throw new Error(`opus set_packet_loss_perc failed (${r})`)
 		}
-		return new OpusWasmEncoder(Module, enc, bps)
+		return new OpusEncoder(Module, enc, bps)
 	}
 
-	getLookaheadSamples(): number {
-		return this.Module._opus_wasm_encoder_get_lookahead(this.enc)
-	}
-
-	/** Encode one 60 ms frame (2880 samples). Packet is capped at 200 bytes. */
+	/** Encodes one 60 ms frame (2880 samples). Packet is capped at 200 bytes. */
 	encodeFrame(pcmFrame: Int16Array): Uint8Array {
-		if (pcmFrame.length !== OPUS_FRAME_SAMPLES) {
-			throw new Error(`expected ${OPUS_FRAME_SAMPLES} samples, got ${pcmFrame.length}`)
-		}
+		if (pcmFrame.length !== OPUS_FRAME_SAMPLES) throw new Error(`expected ${OPUS_FRAME_SAMPLES} samples, got ${pcmFrame.length}`)
 		if (!this.enc) throw new Error('encoder destroyed')
 		const M = this.Module
 		const pcmPtr = M._malloc(OPUS_FRAME_SAMPLES * 2)
@@ -209,7 +158,7 @@ export class OpusWasmEncoder {
 
 export type OpusDecodeMode = 'normal' | 'fec' | 'plc'
 
-export class OpusWasmDecoder {
+export class OpusDecoder {
 	private readonly Module: OpusWasmEmscriptenModule
 	private dec: number
 
@@ -218,20 +167,18 @@ export class OpusWasmDecoder {
 		this.dec = dec
 	}
 
-	static create(Module: OpusWasmEmscriptenModule): OpusWasmDecoder {
+	static create(Module: OpusWasmEmscriptenModule): OpusDecoder {
 		const errPtr = Module._malloc(4)
 		const dec = Module._opus_wasm_decoder_create(OPUS_SAMPLE_RATE_HZ, OPUS_CHANNELS, errPtr)
 		const err = readI32(Module, errPtr)
 		Module._free(errPtr)
 		if (!dec || err !== 0) throw new Error(`opus decoder create failed (${err})`)
-		return new OpusWasmDecoder(Module, dec)
+		return new OpusDecoder(Module, dec)
 	}
 
 	/**
-	 * Decode one frame.
-	 * - normal: packet bytes, decode_fec=0
-	 * - fec: use next packet with decode_fec=1 (recover lost prior frame)
-	 * - plc: null/empty data, decode_fec=0
+	 * normal: packet, decode_fec=0. fec: the NEXT packet with decode_fec=1 recovers the lost prior frame.
+	 * plc: no data, decode_fec=0.
 	 */
 	decodeFrame(packet: Uint8Array | null, mode: OpusDecodeMode = 'normal'): Int16Array {
 		if (!this.dec) throw new Error('decoder destroyed')
@@ -244,8 +191,7 @@ export class OpusWasmDecoder {
 				samples = M._opus_wasm_decode(this.dec, 0, 0, pcmPtr, OPUS_FRAME_SAMPLES, 0)
 			} else {
 				M.HEAPU8.set(packet, pktPtr)
-				const fec = mode === 'fec' ? 1 : 0
-				samples = M._opus_wasm_decode(this.dec, pktPtr, packet.length, pcmPtr, OPUS_FRAME_SAMPLES, fec)
+				samples = M._opus_wasm_decode(this.dec, pktPtr, packet.length, pcmPtr, OPUS_FRAME_SAMPLES, mode === 'fec' ? 1 : 0)
 			}
 			if (samples < 0) throw new Error(`opus decode failed (${samples})`)
 			const out = new Int16Array(OPUS_FRAME_SAMPLES)
@@ -257,12 +203,10 @@ export class OpusWasmDecoder {
 		}
 	}
 
-	/** Decode a full packet sequence (normal path). */
+	/** Decodes a full packet sequence (normal path). */
 	decodeAll(packets: Uint8Array[]): Int16Array {
 		const out = new Int16Array(packets.length * OPUS_FRAME_SAMPLES)
-		for (let f = 0; f < packets.length; f++) {
-			out.set(this.decodeFrame(packets[f], 'normal'), f * OPUS_FRAME_SAMPLES)
-		}
+		for (let f = 0; f < packets.length; f++) out.set(this.decodeFrame(packets[f], 'normal'), f * OPUS_FRAME_SAMPLES)
 		return out
 	}
 
@@ -283,6 +227,13 @@ export class OpusWasmDecoder {
 			this.dec = 0
 		}
 	}
+}
+
+/** Expected CBR packet bytes per bitrate (production VOIP, 60 ms). */
+export const OPUS_CBR_PACKET_BYTES: Readonly<Record<number, number>> = {
+	16000: 120,
+	20000: 150,
+	24000: 180,
 }
 
 /** Length-prefixed (u16 LE) concatenation used by boundary packet digests. */

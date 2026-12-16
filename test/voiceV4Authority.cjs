@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 
-const MANIFEST_SHA256 = '4107cacda4da019fd3f15feba0adb2143e067b7e9ca8c688f047de85c5422a2f'
+const MANIFEST_SHA256 = '24abf7f5251612023659021a86deb26380f5e683b7749678987c88d8c87bfc74'
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 
 /**

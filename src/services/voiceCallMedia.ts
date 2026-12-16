@@ -2,6 +2,29 @@ import { startNativeVoiceMic, stopNativeVoiceMic } from '@/utils/cashTreesNative
 import { decryptVoiceFrame, encryptVoiceFrame } from '@/utils/voiceCallSession'
 import { VoicePlayoutLead } from './voicePlayoutLead'
 
+/** r4 BOPU uplink: 48 kHz, one 60 ms frame = 2880 samples (libopus frame, Worker encodes). */
+export const VOICE_OPUS_SAMPLE_RATE = 48_000
+export const VOICE_OPUS_FRAME_SAMPLES = 2880
+/** Browser capture hands 60 ms PCM frames to the Worker only while the Worker negotiated BOPU. */
+export type VoiceOpusSink = {
+	/** True while the Worker negotiated BOPU for this call (frame-boundary switch, set by the Worker event). */
+	isOn: () => boolean
+	/** One 2880-sample frame at 48 kHz, owned by the callee. */
+	onPcm: (pcm: Int16Array) => void
+}
+export const int16ToFloat32 = (pcm: Int16Array): Float32Array => {
+	const out = new Float32Array(pcm.length)
+	for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 32768
+	return out
+}
+const appendInt16 = (a: Int16Array, b: Int16Array): Int16Array => {
+	if (!b.length) return a
+	const out = new Int16Array(a.length + b.length)
+	out.set(a, 0)
+	out.set(b, a.length)
+	return out
+}
+
 /** 16 kHz mono PCM. Both browsers and Android WebView can capture and play this. */
 export const VOICE_PCM_SAMPLE_RATE = 16_000
 
@@ -427,6 +450,7 @@ export const startVoiceCapture = async (
 	isMuted?: () => boolean,
 	isActive?: () => boolean,
 	onDrop?: (stage: string) => void,
+	opus?: VoiceOpusSink,
 ): Promise<() => void> => {
 	const Ctor = audioContextCtor()
 	if (!Ctor && !shared) throw new Error('voice_media_recorder_unsupported')
@@ -447,6 +471,9 @@ export const startVoiceCapture = async (
 	let closed = false
 	let pending = new Int16Array(0)
 	const resampler = new StreamingDownsampler(context.sampleRate, VOICE_PCM_SAMPLE_RATE)
+	const opusResampler = new StreamingDownsampler(context.sampleRate, VOICE_OPUS_SAMPLE_RATE)
+	let opusPending = new Int16Array(0)
+	let opusRoute = false
 	const samplesPerFrame = Math.round(VOICE_PCM_SAMPLE_RATE * VOICE_PCM_FRAME_MS / 1000)
 	const append = (chunk: Int16Array) => {
 		if (!chunk.length) return
@@ -461,12 +488,34 @@ export const startVoiceCapture = async (
 		if (isActive && !isActive()) {
 			pending = new Int16Array(0)
 			resampler.reset()
+			opusPending = new Int16Array(0)
+			opusResampler.reset()
 			onDrop?.('capture_inactive')
 			return
 		}
 		if (isMuted?.()) {
 			resampler.reset()
 			pending = new Int16Array(0)
+			opusResampler.reset()
+			opusPending = new Int16Array(0)
+			return
+		}
+		// r4 frame-boundary switch: the route that starts runs from an empty buffer, so it starts on a frame boundary.
+		const onOpus = !!opus && context.sampleRate === VOICE_OPUS_SAMPLE_RATE && opus.isOn()
+		if (onOpus !== opusRoute) {
+			opusRoute = onOpus
+			opusResampler.reset()
+			opusPending = new Int16Array(0)
+			resampler.reset()
+			pending = new Int16Array(0)
+		}
+		if (onOpus && opus) {
+			opusPending = appendInt16(opusPending, opusResampler.process(input))
+			while (opusPending.length >= VOICE_OPUS_FRAME_SAMPLES) {
+				const frame = new Int16Array(opusPending.subarray(0, VOICE_OPUS_FRAME_SAMPLES))
+				opusPending = opusPending.subarray(VOICE_OPUS_FRAME_SAMPLES)
+				opus.onPcm(frame)
+			}
 			return
 		}
 		append(resampler.process(input))
@@ -1119,6 +1168,21 @@ export class VoicePlaybackBuffer {
 		const decrypted = await decryptVoiceFrame(this.key, payload)
 		if (gen !== this.clipGeneration) return
 		this.pushPlain(decrypted, gen)
+	}
+
+	/** r4 BOPU playout: PCM pulled from the Worker, scheduled like a decoded BPCM frame. */
+	pushPcmSamples(samples: Float32Array, sampleRate: number): void {
+		if (!samples.length) return
+		if (!this.context || !this.analyser) {
+			this.mountGraph()
+			if (this.prefersElementSpeaker()) this.unlockSpeaker()
+		}
+		if (!this.context || !this.analyser) return
+		this.scheduleWebAudioPcm(samples, sampleRate)
+		if (this.prefersElementSpeaker()) {
+			if (!this.speaker) this.unlockSpeaker()
+			this.enqueueSpeakerPcm(samples, sampleRate)
+		}
 	}
 
 	/** Stop queued audio and keep the player ready for the next call. */

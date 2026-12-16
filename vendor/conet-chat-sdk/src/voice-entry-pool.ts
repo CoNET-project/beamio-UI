@@ -112,6 +112,10 @@ export function pickFromBand(band: string[], last: string | null, random: () => 
 
 /** Per-call entry pool for media frames. Holds no state beyond the call. */
 export class VoiceEntryPool<N extends { domain: string }> {
+private warmupRoster: string[] | null = null;
+private warmupIssued: Map<string, number> = new Map<string, number>();
+private warmupBudgetLeft = 0;
+private warmupSealed = false;
 	private nodes: N[] = []
 	private readonly ewma = new Map<string, number>()
 	private readonly samples = new Map<string, number>()
@@ -139,8 +143,14 @@ export class VoiceEntryPool<N extends { domain: string }> {
 	/** Entry for the next frame; never one in `exclude` (relay, mailboxes, already tried). */
 	async next(exclude: Set<string>, nowMs = Date.now()): Promise<N | null> {
 		this.expireCooldowns(nowMs)
+		// Any selectable, finite measured entry overrides the sticky fallback.
+		const hasSelectableMeasured = (): boolean =>
+			this.nodes.some((n) => {
+				const lat = this.ewma.get(n.domain)
+				return this.selectable(n.domain, exclude, nowMs) && (this.samples.get(n.domain) ?? 0) >= ENTRY_BAND_MIN_SAMPLES && lat !== undefined && Number.isFinite(lat)
+			})
 		this.maybeEnterFullTableFallback(exclude, nowMs)
-		if (this.fullTableFallback) return this.nextFullTable(exclude, nowMs)
+		if (this.fullTableFallback && !hasSelectableMeasured()) return this.nextFullTable(exclude, nowMs)
 		if (this.nodes.filter((n) => this.selectable(n.domain, exclude, nowMs)).length < ENTRY_POOL_MIN) {
 			await this.refill(exclude, false, nowMs)
 		} else if (this.needsCloserEntries(exclude)) {
@@ -148,16 +158,56 @@ export class VoiceEntryPool<N extends { domain: string }> {
 		}
 		this.expireCooldowns(nowMs)
 		this.maybeEnterFullTableFallback(exclude, nowMs)
-		if (this.fullTableFallback) return this.nextFullTable(exclude, nowMs)
+		if (this.fullTableFallback && !hasSelectableMeasured()) return this.nextFullTable(exclude, nowMs)
 		const avail = this.nodes.filter((n) => this.selectable(n.domain, exclude, nowMs))
 		if (!avail.length) return null
 		const domains = avail.map((n) => n.domain)
-		const band = entryLatencyBand(domains, this.ewma, this.samples, this.pickIndex)
-		const isProbeSlot = this.isProbeBand(band, domains)
-		const rateBand = this.expandBandForRate(band, domains, nowMs, isProbeSlot)
-		const underCap = rateBand.filter((domain) => this.postsInLastSecond(domain, nowMs) < ENTRY_MAX_POSTS_PER_SEC)
-		// If every eligible entry is at the soft cap, keep sending within the band.
-		const pickBand = underCap.length ? underCap : rateBand
+		const measured = new Map<string, number>()
+		for (const d of domains) {
+			const lat = this.ewma.get(d)
+			if ((this.samples.get(d) ?? 0) >= ENTRY_BAND_MIN_SAMPLES && lat !== undefined && Number.isFinite(lat)) {
+				measured.set(d, lat)
+			}
+		}
+		let pickBand: string[]
+if (this.warmupRoster === null && domains.length > 0) {
+  this.warmupRoster = domains.slice(0, 6);
+  this.warmupBudgetLeft = this.warmupRoster.length * ENTRY_BAND_MIN_SAMPLES * 2;
+}
+const warmupRoster = this.warmupRoster ?? [];
+if (warmupRoster.length > 0 && (warmupRoster.every((d) => measured.has(d)) || this.warmupBudgetLeft <= 0)) {
+  this.warmupSealed = true;
+}
+const warmupEligible = warmupRoster.filter((d) => !measured.has(d) && domains.includes(d));
+if (!this.warmupSealed && warmupEligible.length > 0) {
+  const underCap = warmupEligible.filter((d) => this.postsInLastSecond(d, nowMs) < ENTRY_MAX_POSTS_PER_SEC);
+  const pool = underCap.length > 0 ? underCap : warmupEligible;
+  const pick = pool.reduce((a, b) => ((this.warmupIssued.get(b) ?? 0) < (this.warmupIssued.get(a) ?? 0) ? b : a));
+  this.warmupIssued.set(pick, (this.warmupIssued.get(pick) ?? 0) + 1);
+  this.warmupBudgetLeft -= 1;
+  pickBand = [pick];
+}
+else
+		if (measured.size > 0) {
+			// Measured entries only: keep those within the fastest band, so probe slot, minKeep and band expansion cannot pull in cold or slow entries.
+			let fastest = Infinity
+			for (const lat of measured.values()) fastest = Math.min(fastest, lat)
+			const limit = fastest * ENTRY_BAND_RATIO + ENTRY_BAND_SLACK_MS
+			const bandDomains: string[] = []
+			for (const [d, lat] of measured) {
+				if (lat <= limit || lat === fastest) bandDomains.push(d)
+			}
+			const measuredUnderCap = bandDomains.filter((domain) => this.postsInLastSecond(domain, nowMs) < ENTRY_MAX_POSTS_PER_SEC)
+			// If every eligible entry is at the soft cap, keep sending within the band.
+			pickBand = measuredUnderCap.length ? measuredUnderCap : bandDomains
+		} else {
+			const band = entryLatencyBand(domains, this.ewma, this.samples, this.pickIndex)
+			const isProbeSlot = this.isProbeBand(band, domains)
+			const rateBand = this.expandBandForRate(band, domains, nowMs, isProbeSlot)
+			const underCap = rateBand.filter((domain) => this.postsInLastSecond(domain, nowMs) < ENTRY_MAX_POSTS_PER_SEC)
+			// If every eligible entry is at the soft cap, keep sending within the band.
+			pickBand = underCap.length ? underCap : rateBand
+		}
 		this.pickIndex += 1
 		const domain = pickFromBand(pickBand, this.last, this.random)
 		if (domain === null) return null
