@@ -4,7 +4,7 @@ import type { NodeInfo, VoiceFrame } from '../types.js'
 import type { VoiceCallV4Config, VoiceV4Active, VoiceV4NodeRefresh, VoiceV4RuntimeChannel, VoiceV4Terminal } from '../voice-v4-runtime.js'
 import { aesDecryptV1, aesEncryptV1, base64ToBytes } from '../voice-channel-v2.js'
 import { openVoiceV4Blob, sealVoiceV4Chunk, VoiceV4ReceiveWindow, forgetVoiceV4NonceSequence } from '../voice-v4-media.js'
-import { buildMediaCapsV1, chooseAudioMode, gateMediaCapsV1, VOICE_CAPS_TYPE } from '../voice-media-caps.js'
+import { buildMediaCapsV1, buildVideoPliV1, chooseAudioMode, gateMediaCapsV1, gateVideoPliV1, MEDIA_CONTROL_NAMES, VOICE_CAPS_TYPE, VOICE_PLI_TYPE } from '../voice-media-caps.js'
 import { loadOpusCodecModule, OPUS_SAMPLE_RATE_HZ, type OpusWasmEmscriptenModule } from '../opus/opusCodec.js'
 import { isBopuMagic, VoiceAudioPath } from '../opus/voiceAudioPath.js'
 import { buildPostBody, encryptOpaqueVoiceCommand, encryptVoiceChunkLiteral, wrapArmorToEntryRoute } from '../envelope.js'
@@ -40,9 +40,10 @@ const validControl = (v: unknown, cfg: VoiceCallV4Config, last: number): v is {t
 const pageControl = (v:unknown, callId:string):boolean => {
   if (!v || typeof v!=='object' || Array.isArray(v)) return false
   const c=v as Record<string,unknown>
-  const timeOk = Number.isSafeInteger(c.timestamp) || (c.type===VOICE_CAPS_TYPE && Number.isSafeInteger(c.at))
-  return c.callId===callId && timeOk &&
-    ['voice_media_caps_v1','voice_video_enable_v1','voice_video_disable_v1'].includes(String(c.type))
+  // PLI carries only `at` (r3); caps may use the legacy timestamp when `at` is absent.
+  const timeOk = c.type===VOICE_PLI_TYPE ? Number.isSafeInteger(c.at)
+    : Number.isSafeInteger(c.timestamp) || (c.type===VOICE_CAPS_TYPE && Number.isSafeInteger(c.at))
+  return c.callId===callId && timeOk && MEDIA_CONTROL_NAMES.includes(String(c.type))
 }
 
 
@@ -918,6 +919,11 @@ export class VoiceV4Session {
           if (!validControl(control,this.cfg,own.lastControl)) return
           verifiedControlSeq=(control as {seq:number}).seq
         } else if (!pageControl(control,this.cfg.callId)) return
+        else if ((control as {type?:unknown}).type===VOICE_PLI_TYPE) {
+          // r3: inbound PLI is checked here (from = peer, at window); a failed check drops it before the page sees it.
+          const p=gateVideoPliV1(control as Record<string,unknown>,{callId:this.cfg.callId,sessionId:this.cfg.sessionId,peer:this.cfg.peer,now:Date.now()})
+          if (!p.ok) return
+        }
       }
       if (opened.kind===2 && (control as {type?:unknown}|null)?.type===VOICE_CAPS_TYPE) {
         const g=gateMediaCapsV1(control as Record<string,unknown>,{callId:this.cfg.callId,sessionId:this.cfg.sessionId,peer:this.cfg.peer,now:Date.now()})
@@ -1175,6 +1181,9 @@ export class VoiceV4Session {
       return null
     }
   }
+  private ownPli(): Record<string, unknown> {
+    return buildVideoPliV1({ callId: this.cfg.callId, sessionId: this.cfg.sessionId, from: this.cfg.self, at: Date.now() })
+  }
   private ownCaps(): Record<string, unknown> {
     return buildMediaCapsV1({ callId: this.cfg.callId, sessionId: this.cfg.sessionId, from: this.cfg.self,
       at: Date.now(), audio: this.localAudio(), video: this.videoCaps, videoCodecs: this.videoCodecs })
@@ -1199,6 +1208,12 @@ export class VoiceV4Session {
           if (page.type===VOICE_CAPS_TYPE && pageControl(page,this.cfg.callId)) {
             // Caps content is built here: from = local EOA, audio list = local capability. Page fields are not used.
             data = new TextEncoder().encode(JSON.stringify(this.ownCaps()))
+          }
+          if (page.type===VOICE_PLI_TYPE) {
+            // r3: a page PLI that fails pageControl is refused here, never sent as audio. Otherwise the content is rebuilt:
+            // from = local EOA, at = Worker clock. Page sessionId/from are not used.
+            if (!pageControl(page,this.cfg.callId)) return false
+            data = new TextEncoder().encode(JSON.stringify(this.ownPli()))
           }
         } catch { /* binary audio */ }
       }

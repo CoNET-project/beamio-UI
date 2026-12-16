@@ -80,3 +80,44 @@ export function chooseAudioMode(
 	const localOpus = local.opusReady && local.audio.includes('opus')
 	return localOpus && peerAudio.includes('opus') ? 'bopu' : 'bpcm'
 }
+
+/** voice_video_pli_v1 (CONTRACT-V4 media-control table, D5). Unsigned media control; authenticated by CVC2 only. */
+export const VOICE_PLI_TYPE = 'voice_video_pli_v1'
+/** The four unsigned media controls. A type outside this list is never accepted or emitted as a control. */
+export const MEDIA_CONTROL_NAMES: readonly string[] = [
+	VOICE_CAPS_TYPE,
+	'voice_video_enable_v1',
+	'voice_video_disable_v1',
+	VOICE_PLI_TYPE,
+]
+
+/** PLI content built by the Worker: from = local EOA, at = Worker clock. */
+export function buildVideoPliV1(input: { callId: string; sessionId: string; from: string; at: number }): Record<string, unknown> {
+	return {
+		type: VOICE_PLI_TYPE,
+		callId: input.callId,
+		sessionId: input.sessionId,
+		from: input.from.toLowerCase(),
+		at: input.at,
+	}
+}
+
+export type PliGate = { ok: true; at: number } | { ok: false; reason: string }
+
+/** Inbound PLI check, in contract order: 32-bit lowercase hex ids, this call, from = peer EOA, at inside the §8 window. */
+export function gateVideoPliV1(
+	v: Record<string, unknown>,
+	ctx: { callId: string; sessionId: string; peer: string; now: number },
+): PliGate {
+	if (v.type !== VOICE_PLI_TYPE) return { ok: false, reason: 'pli_type' }
+	if (typeof v.callId !== 'string' || !HEX32.test(v.callId) || typeof v.sessionId !== 'string' || !HEX32.test(v.sessionId)) {
+		return { ok: false, reason: 'pli_bad_ids' }
+	}
+	if (v.callId !== ctx.callId || v.sessionId !== ctx.sessionId) return { ok: false, reason: 'pli_call_mismatch' }
+	if (typeof v.from !== 'string' || v.from !== ctx.peer.toLowerCase()) return { ok: false, reason: 'pli_from_not_peer' }
+	if (typeof v.at !== 'number' || !Number.isSafeInteger(v.at)) return { ok: false, reason: 'pli_bad_at' }
+	if (v.at < ctx.now - VOICE_CAPS_AT_BACK_MS || v.at > ctx.now + VOICE_CAPS_AT_FORWARD_MS) {
+		return { ok: false, reason: 'pli_time_window' }
+	}
+	return { ok: true, at: v.at }
+}
