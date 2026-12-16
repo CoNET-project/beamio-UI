@@ -7,7 +7,7 @@ import { nativeV4DialPayload, nativeV4HostRuntimeReady } from '@/services/native
 import { nativeVoiceV4Bridge } from '@/services/nativeVoiceV4Bridge'
 import { onShellPublicEoaChange, shellPublicEoaOrEmpty } from '@/services/nativeIdentityPublic'
 import type { V4Offer } from '@/services/voiceV4Schema'
-import { buildVoiceMediaCapsV1, parseVoiceMediaCapsV1 } from '@/services/voiceMediaCapsV1'
+import { buildVoiceMediaCapsV1, parseVoiceMediaCapsV1, parseVoiceVideoCodecsV1 } from '@/services/voiceMediaCapsV1'
 import { resolveRecipientForSend, recordFirstPinFor, isHeldRouteCode, resolveTrustedRoute, decideTrustedRoute, refreshRecipient, sendWithFreshRoute, sendViaCachedRoute, sendWithPinnedRoute, type HeldKey, RECIPIENT_REFRESH_PERIOD_MS, RECIPIENT_ROUTE_RETRY_DELAYS_MS } from "@/utils/recipientPublicKey"
 import { chatHeldBannerText, chatHeldLabelText, callHeldText, sendFailedDetailText } from "@/services/recipientCopy"
 import { formatFingerprintForCompare, readStoredKeyFingerprint, storedKeyFingerprint } from "@/utils/pgpFingerprint"
@@ -3345,8 +3345,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				capsOwnerRef.current = { callId: optInCallId, owner: 'pending' }
 				// Probe first: until it passes, the caps stay BJP2-only; a finished probe re-announces them.
 				void startBv01Probe().then(() => sendMediaCapsRef.current('bv01-probe'))
-				const localVideo = currentLocalVideoCaps()
-				void enableWorkerVoiceAudioPath(optInCallId, localVideo.video, [...localVideo.codecs]).then((ok) => {
+				const VOICE_LOCAL_VIDEO_CAPS = currentLocalVideoCaps().video
+				const VOICE_LOCAL_VIDEO_CODECS = currentLocalVideoCaps().codecs
+				void enableWorkerVoiceAudioPath(optInCallId, VOICE_LOCAL_VIDEO_CAPS, [...VOICE_LOCAL_VIDEO_CODECS]).then((ok) => {
 					capsOwnerRef.current = { callId: optInCallId, owner: ok ? 'worker' : 'page' }
 					// r8: an opted-in call pulls Opus playout regardless of the send mode.
 					if (ok) opusPlayoutStartRef.current?.(optInCallId)
@@ -4062,7 +4063,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			sessionId: localSessionId,
 			at: Date.now(),
 			video: currentLocalVideoCaps().video,
-			videoCodecs: currentLocalVideoCaps().codecs,
+			codecs: currentLocalVideoCaps().codecs,
 		})))
 		void sendSoftVoiceUplink(body)
 		console.info('[voice-video] media caps sent', reason)
@@ -6287,7 +6288,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 						return
 					}
 					const video = capsParsed.video
-					peerVideoCodecsRef.current = capsParsed.videoCodecs
+					peerVideoCodecsRef.current = parseVoiceVideoCodecsV1(control as Record<string, unknown>)
 					if (video > 0) {
 						const first = peerVideoCapsRef.current === 0
 						peerVideoCapsRef.current = video

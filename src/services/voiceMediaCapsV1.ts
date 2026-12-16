@@ -8,7 +8,7 @@
  */
 
 export type VoiceMediaCapsParse =
-	| { ok: true; at: number; audioCodecs: string[]; video: number; videoCodecs: string[] }
+	| { ok: true; at: number; audioCodecs: string[]; video: number }
 	| { ok: false; reason: string }
 
 export function parseVoiceMediaCapsV1(control: Record<string, unknown>): VoiceMediaCapsParse {
@@ -31,15 +31,19 @@ export function parseVoiceMediaCapsV1(control: Record<string, unknown>): VoiceMe
 			.filter((c) => c !== '')
 	}
 	const video = Number(control.video || 0)
-	// No videoCodecs key: an older peer, treated as bjp2 only (same as negotiateVideoCaps).
-	let videoCodecs: string[] = ['bjp2']
-	if (control.videoCodecs !== undefined) {
-		if (!Array.isArray(control.videoCodecs)) return { ok: false, reason: 'caps_bad_video_codecs' }
-		videoCodecs = control.videoCodecs
-			.map((c) => (c && typeof c === 'object' ? String((c as { codec?: unknown }).codec || '') : ''))
-			.filter((c) => c !== '')
-	}
-	return { ok: true, at, audioCodecs, video, videoCodecs }
+	return { ok: true, at, audioCodecs, video }
+}
+
+/**
+ * Video codecs of a caps frame, preference order. No videoCodecs key: an older peer, bjp2 only (same as
+ * negotiateVideoCaps). Call only after parseVoiceMediaCapsV1 accepted the frame.
+ */
+export function parseVoiceVideoCodecsV1(control: Record<string, unknown>): string[] {
+	if (control.videoCodecs === undefined) return ['bjp2']
+	if (!Array.isArray(control.videoCodecs)) return []
+	return control.videoCodecs
+		.map((c) => (c && typeof c === 'object' ? String((c as { codec?: unknown }).codec || '') : ''))
+		.filter((c) => c !== '')
 }
 
 export function buildVoiceMediaCapsV1(input: {
@@ -47,16 +51,19 @@ export function buildVoiceMediaCapsV1(input: {
 	sessionId: string
 	at: number
 	video: number
-	/** Video codecs in preference order; default bjp2 only (the BJP2 path). */
-	videoCodecs?: readonly string[]
+	/** Video codecs in preference order (BV01 path). Omitted: bjp2 only, the BJP2 path. */
+	codecs?: readonly string[]
 }): Record<string, unknown> {
-	return {
+	const out: Record<string, unknown> = {
 		type: 'voice_media_caps_v1',
 		callId: input.callId,
 		sessionId: input.sessionId,
 		audioCodecs: [{ codec: 'bpcm' }],
-		videoCodecs: (input.videoCodecs ?? ['bjp2']).map((codec) => ({ codec })),
+		videoCodecs: [{ codec: 'bjp2' }],
 		video: input.video,
 		at: input.at,
 	}
+	// The codec list replaces the bjp2 default only when the caller gives one.
+	if (input.codecs) out.videoCodecs = input.codecs.map((codec) => ({ codec }))
+	return out
 }
