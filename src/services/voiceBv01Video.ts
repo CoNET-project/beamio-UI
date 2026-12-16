@@ -248,8 +248,13 @@ export type DownlinkOptions = {
 	onPicture: (jpeg: Uint8Array, captureMs: number, width: number, height: number, frameId: number) => void
 	/** Sends a voice_video_pli_v1 request to the peer. */
 	sendPli: () => void
+	/** The H.264 configuration was refused for several key frames in a row: caller falls back to BJP2 (§3A.4). */
+	onUnsupported?: () => void
 	now?: () => number
-	createDecoder?: (onFrame: (frame: VideoFrame, captureMs: number) => void) => { start(): Promise<void>; push(c: unknown): void; needsKeyframe(): boolean; flush(): Promise<void>; close(): void }
+	createDecoder?: (
+		onFrame: (frame: VideoFrame, captureMs: number) => void,
+		hooks: { onNeedKey: () => void; onUnsupported: () => void },
+	) => { start(): Promise<void>; push(c: unknown): void; needsKeyframe(): boolean; flush(): Promise<void>; close(): void }
 }
 
 /** Downlink for one call: BV01 packets in, JPEG pictures out. Requests a keyframe on a gap or while waiting for one. */
@@ -268,9 +273,14 @@ export class Bv01VideoDownlink {
 
 	async start(): Promise<void> {
 		const onFrame = (frame: VideoFrame, captureMs: number) => { void this.draw(frame, captureMs) }
+		// A frame that cannot be decoded (no usable SPS, refused config, delta before a key) asks for a key frame.
+		const hooks = {
+			onNeedKey: () => this.requestPli(this.now()),
+			onUnsupported: () => this.opts.onUnsupported?.(),
+		}
 		this.dec = this.opts.createDecoder
-			? this.opts.createDecoder(onFrame)
-			: new Bv01Decoder((f, c) => onFrame(f, c), undefined, this.opts.codec)
+			? this.opts.createDecoder(onFrame, hooks)
+			: new Bv01Decoder((f, c) => onFrame(f, c), undefined, this.opts.codec, hooks)
 		await this.dec.start()
 		this.ready = true
 	}
@@ -288,7 +298,12 @@ export class Bv01VideoDownlink {
 			this.stats.frames += 1
 			if (this.ready) this.dec?.push(c)
 		}
-		if (this.dec?.needsKeyframe() && out.completed.length > 0) this.requestPli(at)
+	}
+
+	/** Decoder counters (decoded, reconfigured, noSps, unsupported, ...). Diagnostics only. */
+	decoderStats(): Record<string, number> | null {
+		const st = (this.dec as unknown as { stats?: Record<string, number> } | undefined)?.stats
+		return st ? { ...st } : null
 	}
 
 	private requestPli(at: number): void {

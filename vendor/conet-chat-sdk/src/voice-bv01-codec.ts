@@ -197,29 +197,81 @@ export class Bv01H264Encoder {
 }
 
 /**
+ * Codec string (avc1.PPCCLL) from the first SPS of an Annex B access unit: profile_idc, constraint byte and
+ * level_idc are the three bytes after the NAL header. Returns null when there is no SPS or the SPS NAL is
+ * shorter than those three bytes (the NAL ends at the next start code, not at the end of the buffer).
+ */
+export function h264CodecStringFromSps(annexB: Uint8Array): string | null {
+	const hex = (n: number) => n.toString(16).padStart(2, '0')
+	const len = annexB.length
+	const startCodeAt = (j: number): number => {
+		if (j + 2 < len && annexB[j] === 0 && annexB[j + 1] === 0 && annexB[j + 2] === 1) return 3
+		if (j + 3 < len && annexB[j] === 0 && annexB[j + 1] === 0 && annexB[j + 2] === 0 && annexB[j + 3] === 1) return 4
+		return 0
+	}
+	for (let i = 0; i < len; i++) {
+		const sc = startCodeAt(i)
+		if (sc === 0) continue
+		const nal = i + sc
+		if (nal >= len) return null
+		if ((annexB[nal] & 0x1f) !== 7) { i = nal - 1; continue }
+		let end = len
+		for (let j = nal + 1; j < len; j++) {
+			if (startCodeAt(j) !== 0) { end = j; break }
+		}
+		if (end - nal < 4) return null
+		return `avc1.${hex(annexB[nal + 1])}${hex(annexB[nal + 2])}${hex(annexB[nal + 3])}`
+	}
+	return null
+}
+
+/** Decoder hooks. The page maps them to PLI and to the BJP2 fallback (§3A.3, §3A.4). */
+export type Bv01DecoderHooks = {
+	/** A frame was not decoded because a key frame is awaited (no SPS, refused config, or a delta before any key). */
+	onNeedKey?: () => void
+	/** The configuration was refused for this many key frames in a row: the caller falls back to BJP2. */
+	onUnsupported?: () => void
+	/** Negative-control seam only: false pins the H.264 string to avc1.42e01e. Default: from the SPS. */
+	dynamicCodec?: boolean
+}
+
+const UNSUPPORTED_FALLBACK_RUN = 3
+
+/**
  * BV01 decoder (H.264 or VP8). Completed frames in, VideoFrame out; the caller draws and closes each VideoFrame.
- * Frames whose codec byte does not match the configured codec are skipped. A non-key frame waits for a key frame.
- * H.264 keys must carry the config bit (SPS+PPS inline); the SPS profile, constraint and level bytes are not checked,
- * so any Baseline stream the decoder accepts is decoded (CONTRACT-V4 §3A.2 wording: avc1.42e01e is the request, not a gate).
+ * H.264: each key frame carries its own codec string, read from its SPS (avc1.PPCCLL). The decoder is configured
+ * with that string; a key frame whose string differs reconfigures the decoder, and deltas are fed only after a key
+ * frame that was configured. A key frame without a usable SPS, or with a string the browser refuses, is not
+ * decoded. Decode calls are serialized (push order is kept).
  */
 export class Bv01Decoder {
 	private dec: VideoDecoder | undefined
 	private waitingKey = true
-	stats = { decoded: 0, skippedNoKey: 0, skippedCodec: 0, errors: 0 }
+	private configured: string | undefined
+	private unsupportedRun = 0
+	private chain: Promise<void> = Promise.resolve()
+	private vp8Config: VideoDecoderConfig | undefined
+	stats = { decoded: 0, skippedNoKey: 0, skippedCodec: 0, noSps: 0, unsupported: 0, reconfigured: 0, errors: 0 }
 
 	constructor(
 		private readonly onFrame: (frame: VideoFrame, captureMs: number) => void,
 		private readonly onError?: (e: unknown) => void,
 		private readonly codec: Bv01Codec = 'h264',
+		private readonly hooks: Bv01DecoderHooks = {},
 	) {}
 
 	async start(): Promise<void> {
-		const cfg: VideoDecoderConfig = this.codec === 'vp8'
-			? { codec: BV01_VP8_CODEC_STRING, optimizeForLatency: true }
-			: { codec: BV01_H264_CODEC_STRING, optimizeForLatency: true }
-		const support = await VideoDecoder.isConfigSupported(cfg)
-		if (!support.supported) throw new Error(`bv01_${this.codec}_decoder_unsupported`)
-		this.dec = new VideoDecoder({
+		if (this.codec === 'vp8') {
+			const cfg: VideoDecoderConfig = { codec: BV01_VP8_CODEC_STRING, optimizeForLatency: true }
+			const support = await VideoDecoder.isConfigSupported(cfg)
+			if (!support.supported) throw new Error('bv01_vp8_decoder_unsupported')
+			this.vp8Config = support.config ?? cfg
+		}
+		this.makeDecoder()
+	}
+
+	private makeDecoder(): VideoDecoder {
+		const dec = new VideoDecoder({
 			output: (frame) => {
 				this.stats.decoded += 1
 				this.onFrame(frame, Math.round(Number(frame.timestamp) / 1000))
@@ -227,49 +279,123 @@ export class Bv01Decoder {
 			error: (e) => {
 				this.stats.errors += 1
 				this.waitingKey = true
+				this.configured = undefined
+				// The browser closes a decoder after an error: a new one is built at the next configured key frame.
+				this.dec = undefined
 				this.onError?.(e)
+				this.hooks.onNeedKey?.()
 			},
 		})
-		this.dec.configure(support.config ?? cfg)
+		this.dec = dec
+		return dec
 	}
 
-	/** True when the next frame must be a key frame before anything can be decoded (drives PLI). */
+	/** True while a key frame is awaited before anything can be decoded. */
 	needsKeyframe(): boolean {
 		return this.waitingKey
 	}
 
 	push(frame: Bv01Completed): void {
-		if (!this.dec) return
+		this.chain = this.chain.then(() => this.handle(frame)).catch(() => {
+			this.stats.errors += 1
+			this.waitingKey = true
+		})
+	}
+
+	/** Resolves when every frame pushed so far has been handled (configuration and decode calls). */
+	idle(): Promise<void> {
+		return this.chain
+	}
+
+	private async handle(frame: Bv01Completed): Promise<void> {
 		const wantCodec = this.codec === 'vp8' ? BV01_CODEC_VP8 : BV01_CODEC_H264
 		if (frame.codec !== wantCodec) {
 			this.stats.skippedCodec += 1
 			return
 		}
 		const key = (frame.flags & BV01_FLAG_KEY) !== 0
-		if (this.waitingKey && !key) {
+		if (key) {
+			const ok = this.codec === 'vp8' ? this.configureVp8() : await this.configureH264(frame)
+			if (!ok) return
+		} else if (this.waitingKey || this.configured === undefined) {
 			this.stats.skippedNoKey += 1
+			this.hooks.onNeedKey?.()
 			return
 		}
-		if (key && this.codec === 'h264' && (frame.flags & BV01_FLAG_CONFIG) === 0) {
+		const dec = this.dec
+		if (!dec) {
 			this.stats.skippedNoKey += 1
+			this.hooks.onNeedKey?.()
 			return
 		}
 		this.waitingKey = false
-		this.dec.decode(new EncodedVideoChunk({
-			type: key ? 'key' : 'delta',
-			timestamp: frame.captureMs * 1000,
-			data: frame.payload,
-		}))
+		try {
+			dec.decode(new EncodedVideoChunk({
+				type: key ? 'key' : 'delta',
+				timestamp: frame.captureMs * 1000,
+				data: frame.payload,
+			}))
+		} catch {
+			this.stats.errors += 1
+			this.waitingKey = true
+			this.hooks.onNeedKey?.()
+		}
+	}
+
+	private configureVp8(): boolean {
+		if (!this.vp8Config) return false
+		if (this.configured === BV01_VP8_CODEC_STRING && this.dec) return true
+		const dec = this.dec ?? this.makeDecoder()
+		dec.configure(this.vp8Config)
+		this.configured = BV01_VP8_CODEC_STRING
+		return true
+	}
+
+	private async configureH264(frame: Bv01Completed): Promise<boolean> {
+		const hasConfig = (frame.flags & BV01_FLAG_CONFIG) !== 0
+		const cs = this.hooks.dynamicCodec === false
+			? BV01_H264_CODEC_STRING
+			: (hasConfig ? h264CodecStringFromSps(frame.payload) : null)
+		if (!cs) {
+			this.stats.noSps += 1
+			this.waitingKey = true
+			this.hooks.onNeedKey?.()
+			return false
+		}
+		if (cs === this.configured && this.dec) return true
+		const cfg: VideoDecoderConfig = { codec: cs, optimizeForLatency: true }
+		let supported = false
+		try {
+			supported = (await VideoDecoder.isConfigSupported(cfg)).supported === true
+		} catch {
+			supported = false
+		}
+		if (!supported) {
+			this.stats.unsupported += 1
+			this.unsupportedRun += 1
+			this.waitingKey = true
+			this.hooks.onNeedKey?.()
+			if (this.unsupportedRun >= UNSUPPORTED_FALLBACK_RUN) this.hooks.onUnsupported?.()
+			return false
+		}
+		this.unsupportedRun = 0
+		const dec = this.dec ?? this.makeDecoder()
+		dec.configure(cfg)
+		if (this.configured !== undefined) this.stats.reconfigured += 1
+		this.configured = cs
+		return true
 	}
 
 	/** Waits until every queued chunk has been output. */
 	async flush(): Promise<void> {
+		await this.chain
 		await this.dec?.flush()
 	}
 
 	close(): void {
 		try { this.dec?.close() } catch { /* already closed */ }
 		this.dec = undefined
+		this.configured = undefined
 	}
 }
 

@@ -3976,6 +3976,15 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	 * Announce what this page can receive (`voice_media_caps_v1`, AES control).
 	 * Only when the page itself carries the call media (not inside a native shell).
 	 */
+	/** Degrade to BJP2 (§3A.4): stop the BV01 uplink, declare BJP2-only caps, and tell the peer. */
+	const fallbackToBjp2 = useCallback((reason: string) => {
+		bv01UplinkRef.current?.stop()
+		bv01UplinkRef.current = null
+		setBv01Fallback(true)
+		console.info('[voice-video] bv01 fallback to bjp2', reason)
+		sendMediaCapsRef.current('bv01-fallback')
+	}, [])
+
 	/** Starts the BV01 uplink for the negotiated codec. Any failure or oversize at the smallest size falls back to BJP2. */
 	const startBv01Uplink = useCallback((codec: 'h264' | 'vp8') => {
 		bv01StartingRef.current = true
@@ -3983,24 +3992,18 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			codec,
 			// One kind=1 frame per BV01 packet; seq from the page's video sequence (VOICE_VIDEO_SEQ_BASE range).
 			send: (packet) => sendSoftVoiceUplink(packet, 'video', VOICE_VIDEO_SEQ_BASE + (++softVideoSeqRef.current)),
-			onFallback: (reason) => {
-				bv01UplinkRef.current = null
-				setBv01Fallback(true)
-				console.info('[voice-video] bv01 fallback to bjp2', reason)
-				sendMediaCapsRef.current('bv01-fallback')
-			},
+			onFallback: (reason) => fallbackToBjp2(reason),
 		})
 		up.start().then(() => {
 			bv01UplinkRef.current = up
 			console.info('[voice-video] bv01 uplink started', codec)
 		}, (error: unknown) => {
-			setBv01Fallback(true)
-			console.info('[voice-video] bv01 start failed, bjp2', error instanceof Error ? error.message : String(error))
-			sendMediaCapsRef.current('bv01-fallback')
+			console.info('[voice-video] bv01 start failed', error instanceof Error ? error.message : String(error))
+			fallbackToBjp2('start_failed')
 		}).finally(() => {
 			bv01StartingRef.current = false
 		})
-	}, [sendSoftVoiceUplink])
+	}, [fallbackToBjp2, sendSoftVoiceUplink])
 
 	/** Picture request to the peer (`voice_video_pli_v1`, rate limit is in the downlink). */
 	const sendBv01Pli = () => {
@@ -4026,6 +4029,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					showRemoteVideoFrame({ width, height, frameId: 0, captureMs, jpeg })
 				},
 				sendPli: sendBv01Pli,
+				onUnsupported: () => fallbackToBjp2('rx_config_unsupported'),
 			})
 			bv01DownlinkRef.current = dl
 			const started = dl
