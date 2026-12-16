@@ -1,6 +1,6 @@
 {
 	"name": "Beamio",
-	"version": "0.53.91",
+	"version": "0.53.92",
 	"private": true,
 	"homepage": "/app",
 	"dependencies": {
