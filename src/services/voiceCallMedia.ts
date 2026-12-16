@@ -51,6 +51,69 @@ const floatToInt16 = (sample: number): number => {
 	return clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff)
 }
 
+class StreamingDownsampler {
+	private readonly inputRate: number
+	private readonly outputRate: number
+	private carry: Float32Array = new Float32Array(0)
+	private phase = 0
+
+	constructor(inputRate: number, outputRate: number) {
+		this.inputRate = inputRate
+		this.outputRate = outputRate
+	}
+
+	reset(): void {
+		this.carry = new Float32Array(0)
+		this.phase = 0
+	}
+
+	process(input: Float32Array): Int16Array {
+		const sourceRate = this.inputRate
+		const targetRate = this.outputRate
+		if (sourceRate <= targetRate) {
+			const direct = new Int16Array(input.length)
+			for (let i = 0; i < input.length; i++) direct[i] = floatToInt16(input[i])
+			return direct
+		}
+		const merged = new Float32Array(this.carry.length + input.length)
+		merged.set(this.carry, 0)
+		merged.set(input, this.carry.length)
+
+		// Window k covers source samples [floor(k*S/T), floor((k+1)*S/T)) and is emitted once
+		// the stream holds ceil((k+1)*S/T) samples, i.e. (k+1)*S <= total*T. phase is (k*S) mod T
+		// kept as an exact integer, so window bounds need no floating-point index math.
+		let phase = this.phase
+		let offset = 0
+		let count = 0
+		for (;;) {
+			const span = phase + sourceRate
+			const width = Math.floor(span / targetRate)
+			const nextPhase = span - width * targetRate
+			const needed = nextPhase === 0 ? width : width + 1
+			if (merged.length - offset < needed) break
+			offset += width
+			phase = nextPhase
+			count++
+		}
+
+		const output = new Int16Array(count)
+		phase = this.phase
+		offset = 0
+		for (let k = 0; k < count; k++) {
+			const span = phase + sourceRate
+			const width = Math.floor(span / targetRate)
+			phase = span - width * targetRate
+			let sum = 0
+			for (let j = offset; j < offset + width; j++) sum += merged[j]
+			output[k] = floatToInt16(sum / width)
+			offset += width
+		}
+		this.carry = merged.slice(offset)
+		this.phase = phase
+		return output
+	}
+}
+
 export const downsampleToInt16 = (
 	input: Float32Array,
 	inputRate: number,
@@ -383,6 +446,7 @@ export const startVoiceCapture = async (
 	})
 	let closed = false
 	let pending = new Int16Array(0)
+	const resampler = new StreamingDownsampler(context.sampleRate, VOICE_PCM_SAMPLE_RATE)
 	const samplesPerFrame = Math.round(VOICE_PCM_SAMPLE_RATE * VOICE_PCM_FRAME_MS / 1000)
 	const append = (chunk: Int16Array) => {
 		if (!chunk.length) return
@@ -396,14 +460,16 @@ export const startVoiceCapture = async (
 		if (closed || !input.length) return
 		if (isActive && !isActive()) {
 			pending = new Int16Array(0)
+			resampler.reset()
 			onDrop?.('capture_inactive')
 			return
 		}
 		if (isMuted?.()) {
+			resampler.reset()
 			pending = new Int16Array(0)
 			return
 		}
-		append(downsampleToInt16(input, context.sampleRate, VOICE_PCM_SAMPLE_RATE))
+		append(resampler.process(input))
 		while (pending.length >= samplesPerFrame) {
 			const frame = pending.subarray(0, samplesPerFrame)
 			pending = pending.subarray(samplesPerFrame)
@@ -477,6 +543,8 @@ export const startVoiceCapture = async (
 		node.connect(sink)
 		return () => {
 			closed = true
+			pending = new Int16Array(0)
+			resampler.reset()
 			try { node.disconnect() } catch { /* already stopped */ }
 			try { node.port.close() } catch { /* already stopped */ }
 			try { sink.disconnect() } catch { /* already stopped */ }
@@ -507,6 +575,8 @@ export const startVoiceCapture = async (
 	onDiag?.('script_processor', { state: context.state, rate: context.sampleRate })
 	return () => {
 		closed = true
+		pending = new Int16Array(0)
+		resampler.reset()
 		try { processor.disconnect() } catch { /* already stopped */ }
 		if (ownsContext) {
 			try { source.disconnect() } catch { /* already stopped */ }
