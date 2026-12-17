@@ -35,6 +35,13 @@ export const BV01_MAX_IN_FLIGHT = 12
 export const BV01_STABLE_FRAMES_UP = 45
 /** Ceiling of the clean run required to climb back onto a rung after repeated oversize (doubles each time). */
 export const BV01_STABLE_FRAMES_MAX = 300
+/** Packets one key frame can take (the vendor fragment limit, BV01_MAX_FRAGS). Kept free of P frames. */
+export const BV01_KEYFRAME_RESERVED_PACKETS = 4
+/**
+ * A new P frame is not encoded while in-flight packets are at or above this, so a key frame always finds room:
+ * 12 − 4 = 8, the bound is still 12 for everything already encoded. Skipping before encode spends no frame id.
+ */
+export const BV01_P_FRAME_BUSY_LIMIT = BV01_MAX_IN_FLIGHT - BV01_KEYFRAME_RESERVED_PACKETS
 
 export type LocalVideoCaps = { video: number; codecs: string[] }
 
@@ -139,10 +146,24 @@ export class Bv01VideoUplink {
 	private stableFrames = 0
 	/** Clean frames required before climbing back onto rung i. Doubled on each oversize that stepped down from rung i. */
 	private readonly stableNeeded: number[] = BV01_SIZE_LADDER.map(() => BV01_STABLE_FRAMES_UP)
+	/**
+	 * droppedBusy counts every frame not sent for the in-flight bound or a broken chain; skippedBroken is the subset
+	 * withheld because the reference chain was broken; skippedBeforeEncode counts frames never handed to the encoder.
+	 */
 	readonly stats = {
 		submitted: 0, sent: 0, droppedBusy: 0, droppedOversize: 0, degrades: 0, pliForced: 0, pliIgnored: 0, sendFail: 0,
 		busyKeyframes: 0, busyKeyframeSuppressed: 0, stepUps: 0, peakInFlight: 0, maxConsecutiveDrops: 0,
+		skippedBeforeEncode: 0, skippedBroken: 0, recoveries: 0, lastRecoveryMs: -1, lastRecoveryFrames: -1,
 	}
+	/** A frame encoded from a lost reference was dropped: no P frame is sent until a whole key frame goes out. */
+	private broken = false
+	private brokenAt = 0
+	/** Frames seen since the chain broke, including the breaking one. Reported as lastRecoveryFrames on recovery. */
+	private framesSinceBreak = 0
+	/** A key frame is wanted but the shared PLI limit has not allowed the request yet. Sent by submit() once it does. */
+	private keyPending = false
+	/** The encoder has been asked for a key frame and no key frame has come out since. */
+	private keyArmed = false
 	private stopped = false
 
 	constructor(private readonly opts: UplinkOptions) {}
@@ -182,6 +203,19 @@ export class Bv01VideoUplink {
 	/** Encodes one frame. The caller draws the frame at `size` and sets timestamp = captureMs × 1000. */
 	submit(frame: VideoFrame): boolean {
 		if (this.stopped || !this.enc) { frame.close(); return false }
+		if (this.keyPending && !this.keyArmed) this.armPendingKeyframe(this.clock())
+		if (this.broken && !this.keyArmed) {
+			// Only a key frame may go out now, and none is armed yet: encoding would only add frames that cannot be sent.
+			this.skipBeforeEncode(true)
+			frame.close()
+			return false
+		}
+		if (this.inFlight >= BV01_P_FRAME_BUSY_LIMIT) {
+			// Skipped before encoding: the encoder is not called, so no frame id is spent and no reference is created.
+			this.skipBeforeEncode(this.broken)
+			frame.close()
+			return false
+		}
 		this.stats.submitted += 1
 		this.enc.encode(frame)
 		frame.close()
@@ -192,6 +226,8 @@ export class Bv01VideoUplink {
 	onPli(now: number = this.clock()): boolean {
 		if (!this.pli.forceKeyframe(now)) { this.stats.pliIgnored += 1; return false }
 		this.stats.pliForced += 1
+		this.keyPending = false
+		this.keyArmed = true
 		this.enc?.requestKeyframe()
 		return true
 	}
@@ -202,23 +238,44 @@ export class Bv01VideoUplink {
 		this.enc = undefined
 	}
 
-	private onFrame(packets: Uint8Array[], _key: boolean): void {
+	private onFrame(packets: Uint8Array[], key: boolean): void {
 		if (this.stopped) return
+		const now = this.clock()
 		const budget = this.opts.packetBudgetBytes
 		if (budget !== undefined && packets.some((p) => p.length > budget)) {
 			// Test seam: treat as oversize at this size.
 			this.onOversize()
 			return
 		}
-		if (this.inFlight + packets.length > BV01_MAX_IN_FLIGHT) {
-			// Busy drops the whole frame and never steps the size down. Only oversize does that.
-			this.stats.droppedBusy += 1
-			this.consecutiveDrops += 1
-			this.stats.maxConsecutiveDrops = Math.max(this.stats.maxConsecutiveDrops, this.consecutiveDrops)
-			this.stableFrames = 0
-			// The receiver may have lost a reference. Ask for a key frame only within the shared 1000 ms PLI limit.
+		if (key) {
+			// A key frame has come out: any armed or pending request is satisfied (a dropped one re-arms below).
+			this.keyArmed = false
+			this.keyPending = false
+		}
+		if (this.broken && !key) {
+			// This P frame depends on a lost reference. Withhold it; the whole key frame is the only way back.
+			this.framesSinceBreak += 1
+			this.stats.skippedBroken += 1
+			this.countBusyDrop()
 			this.requestBusyKeyframe()
 			return
+		}
+		if (this.inFlight + packets.length > BV01_MAX_IN_FLIGHT) {
+			// Busy drops the whole frame and never steps the size down. Only oversize does that.
+			// The encoder already spent a frame id on it, so the receiver sees a real gap and the chain is broken.
+			this.countBusyDrop()
+			this.markBroken(now)
+			this.requestBusyKeyframe()
+			return
+		}
+		if (this.broken) {
+			// A whole key frame is going out: the chain is restored.
+			this.framesSinceBreak += 1
+			this.stats.recoveries += 1
+			this.stats.lastRecoveryMs = now - this.brokenAt
+			this.stats.lastRecoveryFrames = this.framesSinceBreak
+			this.broken = false
+			this.framesSinceBreak = 0
 		}
 		this.consecutiveDrops = 0
 		this.stableFrames += 1
@@ -252,6 +309,7 @@ export class Bv01VideoUplink {
 			this.stats.degrades += 1
 			const [w, h] = this.size
 			this.enc?.reconfigure(w, h)
+			this.keyArmed = true // reconfigure makes the next encoded frame a key frame
 			this.consecutiveDrops = 0
 			this.stableFrames = 0
 			return
@@ -267,13 +325,53 @@ export class Bv01VideoUplink {
 		this.stableFrames = 0
 		const [w, h] = this.size
 		this.enc?.reconfigure(w, h)
+		this.keyArmed = true // reconfigure makes the next encoded frame a key frame
 	}
 
-	/** Key frame request for a busy drop: shares the PLI limiter with onPli, so local and peer requests total one per 1000 ms. */
+	/** Key frame request for a busy or broken drop: shares the PLI limiter with onPli, so local and peer requests total one per 1000 ms. */
 	private requestBusyKeyframe(): void {
-		if (!this.pli.forceKeyframe(this.clock())) { this.stats.busyKeyframeSuppressed += 1; return }
+		if (!this.pli.forceKeyframe(this.clock())) {
+			// Not lost: kept as pending and sent by submit() once the shared limit allows it.
+			this.stats.busyKeyframeSuppressed += 1
+			this.keyPending = true
+			return
+		}
+		this.keyPending = false
 		this.stats.busyKeyframes += 1
+		this.keyArmed = true
 		this.enc?.requestKeyframe()
+	}
+
+	/** Sends a pending key frame request once the shared 1000 ms limit allows it. Never bypasses the limit. */
+	private armPendingKeyframe(now: number): void {
+		if (!this.pli.forceKeyframe(now)) return
+		this.keyPending = false
+		this.stats.busyKeyframes += 1
+		this.keyArmed = true
+		this.enc?.requestKeyframe()
+	}
+
+	private countBusyDrop(): void {
+		this.stats.droppedBusy += 1
+		this.consecutiveDrops += 1
+		this.stats.maxConsecutiveDrops = Math.max(this.stats.maxConsecutiveDrops, this.consecutiveDrops)
+		this.stableFrames = 0
+	}
+
+	/** Marks the chain broken at the first lost frame. A further lost frame while broken only extends the count. */
+	private markBroken(now: number): void {
+		if (this.broken) { this.framesSinceBreak += 1; return }
+		this.broken = true
+		this.brokenAt = now
+		this.framesSinceBreak = 1
+	}
+
+	private skipBeforeEncode(whileBroken: boolean): void {
+		this.stats.skippedBeforeEncode += 1
+		if (whileBroken) {
+			this.framesSinceBreak += 1
+			this.stats.skippedBroken += 1
+		}
 	}
 
 	private fallback(reason: string): void {
