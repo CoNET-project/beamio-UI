@@ -60,6 +60,9 @@ function file(name: string, body: string, rel?: string): File {
 	return f
 }
 
+// Assertions compare file names, so a failure prints the names instead of crashing the matcher on File objects.
+const namesOf = (files: File[]): string[] => files.map(f => f.name)
+
 describe('chat drop: single top-level file is kept once', () => {
 	test('FileList file without relative path survives sanitize exactly once', () => {
 		const photo = file('clip.mp4', 'video-bytes')
@@ -70,12 +73,12 @@ describe('chat drop: single top-level file is kept once', () => {
 
 	test('FileList file with empty relative path is not treated as junk', () => {
 		const photo = file('clip.mp4', 'video-bytes', '')
-		expect(sanitize([photo])).toEqual([photo])
+		expect(namesOf(sanitize([photo]))).toEqual(['clip.mp4'])
 	})
 
 	test('entry top-level file (relative path = name, no slash) is kept', () => {
 		const note = file('note.txt', 'hello', 'note.txt')
-		expect(sanitize([note])).toEqual([note])
+		expect(namesOf(sanitize([note]))).toEqual(['note.txt'])
 		expect(inferNames([note]).has('note.txt')).toBe(false)
 	})
 })
@@ -85,10 +88,10 @@ describe('chat drop: real directories keep their behaviour', () => {
 		const a = file('a.txt', '1', 'dir/a.txt')
 		const b = file('b.txt', '2', 'dir/b.txt')
 		const stub = file('dir', '', '')
-		const out = sanitize([a, b, stub])
-		expect(out).toContain(a)
-		expect(out).toContain(b)
-		expect(out).not.toContain(stub)
+		const outNames = namesOf(sanitize([a, b, stub]))
+		expect(outNames).toContain('a.txt')
+		expect(outNames).toContain('b.txt')
+		expect(outNames).not.toContain('dir')
 		expect(inferNames([a, b]).has('dir')).toBe(true)
 	})
 
@@ -107,13 +110,13 @@ describe('chat drop: junk names are still filtered', () => {
 		const innerDs = file('.DS_Store', 'x', 'dir/.DS_Store')
 		const innerAppleDouble = file('._b.txt', 'x', 'dir/._b.txt')
 		const out = sanitize([ok, topDs, topAppleDouble, innerDs, innerAppleDouble])
-		expect(out).toEqual([ok])
+		expect(namesOf(out)).toEqual(['ok.txt'])
 	})
 })
 
 describe('chat drop: 0-byte top-level file keeps its existing handling', () => {
 	test('0-byte top-level file is still dropped as a directory stub', () => {
 		const empty = file('empty.txt', '', '')
-		expect(sanitize([empty])).toEqual([])
+		expect(namesOf(sanitize([empty]))).toEqual([])
 	})
 })
