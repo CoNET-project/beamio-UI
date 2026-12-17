@@ -131,7 +131,12 @@ export class Bv01H264Encoder {
 	/** Lowers or raises the resolution. The next frame is a keyframe. */
 	reconfigure(width: number, height: number): void {
 		if (!this.enc) return
-		this.enc.configure(this.config(Math.min(width, BV01_MAX_EDGE), Math.min(height, BV01_MAX_EDGE)))
+		const w = Math.min(width, BV01_MAX_EDGE)
+		const h = Math.min(height, BV01_MAX_EDGE)
+		this.enc.configure(this.config(w, h))
+		// Packet headers read opts.width/height, so they follow the size actually configured. A throw above skips this.
+		this.opts.width = w
+		this.opts.height = h
 		this.forceNext = true
 	}
 

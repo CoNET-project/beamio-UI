@@ -160,6 +160,8 @@ import { isChatWriting, chatWriteVersion, readIsStale, deferWhileWriting, noteMe
 import { createOutgoingPersister, sendWithRecord, retryWithRecord } from '@/services/outgoingSend'
 import { createDraftAutosaver, type DraftAutosaver } from '@/services/chatDraftStore'
 import { sendMediaJobs, conversationMediaContext, type MediaSendContext } from '@/services/chatMediaSend'
+import { createFileDraftSendGate, nativeCaptureErrorText, type FileDraftSendGate } from './chatFileDraftSend'
+import { dropItemsAreDirectory, FILE_EMPTY_TEXT, FILE_READ_FAILED_TEXT, FOLDER_READ_FAILED_TEXT, hasFolderPath, isNotFoundReadError, readFailureText, thumbnailErrorText } from './chatFileReadError'
 import { abortUpload, discardVoice, forgetUploadController, heldFiles, heldVoice, holdRecording, holdUploadController, sendHeldVoice, subscribeDrafts, updateHeldFiles } from '@/services/mediaDraftHolder'
 import { acceptOutgoingText, inputAfterAccept, readConversationQueue, messagesForUnlisted, queueItemFromDraft, restoreOnMount } from '@/services/sendFlow'
 import { armorContextFor, noteArmorContextUnreadable } from '@/services/sendArmorContext'
@@ -518,6 +520,8 @@ type ChatFileJob = {
 	error?: string
 	manifest?: ChatFileMessageManifest
 	thumbnailUrl?: string
+	/** the draft is waiting for the shell's entry nodes before it is sent (sendFileDrafts) */
+	sendWaiting?: boolean
 }
 
 const SKIP_DROP_FILE_NAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini'])
@@ -550,11 +554,6 @@ function isTopLevelDroppedFile(file: File): boolean {
 	return !rel || rel === name || rel === stem
 }
 
-function isNotFoundReadError(error: unknown): boolean {
-	const message = error instanceof Error ? error.message : ''
-	return (error instanceof DOMException && error.name === 'NotFoundError')
-		|| /could not be found at the time an operation was processed/i.test(message)
-}
 
 function markDroppedDirectoryName(directoryNames: Set<string>, name: string): void {
 	const trimmed = name.trim()
@@ -665,7 +664,7 @@ async function materializePickedChatFiles(files: File[]): Promise<File[]> {
 	for (const file of files) {
 		const bytes = await file.arrayBuffer()
 		if (bytes.byteLength === 0) {
-			throw new Error('The selected file is empty or unavailable. Please choose it again.')
+			throw new Error(FILE_EMPTY_TEXT)
 		}
 		output.push(cloneFileWithBytes(file, bytes))
 	}
@@ -702,11 +701,6 @@ function chatFileBundleDisplayName(files: File[], folderHint?: string | null): s
 	return `${files.length} files`
 }
 
-function chatFileReadErrorMessage(error: unknown): string {
-	if (isNotFoundReadError(error)) return 'This folder could not be read. Drop the files inside it, or try again.'
-	const message = error instanceof Error ? error.message : ''
-	return message || 'Those files could not be added.'
-}
 
 async function createVideoThumbnail(videoFile: File): Promise<Blob> {
 	const url = URL.createObjectURL(videoFile)
@@ -960,7 +954,7 @@ async function filesFromDropItems(items: DataTransferItemList): Promise<{
 async function filesFromDropTransfer(
 	dataTransfer: DataTransfer,
 	directFiles: File[] = Array.from(dataTransfer.files),
-): Promise<{ files: File[]; folderHint: string | null }> {
+): Promise<{ files: File[]; folderHint: string | null; directory: boolean }> {
 	// Chrome invalidates FileList File objects after the first await in the
 	// drop handler. Start arrayBuffer() in this same turn so a FileList
 	// fallback stays readable if FileSystemDirectoryHandle walk fails.
@@ -1019,7 +1013,7 @@ async function filesFromDropTransfer(
 			? ([...fromItems.directoryNames][0] || [...directoryNames][0])
 			: (directFiles[0]?.name),
 	})
-	return { files: materialized.files, folderHint }
+	return { files: materialized.files, folderHint, directory: fromItems.hasDirectory || itemsHaveChildren }
 }
 
 function voiceWaveformPath(samples: number[]): string {
@@ -2047,6 +2041,9 @@ const SOFT_VIDEO_QUALITY_STEPS = [0.5, 0.4, 0.32, 0.25, 0.18]
 const REMOTE_VIDEO_PLAYOUT_DELAY_MS = 300
 /** Video posts allowed on the way at once; a new frame is skipped beyond this. */
 const SOFT_VIDEO_MAX_IN_FLIGHT = 3
+/** Soft video capture interval (ms): 67 while the BV01 uplink is active; 200 on the BJP2 path. */
+const SOFT_VIDEO_BJP2_CAPTURE_MS = 200
+const SOFT_VIDEO_BV01_CAPTURE_MS = 67
 /**
  * When to send `voice_media_caps_v1` after the call connects or video starts.
  * Control frames share the audio seq, and a late one is dropped by the reorder
@@ -2935,7 +2932,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			cameraRequestIdRef.current = null
 			if (!detail.ok) {
 				setNativeCameraProcessing(false)
-				setFileError(detail.error === 'cancelled' ? 'Camera capture was cancelled.' : 'Camera capture failed. Please try again.')
+				// the photo picker and the camera have their own texts; a cancelled pick shows nothing (chatFileDraftSend.ts)
+				const captureError = nativeCaptureErrorText(detail.action, detail.error)
+				if (captureError) setFileError(captureError)
 				return
 			}
 			addCapturedMedia(detail.dataUrl || '', detail.mimeType)
@@ -4200,6 +4199,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				host.__voicePeerVideo = { ...(host.__voicePeerVideo || {}), ...patch, at: Date.now() }
 			}
 			const schedule = () => {
+				// Read the uplink state at each scheduling, never a cached value: BV01 active → 67 ms, otherwise BJP2 → 200 ms.
+				const delay = bv01UplinkRef.current ? SOFT_VIDEO_BV01_CAPTURE_MS : SOFT_VIDEO_BJP2_CAPTURE_MS
 				timer = setTimeout(() => {
 					void (async () => {
 						if (cancelled) return
@@ -4285,7 +4286,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 							if (!cancelled && videoGeneration === softVideoToggleGenRef.current) schedule()
 						}
 					})()
-				}, 200)
+				}, delay)
 			}
 			schedule()
 		} catch (error) {
@@ -7416,6 +7417,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		incoming: File[],
 		dropFolderHint?: string | null,
 		source: 'drop' | 'picker' | 'camera' = 'drop',
+		directoryEvidence = false,
 	) => {
 		if (!hasRoute || !incoming.length) return
 		// A later successful drop must not leave the previous folder-read alert
@@ -7423,6 +7425,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		// user action; keeping them would continue rendering their alert <p>.
 		setFileError(null)
 		const extraDirectoryNames = extraDirectoryNamesFromHint(dropFolderHint)
+		// real directory evidence only (drop folder entry or a folder path); never a stub name or a 0-byte file
+		const directory = directoryEvidence || hasFolderPath(incoming)
 		const shellAtStart = isShellContext()
 		const controller = new AbortController()
 		const id = crypto.randomUUID()
@@ -7460,9 +7464,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				}
 			} catch (error) {
 				if (imageGuard && !imageGuard.valid()) return
-				setFileError(source === 'picker'
-					? (error instanceof Error ? error.message : 'The selected file could not be read. Please choose it again.')
-					: chatFileReadErrorMessage(error))
+				setFileError(readFailureText(error, directory))
 				return
 			}
 			if (imageGuard && !imageGuard.valid()) return
@@ -7475,7 +7477,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				firstDirectName: dropFolderHint || incoming[0]?.name,
 			}) || dropFolderHint || null
 			if (!files.length) {
-				setFileError('This folder could not be read. Drop the files inside it, or try again.')
+				setFileError(directory
+					? FOLDER_READ_FAILED_TEXT
+					: (incoming.length === 1 && incoming[0].size === 0 ? FILE_EMPTY_TEXT : FILE_READ_FAILED_TEXT))
 				return
 			}
 			setFileJobs(previous => previous.filter(job => job.status !== 'failed'))
@@ -7523,7 +7527,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				if (imageGuard && !imageGuard.valid()) return
 				if (source === 'camera') setNativeCameraProcessing(false)
 				if (!isNotFoundReadError(error)) {
-					setFileError(chatFileReadErrorMessage(error) || 'Video thumbnail could not be created.')
+					const text = thumbnailErrorText(error, directory, Boolean(videoFile))
+					if (text) setFileError(text)
 				}
 				// Keep the job alive and continue uploading; the receiver can still
 				// render the decrypted media when no local thumbnail is available.
@@ -7534,7 +7539,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				thumbnailUrl = thumbnail ? URL.createObjectURL(thumbnail) : undefined
 			} catch (error) {
 				if (!isNotFoundReadError(error)) {
-					setFileError(chatFileReadErrorMessage(error))
+					// the URL of a thumbnail: a single file shows nothing (the upload goes on); a folder keeps its text
+					const text = thumbnailErrorText(error, directory, false)
+					if (text) setFileError(text)
 				}
 				thumbnail = undefined
 			}
@@ -7575,7 +7582,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				if (error instanceof DOMException && error.name === 'AbortError') {
 					setFileJobs(previous => previous.filter(item => item.id !== id))
 				} else {
-					setFileJobs(previous => previous.map(item => item.id === id ? { ...item, status: 'failed', error: chatFileReadErrorMessage(error) } : item))
+					setFileJobs(previous => previous.map(item => item.id === id ? { ...item, status: 'failed', error: readFailureText(error, directory) } : item))
 				}
 			}
 		} finally {
@@ -7632,19 +7639,25 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			return
 		}
 		setFileError(null)
+		// Directory flag taken synchronously in this event turn, before any await: an early read failure keeps it.
+		const droppedDirectory = dropItemsAreDirectory(dataTransfer.items)
 		// Start the FileSystem walk + FileList arrayBuffer() before React
 		// state updates yield; Chrome otherwise invalidates the drop Files.
 		const dropWork = filesFromDropTransfer(dataTransfer, directFiles)
 		fileDragDepthRef.current = 0
 		setFileDropActive(false)
-		void dropWork.then(({ files, folderHint }) => {
+		void dropWork.then(({ files, folderHint, directory }) => {
+			const folder = directory || droppedDirectory
 			if (files.length) {
-				void addChatFiles(files, folderHint)
+				void addChatFiles(files, folderHint, 'drop', folder)
 				return
 			}
-			setFileError('This folder could not be read. Drop the files inside it, or try again.')
+			// the folder text only with real directory evidence; a single file that vanished or is empty gets the file text
+			setFileError(folder
+				? FOLDER_READ_FAILED_TEXT
+				: (directFiles.length === 1 && directFiles[0].size === 0 ? FILE_EMPTY_TEXT : FILE_READ_FAILED_TEXT))
 		}).catch(error => {
-			setFileError(chatFileReadErrorMessage(error))
+			setFileError(readFailureText(error, droppedDirectory))
 		})
 	}, [addChatFiles, hasRoute])
 
@@ -7714,7 +7727,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			setCameraRecording(false)
 			if (blob.size > 0) {
 				const file = new File([blob], `camera-${Date.now()}.webm`, { type: blob.type || 'video/webm' })
-				void addChatFiles([file])
+				void addChatFiles([file], null, 'picker')
+			} else {
+				// an empty recording is not silent
+				setFileError(FILE_EMPTY_TEXT)
 			}
 		}
 		cameraRecorderRef.current = recorder
@@ -8754,14 +8770,32 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		releaseDraft,
 	})
 
-	const sendFileDrafts = useCallback(async () => {
-		const ready = fileJobs.filter(job => job.status === 'ready' && job.manifest)
-		if (!ready.length || (!privateKey && !isShellContext())) return
-		// a shell without entry nodes waits for the chat start; the drafts stay ready (nothing is dropped) and the user can tap again
-		if (!(await waitNodesForAction(SEND_ACTION_WAIT_MS))) {
-			setFileError('Not sent yet. Please try again shortly.')
-			return
-		}
+	// the file-draft send gate (chatFileDraftSend.ts): one send at a time, waits for the shell nodes up to SEND_ACTION_WAIT_MS with a visible waiting flag,
+	// and is abandoned when the account or the peer changes or the screen unmounts. The callbacks read the latest render through refs.
+	const fileJobsRef = useRef(fileJobs)
+	fileJobsRef.current = fileJobs
+	const fileDraftDispatchRef = useRef<(drafts: ChatFileJob[]) => Promise<void>>(async () => {})
+	const fileDraftGateRef = useRef<FileDraftSendGate<ChatFileJob> | null>(null)
+	if (!fileDraftGateRef.current) {
+		fileDraftGateRef.current = createFileDraftSendGate<ChatFileJob>({
+			readReadyDrafts: () => fileJobsRef.current.filter(job => job.status === 'ready' && !!job.manifest),
+			onTimeout: () => setFileError('Not sent yet. Please try again shortly.'),
+			dispatch: drafts => fileDraftDispatchRef.current(drafts),
+		})
+	}
+	// a session switch, an account switch or leaving the screen abandons a send that is still waiting: its result is discarded, the drafts stay ready
+	useEffect(() => {
+		fileDraftGateRef.current?.invalidate()
+	}, [draftWallet, draftPeer, toAddress, walletEoa])
+	useEffect(() => () => {
+		fileDraftGateRef.current?.invalidate()
+	}, [])
+	// the chat's crypto actions switched off (the send button is disabled): a send that still waits is abandoned, its drafts stay ready.
+	// Switching back on does not send anything.
+	useEffect(() => {
+		if (!chatCryptoActionsOn) fileDraftGateRef.current?.invalidate()
+	}, [chatCryptoActionsOn])
+	fileDraftDispatchRef.current = async (ready: ChatFileJob[]) => {
 		// built and handed over with no await in between: every ready job is claimed in this same step (a second tap finds nothing left)
 		const jobs = ready.map((job, index) => {
 			const now = Date.now() + index
@@ -8796,7 +8830,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const settled = (messagesRef.current || []).find(message => message.id === job.message.id)
 			if (settled?.sendId) liveFileMessagesRef.current.set(settled.sendId, settled)
 		}
-	}, [allNodes, chatData, fileJobs, privateKey])
+	}
+	const sendFileDrafts = useCallback(async () => {
+		if (!privateKey && !isShellContext()) return
+		// the waiting flag is written to this conversation's drafts (setFileJobs is bound to them), so it is cleared here even after a switch
+		const setWaiting = (ids: string[], waiting: boolean) => setFileJobs(previous => previous.map(job => ids.includes(job.id) ? { ...job, sendWaiting: waiting } : job))
+		await fileDraftGateRef.current?.send(() => waitNodesForAction(SEND_ACTION_WAIT_MS), setWaiting)
+	}, [privateKey, setFileJobs])
 
 	async function send() {
 		const temp = CoNET_Data
@@ -11149,6 +11189,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 								anchorRef={plusBtnRef}
 								onAttachFiles={() => fileInputRef.current?.click()}
 								onSelectPhotos={() => {
+									// an earlier error must not stay on screen over the result of this pick
+									setFileError(null)
 									const requestId = `photo-${Date.now()}`
 									if (!requestNativePhotoPicker({ requestId })) photoInputRef.current?.click()
 								}}
@@ -11196,7 +11238,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 														</div>
 													) : null}
 													<div className="min-w-0 flex-1">
-														<p className="truncate text-[13px] font-semibold text-slate-700">{folderDisplayName(job.name) || job.name}</p>
+														<p className="flex min-w-0 items-center gap-1.5 truncate text-[13px] font-semibold text-slate-700">
+															<span className="truncate">{folderDisplayName(job.name) || job.name}</span>
+															{job.sendWaiting ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-400" aria-hidden /> : null}
+														</p>
 														{job.files.length > 1 ? (
 															<p className="truncate text-[11px] text-slate-500">
 																{`${job.files.length} files · ${formatVoiceBytes(job.files.reduce((sum, file) => sum + file.size, 0))}`}

@@ -54,7 +54,8 @@ describe('reactions, cancel and file sends (the same rule)', () => {
 		const cancel = chat.slice(chat.indexOf('async function sendPaymentRequestCancel('), chat.indexOf('async function executePaymentRequestTransfer('))
 		expect(cancel).toContain('waitNodesForAction(SEND_ACTION_WAIT_MS)')
 		expect(cancel).not.toContain('if (!allNodes?.length)')
-		const files = chat.slice(chat.indexOf('const sendFileDrafts = useCallback'), chat.indexOf('}, [allNodes, chatData, fileJobs, privateKey])'))
+		// the end anchor moved: sendFileDrafts now ends at the next function, and its wait is passed to the gate per call
+		const files = chat.slice(chat.indexOf('const sendFileDrafts = useCallback'), chat.indexOf('async function send() {', chat.indexOf('const sendFileDrafts = useCallback')))
 		expect(files).toContain('waitNodesForAction(SEND_ACTION_WAIT_MS)')
 		expect(files).not.toContain('!allNodes?.length')
 	})

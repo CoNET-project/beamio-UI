@@ -26,10 +26,15 @@ export const VOICE_BV01_WIRED = true
 
 /** Frame size ladder (long edge 640 → 480 → 320 × 240), CONTRACT-V4 §3A.2 degrade rule. */
 export const BV01_SIZE_LADDER: ReadonlyArray<readonly [number, number]> = [[640, 480], [480, 360], [320, 240]]
-/** Packets in flight before a whole frame is dropped instead of queued (common brief: 2 → up to 4). */
-export const BV01_MAX_IN_FLIGHT = 4
-/** Consecutive dropped frames that count as sustained congestion (about one second at 15 fps). */
-export const BV01_CONGESTION_DROPS = 15
+/**
+ * Packets in flight before a whole frame is dropped instead of queued. Raised from 4 to 12. With a 612 ms send latency and
+ * 1–4 packets every 67 ms, about 23 packets would be in flight, so 4 dropped most frames.
+ */
+export const BV01_MAX_IN_FLIGHT = 12
+/** Clean frames (no busy drop, no oversize) before the size climbs back one rung: 45 frames is about 3 s at 15 fps. */
+export const BV01_STABLE_FRAMES_UP = 45
+/** Ceiling of the clean run required to climb back onto a rung after repeated oversize (doubles each time). */
+export const BV01_STABLE_FRAMES_MAX = 300
 
 export type LocalVideoCaps = { video: number; codecs: string[] }
 
@@ -131,7 +136,13 @@ export class Bv01VideoUplink {
 	private sizeIndex = 0
 	private consecutiveDrops = 0
 	private readonly pli = new PliRateLimiter()
-	readonly stats = { submitted: 0, sent: 0, droppedBusy: 0, droppedOversize: 0, degrades: 0, pliForced: 0, pliIgnored: 0, sendFail: 0 }
+	private stableFrames = 0
+	/** Clean frames required before climbing back onto rung i. Doubled on each oversize that stepped down from rung i. */
+	private readonly stableNeeded: number[] = BV01_SIZE_LADDER.map(() => BV01_STABLE_FRAMES_UP)
+	readonly stats = {
+		submitted: 0, sent: 0, droppedBusy: 0, droppedOversize: 0, degrades: 0, pliForced: 0, pliIgnored: 0, sendFail: 0,
+		busyKeyframes: 0, busyKeyframeSuppressed: 0, stepUps: 0, peakInFlight: 0, maxConsecutiveDrops: 0,
+	}
 	private stopped = false
 
 	constructor(private readonly opts: UplinkOptions) {}
@@ -142,6 +153,10 @@ export class Bv01VideoUplink {
 
 	get inFlightPackets(): number {
 		return this.inFlight
+	}
+
+	private clock(): number {
+		return (this.opts.now ?? Date.now)()
 	}
 
 	async start(): Promise<void> {
@@ -174,7 +189,7 @@ export class Bv01VideoUplink {
 	}
 
 	/** Answers a peer's PLI: forces one key frame, at most one per 1000 ms. */
-	onPli(now: number = (this.opts.now ?? Date.now)()): boolean {
+	onPli(now: number = this.clock()): boolean {
 		if (!this.pli.forceKeyframe(now)) { this.stats.pliIgnored += 1; return false }
 		this.stats.pliForced += 1
 		this.enc?.requestKeyframe()
@@ -196,16 +211,20 @@ export class Bv01VideoUplink {
 			return
 		}
 		if (this.inFlight + packets.length > BV01_MAX_IN_FLIGHT) {
+			// Busy drops the whole frame and never steps the size down. Only oversize does that.
 			this.stats.droppedBusy += 1
 			this.consecutiveDrops += 1
-			// The receiver lost a reference: the next frame must be a key frame to resync.
-			this.enc?.requestKeyframe()
-			if (this.consecutiveDrops >= BV01_CONGESTION_DROPS) this.stepDown('congestion')
+			this.stats.maxConsecutiveDrops = Math.max(this.stats.maxConsecutiveDrops, this.consecutiveDrops)
+			this.stableFrames = 0
+			// The receiver may have lost a reference. Ask for a key frame only within the shared 1000 ms PLI limit.
+			this.requestBusyKeyframe()
 			return
 		}
 		this.consecutiveDrops = 0
+		this.stableFrames += 1
 		for (const p of packets) {
 			this.inFlight += 1
+			this.stats.peakInFlight = Math.max(this.stats.peakInFlight, this.inFlight)
 			this.opts.send(p).then((ok) => {
 				this.inFlight -= 1
 				if (ok) this.stats.sent += 1
@@ -215,24 +234,46 @@ export class Bv01VideoUplink {
 				this.stats.sendFail += 1
 			})
 		}
+		this.maybeStepUp()
 	}
 
 	private onOversize(): void {
 		this.stats.droppedOversize += 1
-		this.stepDown('oversize')
+		this.stepDown()
 	}
 
-	/** One rung down the ladder (640 → 480 → 320 × 240). At the bottom, oversize means fallback to BJP2. */
-	private stepDown(reason: string): void {
+	/** One rung down the ladder (640 → 480 → 320 × 240). Only oversize calls this. At the bottom it falls back to BJP2. */
+	private stepDown(): void {
 		if (this.sizeIndex + 1 < BV01_SIZE_LADDER.length) {
+			// The climb back onto this rung now needs a longer clean run (doubled, up to the ceiling), so a size that
+			// alternates between oversize and clean cannot flip every few seconds.
+			this.stableNeeded[this.sizeIndex] = Math.min(BV01_STABLE_FRAMES_MAX, this.stableNeeded[this.sizeIndex] * 2)
 			this.sizeIndex += 1
 			this.stats.degrades += 1
 			const [w, h] = this.size
 			this.enc?.reconfigure(w, h)
 			this.consecutiveDrops = 0
+			this.stableFrames = 0
 			return
 		}
-		if (reason === 'oversize') this.fallback('oversize_at_smallest')
+		this.fallback('oversize_at_smallest')
+	}
+
+	/** One rung back up after a clean run. Never above BV01_SIZE_LADDER[0], which is the top of the ladder. */
+	private maybeStepUp(): void {
+		if (this.sizeIndex === 0 || this.stableFrames < this.stableNeeded[this.sizeIndex - 1]) return
+		this.sizeIndex -= 1
+		this.stats.stepUps += 1
+		this.stableFrames = 0
+		const [w, h] = this.size
+		this.enc?.reconfigure(w, h)
+	}
+
+	/** Key frame request for a busy drop: shares the PLI limiter with onPli, so local and peer requests total one per 1000 ms. */
+	private requestBusyKeyframe(): void {
+		if (!this.pli.forceKeyframe(this.clock())) { this.stats.busyKeyframeSuppressed += 1; return }
+		this.stats.busyKeyframes += 1
+		this.enc?.requestKeyframe()
 	}
 
 	private fallback(reason: string): void {

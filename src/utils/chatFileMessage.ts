@@ -68,7 +68,8 @@ export async function encryptChatFiles(files: File[], displayName?: string, prev
 		metadata.push({ name, sizeBytes: bytes.byteLength })
 		totalBytes += bytes.byteLength
 	}
-	if (!metadata.length) throw new Error('This folder could not be read. Drop the files inside it, or try again.')
+	// The page maps this to the folder or file text (pages/chat/chatFileReadError.ts); the name must match NO_READABLE_CONTENT_NAME.
+	if (!metadata.length) throw Object.assign(new Error('No readable file content'), { name: 'ChatFileNoReadableContent' })
 	const previewName = preview ? `.${metadata[0]?.name || 'video'}.preview.jpg` : undefined
 	const hasFolderPath = files.some(file => Boolean(file.webkitRelativePath && file.webkitRelativePath.includes('/')))
 	const isArchive = files.length > 1 || hasFolderPath
