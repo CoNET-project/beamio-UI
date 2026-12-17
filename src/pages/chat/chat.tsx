@@ -608,7 +608,7 @@ function inferDroppedDirectoryNames(files: File[], extraNames?: Set<string>): Se
 	const names = extraNames ? new Set(extraNames) : new Set<string>()
 	for (const file of files) {
 		const rel = file.webkitRelativePath || ''
-		const top = rel.split('/').find(Boolean)
+		const top = rel.includes('/') ? rel.split('/').find(Boolean) : undefined
 		if (top) names.add(top)
 		if (isTopLevelDroppedFile(file) && file.size === 0) {
 			names.add(file.name)
@@ -622,7 +622,7 @@ function sanitizeDroppedChatFiles(files: File[], directoryNames?: Set<string>): 
 	const names = inferDroppedDirectoryNames(files, directoryNames)
 	return files.filter(file => (
 		!isJunkDropFileName(file.name)
-		&& !isJunkDropFileName(file.webkitRelativePath || '')
+		&& !(file.webkitRelativePath && isJunkDropFileName(file.webkitRelativePath))
 		&& !looksLikeDirectoryStub(file, names)
 	))
 }
