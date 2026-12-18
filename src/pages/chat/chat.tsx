@@ -158,6 +158,7 @@ import { heldWireFromMessage } from '@/services/heldWire'
 import { bubbleRetryPlan, retryTapFor, tapFailedBubble, markSendingById, settleStaleSending } from '@/services/failedRetry'
 import { isChatWriting, chatWriteVersion, readIsStale, deferWhileWriting, noteMessageDropped, noteDraftDirty, noteDraftSaved, setQueueHold } from '@/services/chatWriteLock'
 import { createOutgoingPersister, sendWithRecord, retryWithRecord, isStageTimeout, receiptStageAlarm } from '@/services/outgoingSend'
+import { installWallClockWake, wakeWallClockLimitsNow } from '@/services/wallClockLimit'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { sendStatusLabel } from '@/services/sendStatusLabel'
 import { createDraftAutosaver, type DraftAutosaver } from '@/services/chatDraftStore'
@@ -2623,6 +2624,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	 * has already abandoned.
 	 */
 	const voiceStartTokenRef = useRef(0)
+	// The call button's pending state for the dial whose startToken is this value (null when no dial is being placed).
+	const [dialPendingToken, setDialPendingToken] = useState<number | null>(null)
 	const voiceMediaStartingRef = useRef(false)
 	const voiceCallLiveRef = useRef(false)
 	/** Desktop: open the mic on the Call click, not when the peer answers. */
@@ -3459,6 +3462,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		if (!beginCall()) return
 		const browserCall = browserCallRef.current
 		const dialAccess = browserVoiceAccessGeneration()
+		// The first valid tap. The guard ref, the token and the pending state are set synchronously, before the prepare request and
+		// any await. Inside the shell this does not change voiceCallState (no in-page call window before the shell replies).
+		voiceCallLiveRef.current = true
+		voiceCallStartingRef.current = true
+		const startToken = ++voiceStartTokenRef.current
+		const cancelledWhileStarting = () => voiceStartTokenRef.current !== startToken
+		setDialPendingToken(startToken)
 		const timing = beginCallTiming(event?.timeStamp)
 		// The call screen covers the chat: close the keyboard. In the iOS shell an
 		// open keyboard during a lock hung the app snapshot and got the dial killed.
@@ -3486,10 +3496,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const prepareWaiter = nativePrepared ? awaitPrepareReply(prepareId) : null
 			prepareWaiterRef.current = prepareWaiter
 			const reserveDeclaredRead = nativePrepared ? dialReserveDeclared() : null
-		voiceCallLiveRef.current = true
-		voiceCallStartingRef.current = true
-		const startToken = ++voiceStartTokenRef.current
-		const cancelledWhileStarting = () => voiceStartTokenRef.current !== startToken
 		const cancelledByAccessLoss = () => !!browserCall && accessLossEndedCallsRef.current.has(browserCall)
 		let audioPrewarmed = false
 		const prewarmAudio = () => {
@@ -3536,6 +3542,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		// the native screen inside the shell, the in-page call window in a
 		// browser (End closes it). The chat banner keeps it afterwards.
 		const failDial = (message: string) => {
+			setDialPendingToken((current) => (current === startToken ? null : current))
 			discardCallSetup(browserCall)
 			markCallTiming('dial-failed')
 			closePreparedScreen(message)
@@ -3741,6 +3748,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				peerAddress: toAddress,
 				displayName: chatData.beamio?.username || toAddress,
 			}))
+			setDialPendingToken((current) => (current === startToken ? null : current))
 			// Native shell owns dialer voice_listen + VoIP wake (offerArmor never
 			// started on the worker — do not stopWorkerVoiceListen / no conflict).
 			if (isCashTreesNativeWebView()) {
@@ -3754,6 +3762,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			// Any exit without startSystemCall (error, cancel) closes the prepared screen.
 			closePreparedScreen()
 			if (prepareWaiterRef.current === prepareWaiter) prepareWaiterRef.current = null
+			setDialPendingToken((current) => (current === startToken ? null : current))
 			if (!cancelledWhileStarting()) voiceCallStartingRef.current = false
 		}
 	}, [allNodes, armVoicePlayback, beginCall, chatData, checkNativeDialerAck, clearNativeDialerAck, ensureCallTones, privateKey, toAddress, upsertPhoneCallRecord, voiceCallState])
@@ -3882,6 +3891,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		if (accessLossReason && browserCallRef.current) accessLossEndedCallsRef.current.add(browserCallRef.current)
 		voiceCallLiveRef.current = false
 		voiceCallStartingRef.current = false
+		setDialPendingToken(null)
 		voiceStartTokenRef.current += 1
 		try { capsBurstCancelRef.current?.() } catch { /* already stopped */ }
 		capsBurstCancelRef.current = null
@@ -4307,6 +4317,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const detachLocalVoiceCall = useCallback(() => {
 		const call = browserCallRef.current
 		if (call && finishBrowserVoiceCall(call, {cause: 'local_hangup', notifyPeer: false})) return
+		setDialPendingToken(null)
 		voiceStartTokenRef.current += 1
 		voiceCallLiveRef.current = false
 		const offer = voiceCallOfferRef.current
@@ -4480,6 +4491,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		// Android: prefer mic opened while Telecom was still RINGING (prewarm).
 		// Otherwise open ASAP before route/PGP work. ConnectionServiceFocus may
 		// flip MODE_IN_COMMUNICATION ~3.4s after Answer even with deferred setActive.
+		setDialPendingToken(null)
 		const answerToken = ++voiceStartTokenRef.current
 		const answerEnded = () => answerToken !== voiceStartTokenRef.current
 		const cancelledByAccessLoss = () => !!browserCall && accessLossEndedCallsRef.current.has(browserCall)
@@ -4945,6 +4957,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		voiceCallLiveRef.current = false
 		setVoiceDialFailed(false)
 		// Invalidate a call that is still being set up (see voiceStartTokenRef).
+		setDialPendingToken(null)
 		voiceStartTokenRef.current += 1
 		outgoingMicPreopenRef.current?.getTracks().forEach((track) => track.stop())
 		outgoingMicPreopenRef.current = null
@@ -5170,15 +5183,20 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			if (id.eoa !== eoa) return
 			const incoming = lookupIncomingVoiceOffer(id.callId,id.sessionId)
 			const current = voiceCallOfferRef.current
-			if (!incoming && (!current || !sameCallId(current.callId,id.callId) || !sameCallId(current.sessionId,id.sessionId))) return
+			const currentMatches = !!current && sameCallId(current.callId,id.callId) && sameCallId(current.sessionId,id.sessionId)
+			const bridged = incoming || currentMatches ? null : nativeVoiceV4Bridge.currentOffer(id.callId,id.sessionId,id.eoa,id.generation)
+			if (!incoming && !currentMatches && (!bridged || bridged.to !== id.eoa)) return
 			nativeV4ActiveAppliedRef.current=activeKey
-			const peer = incoming?.from || toAddress
+			const peer = incoming?.from || bridged?.from || toAddress
 			if (incoming) {
 				voiceCallOfferRef.current = {callId:id.callId,sessionId:id.sessionId,proto:4,from:incoming.from,
 					timestamp:incoming.timestamp,expiresAt:incoming.expiresAt}
 				voicePeerWalletRef.current = incoming.from
 				forgetIncomingVoiceOffer(id.callId,id.sessionId)
 				setIncomingVoiceOffer(null)
+			} else if (bridged) {
+				voiceCallOfferRef.current = {callId:id.callId,sessionId:id.sessionId,proto:4,from:bridged.from,timestamp:bridged.timestamp,expiresAt:bridged.expiresAt}
+				voicePeerWalletRef.current = bridged.from
 			}
 			voiceCallLiveRef.current=true
 			setLiveVoiceSessionId(id.sessionId)
@@ -5186,8 +5204,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			setVoiceCallConnecting(false)
 			setVoiceCallState('outgoing')
 			upsertPhoneCallRecord({callId:id.callId,sessionId:id.sessionId,peerAddress:peer,
-				direction:incoming?'incoming':'outgoing',status:'answered',
-				createdAt:Number(incoming?.createdAt)||Date.now(),answeredAt:Date.now()})
+				direction:incoming||bridged?'incoming':'outgoing',status:'answered',
+				createdAt:Number((incoming||bridged)?.createdAt)||Date.now(),answeredAt:Date.now()})
 		}
 		const onTerminal=(event:Event)=>{
 			const detail=(event as CustomEvent<{callId:string;sessionId:string;cause:string}>).detail
@@ -8891,6 +8909,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		})
 		if (!begun.ok) return
 		const sendId: string = begun.sendId // the queue item's sendId (a plain string)
+		// a tap is a user event: the wall-clock limits of earlier sends that are due run now, and the queue is kicked once (wallClockLimit.ts)
+		wakeWallClockLimitsNow(() => sendQueueRef.current?.kick('manual'))
 
 		const mode = isUrl(t)
 		void mode
@@ -9023,6 +9043,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}
 
 	async function retryFailedSend(m: ChatMessage): Promise<AttemptResult | 'skipped' | void> {
+		wakeWallClockLimitsNow(() => sendQueueRef.current?.kick('manual')) // a Retry tap is a user event (wallClockLimit.ts)
 		return tapFailedBubble({
 			sendId: m.sendId,
 			attempt: retryAttemptFor(m),
@@ -9529,6 +9550,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const onVisible = () => { if (document.visibilityState === 'visible') { nodeWaiterRef.current?.nudge(); queue.kick('visible') } }
 		window.addEventListener('online', onOnline)
 		document.addEventListener('visibilitychange', onVisible)
+		// page events (pageshow, focus, online, visible, pointer down) wake the due wall-clock limits of a paused send and kick the queue once
+		const disposeWallWake = installWallClockWake(() => queue.kick('manual'))
 		void (async () => {
 			// a queue that cannot be read, or a record that cannot be opened, is not an empty queue: it is shown, with a retry (the records stay on disk)
 			const items: QueueItem[] = await readConversationQueue(queue, queueStore, setQueueProblem, () => !cancelled)
@@ -9576,6 +9599,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			window.clearInterval(backupTimer)
 			window.removeEventListener('online', onOnline)
 			document.removeEventListener('visibilitychange', onVisible)
+			disposeWallWake()
 			void autosaver.flushNow()
 			noteDraftSaved(peer)
 			queue.dispose()
@@ -9873,9 +9897,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				onPhoneHistory={() => navigate('/phone')}
 				// While the capability probe runs the call button is disabled (decision 2026-11-21).
 				oldShell={callCapState === 'old_shell'}
-				callBusy={voiceCallState === 'outgoing' || callCapState === 'loading'}
+				callBusy={voiceCallState === 'outgoing' || callCapState === 'loading' || dialPendingToken !== null}
 				nativeCallLive={nativeCallLive}
-				callLoading={(voiceCallConnecting && voiceCallState === 'outgoing') || callCapState === 'loading'}
+				callLoading={(voiceCallConnecting && voiceCallState === 'outgoing') || callCapState === 'loading' || dialPendingToken !== null}
 			/>
 			{showContactProfile && peerProfile?.address ? (
 				<div className="fixed inset-0 z-[9999] flex flex-col overflow-hidden bg-white dark:bg-slate-900">

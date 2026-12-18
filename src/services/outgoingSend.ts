@@ -9,6 +9,7 @@
  * No timer, no network answer and no animation counts as written; only the commit does (beamio.commitForChat).
  */
 import { beginChatWrite, noteMessageSaving, noteMessageSaved, noteRequestInFlight, noteRequestSettled } from './chatWriteLock'
+import { registerWallClockLimit, type WallClockCancel } from './wallClockLimit'
 
 export type RecordOutcome = 'recorded' | 'persist_failed' | 'persist_timeout'
 
@@ -22,14 +23,14 @@ export const SEND_STAGE_TIMEOUT_MS = 15_000
  * The stage limit for any local step: the result is the step's own result if it settles within `timeoutMs`, else it fails with `code`. The step itself is not cancelled.
  */
 export function withStageLimit<T>(work: Promise<T>, code: string, timeoutMs: number = SEND_STAGE_TIMEOUT_MS, onTimeout?: () => void): Promise<T> {
-	let timer: ReturnType<typeof setTimeout> | undefined
+	let cancel: WallClockCancel | undefined
 	const limit = new Promise<never>((_resolve, reject) => {
-		timer = setTimeout(() => {
+		cancel = registerWallClockLimit(timeoutMs, () => {
 			try { onTimeout?.() } finally { reject(new Error(code)) }
-		}, timeoutMs)
+		})
 	})
 	return Promise.race([work, limit]).finally(() => {
-		if (timer !== undefined) clearTimeout(timer)
+		cancel?.()
 	})
 }
 
@@ -52,15 +53,15 @@ export function receiptStageAlarm(sendId: string, stage: 'receipt_write'): { eve
  */
 export async function awaitRecord(record: Promise<void> | null | undefined, timeoutMs: number = SEND_STAGE_TIMEOUT_MS): Promise<RecordOutcome> {
 	if (!record) return 'recorded'
-	let timer: ReturnType<typeof setTimeout> | undefined
-	const limit = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), timeoutMs) })
+	let cancel: WallClockCancel | undefined
+	const limit = new Promise<'timeout'>((resolve) => { cancel = registerWallClockLimit(timeoutMs, () => resolve('timeout')) })
 	try {
 		const won = await Promise.race([record.then(() => 'ok' as const), limit])
 		return won === 'timeout' ? 'persist_timeout' : 'recorded'
 	} catch {
 		return 'persist_failed'
 	} finally {
-		if (timer !== undefined) clearTimeout(timer)
+		cancel?.()
 	}
 }
 

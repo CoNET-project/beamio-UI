@@ -4,6 +4,7 @@ import { offerV4SchemaOk, type V4Offer, type V4Accept } from './voiceV4Schema'
 import { parseIncomingUnlockRequest, type IncomingUnlockRequest } from './incomingUnlockRequest'
 import { shouldSendShown } from './incomingUnlockRequest'
 import { rememberVoiceV4Recipients } from './voiceV4RecipientKeys'
+import { publishNativePwaLog } from '../utils/cashTreesNativePwaLog'
 
 const EOA = /^0x[0-9a-f]{40}$/
 const GENERATION = /^[0-9a-f]{32}$/
@@ -15,8 +16,8 @@ type PendingUnlock = {
   unlocked?: boolean
   resumeSent?: boolean
 }
-type Call = Identity & { offer:V4Offer; verified:boolean; active:boolean; terminal:boolean; hangupSent:boolean; accept?:V4Accept; sent:boolean; sending:boolean; received:boolean; receiving:boolean }
-type AcceptAck = {ok:boolean;generation?:string;result?:{phase?:string}}
+type Call = Identity & { offer:V4Offer; verified:boolean; active:boolean; terminal:boolean; hangupSent:boolean; accept?:V4Accept; sent:boolean; sending:boolean; received:boolean; receiving:boolean; closed:boolean; failedSends:number }
+type AcceptAck = {ok:boolean;generation?:string;result?:{phase?:string};error?:string}
 const object = (raw:unknown):Record<string,unknown>|null => raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string,unknown> : null
 const identity = (raw:unknown):Identity|null => {
   const r=object(raw)
@@ -44,7 +45,27 @@ export class NativeVoiceV4Bridge {
   private pendingUnlock:PendingUnlock|null=null
   private resumedGeneration=''
   private shownGeneration=''
+  private lastRefusal=''
 
+  /** One fixed reason name per refusal; repeats of the same reason in a row are not logged again. Never carries an identity. */
+  private refuse(reason:string):false {
+    if(this.lastRefusal!==reason){
+      this.lastRefusal=reason
+      publishNativePwaLog('warn',`[voice] v4 answer refused: ${reason}`)
+    }
+    return false
+  }
+  noteAnswerRefusal(reason:string):void { this.refuse(reason) }
+  /** Ends this call's answer on the page side: no further accept, resume or unlock for this generation. Sends nothing. */
+  closeAnswer(id:Identity,reason:string):boolean {
+    const c=this.call
+    if(!c||c.terminal||!same(c,id)) return false
+    c.closed=true
+    this.retiredGenerations.add(c.generation)
+    this.pendingUnlock=null
+    this.refuse(`closed_${reason}`)
+    return true
+  }
   noteReady(raw:unknown,currentEoa:string):boolean {
     const r=object(raw)
     if(r?.ready===false && r.eoa===currentEoa && r.eoa===this.readyAccount) { this.clearReady(); return false }
@@ -120,13 +141,15 @@ export class NativeVoiceV4Bridge {
   }
   bindPendingUnlock(offer:V4Offer,currentEoa:string,now=Date.now()):boolean {
     const pending=this.pendingUnlock
-    if(!pending||now>=pending.deadline||pending.request.eoa!==currentEoa||
-      offer.callId!==pending.request.callId||offer.sessionId!==pending.request.sessionId||offer.to!==currentEoa) return false
-    return this.bind(offer,currentEoa,pending.request.generation)
+    if(!pending) return this.refuse('unlock_absent')
+    if(now>=pending.deadline) return this.refuse('unlock_deadline')
+    if(pending.request.eoa!==currentEoa||offer.to!==currentEoa) return this.refuse('unlock_account')
+    if(offer.callId!==pending.request.callId||offer.sessionId!==pending.request.sessionId) return this.refuse('unlock_call')
+    return this.bind(offer,currentEoa,pending.request.generation) || this.refuse('bind_refused')
   }
   answerUnlockContext(eoa:string,now=Date.now()):Identity|null {
     const pending=this.pendingUnlock,c=this.call
-    if(!pending||!c||c.terminal||now>=pending.deadline||!this.readyFor(eoa)||
+    if(!pending||!c||c.terminal||c.closed||now>=pending.deadline||!this.readyFor(eoa)||
       c.eoa!==eoa||c.offer.to!==eoa||!same(c,pending.request))return null
     return identity(pending.request)
   }
@@ -170,12 +193,13 @@ export class NativeVoiceV4Bridge {
     pending.resumeSent=true
     try {
       const ack=await command(id)
+      if(ack.error==='timeout'&&this.call===c&&!c.terminal) { this.closeAnswer(id,'resume_timeout'); return false }
       if(this.call!==c||this.pendingUnlock!==pending||!pending.unlocked||!this.uiReadyFor(eoa)||
         !this.answerUnlockContext(eoa)||
         ack.ok!==true||ack.generation!==c.generation||ack.result?.phase!=='answer_authorized')return false
       this.resumedGeneration=c.generation
       return true
-    } catch{return false}
+    } catch{ return this.refuse('resume_error') }
   }
 
   bind(offer:V4Offer,eoa:string,generation:string):boolean {
@@ -184,7 +208,7 @@ export class NativeVoiceV4Bridge {
     const next={callId:offer.callId,sessionId:offer.sessionId,eoa,generation}
     if(this.call && same(this.call,next) && this.call.offer.sig===offer.sig) return true
     if(this.call) this.retiredGenerations.add(this.call.generation)
-    this.call={...next,offer,verified:false,active:false,terminal:false,hangupSent:false,sent:false,sending:false,received:false,receiving:false}
+    this.call={...next,offer,verified:false,active:false,terminal:false,hangupSent:false,sent:false,sending:false,received:false,receiving:false,closed:false,failedSends:0}
     return true
   }
   currentOffer(callId:string,sessionId:string,eoa:string,generation:string):V4Offer|null {
@@ -204,26 +228,42 @@ export class NativeVoiceV4Bridge {
   }
   async acceptReady(raw:unknown,send:(accept:V4Accept,offer:V4Offer)=>Promise<boolean>,now=Date.now()):Promise<boolean> {
     const id=identity(raw), r=object(raw), c=this.call
-    if(!id||!r||!c||c.terminal||!this.readyFor(c.eoa)||!same(c,id)||c.eoa!==c.offer.to||
-      this.resumedGeneration!==c.generation||
-      r.offerSigSha256!==sha256(toUtf8Bytes(c.offer.sig)).slice(2)) return false
+    if(!id||!r||!c) return this.refuse('no_call')
+    if(c.terminal) return this.refuse('terminal')
+    if(c.closed) return this.refuse('closed')
+    if(!this.readyFor(c.eoa)||!same(c,id)||c.eoa!==c.offer.to) return this.refuse('identity')
+    if(this.resumedGeneration!==c.generation) return this.refuse('resume_not_done')
+    if(r.offerSigSha256!==sha256(toUtf8Bytes(c.offer.sig)).slice(2)) return this.failAnswer(c,'offer_sig_hash')
     const accept=r.accept as V4Accept
-    if(c.accept && c.accept.sig!==accept?.sig) return false
+    if(c.accept && c.accept.sig!==accept?.sig) return this.refuse('accept_mismatch')
     const { verifyAcceptV4 } = await import('./voiceV4Verification')
-    if(!await verifyAcceptV4(accept,c.offer,now) || this.call!==c || c.terminal ||
-      !await rememberVoiceV4Recipients(c.eoa,[accept.ev,accept.eV],accept.expiresAt,now) || this.call!==c || c.terminal) return false
+    if(!await verifyAcceptV4(accept,c.offer,now)) return this.failAnswer(c,'accept_verify')
+    if(this.call!==c || c.terminal || c.closed) return this.refuse('stale_after_verify')
+    if(!await rememberVoiceV4Recipients(c.eoa,[accept.ev,accept.eV],accept.expiresAt,now)) {
+      c.failedSends+=1
+      if(c.failedSends>=4) return this.failAnswer(c,'recipients')
+      return this.refuse('recipients')
+    }
+    if(this.call!==c || c.terminal || c.closed) return this.refuse('stale_after_verify')
     c.accept=accept
     c.verified=true
     if(c.sent) return true
-    if(c.sending) return false
+    if(c.sending) return this.refuse('in_flight')
     c.sending=true
+    let sent=false
     try {
-      const sent=await send(accept,c.offer)
-      if(this.call!==c||c.terminal) return false
-      c.sent=sent
-      return sent
-    } catch { return false }
+      sent=await send(accept,c.offer)
+    } catch { sent=false }
     finally { c.sending=false }
+    if(this.call!==c||c.terminal) return this.refuse('terminal')
+    if(sent){ c.sent=true; return true }
+    c.failedSends+=1
+    if(c.failedSends>=4) return this.failAnswer(c,'send_failed')
+    return this.refuse('send_round_failed')
+  }
+  private failAnswer(c:Call,reason:string):false {
+    this.closeAnswer({callId:c.callId,sessionId:c.sessionId,eoa:c.eoa,generation:c.generation},reason)
+    return false
   }
   async acceptReceived(accept:V4Accept,command:(args:Identity & {offer:V4Offer;accept:V4Accept})=>Promise<AcceptAck>,now=Date.now()):Promise<boolean> {
     const c=this.call
@@ -245,7 +285,7 @@ export class NativeVoiceV4Bridge {
   }
   notePhase(raw:unknown):boolean {
     const id=identity(raw),r=object(raw),c=this.call
-    if(!id||!r||!c||c.terminal||!this.readyFor(c.eoa)||!same(c,id)||!c.verified||
+    if(!id||!r||!c||c.terminal||c.closed||!this.readyFor(c.eoa)||!same(c,id)||!c.verified||
       (c.eoa===c.offer.to&&!c.sent)||r.phase!=='active') return false
     c.active=true
     activatedHandles.add(handleKey(c.callId,c.sessionId))

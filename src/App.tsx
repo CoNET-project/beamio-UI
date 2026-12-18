@@ -1480,9 +1480,13 @@ function AppShell() {
 			const request=nativeVoiceV4Bridge.pendingUnlockRequest()
 			const eoa=shellPublicEoaOrEmpty().toLowerCase()
 			const offer=request && lookupIncomingVoiceOffer(request.callId,request.sessionId)
-			if(!offer||offer.proto!==4||offer.to!==eoa)return
+			if(!offer||offer.proto!==4||offer.to!==eoa){
+				if(request) nativeVoiceV4Bridge.noteAnswerRefusal(offer?'offer_identity':'offer_unregistered')
+				return
+			}
 			void verifyOfferV4(offer,eoa).then(valid=>{
-				if(valid && nativeVoiceV4Bridge.bindPendingUnlock(offer as V4Offer,eoa)){
+				if(!valid){ nativeVoiceV4Bridge.noteAnswerRefusal('offer_verify_unlock'); return }
+				if(nativeVoiceV4Bridge.bindPendingUnlock(offer as V4Offer,eoa)){
 					reportShown()
 					void resumeNativeV4Answer(eoa)
 				}
@@ -1525,11 +1529,20 @@ function AppShell() {
 				const sessionId = typeof detail.sessionId === 'string' ? detail.sessionId : ''
 				const generation = typeof detail.generation === 'string' ? detail.generation : ''
 				const offer = lookupIncomingVoiceOffer(callId, sessionId)
-				if (!offer || offer.proto !== 4 || offer.to !== eoa || detail.eoa !== eoa || !generation) return
+				if (!offer || offer.proto !== 4 || offer.to !== eoa || detail.eoa !== eoa || !generation) {
+					nativeVoiceV4Bridge.noteAnswerRefusal(!offer ? 'offer_unregistered' : 'offer_identity')
+					return
+				}
 				void (async () => {
-					if (!await verifyOfferV4(offer, eoa)) return
+					if (!await verifyOfferV4(offer, eoa)) {
+						nativeVoiceV4Bridge.closeAnswer({ callId, sessionId, eoa, generation }, 'offer_verify')
+						return
+					}
 					const boundOffer=nativeVoiceV4Bridge.currentOffer(callId, sessionId, eoa, generation)
-					if (boundOffer?.sig !== (offer as V4Offer).sig) return
+					if (boundOffer?.sig !== (offer as V4Offer).sig) {
+						nativeVoiceV4Bridge.closeAnswer({ callId, sessionId, eoa, generation }, 'offer_bound_sig')
+						return
+					}
 					let attempted=false
 					const sendCallback=async (accept:V4Accept, originalOffer:V4Offer) => {
 						attempted=true
@@ -1570,7 +1583,8 @@ function AppShell() {
 			}
 			if (action === 'voiceV4CallPhase' && nativeVoiceV4Bridge.notePhase(detail)) {
 				window.dispatchEvent(new CustomEvent('beamio-voice-v4-active', {detail}))
-				const offer = lookupIncomingVoiceOffer(String(detail.callId || ''), String(detail.sessionId || ''))
+				const offer = nativeVoiceV4Bridge.currentOffer(String(detail.callId || ''), String(detail.sessionId || ''), eoa, String(detail.generation || ''))
+					?? lookupIncomingVoiceOffer(String(detail.callId || ''), String(detail.sessionId || ''))
 				if (offer?.proto === 4 && offer.to === eoa && ethers.isAddress(offer.from)) {
 					const contact = (profilesForVoiceDeclineRef.current?.[0]?.chats || [])
 						.find((item: chatData) => item.address?.toLowerCase() === offer.from)?.beamio

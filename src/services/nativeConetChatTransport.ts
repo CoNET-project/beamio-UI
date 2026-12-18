@@ -18,6 +18,7 @@
  */
 
 import { nextChatTransportReqId } from './reqIdSpaces'
+import { registerWallClockLimit, type WallClockCancel } from './wallClockLimit'
 import { assumedReadyDelayMs, nativeSessionReadySince, noteNativeSessionReady } from './nativeSessionReady'
 
 import { ethers } from 'ethers'
@@ -74,8 +75,8 @@ type ListenerBag<K extends ChatEventName> = Set<ChatEventListener<K>>
 type Pending = {
 	resolve: (v: unknown) => void
 	reject: (e: Error) => void
-	/** null: the request waits for its answer without a limit (J71-4: native history commands park while locked or without a session) */
-	timer: ReturnType<typeof setTimeout> | null
+	/** null: the request waits for its answer without a limit (J71-4: native history commands park while locked or without a session). The limit ends by its timer, or for the send requests by the wall clock (wallClockLimit.ts). */
+	cancelLimit: WallClockCancel | null
 }
 
 const DEFAULT_RUNTIME = {
@@ -978,7 +979,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 	 * The sendId is the application's (the one inside the payload); the armor and its digest are echoed back and checked. Nothing here is cached by the page.
 	 */
 	async sendPrepare(to: ChatRoute, payload: string, sendId: string): Promise<{ sendId: string; armor: string; armorDigest: string }> {
-		const out = await this.requestWithGeneration((g) => withInboundGeneration({ type: 'sendPrepare', schema: NATIVE_SEND_SCHEMA, to, payload, sendId }, g), 60_000)
+		const out = await this.requestWithGeneration((g) => withInboundGeneration({ type: 'sendPrepare', schema: NATIVE_SEND_SCHEMA, to, payload, sendId }, g), 60_000, true)
 		if (!out.ok) throw new Error(out.reason)
 		const r = out.result as { sendId?: unknown; armor?: unknown; armorDigest?: unknown } | null
 		if (!r || typeof r.sendId !== 'string' || typeof r.armor !== 'string' || typeof r.armorDigest !== 'string') throw new Error('native prepare: not an armorReady answer')
@@ -992,6 +993,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 		const out = await this.requestWithGeneration(
 			(g) => withInboundGeneration({ type: 'send', schema: NATIVE_SEND_SCHEMA, to, payload, sendId: input.sendId, armor: input.armor, armorDigest: input.armorDigest, beamioNoPush: input.beamioNoPush }, g),
 			60_000,
+			true,
 		)
 		if (!out.ok) throw new Error(out.reason)
 		return parseNativeSendAnswer(out.result)
@@ -1135,7 +1137,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 	}
 
 	/** Exposed for history bridge / internal request helper. */
-	request<T>(cmd: Record<string, unknown>, timeoutMs: number | null = 20_000): Promise<T> {
+	request<T>(cmd: Record<string, unknown>, timeoutMs: number | null = 20_000, wallClock = false): Promise<T> {
 		if (this.destroyed) return Promise.reject(new Error('native chat destroyed'))
 		const reqId = nextChatTransportReqId()
 		const body = { ...cmd, reqId }
@@ -1144,26 +1146,33 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 		const startedAt = Date.now()
 		this.log('info', `native chat request sent: type=${type} reqId=${reqId} limit=${timeoutMs === null ? 'none' : `${timeoutMs}ms`}`)
 		return new Promise<T>((resolve, reject) => {
-			const timer =
+			const onLimit = () => {
+				this.pending.delete(reqId)
+				this.log('warn', `native chat request timeout: type=${type} reqId=${reqId} after=${Date.now() - startedAt}ms`)
+				reject(new Error(`native chat request timeout (${type})`))
+			}
+			// Only the send requests (wallClock) also end by the wall clock; any other request keeps its timer.
+			const cancelLimit: WallClockCancel | null =
 				timeoutMs === null
 					? null
-					: setTimeout(() => {
-							this.pending.delete(reqId)
-							this.log('warn', `native chat request timeout: type=${type} reqId=${reqId} after=${Date.now() - startedAt}ms`)
-							reject(new Error(`native chat request timeout (${type})`))
-						}, timeoutMs)
+					: wallClock
+						? registerWallClockLimit(timeoutMs, onLimit)
+						: (() => {
+								const timer = setTimeout(onLimit, timeoutMs)
+								return () => clearTimeout(timer)
+							})()
 			this.pending.set(reqId, {
 				resolve: (v) => {
 					this.log('info', `native chat request answered: type=${type} reqId=${reqId} ms=${Date.now() - startedAt}`)
 					resolve(v as T)
 				},
 				reject,
-				timer,
+				cancelLimit,
 			})
 			try {
 				this.postCommand(body)
 			} catch (e) {
-				if (timer) clearTimeout(timer)
+				if (cancelLimit) cancelLimit()
 				this.pending.delete(reqId)
 				reject(e instanceof Error ? e : new Error(String(e)))
 			}
@@ -1178,10 +1187,11 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 	private requestWithGeneration(
 		build: (generation: number | undefined) => Record<string, unknown>,
 		legacyTimeoutMs: number,
+		wallClock = false,
 	): Promise<GenerationOutcome> {
 		return requestWithInboundGeneration(build, {
 			generation: latestInboundGeneration,
-			send: (cmd, timeoutMs) => this.sendForGeneration(cmd, timeoutMs),
+			send: (cmd, timeoutMs) => this.sendForGeneration(cmd, timeoutMs, wallClock),
 			declared: () => this.generationDeclared(),
 			legacyTimeoutMs,
 		})
@@ -1200,9 +1210,9 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 	}
 
 	/** One attempt of `requestWithGeneration`: the ack or a refusal, or `timeout` when no answer came in time. */
-	private async sendForGeneration(cmd: Record<string, unknown>, timeoutMs: number): Promise<GenerationAttemptAnswer> {
+	private async sendForGeneration(cmd: Record<string, unknown>, timeoutMs: number, wallClock = false): Promise<GenerationAttemptAnswer> {
 		try {
-			const result = await this.request<unknown>(cmd, timeoutMs)
+			const result = await this.request<unknown>(cmd, timeoutMs, wallClock)
 			return { kind: 'ack', ok: true, result }
 		} catch (e) {
 			const message = e instanceof Error ? e.message : String(e)
@@ -1238,7 +1248,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 
 	private rejectPending(err: Error): void {
 		for (const [, p] of this.pending) {
-			if (p.timer) clearTimeout(p.timer)
+			if (p.cancelLimit) p.cancelLimit()
 			p.reject(err)
 		}
 		this.pending.clear()
@@ -1352,7 +1362,7 @@ class NativeConetChatClientImpl implements BeamioChatClient {
 				this.log('warn', `native chat reply with no pending request: type=${type} reqId=${String(msg.reqId)} (late or unknown)`)
 				return
 			}
-			if (pending.timer) clearTimeout(pending.timer)
+			if (pending.cancelLimit) pending.cancelLimit()
 			this.pending.delete(reqId)
 			if (type === 'ready' || msg.ok === true) {
 				pending.resolve(msg.result)
