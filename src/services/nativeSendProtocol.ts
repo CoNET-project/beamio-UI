@@ -117,6 +117,8 @@ export interface NativeSendInput {
 	client: NativeSendClient
 	/** `send.armorReuse.v1` was negotiated (nativeSendReuseOf) */
 	reuse: boolean
+	/** the send may have reached the entry with no clear answer (see nativeFailureOutcome) */
+	onOutcome?: (outcome: 'unknown') => void
 	to: never
 	payload: string
 	/** Explicit business ID for an opaque protected callback whose payload is not JSON. */
@@ -140,7 +142,34 @@ const errMessage = (e: unknown): string => (e instanceof Error ? e.message : Str
 /**
  * One attempt of a native send. Resolves `{ ok }`; never throws. `ok: true` means the entry accepted the post (a bound receipt or an empty 200: `onReceipt` says which); it is NOT a release.
  */
+/**
+ * the outcome of a failed native send. `not_sent` only when the shell or the page can show the request never left (the armor or the
+ * prepare step failed, the shell refused it before sending, or the entry answered that it did not store it). Everything else is `unknown`:
+ * a timeout, a bridge with no answer, an unreadable or unrecognised answer, or an error whose cause is not known. An unknown send is never posted again automatically.
+ */
+const NATIVE_NOT_SENT_CODES: ReadonlySet<string> = new Set([
+	'armor_reuse_unavailable', 'recipient_changed', 'native_prepare_failed', 'native_armor_invalid', 'native_digest_mismatch', 'armor_not_stored',
+	'stored_armor_rejected', 'native_not_sent', 'native_rejected', 'native_store_failed',
+])
+export const nativeFailureOutcome = (code: string): 'not_sent' | 'unknown' => (NATIVE_NOT_SENT_CODES.has(code) ? 'not_sent' : 'unknown')
+
+/** the outcome of each failed result, kept beside the result so the result's shape does not change */
+const nativeOutcomes = new WeakMap<object, 'not_sent' | 'unknown'>()
+
+/** The outcome of a failed native send (see nativeFailureOutcome); undefined for a success. */
+export const nativeSendOutcomeOf = (result: object): 'not_sent' | 'unknown' | undefined => nativeOutcomes.get(result)
+
 export async function sendViaNative(input: NativeSendInput): Promise<{ ok: boolean; code?: string }> {
+	const r = await sendViaNativeInner(input)
+	if (!r.ok) {
+		const outcome = nativeFailureOutcome(r.code ?? 'native_error')
+		nativeOutcomes.set(r, outcome)
+		if (outcome === 'unknown') input.onOutcome?.('unknown')
+	}
+	return r
+}
+
+async function sendViaNativeInner(input: NativeSendInput): Promise<{ ok: boolean; code?: string }> {
 	const stage = input.stage ?? (() => undefined)
 	const canContinue = input.canContinue ?? (() => true)
 	const sendId = typeof input.sendId==='string' && input.sendId.trim() ? input.sendId : wireSendId(input.payload)

@@ -157,7 +157,9 @@ import { storeSystemData, storeSystemDataAndWait, commitForChat, chatDraftDocAda
 import { heldWireFromMessage } from '@/services/heldWire'
 import { bubbleRetryPlan, retryTapFor, tapFailedBubble, markSendingById, settleStaleSending } from '@/services/failedRetry'
 import { isChatWriting, chatWriteVersion, readIsStale, deferWhileWriting, noteMessageDropped, noteDraftDirty, noteDraftSaved, setQueueHold } from '@/services/chatWriteLock'
-import { createOutgoingPersister, sendWithRecord, retryWithRecord } from '@/services/outgoingSend'
+import { createOutgoingPersister, sendWithRecord, retryWithRecord, isStageTimeout, receiptStageAlarm } from '@/services/outgoingSend'
+import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
+import { sendStatusLabel } from '@/services/sendStatusLabel'
 import { createDraftAutosaver, type DraftAutosaver } from '@/services/chatDraftStore'
 import { sendMediaJobs, conversationMediaContext, type MediaSendContext } from '@/services/chatMediaSend'
 import { createFileDraftSendGate, nativeCaptureErrorText, type FileDraftSendGate } from './chatFileDraftSend'
@@ -215,7 +217,7 @@ import {
 import type { AaMultisigChatPreview } from '@/utils/aaMultisigChatPreview'
 import { tu } from '@/locale/beamioLocale'
 import { getCallCapabilityState, probeCallCapabilityNow, subscribeCallCapabilityState } from '@/services/callCapabilityRuntime'
-import { dialTapAction } from '@/services/callUpgradePrompt'
+import { dialTapAction, initialPresenceValue } from '@/services/callUpgradePrompt'
 import CallUpgradeDialog from '@/components/CallUpgradeDialog'
 import { callAllowed } from '@/services/callCapability'
 import { chatCryptoDecryptGate, cryptoActionsEnabled, cryptoInputOf, cryptoNoticeOf, historyReadOf, historySignalOf, type LocalHistoryRead } from '@/services/chatCryptoPage'
@@ -6743,12 +6745,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	void routeHydrateGen
 	const hasRoute = !!(chatData.chatData?.routersArmoreds?.trim())
 	const peerTag = lookupByAddress(chatData.address)
-	const [peerOnline, setPeerOnline] = useState(
-		typeof peerTag?.online === 'boolean' ? peerTag.online : !!chatData.chatData?.online,
-	)
-	const [peerNativeWakeable, setPeerNativeWakeable] = useState(
-		typeof peerTag?.nativeWakeable === 'boolean' ? peerTag.nativeWakeable : !!chatData.chatData?.nativeWakeable,
-	)
+	// null = unknown (the last presence read failed): not offline, and it never locks the call button
+	const [peerOnline, setPeerOnline] = useState<boolean | null>(initialPresenceValue(peerTag?.online, chatData.chatData?.online))
+	const [peerNativeWakeable, setPeerNativeWakeable] = useState<boolean | null>(initialPresenceValue(peerTag?.nativeWakeable, chatData.chatData?.nativeWakeable))
 	const [peerOnlineConfirmed, setPeerOnlineConfirmed] = useState(false)
 	const [peerNativeWakeableConfirmed, setPeerNativeWakeableConfirmed] = useState(false)
 	const activePresenceOwner = resolvePresenceOwnerAccount(profiles, (privateKey || '').trim(), isShellContext())
@@ -6784,6 +6783,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	chatDataRef.current = chatData
 	/** the code of the last send that was not made, so the failed bubble can show it (undefined after a delivered send). */
 	const lastSendCodeRef = useRef<string | undefined>(undefined)
+	// sends whose POST may have reached a node with no clear answer, keyed by their own send context (one attempt never reads another attempt's outcome)
+	const unknownSendAttempts = useRef(new WeakSet<SendArmorContext>())
 	/** the fingerprint read with the last held send (shown for the comparison; undefined when sent). */
 	const lastSendHeldRef = useRef<HeldKey | undefined>(undefined)
 	/** The stored verified fingerprint of this contact: the held bubbles follow it (BCHAT 43). Re-read when the route or trust is written. */
@@ -7026,7 +7027,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const current = chatDataRef.current
 		// a queued text message carries its stored armor context (the retry posts the first armor) and hears the entry's receipt
 		const send = (pgp: string, body: string, pk: string, nodes: typeof allNodes) => {
-			return sendMessage(pgp, body, pk, nodes ?? [], opts?.armor || opts?.onReceipt ? { armor: opts?.armor, onReceipt: opts?.onReceipt } : undefined)
+			return sendMessage(pgp, body, pk, nodes ?? [], { armor: opts?.armor, onReceipt: opts?.onReceipt, onOutcome: () => { if (opts?.armor) unknownSendAttempts.current.add(opts.armor) } })
 		}
 		//every send fetches the recipient's key and route first; a network error holds the send.: a key the user has not verified is held
 		// (first_fetch_pending), or another key is held (fingerprint_changed). The user's verification or acceptance sends the key on screen (pinned,
@@ -7313,6 +7314,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				})
 				if (!roundOk()) return false
 				if (tableOutcome.status !== 'ok') {
+					// the presence could not be read: unknown (null), never written as offline
+					setPeerOnline(null)
+					setPeerNativeWakeable(null)
 					setPeerOnlineConfirmed(false)
 					setPeerNativeWakeableConfirmed(false)
 					return false
@@ -7335,6 +7339,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					persistPresence(seq, controller, { online })
 					if (roundOk()) void rememberPeerOnline(addr, online)
 				} else {
+					// no trusted reply: unknown (null), not offline
+					setPeerOnline(null)
 					setPeerOnlineConfirmed(false)
 				}
 				// After online (or if online failed): still probe native wake with the same round node table
@@ -7351,6 +7357,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					persistPresence(seq, controller, { nativeWakeable: wake.nativeWakeable })
 					if (roundOk()) void rememberPeerNativeWakeable(addr, wake.nativeWakeable)
 				} else {
+					setPeerNativeWakeable(null)
 					setPeerNativeWakeableConfirmed(false)
 				}
 			} catch {
@@ -8973,7 +8980,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	 * stays as it is: a failed bubble is never removed or turned back into input text.
 	 */
 	/** The attempt that sends a failed text message again (null for what cannot be rebuilt as a text wire). The retry button and the automatic resume run this same attempt. */
-	function retryAttemptFor(m: ChatMessage): ((item?: QueueItem) => Promise<AttemptResult>) | null {
+	function retryAttemptFor(m: ChatMessage, opts?: { automatic?: boolean }): ((item?: QueueItem) => Promise<AttemptResult>) | null {
 		const id = m.id as string
 		// a file or voice message is sent again from the payload stored with its queue item (same sendId, same stored armor)
 		const plan = bubbleRetryPlan(m, m.sendId ? sendQueueRef.current?.wireOf(m.sendId) : undefined)
@@ -8983,7 +8990,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			let result: AttemptResult = { kind: 'failed' }
 			// the same rule as a first send: the `sending` record is on disk before the request goes out; a failed write sends nothing and leaves the message failed with Retry
 			const outcome = await retryWithRecord({
-				markSending: () => {
+				// Retry rule: only the manual Retry tap shows `sending` again; an automatic retry keeps the red failed state until its record is on disk
+				markSending: opts?.automatic ? undefined : () => {
 					const sending = markSendingById(messagesRef.current, id, t0)
 					messagesRef.current = sending
 					setMessages(sending)
@@ -9079,6 +9087,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	async function deliverTextInner(tempId: string, wire: string, t0: number): Promise<AttemptResult> {
 		let ok = false
 		let receipt: SendReceipt | null = null
+		// the POST may have reached a node with no clear answer: the attempt is UNKNOWN (red, Retry only; the queue never posts it automatically)
 		// the armor of this sendId: stored by the first attempt before the request leaves, posted again by every retry (never encrypted a second time)
 		// the sendId comes from the message row and, when the row is not found by this temp id (the list was rebuilt meanwhile), from the wire itself; the armor context reads the item's own document when it has no slot
 		// (sendArmorContext.ts). A document that cannot be read holds the attempt back: it is counted, nothing is sent (a send without the context would be a second ciphertext).
@@ -9113,13 +9122,19 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			chatData.messages = next
 			await persistOutgoingAfterSend(tempId)
 			// route_unconfirmed is a retryable failure (the queue tries again, re-reading the route); only the trust holds wait for the user
+			if (armorCtx && unknownSendAttempts.current.delete(armorCtx)) return { kind: 'unknown' }
 			return mapDeliverFailure(failCode)
 		}
 
 		// the node's answer to THIS POST is stored with the queue item (the leave lock reads it; release and re-posting follow their own rules). A write that fails only leaves the item counted as unsent.
 		{
 			const answered = receipt as SendReceipt | null
-			if (sendIdOfThis && answered) await sendQueueRef.current?.recordReceipt(sendIdOfThis, answered.kind).catch(() => undefined)
+			if (sendIdOfThis && answered) {
+				// Receipt-timeout rule: the node answered the POST; only this local receipt write hit the stage limit. The message is still Sent (below) and an alarm is raised.
+				await sendQueueRef.current?.recordReceipt(sendIdOfThis, answered.kind).catch((e: unknown) => {
+					if (isStageTimeout(e)) publishNativePwaLog('warn', JSON.stringify(receiptStageAlarm(sendIdOfThis as string, 'receipt_write')))
+				})
+			}
 		}
 		// intentional: preserves one microtask tick (same timing as the removed receipt hold); not dead code
 		await undefined
@@ -9402,7 +9417,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		// (that wait settles the item; a wait does not survive a restart, so a stored message is never in it), everything else is retried
 		const resumeClass = resumeClassOf(m, { waitingForNodes: !!nodeWaiterRef.current?.has(m.id as string) })
 		if (resumeClass === 'trust_hold' || resumeClass === 'live_node_wait') return resumeResultOf(resumeClass)
-		const attempt = retryAttemptFor(m)
+		const attempt = retryAttemptFor(m, { automatic: true })
 		if (!attempt) {
 			// a message of this page load that is still `sending` after its wait for the nodes ended (the nodes arrived, the wait entry was taken out, and a tick found it before the delivery finished or after it
 			// was skipped): send it again with the same sendId. A first attempt that is really in flight is `busy` in the queue, so this tick never reaches here for it.
@@ -10981,7 +10996,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 												)}
 												{isMe && (
 												<span className="text-[11px]">
-													{m.status === "sending" && <span className="text-slate-400">Sending…</span>}
+													{m.status === "sending" && <span className="text-slate-400">{sendStatusLabel(m.status, !!nodeWaiterRef.current?.has(m.id as string))}</span>}
 													{m.status === "sent" && <span className="text-slate-400">Sent</span>}
 													{m.status === "delivered" && <span className="text-[#1652f0]">Delivered</span>}
 													{(m.status === "sent" || m.status === "delivered") && m.sendId && backupPendingIds.has(m.sendId) && <span className="ml-1 text-amber-700">{tu(LIBRARY_BACKUP_NOTICE_COPY_KEY)}</span>}

@@ -225,46 +225,63 @@ describe('the receipt rule and the state machine', () => {
 		expect(deliveries).toBe(1) // one request in all
 	})
 
-	it('failure, timeout (throw) and unknown receipts leave the item in the queue; the retry keeps the sendId', async () => {
-		const results: Array<AttemptResult | 'throw'> = [{ kind: 'failed' }, 'throw', { kind: 'sent', persisted: true }]
-		const seen: string[] = []
-		const r = rig({
-			resume: async (item) => {
-				seen.push(item.sendId)
-				const x = results.shift()
-				if (x === 'throw') throw new Error('socket closed')
-				return x as AttemptResult
-			},
+		it('a failed attempt is retried automatically with the same sendId', async () => {
+			const seen: string[] = []
+			const results: AttemptResult[] = [{ kind: 'failed' }, { kind: 'sent', persisted: true }]
+			const r = rig({ resume: async (item) => { seen.push(item.sendId); return results.shift() as AttemptResult } })
+			await r.q.enqueue(mk('s1', 'x'))
+			r.q.kick('load')
+			await flush()
+			expect(r.q.snapshot()[0].state).toBe('failed')
+			await r.t.fire()
+			expect(r.q.has('s1')).toBe(false)
+			expect(seen).toEqual(['s1', 's1'])
 		})
-		await r.q.enqueue(mk('s1', 'x'))
-		r.q.kick('load')
-		await flush()
-		expect(r.q.snapshot()[0].state).toBe('failed')
-		await r.t.fire()
-		expect(r.q.snapshot()[0].state).toBe('unknown')
-		await r.t.fire()
-		expect(r.q.has('s1')).toBe(false)
-		expect(seen).toEqual(['s1', 's1', 's1'])
-	})
 
-	it('a lost receipt is resolved by the same sendId again, not by a blind send: every attempt carries the one sendId and the receiver shows it once', async () => {
-		const received = new Map<string, number>()
-		let lostReceipt = true
-		const r = rig({
-			resume: async (item) => {
-				received.set(item.sendId, (received.get(item.sendId) ?? 0) + 1) // the request arrived
-				if (lostReceipt) { lostReceipt = false; return { kind: 'unknown' } } // ... but the receipt never came back
-				return { kind: 'sent', persisted: true }
-			},
+		it('an unknown result stays in the queue: the timer does not post it again, the user\'s Retry posts it once with the same sendId', async () => {
+			const seen: string[] = []
+			const r = rig({ resume: async (item) => { seen.push(item.sendId); return { kind: 'unknown' } } })
+			await r.q.enqueue(mk('s1', 'x'))
+			r.q.kick('load')
+			await flush()
+			expect(r.q.snapshot()[0].state).toBe('unknown')
+			await r.t.fire()
+			expect(seen).toEqual(['s1'])
+			expect(r.q.has('s1')).toBe(true)
+			await r.q.run('s1', async (item) => { seen.push(item.sendId); return { kind: 'sent', persisted: true } })
+			expect(seen).toEqual(['s1', 's1'])
+			expect(r.q.has('s1')).toBe(false)
 		})
-		await r.q.enqueue(mk('s1', 'x'))
-		r.q.kick('load')
-		await flush()
-		await r.t.fire()
-		expect(received.get('s1')).toBe(2) // two requests, one sendId
-		expect([...received.keys()]).toEqual(['s1']) // the receiver de-duplicates by it: one message
-		expect(r.q.has('s1')).toBe(false)
-	})
+
+		it('a thrown attempt is an unknown result: the timer does not post it again', async () => {
+			const seen: string[] = []
+			const r = rig({ resume: async (item) => { seen.push(item.sendId); throw new Error('socket closed') } })
+			await r.q.enqueue(mk('s1', 'x'))
+			r.q.kick('load')
+			await flush()
+			await r.t.fire()
+			expect(seen).toEqual(['s1'])
+			expect(r.q.snapshot()[0].state).toBe('unknown')
+		})
+
+		it('a lost receipt (unknown) is not posted again by the timer; the user\'s Retry posts it once more with the same sendId, and the receiver shows it once', async () => {
+			const received = new Map<string, number>()
+			const r = rig({
+				resume: async (item) => {
+					received.set(item.sendId, (received.get(item.sendId) ?? 0) + 1) // the request arrived
+					return { kind: 'unknown' } // ... but the receipt never came back
+				},
+			})
+			await r.q.enqueue(mk('s1', 'x'))
+			r.q.kick('load')
+			await flush()
+			await r.t.fire()
+			expect(received.get('s1')).toBe(1) // no automatic second request
+			await r.q.run('s1', async (item) => { received.set(item.sendId, (received.get(item.sendId) ?? 0) + 1); return { kind: 'sent', persisted: true } })
+			expect(received.get('s1')).toBe(2) // two requests, one sendId
+			expect([...received.keys()]).toEqual(['s1']) // the receiver de-duplicates by it: one message
+			expect(r.q.has('s1')).toBe(false)
+		})
 
 	it('held is never retried automatically (the user verifies the key first); settle after the user acts removes it', async () => {
 		let calls = 0

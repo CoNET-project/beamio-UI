@@ -233,7 +233,7 @@ const nativeSendReady = (): boolean =>
 export async function sendChatViaNativeDaemon(
 	to: ChatRoute,
 	payload: string,
-	opts?: { beamioNoPush?: boolean; armor?: SendArmorContext; matchesRecipient?: (armor: string) => Promise<boolean>; onReceipt?: (receipt: SendReceipt) => void; senderEoa?: string; sendId?: string; requireArmorReuse?: boolean },
+	opts?: { beamioNoPush?: boolean; armor?: SendArmorContext; matchesRecipient?: (armor: string) => Promise<boolean>; onReceipt?: (receipt: SendReceipt) => void; senderEoa?: string; sendId?: string; requireArmorReuse?: boolean; /** 'unknown' when the native send may have reached the entry with no clear answer */ onOutcome?: (outcome: 'unknown') => void },
 ): Promise<boolean> {
 	// unit e: the UI lock refuses the send before any bridge request.
 	if (chatAccessRefused('send')) {
@@ -280,6 +280,7 @@ export async function sendChatViaNativeDaemon(
 		matchesRecipient: opts?.matchesRecipient,
 		onReceipt: opts?.onReceipt,
 		canContinue,
+		onOutcome: opts?.onOutcome,
 	})
 	return result.ok
 }

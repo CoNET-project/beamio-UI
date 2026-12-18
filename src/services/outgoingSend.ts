@@ -10,14 +10,57 @@
  */
 import { beginChatWrite, noteMessageSaving, noteMessageSaved, noteRequestInFlight, noteRequestSettled } from './chatWriteLock'
 
-export type RecordOutcome = 'recorded' | 'persist_failed'
+export type RecordOutcome = 'recorded' | 'persist_failed' | 'persist_timeout'
 
-export async function awaitRecord(record: Promise<void> | null | undefined): Promise<RecordOutcome> {
+/**
+ * Stage limit: one shared limit for every local stage of a send (the record write, the armor lock). Only the WAIT is bounded: the write underneath is not
+ * cancelled, and a commit that lands after the limit changes nothing that was already decided.
+ */
+export const SEND_STAGE_TIMEOUT_MS = 15_000
+
+/**
+ * The stage limit for any local step: the result is the step's own result if it settles within `timeoutMs`, else it fails with `code`. The step itself is not cancelled.
+ */
+export function withStageLimit<T>(work: Promise<T>, code: string, timeoutMs: number = SEND_STAGE_TIMEOUT_MS, onTimeout?: () => void): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const limit = new Promise<never>((_resolve, reject) => {
+		timer = setTimeout(() => {
+			try { onTimeout?.() } finally { reject(new Error(code)) }
+		}, timeoutMs)
+	})
+	return Promise.race([work, limit]).finally(() => {
+		if (timer !== undefined) clearTimeout(timer)
+	})
+}
+
+/** A local stage that hit the stage limit (its code is the Error message). */
+export function isStageTimeout(error: unknown): boolean {
+	return error instanceof Error && error.message === 'armor_lock_timeout'
+}
+
+/**
+ * The alarm for a node-answered send whose local receipt write hit the stage limit: the message is Sent; the alarm says where, nothing else.
+ * Only the stage and an 8-character sendId prefix; never the content, an address, a key or an identity.
+ */
+export function receiptStageAlarm(sendId: string, stage: 'receipt_write'): { event: 'send_receipt_write_timeout_marked_sent'; stage: 'receipt_write'; sendIdPrefix: string } {
+	return { event: 'send_receipt_write_timeout_marked_sent', stage, sendIdPrefix: String(sendId ?? '').slice(0, 8) }
+}
+
+/**
+ * Waits for the record for at most `timeoutMs`. A timed-out wait is `persist_timeout`, which the send treats exactly as a failed write (nothing is sent).
+ * No record (null) counts as recorded, as before.
+ */
+export async function awaitRecord(record: Promise<void> | null | undefined, timeoutMs: number = SEND_STAGE_TIMEOUT_MS): Promise<RecordOutcome> {
+	if (!record) return 'recorded'
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const limit = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), timeoutMs) })
 	try {
-		await record
-		return 'recorded'
+		const won = await Promise.race([record.then(() => 'ok' as const), limit])
+		return won === 'timeout' ? 'persist_timeout' : 'recorded'
 	} catch {
 		return 'persist_failed'
+	} finally {
+		if (timer !== undefined) clearTimeout(timer)
 	}
 }
 
@@ -56,7 +99,8 @@ export async function sendWithRecord(input: {
 	/** the record has landed (called before the request goes out) */
 	onRecorded?: () => void
 }): Promise<'sent' | 'persist_failed'> {
-	if ((await awaitRecord(input.record)) === 'persist_failed') {
+	// a write that failed or did not land within the stage limit: nothing is sent, the message is failed (red, Retry)
+	if ((await awaitRecord(input.record)) !== 'recorded') {
 		input.onPersistFailed()
 		return 'persist_failed'
 	}
@@ -72,13 +116,14 @@ export async function sendWithRecord(input: {
 
 /** The retry of a failed message: back to `sending`, then the same sequence as a first send (record first; nothing is sent when it does not land). */
 export async function retryWithRecord(input: {
-	markSending: () => void
+	/** the manual Retry tap goes back to `sending` first; an automatic retry does not (the failed state stays until the record is on disk) */
+	markSending?: () => void
 	persist: () => Promise<void>
 	deliver: () => Promise<void>
 	onPersistFailed: () => void
 	inFlightId?: string
 	onRecorded?: () => void
 }): Promise<'sent' | 'persist_failed'> {
-	input.markSending()
+	input.markSending?.()
 	return sendWithRecord({ record: input.persist(), deliver: input.deliver, onPersistFailed: input.onPersistFailed, inFlightId: input.inFlightId, onRecorded: input.onRecorded })
 }

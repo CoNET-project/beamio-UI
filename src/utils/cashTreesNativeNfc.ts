@@ -567,6 +567,9 @@ export function buildNativePgpPostPayload(
 	}
 }
 
+/** postPgpCiphertext requests still waiting for the shell's answer (an answer without requestId is matched only when exactly one is waiting). */
+const pendingPgpPostRequestIds = new Set<string>()
+
 /**
  * Ask the native shell to POST `{ data: armor }` to `http://{ip}/post`.
  * The shell chooses the entry IP. Returns `bridge_missing` when the shell
@@ -594,9 +597,11 @@ export function postNativePgpCiphertext(
 	const payload = buildNativePgpPostPayload(requestId, data, excludeIps, purpose)
 	return new Promise((resolve) => {
 		let settled = false
+		pendingPgpPostRequestIds.add(requestId)
 		const finish = (result: NativePgpCipherPostResult) => {
 			if (settled) return
 			settled = true
+			pendingPgpPostRequestIds.delete(requestId)
 			window.clearTimeout(timer)
 			window.removeEventListener('cashtreesios', onNative as EventListener)
 			window.removeEventListener('cashtreesandroid', onNative as EventListener)
@@ -611,7 +616,14 @@ export function postNativePgpCiphertext(
 				body?: string
 				error?: string
 			} | null
-			if (!detail || detail.action !== 'postPgpCiphertext' || detail.requestId !== requestId) return
+			if (!detail || detail.action !== 'postPgpCiphertext') return
+			// a refusal (ok:false) from an old shell carries no requestId; it answers the one request in flight, and only that one.
+			// A refusal with a requestId answers only the request with that id. A success without requestId is never matched (unchanged).
+			const hasRequestId = typeof detail.requestId === 'string' && detail.requestId !== ''
+			const answersThis = hasRequestId
+				? detail.requestId === requestId
+				: detail.ok === false && pendingPgpPostRequestIds.size === 1 && pendingPgpPostRequestIds.has(requestId)
+			if (!answersThis) return
 			finish({
 				ok: detail.ok === true,
 				status: Number(detail.status) || 0,

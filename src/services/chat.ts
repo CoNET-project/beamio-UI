@@ -2413,7 +2413,7 @@ export const sendMessage = async (
 	text: string,
 	privateKeyArmor: string,
 	entryNodes: nodeInfo[],
-	opts?: { beamioNoPush?: boolean; pageDirect?: boolean; mailboxRoutePublicKey?: string; recipientRouteArmored?: string; armor?: SendArmorContext; onReceipt?: (receipt: SendReceipt) => void; nativeSendId?: string; requireNativeArmorReuse?: boolean },
+	opts?: { beamioNoPush?: boolean; pageDirect?: boolean; mailboxRoutePublicKey?: string; recipientRouteArmored?: string; armor?: SendArmorContext; onReceipt?: (receipt: SendReceipt) => void; /** 'unknown' when a POST may have reached a node and no clear answer came back */ onOutcome?: (outcome: 'unknown') => void; nativeSendId?: string; requireNativeArmorReuse?: boolean },
 ): Promise<boolean> => {
 	// unit e: the UI lock refuses the send before signing or any bridge request.
 	if (chatAccessRefused('send')) {
@@ -2461,6 +2461,7 @@ export const sendMessage = async (
 				onReceipt: opts?.onReceipt,
 				sendId: opts?.nativeSendId,
 				requireArmorReuse: opts?.requireNativeArmorReuse,
+				onOutcome: opts?.onOutcome,
 			},
 		)
 	}
@@ -2536,6 +2537,8 @@ export const sendMessage = async (
 	const body = JSON.stringify({ data: postData })
 	const tried = new Set<string>()
 	const started = Date.now()
+	// a POST that may have reached a node (timeout, network error, unreadable or unrecognised answer, wallet changed while in flight) makes the send UNKNOWN; an explicit HTTP or business refusal does not
+	let postMayHaveArrived = false
 	// One entry at a time; the next only after a clear failure (network error or
 	// reset, non-2xx, `{ ok: false }`, or no answer in 8 s). A timed-out POST may
 	// have arrived: the mailbox keeps one copy and the recipient dedupes by sendId.
@@ -2560,6 +2563,8 @@ export const sendMessage = async (
 			// Wallet ownership may change while the request is in flight. The request cannot
 			// be recalled, but a late response must not complete or release the old wallet's queue item.
 			if (!pageSendContextIsCurrent(pageSendContext, String(CoNET_Data?.profiles?.[0]?.keyID ?? ''))) {
+				postMayHaveArrived = true
+				opts?.onOutcome?.('unknown')
 				return false
 			}
 			if (!res.ok) {
@@ -2570,11 +2575,14 @@ export const sendMessage = async (
 			// a body that cannot be read is NOT an empty body: it is an unknown answer, this attempt failed
 			const answer = await res.text().then((t) => t, () => null)
 			if (!pageSendContextIsCurrent(pageSendContext, String(CoNET_Data?.profiles?.[0]?.keyID ?? ''))) {
+				postMayHaveArrived = true
+				opts?.onOutcome?.('unknown')
 				return false
 			}
 			const classification = classifySendAnswerDetailed(answer, postDigest)
 			const verdict = classification.verdict
 			if (verdict === 'reject') {
+				if (classification.diagnostic !== 'business_reject') postMayHaveArrived = true
 				console.warn(`[sendMessage] ${url} → answer is not a receipt for this message`)
 				continue
 			}
@@ -2586,10 +2594,12 @@ export const sendMessage = async (
 			// ("strict-origin-when-cross-origin"). Prefer explicit fetch error text.
 			console.warn(`[sendMessage] ${url} → ${ex?.name || 'error'}: ${ex?.message || ex}`)
 			markGossipNodeBad(node.domain)
+			postMayHaveArrived = true
 		}
 	}
 
 	console.error('[sendMessage] all entry POSTs failed', [...tried])
+	if (postMayHaveArrived) opts?.onOutcome?.('unknown')
 	return false
 	} finally {
 	}

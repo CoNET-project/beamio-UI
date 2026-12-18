@@ -51,9 +51,10 @@ export function ChatHeaderIOS({
   oldShell?: boolean
   /** A native call is live on this device (shell answer C3/C4): the call button is disabled with the 'start' label. */
   nativeCallLive?: boolean
-  online: boolean
-  /** Mailbox says a native shell can be woken, including while the listen session is offline. */
-  nativeWakeable?: boolean
+  /** null: the presence read failed (unknown). Shows no online dot and never locks the call button. */
+  online: boolean | null
+  /** Mailbox says a native shell can be woken, including while the listen session is offline. null: unknown. */
+  nativeWakeable?: boolean | null
   /** True only when a trusted probe response in this session confirmed `online`. */
   onlineConfirmed?: boolean
   /** True only when a trusted probe response in this session confirmed `nativeWakeable`. */
@@ -62,7 +63,7 @@ export function ChatHeaderIOS({
 }) {
   const view = callButtonView({ oldShell: !!oldShell, online, nativeWakeable, callBusy, nativeCallLive })
   const canPlaceCall = view.canPlaceCall
-  const confirmedOffline = onlineConfirmed === true && nativeWakeableConfirmed === true && !online && !nativeWakeable
+  const confirmedOffline = onlineConfirmed === true && nativeWakeableConfirmed === true && online === false && !nativeWakeable
   const tagText = useMemo(() => {
     if (!beamioer) return ""
     const u = (beamioer.username || "").trim()

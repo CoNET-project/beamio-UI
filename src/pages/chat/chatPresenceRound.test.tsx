@@ -653,7 +653,7 @@ describe('chat page presence round lifecycle and deduplication', () => {
 		view.unmount()
 	})
 
-	it('empty node table reaches both segments with 0 probe dispatches and neutral header state', async () => {
+	it('empty node table reaches both segments with 0 probe dispatches; unknown presence does not lock the dial', async () => {
 		segmentResponder = () => []
 		const view = renderChat(<Chat allNodes={[]} chatData={makeChatDataProp()} privateKey={PK_A} />)
 		await act(async () => {
@@ -665,12 +665,13 @@ describe('chat page presence round lifecycle and deduplication', () => {
 			[400, 800],
 		])
 		expect(probeCommands).toEqual([])
-		const btn = screen.getByLabelText('Voice call unavailable') as HTMLButtonElement
-		expect(btn.title).toBe('Voice call unavailable')
+		// a presence that could not be read is unknown (null), not offline: the dial button stays usable
+		const btn = screen.getByLabelText('Start voice call') as HTMLButtonElement
+		expect(btn.disabled).toBe(false)
 		view.unmount()
 	})
 
-	it('prior good table + subsequent read failure never falls back to lastGoodChatNodes and resets title to neutral unavailable', async () => {
+	it('prior good table + subsequent read failure never falls back to lastGoodChatNodes; the failed read is unknown, not offline', async () => {
 		// Round 1 succeeds with false/false
 		fetchResponder = async () => ({
 			ok: true,
@@ -700,8 +701,9 @@ describe('chat page presence round lifecycle and deduplication', () => {
 		expect(probeCommands).toEqual([])
 		expect(harnessState.mirrorMap[PEER_EOA].onlineAt).toBe(onlineAtAfterRound1)
 		expect(harnessState.mirrorMap[PEER_EOA].nativeWakeAt).toBe(wakeAtAfterRound1)
-		const btn = screen.getByLabelText('Voice call unavailable') as HTMLButtonElement
-		expect(btn.title).toBe('Voice call unavailable')
+		// the failed round is unknown (null), never written as offline: the dial button is not locked
+		const btn = screen.getByLabelText('Start voice call') as HTMLButtonElement
+		expect(btn.disabled).toBe(false)
 		view.unmount()
 	})
 

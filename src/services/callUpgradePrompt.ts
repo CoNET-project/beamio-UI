@@ -32,18 +32,30 @@ export function dialTapAction(state: CallCapabilityState): 'prompt_upgrade' | 'd
 }
 
 /**
+ * The first presence value of a chat header: a boolean from the contact record, else a boolean from the chat, else UNKNOWN (null).
+ * Never `!!undefined`: an absent value is not offline.
+ */
+export function initialPresenceValue(tagValue: unknown, chatValue: unknown): boolean | null {
+	if (typeof tagValue === 'boolean') return tagValue
+	if (typeof chatValue === 'boolean') return chatValue
+	return null
+}
+
+/**
  * The state of the chat call button.
  * - An old shell: always enabled, whatever the peer's presence (a tap shows the update prompt and dials nothing); its label says to update.
  * - A new shell and a browser: enabled by presence or a wakeable native peer, as before; busy while a call is running or the capability is checked.
  * - A native call is live on this device (contract C3/C4): disabled with the 'start' label, not 'calling' (the page is not dialling).
  */
-export function callButtonView(input: { oldShell: boolean; online: boolean; nativeWakeable?: boolean; callBusy?: boolean; nativeCallLive?: boolean }): {
+export function callButtonView(input: { oldShell: boolean; online: boolean | null; nativeWakeable?: boolean | null; callBusy?: boolean; nativeCallLive?: boolean }): {
 	canPlaceCall: boolean
 	disabled: boolean
 	label: 'update_app' | 'unavailable' | 'calling' | 'start'
 } {
 	if (input.oldShell && !input.callBusy && !input.nativeCallLive) return { canPlaceCall: true, disabled: false, label: 'update_app' }
-	const canPlaceCall = input.online || !!input.nativeWakeable
+	// null means the presence read failed (unknown). An unknown presence never locks the dial; only a read offline on both (false) does.
+	const unknown = input.online === null || input.nativeWakeable === null
+	const canPlaceCall = input.online === true || !!input.nativeWakeable || unknown
 	return {
 		canPlaceCall,
 		disabled: !canPlaceCall || !!input.callBusy || !!input.nativeCallLive,

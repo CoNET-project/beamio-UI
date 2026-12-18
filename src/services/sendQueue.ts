@@ -14,7 +14,7 @@
  *               receipt or the recipient's delivery receipt arrives
  *   (removed) receipt seen AND the message + its sent state are on disk -> the document is deleted. Only now does the queue let go of the message
  *   failed the attempt ended with a clear failure (network, non-2xx, ok:false, route_unconfirmed): retried with the SAME sendId
- *   unknown the attempt threw / was cut off with no answer: retried with the SAME sendId (the mailbox keeps one copy and the recipient de-duplicates by sendId)
+ *   unknown the attempt threw, or its POST may have reached a node with no clear answer: NEVER started by a timer, heartbeat, reload or resume (the flag is stored with the item); only the user's Retry posts it again, with the SAME sendId
  *   held the send is held for the user because of a TRUST decision (fingerprint_changed, first_fetch_pending: the contact's key is not verified or changed): never retried automatically.
  *               route_unconfirmed (the route could not be read: network) is NOT held: it is a retryable failure, every automatic attempt reads the route again through the trust gate (sendResultMapping.ts)
  *
@@ -28,6 +28,7 @@
  * Single flight: one attempt per sendId (memory), across tabs a Web Lock per sendId (claim), and the document is read again after the claim (a tab that lost the race finds it removed). That is the
  * sender side not sending twice; the recipient's de-duplication by sendId stays as the backstop and is not what this relies on.
  */
+import { SEND_STAGE_TIMEOUT_MS, withStageLimit } from './outgoingSend'
 import { base64JsonCodec, type DraftCodec, type DraftDocAdapter } from './chatDraftStore'
 import type { DraftQuote } from './chatDraftState'
 
@@ -46,6 +47,8 @@ export interface QueueItem {
 	/** the inner armor of the first attempt and its keccak256, persisted BEFORE the first request: every retry of this sendId posts this armor, it never encrypts the message again */
 	armor?: string
 	armorDigest?: string
+	/** the time the item's last POST ended with an UNKNOWN result (it may have reached the node). Stored with the item so a reload still does not post it automatically; cleared by any other result */
+	unknownAt?: number
 }
 
 export type QueueState = 'queued' | 'inflight' | 'confirmed' | 'awaiting' | 'failed' | 'unknown' | 'held' | 'waiting'
@@ -189,7 +192,7 @@ export interface SendQueueOptions {
 	/** a kick happened: its trigger and how many attempts it started (QA event stream; no content) */
 	onKick?: (trigger: KickTrigger, started: number) => void
 	/**
-	 * steady heartbeat: while a persisted item is waiting for anything (queued, failed, unknown, awaiting, confirmed) and the page is visible, the queue kicks every `heartbeatMs` (30 s) WITHOUT asking
+	 * steady heartbeat: while a persisted item is waiting for anything (queued, failed, awaiting, confirmed; an unknown item is only retried by the user) and the page is visible, the queue kicks every `heartbeatMs` (30 s) WITHOUT asking
 	 * navigator.onLine: the events (online, visible, load) are not reliable in a shell WebView, so the retry does not depend on them or on the end of the timer chain.
 	 * An attempt made while really offline fails cheaply and backs off.
 	 */
@@ -380,6 +383,12 @@ export function createSendQueue(opts: SendQueueOptions): SendQueue {
 
 	const finish = async (s: Slot, result: AttemptResult): Promise<void> => {
 		const id = s.item.sendId
+		// the unknown marker is written before the state moves; a write that fails keeps the item unknown in memory (not posted automatically this page)
+		const wantUnknown = result.kind === 'unknown'
+		if (wantUnknown !== (s.item.unknownAt !== undefined)) {
+			const next: QueueItem = wantUnknown ? { ...s.item, unknownAt: nowMs() } : (({ unknownAt: _drop, ...rest }) => rest)(s.item) as QueueItem
+			try { await opts.store.put(next); s.item = next } catch { if (wantUnknown) s.item = { ...s.item, unknownAt: nowMs() } }
+		}
 		if (result.kind === 'awaiting') {
 			setState(s, 'awaiting')
 			return
@@ -476,7 +485,8 @@ export function createSendQueue(opts: SendQueueOptions): SendQueue {
 		let started = 0
 		for (const [id, s] of [...slots.entries()]) {
 			if (!s.persisted) continue
-			if (s.state === 'queued' || s.state === 'failed' || s.state === 'unknown' || s.state === 'confirmed' || s.state === 'awaiting' || s.state === 'waiting') {
+			// an unknown item (its POST may have reached the node) is never started by a kick; only the user's Retry (run) posts it again
+			if (s.state === 'queued' || s.state === 'failed' || s.state === 'confirmed' || s.state === 'awaiting' || s.state === 'waiting') {
 				// a confirmed item (nothing to send, only the sent state or the library copy to make durable) is ticked by the heartbeat at the slow pace
 				if (trigger === 'heartbeat' && s.state === 'confirmed' && nowMs() - s.lastAttemptAt < confirmedRetryMs) continue
 				// an awaiting item is asked again at a slowing pace (30 s, 1, 2, 5, 10 minutes), by the steady ticks only; an event (load, online, visible, manual) always tries once
@@ -491,9 +501,19 @@ export function createSendQueue(opts: SendQueueOptions): SendQueue {
 	}
 
 	const armorLocks = new Map<string, Promise<unknown>>()
+	// Stage limit: the caller waits at most SEND_STAGE_TIMEOUT_MS for its turn and its write. A stuck holder does not hold the lock for ever: the waiter fails
+	// (armor_lock_timeout) and the next write may run. The stuck write itself is not cancelled, and every write stays compare-and-write (armor_changed), so nothing is overwritten.
 	const withArmorLock = <T,>(sendId: string, fn: () => Promise<T>): Promise<T> => {
 		const prev = armorLocks.get(sendId) ?? Promise.resolve()
-		const next = prev.then(fn)
+		// Ordering rule: a write whose wait timed out must never start late. If its turn comes after the limit, it is dropped; if it already started, the compare-and-write above decides.
+		let started = false
+		let abandoned = false
+		const work = prev.then(() => {
+			if (abandoned) throw new Error('armor_lock_timeout')
+			started = true
+			return fn()
+		})
+		const next = withStageLimit(work, 'armor_lock_timeout', SEND_STAGE_TIMEOUT_MS, () => { if (!started) abandoned = true })
 		const tail = next.then(() => undefined, () => undefined)
 		armorLocks.set(sendId, tail)
 		// the lock is released: with nobody queued behind it, the entry goes (the map never grows with the number of sendIds)
@@ -588,7 +608,7 @@ export function createSendQueue(opts: SendQueueOptions): SendQueue {
 			const items = (await opts.store.list()).filter((i) => i.peer.toLowerCase() === opts.peer.toLowerCase())
 			for (const item of items) {
 				if (slots.has(item.sendId)) continue
-				const slot: Slot = { item, state: 'queued', persisted: true, busy: false, attempts: 0, awaitingSince: null, confirmedSince: null, lastAttemptAt: 0, awaitAttempts: 0, firmSince: nowMs() }
+				const slot: Slot = { item, state: item.unknownAt !== undefined ? 'unknown' : 'queued', persisted: true, busy: false, attempts: 0, awaitingSince: null, confirmedSince: null, lastAttemptAt: 0, awaitAttempts: 0, firmSince: nowMs() }
 				slots.set(item.sendId, slot)
 				// upgrade (sendStatus rule): an item whose POST the entry accepted with an empty 200 is settled as sent, never posted again. An older build left such items awaiting; the
 				// state is not stored, so the recorded answer is the only evidence. `confirmed` writes the sent state and removes the document (persistConfirmed), without a new POST.
@@ -603,7 +623,7 @@ export function createSendQueue(opts: SendQueueOptions): SendQueue {
 			const s = slots.get(sendId)
 			if (!s) return
 			await finish(s, result)
-			if (result.kind === 'failed' || result.kind === 'unknown' || result.kind === 'awaiting' || result.kind === 'waiting' || (result.kind === 'sent' && !result.persisted)) scheduleRetry()
+			if (result.kind === 'failed' || result.kind === 'awaiting' || result.kind === 'waiting' || (result.kind === 'sent' && !result.persisted)) scheduleRetry()
 		},
 		async drop(sendId) {
 			const s = slots.get(sendId)
