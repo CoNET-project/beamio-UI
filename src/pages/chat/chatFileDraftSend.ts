@@ -77,12 +77,31 @@ export function createFileDraftSendGate<D extends FileDraftLike>(deps: FileDraft
 }
 
 /**
- * Error text for a native capture result that is not ok. The photo picker has its own text: it is never the camera text,
- * and a cancelled pick shows nothing. Camera results keep their existing texts.
+ * Internal reason of a photo-picker error. read_failed (the picked item could not be read) and other errors keep the
+ * existing read banner; transfer_failed (the chunked transfer broke after it started, reported by the iOS host) has its
+ * own approved text. Nothing is resent or reopened automatically.
+ */
+export function nativePickerFailureReason(error: string | undefined): 'cancelled' | 'read_failed' | 'transfer_failed' | 'other' {
+	if (error === 'cancelled') return 'cancelled'
+	if (error === 'file_read_failed') return 'read_failed'
+	if (error === 'transfer_failed') return 'transfer_failed'
+	return 'other'
+}
+
+export const PICKER_TRANSFER_INTERRUPTED_TEXT = 'Transfer interrupted. Please select the photo or video again.'
+export const PICKER_READ_FAILED_TEXT = 'The selected photo or video could not be read. Please try again.'
+
+/**
+ * Error text for a native capture result that is not ok. The photo picker has its own texts: a transfer that broke
+ * after it started gets the interruption text, every other non-cancel error gets the read banner, and a cancelled pick
+ * shows nothing. Camera results keep their existing texts.
  */
 export function nativeCaptureErrorText(action: string | undefined, error: string | undefined): string | null {
 	if (action === 'photoPicker') {
-		return error === 'cancelled' ? null : 'The selected photo or video could not be read. Please try again.'
+		const reason = nativePickerFailureReason(error)
+		if (reason === 'cancelled') return null
+		if (reason === 'transfer_failed') return PICKER_TRANSFER_INTERRUPTED_TEXT
+		return PICKER_READ_FAILED_TEXT
 	}
 	return error === 'cancelled' ? 'Camera capture was cancelled.' : 'Camera capture failed. Please try again.'
 }

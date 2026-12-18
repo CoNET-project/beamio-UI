@@ -324,6 +324,8 @@ import {
 	decryptChatFileManifest,
 	chatFileManifestForDisplay,
 	encryptChatFiles,
+	shellFileKindOf,
+	uploadShellFile,
 	uploadShellImage,
 	uploadEncryptedChatFileDataUrl,
 	type ChatFileMessageManifest,
@@ -7431,8 +7433,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const controller = new AbortController()
 		const id = crypto.randomUUID()
 		let held = false
-		const imageGuard = shellAtStart && incoming.length === 1 && !dropFolderHint
-			&& !incoming[0].webkitRelativePath?.includes('/') && incoming[0].type.startsWith('image/')
+		const shellSingle = shellAtStart && incoming.length === 1 && !dropFolderHint
+			&& !incoming[0].webkitRelativePath?.includes('/')
+		// A shell PDF or video takes chat.fileUpload.v1 only when the shell's hello declares it. Without the
+		// declaration (old shell, browser) the page path runs as before. The hello is read before the guard binds the session.
+		const shellFileHello = shellSingle && shellFileKindOf(incoming[0]) ? await probeNativeCapabilities() : null
+		const shellFileUpload = !!shellFileHello?.answered && shellFileHello.capabilities.includes('chat.fileUpload.v1')
+		const imageGuard = shellSingle && (incoming[0].type.startsWith('image/') || shellFileUpload)
 			? beginImageUpload(draftWallet, () => String(CoNET_Data?.profiles?.[0]?.keyID ?? ''), controller)
 			: null
 		if (imageGuard) imageJobs.current.add(controller)
@@ -7565,7 +7572,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				const hello = imageGuard ? await probeNativeCapabilities() : null
 				if (imageGuard && !imageGuard.valid()) return
 				if (imageGuard && !hello?.answered) throw new Error('signing key unavailable')
-				if (imageGuard && hello?.capabilities.includes('chat.imageUpload.v1')) {
+				if (imageGuard && shellFileUpload) {
+					// chat.fileUpload.v1: the kind comes from the plaintext type; the page reads no signing key.
+					const fileKind = files.length === 1 && !isFolderSelection && encrypted.manifest.count === 1 ? shellFileKindOf(files[0]) : null
+					if (!fileKind || !hello?.capabilities.includes('chat.fileUpload.v1')) throw new Error('upload_failed')
+					fragmentHash = await uploadShellFile(draftWallet, draftPeer, fileKind, encrypted.dataUrl, imageGuard.valid, controller.signal, progressUpdate)
+				} else if (imageGuard && hello?.capabilities.includes('chat.imageUpload.v1')) {
 					if (encrypted.manifest.count !== 1 || encrypted.manifest.mediaKind !== 'image') throw new Error('invalid image')
 					fragmentHash = await uploadShellImage(draftWallet, draftPeer, encrypted.dataUrl, imageGuard.valid, controller.signal, progressUpdate)
 				} else {
