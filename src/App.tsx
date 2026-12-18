@@ -197,7 +197,8 @@ import { callAllowed } from '@/services/callCapability'
 import { mapServerError } from '@/locale/mapServerError'
 import { installPwaLifecycleRecovery } from '@/utils/pwaLifecycleRecovery'
 import { clearConnectedCallIfMatches, installNativeCallHangupWatcher, handleShellNativeCallHangup } from '@/utils/nativeCallHangup'
-import { INCOMING_VOICE_OFFER_AVAILABLE, voiceCallOfferRingingUntil, verifiedVoiceSignalFromLine, verifiedPreconnectCancelFromLine, verifiedAfterConnectEndFromLine, verifiedOffersInBatch, batchOfferLookup, exactIncomingVoiceOffer, preconnectCancelRecordStatus, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberedRingingV4Offers, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey } from '@/utils/voiceCallSession'
+import { INCOMING_VOICE_OFFER_AVAILABLE, voiceCallOfferRingingUntil, verifiedVoiceSignalFromLine, verifiedPreconnectCancelFromLine, verifiedAfterConnectEndFromLine, verifiedOffersInBatch, batchOfferLookup, exactIncomingVoiceOffer, preconnectCancelRecordStatus, dismissRevokedIncomingCall, revokeRingForLateTag, admitIncomingVoiceOffer, setIncomingOfferTagLookup, askShellWhichIncomingCallsRang, sameCallId, browserVoiceCallBusyFor, closeSettledIncomingCalls, markIncomingCallNeverRang, missedIncomingCallRow, incomingSettledStatusForAction, noteIncomingCallSettled, reportNativeIncomingSystemCall, claimIncomingVoiceCallReport, isPhoneCallTerminalStatus, noteVoiceCallsEnded, voiceCallHandlesEndedInBatch, claimedVoiceCallerAddress, claimedVoiceCallerTag, dismissNativeIncomingVoiceCall, findPhoneCallByIds, forgetIncomingVoiceOffer, formatLookedUpBeamioTag, isVoiceCallOfferActive, isVoiceCallOfferRinging, lookupIncomingVoiceOffer, markVoiceCallTerminal, mergePhoneCallRecord, nativeIncomingSystemCallPayload, noteNativeCallAnswered, noteVoicePeerRinging, parseVoiceCallSignal, phoneCallStatusForPeerHangup, recoverVoiceCallOfferSigner, rememberedRingingV4Offers, rememberIncomingVoiceOffer, replacePhoneCallInRows, VOICE_CALL_IDENTITY_WARNING, voiceCallClaimMismatchesKey, pageHeldCall } from '@/utils/voiceCallSession'
+import { appPreconnectCancelDecision, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
 import { isSilentBusyLine } from '@/utils/voiceSilentBusy'
 
 /** bounds on the start path's side calls. A stalled call falls back and the start goes on (the UI is already shown). */
@@ -1597,12 +1598,39 @@ function AppShell() {
 				return
 			}
 			if (action === 'voiceV4Terminal') {
+				// Read before noteTerminal: it ends the bridge's call, after which currentOffer returns null.
+				const terminalOffer = nativeVoiceV4Bridge.currentOffer(String(detail.callId), String(detail.sessionId), eoa, String(detail.generation))
+				const terminalWasActive = nativeVoiceV4Bridge.isActive(String(detail.callId), String(detail.sessionId), eoa, String(detail.generation))
+				const terminalAnswerStarted = nativeVoiceV4Bridge.incomingAnswerStarted(String(detail.callId), String(detail.sessionId), eoa, String(detail.generation))
 				const cause = nativeVoiceV4Bridge.noteTerminal(detail)
 				if (!cause) return
 				const callId = String(detail.callId)
 				const sessionId = String(detail.sessionId)
 				nativeV4CallbackArmorsRef.current.delete(`${eoa}:${callId}:${sessionId}:${String(detail.generation)}`)
 				window.dispatchEvent(new CustomEvent('beamio-voice-v4-terminal', {detail:{callId,sessionId,cause}}))
+				// The chat page's onTerminal listener ran synchronously inside the dispatch above. When it did not hold this call,
+				// this layer makes the same decision and sends at most once, through the same send and the same one-time claim.
+				const terminalDecision = appPreconnectCancelDecision({
+					pageHeld: pageHeldCall(callId, sessionId),
+					cause,
+					offer: terminalOffer,
+					activeBeforeTerminal: terminalWasActive,
+					answerStarted: terminalAnswerStarted,
+					localAddress: eoa,
+				})
+				if (terminalDecision.send && terminalOffer) {
+					const terminalProfile = profilesForVoiceDeclineRef.current?.[0]
+					void sendPreconnectCancelOnce({
+						offer: {callId, sessionId, to: terminalDecision.peer, expiresAt: terminalOffer.expiresAt},
+						privateKey: resolveSigningPrivateKeyArmor(terminalProfile) || '',
+						chats: terminalProfile?.chats,
+						nodes: allNodesForVoiceDeclineRef.current || [],
+						callRows: null,
+						shell: isShellContext(),
+						send: sendMessage,
+						resolvePeer: resolvePeerVoiceMaterialAsync,
+					}).catch(() => false)
+				}
 				const currentProfiles=profilesForVoiceDeclineRef.current
 				const rows=Array.isArray(currentProfiles?.[0]?.phoneCalls) ? currentProfiles[0].phoneCalls : []
 				const row=findPhoneCallByIds(rows,{callId,sessionId})

@@ -279,6 +279,7 @@ import {
 	endHintTargetsOtherCall,
 	callWindowHoldMs,
 	sameCallId,
+	notePageHeldCall,
 } from '@/utils/voiceCallSession'
 import {
 	acceptPeerFrame,
@@ -5218,6 +5219,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			// send it here. iOS reports its setup failure as local_hangup (VoiceV4RelayTransport.swift:61). A pre-active
 			// nativeCallHangup (VoiceV4HostCall finish: only when active) may not be emitted, so onTerminal is the fallback. The entry.end() path
 			// and this path send once together (claimPreconnectCancelSend).
+			if (current && current.proto === 4 && sameCallId(current.callId, detail.callId) && sameCallId(current.sessionId, detail.sessionId)) notePageHeldCall(detail.callId, detail.sessionId)
 			const cancel = preconnectCancelTerminalDecision({
 					cause: detail.cause,
 					sameCall: Boolean(current && current.proto === 4 && sameCallId(current.callId, detail.callId) && sameCallId(current.sessionId, detail.sessionId)),
