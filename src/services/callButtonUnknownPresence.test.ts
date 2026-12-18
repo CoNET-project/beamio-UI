@@ -4,7 +4,7 @@
  */
 import { callButtonView } from './callUpgradePrompt'
 
-describe('callButtonView with unknown presence ', () => {
+describe('callButtonView with unknown presence', () => {
 	it('unknown online and unknown wakeable do not lock the dial button', () => {
 		const v = callButtonView({ oldShell: false, online: null, nativeWakeable: null })
 		expect(v.disabled).toBe(false)
