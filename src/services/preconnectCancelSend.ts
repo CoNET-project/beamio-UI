@@ -212,3 +212,35 @@ export function preconnectCancelTerminalDecision(input: {
 	if (input.activeKeyIsCall) return { send: false, callerKnown }
 	return { send: input.cause === 'local_hangup' || input.cause === 'connection_lost', callerKnown }
 }
+
+/**
+ * The app layer's pre-connect cancel for a call the chat page does not hold (App voiceV4Terminal). Used only when
+ * this device is the answering side and the accept has been sent, and the chat page has not decided on the call.
+ * The rules before the shared decision: a page-held call is left to the page; the offer must be V4 and addressed to
+ * this account; an accept that has not started is not this layer's to end. Everything else is preconnectCancelTerminalDecision
+ * with sameCall true and answered true. The peer is the caller (offer.from); the caller side is never handled here.
+ */
+export function appPreconnectCancelDecision(input: {
+	pageHeld: boolean
+	cause: string
+	offer: { proto?: number; from?: string; to?: string } | null
+	activeBeforeTerminal: boolean
+	answerStarted: boolean
+	localAddress: string
+}): { send: boolean; peer: string } {
+	const none = { send: false, peer: '' }
+	if (input.pageHeld || !input.answerStarted) return none
+	const offer = input.offer
+	if (!offer || offer.proto !== 4) return none
+	const local = String(input.localAddress || '').trim().toLowerCase()
+	const to = String(offer.to || '').trim().toLowerCase()
+	const peer = String(offer.from || '').trim()
+	if (!local || to !== local || !peer) return none
+	const decision = preconnectCancelTerminalDecision({
+		cause: input.cause,
+		sameCall: true,
+		activeKeyIsCall: input.activeBeforeTerminal,
+		answered: true,
+	})
+	return decision.send ? { send: true, peer } : none
+}

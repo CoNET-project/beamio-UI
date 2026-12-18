@@ -766,6 +766,21 @@ export function releasePreconnectCancelSend(callId: string, sessionId: string): 
 	preconnectCancelSent.delete(`${callId}|${sessionId}`)
 }
 
+/** Calls the chat page has decided on (the same key as claimPreconnectCancelSend). Only added to, never cleared. */
+const pageDecidedCalls = new Set<string>()
+
+/** Marks a call the chat page has made its own pre-connect cancel decision on. */
+export function notePageHeldCall(callId: string, sessionId: string): void {
+	if (!callId || !sessionId) return
+	pageDecidedCalls.add(`${callId}|${sessionId}`)
+}
+
+/** Whether the chat page has decided on exactly this call (both handles must match). */
+export function pageHeldCall(callId: string, sessionId: string): boolean {
+	if (!callId || !sessionId) return false
+	return pageDecidedCalls.has(`${callId}|${sessionId}`)
+}
+
 /**
  * The plaintext voice_end_v1 line checked for this call: the closed key set, proto 4, the four party/handle/window
  * conditions (Chat call protocol §5A, F7) and the retained offer. Shared by the pre-connect cancel and the after-connect end.

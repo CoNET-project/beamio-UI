@@ -295,6 +295,15 @@ export class NativeVoiceV4Bridge {
     const c=this.call
     return !!c&&!c.terminal&&c.active&&same(c,{callId,sessionId,eoa,generation})
   }
+  /**
+   * Read-only. True when the four identifiers name the bound call, this account is its answering side (the offer's to),
+   * the call has not ended, and the accept has been sent by this bridge (c.sent, set only after a successful send).
+   * Deliberately not active: a call that never became active still counts once the accept went out.
+   */
+  incomingAnswerStarted(callId:string,sessionId:string,eoa:string,generation:string):boolean {
+    const c=this.call
+    return !!c&&!c.terminal&&c.sent&&c.eoa===c.offer.to&&c.eoa!==c.offer.from&&same(c,{callId,sessionId,eoa,generation})
+  }
   activeIdentity():Identity|null {
     const c=this.call
     return c && c.active && !c.terminal ? {callId:c.callId,sessionId:c.sessionId,eoa:c.eoa,generation:c.generation} : null
