@@ -11253,7 +11253,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 								{/* ✅ 输入框：内部放 send 按钮 */}
 								<div
 									className={[
-									"relative flex-1",
+									"relative flex-1 min-w-0",
 									"rounded-[22px]",
 									"bg-white/60 backdrop-blur-xl",
 									"ring-1 ring-black/5",
