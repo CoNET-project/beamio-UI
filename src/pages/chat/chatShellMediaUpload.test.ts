@@ -5,7 +5,14 @@ import {
 	resetSharedHelloForTest,
 } from '@/services/nativeChatRouteRegister'
 import { FILE_EMPTY_TEXT, FILE_READ_FAILED_TEXT } from './chatFileReadError'
-import { shellMediaFailureText, sniffShellFiles, splitsIntoSingleJobs, waitShellHello } from './chatShellMediaUpload'
+import {
+	addShellPickInOrder,
+	shellMediaFailureText,
+	sniffShellFiles,
+	splitsIntoSingleJobs,
+	waitShellHello,
+	type ShellPickScope,
+} from './chatShellMediaUpload'
 
 // jsdom's Blob has no arrayBuffer in this runner; FileReader gives the same bytes. Test-only shim.
 if (typeof (Blob.prototype as { arrayBuffer?: unknown }).arrayBuffer !== 'function') {
@@ -215,5 +222,53 @@ describe('waitShellHello: the cold-start window, not the 10 s classification tim
 		const second = await waitShellHello(new AbortController().signal)
 		expect(second?.capabilities).toEqual(['chat.imageUpload.v1'])
 		expect(hellos.filter(h => h.type === 'hello')).toHaveLength(1)
+	})
+})
+
+// The order rule of a multi-file shell pick. The real per-file job (addChatFiles with one file) is what addOne starts.
+describe('addShellPickInOrder: a multi-file shell pick stops at a changed draft, a locked or gone page, and keeps going past a failed file', () => {
+	const files = ['a', 'b', 'c'].map(name => fileOf(JPEG, `${name}.jpg`, 'image/jpeg'))
+	const names = (list: File[]) => list.map(f => f.name)
+
+	it('a session change while file 1 is in flight: files 2 and 3 are never started', async () => {
+		let scope: ShellPickScope = { key: 'acc|peerA', live: true }
+		const started: string[] = []
+		const started2 = await addShellPickInOrder(files, () => scope, async file => {
+			started.push(file.name)
+			scope = { key: 'acc|peerB', live: true }
+		})
+		expect(names(files.slice(0, 1))).toEqual(['a.jpg'])
+		expect(started).toEqual(['a.jpg'])
+		expect(started2).toBe(1)
+	})
+
+	it('an account change while file 1 is in flight: files 2 and 3 are never started', async () => {
+		let scope: ShellPickScope = { key: 'accA|peer', live: true }
+		const started: string[] = []
+		await addShellPickInOrder(files, () => scope, async file => {
+			started.push(file.name)
+			scope = { key: 'accB|peer', live: true }
+		})
+		expect(started).toEqual(['a.jpg'])
+	})
+
+	it('an unmount or a lock while file 1 is in flight: files 2 and 3 are never started', async () => {
+		let scope: ShellPickScope = { key: 'acc|peer', live: true }
+		const started: string[] = []
+		await addShellPickInOrder(files, () => scope, async file => {
+			started.push(file.name)
+			scope = { key: 'acc|peer', live: false }
+		})
+		expect(started).toEqual(['a.jpg'])
+	})
+
+	it('a failed file 1 does not stop files 2 and 3', async () => {
+		const scope: ShellPickScope = { key: 'acc|peer', live: true }
+		const started: string[] = []
+		await addShellPickInOrder(files, () => scope, async file => {
+			started.push(file.name)
+			if (file.name === 'a.jpg') throw new Error('upload_failed')
+		})
+		expect(started).toEqual(['a.jpg', 'b.jpg', 'c.jpg'])
 	})
 })

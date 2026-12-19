@@ -122,3 +122,17 @@ export function waitShellHello(signal: AbortSignal): Promise<HelloResult | null>
 		})
 	})
 }
+
+/** The draft a shell pick belongs to, read live: the key is the account and the peer; live is false once the page is gone or locked. */
+export type ShellPickScope = { key: string; live: boolean }
+
+/** Red stage stub: starts every file regardless of the scope. */
+export async function addShellPickInOrder(
+	files: File[],
+	scopeNow: () => ShellPickScope,
+	addOne: (file: File) => Promise<void>,
+): Promise<number> {
+	void scopeNow
+	for (const file of files) await addOne(file)
+	return files.length
+}
