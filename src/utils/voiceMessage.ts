@@ -55,6 +55,32 @@ export async function encryptVoiceBlob(blob: Blob, durationMs: number): Promise<
 	}
 }
 
+/** Each upload request (status, chunk, direct) gets this long, from the send to the end of its body read. */
+export const VOICE_UPLOAD_REQUEST_TIMEOUT_MS = 45_000
+const VOICE_UPLOAD_TIMEOUT_TEXT = 'Voice message could not be sent.'
+
+/**
+ * One upload request under its own time limit. The timer aborts the request; a timeout is reported as a timeout even when
+ * the abort surfaces as a swallowed body read, so it is never read as another error and never falls back to another path.
+ */
+async function withUploadTimeout<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+	const controller = new AbortController()
+	let timedOut = false
+	const timer = setTimeout(() => {
+		timedOut = true
+		controller.abort()
+	}, VOICE_UPLOAD_REQUEST_TIMEOUT_MS)
+	try {
+		const value = await run(controller.signal)
+		if (timedOut) throw new Error(VOICE_UPLOAD_TIMEOUT_TEXT)
+		return value
+	} catch (error) {
+		throw timedOut ? new Error(VOICE_UPLOAD_TIMEOUT_TEXT) : error
+	} finally {
+		clearTimeout(timer)
+	}
+}
+
 /** Upload encrypted data in 512 KiB chunks; the server assembles the original Data URL. */
 export async function uploadEncryptedVoiceDataUrl(
 	privateKey: string,
@@ -71,16 +97,20 @@ export async function uploadEncryptedVoiceDataUrl(
 		wallet: wallet.address,
 		signMessage,
 	})
-	const statusResponse = await fetch(
-		`${IPFS_API}/storageFragmentChunkStatus?${statusParams.toString()}`,
-	)
-	const status = (await statusResponse.json().catch(() => null)) as {
-		ok?: boolean
-		complete?: boolean
-		received?: number
-		totalSize?: number | null
-		error?: string
-	} | null
+	const { statusResponse, status } = await withUploadTimeout(async (signal) => {
+		const statusResponse = await fetch(
+			`${IPFS_API}/storageFragmentChunkStatus?${statusParams.toString()}`,
+			{ signal },
+		)
+		const status = (await statusResponse.json().catch(() => null)) as {
+			ok?: boolean
+			complete?: boolean
+			received?: number
+			totalSize?: number | null
+			error?: string
+		} | null
+		return { statusResponse, status }
+	})
 	if (!statusResponse.ok || !status?.ok) {
 		throw new Error(status?.error || `Voice upload status failed (${statusResponse.status})`)
 	}
@@ -102,34 +132,42 @@ export async function uploadEncryptedVoiceDataUrl(
 		form.append('totalSize', String(totalSize))
 		form.append('offset', String(offset))
 		form.append('chunk', new Blob([chunk]), 'voice-fragment.chunk')
-		const response = await fetch(`${IPFS_API}/storageFragmentChunk`, {
-			method: 'POST',
-			body: form,
+		const { response, result } = await withUploadTimeout(async (signal) => {
+			const response = await fetch(`${IPFS_API}/storageFragmentChunk`, {
+				method: 'POST',
+				body: form,
+				signal,
+			})
+			const result = (await response.json().catch(() => null)) as {
+				ok?: boolean
+				received?: number
+				error?: string
+			} | null
+			return { response, result }
 		})
-		const result = (await response.json().catch(() => null)) as {
-			ok?: boolean
-			received?: number
-			error?: string
-		} | null
 		if (!response.ok || !result?.ok) {
 			if (response.status >= 500 && dataUrl.length <= VOICE_DIRECT_UPLOAD_MAX_DATA_URL_CHARS) {
-				const directResponse = await fetch(`${IPFS_API}/storageFragment`, {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						wallet: wallet.address,
-						signMessage,
-						image: dataUrl,
-					}),
+				const direct = await withUploadTimeout(async (signal) => {
+					const directResponse = await fetch(`${IPFS_API}/storageFragment`, {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							wallet: wallet.address,
+							signMessage,
+							image: dataUrl,
+						}),
+						signal,
+					})
+					const directBody = (await directResponse.json().catch(() => null)) as {
+						error?: string
+					} | null
+					return { directResponse, directBody }
 				})
-				const directBody = (await directResponse.json().catch(() => null)) as {
-					error?: string
-				} | null
-				if (directResponse.ok && !directBody?.error) {
+				if (direct.directResponse.ok && !direct.directBody?.error) {
 					onProgress?.(1)
 					return fragmentHash
 				}
-				throw new Error(directBody?.error || `Voice direct upload failed (${directResponse.status})`)
+				throw new Error(direct.directBody?.error || `Voice direct upload failed (${direct.directResponse.status})`)
 			}
 			throw new Error(result?.error || `Voice upload failed (${response.status})`)
 		}
