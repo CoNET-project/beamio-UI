@@ -234,7 +234,7 @@ describe('chat.tsx wiring (static, coverage type: source check)', () => {
 		expect(addBody).toMatch(/if \(shellAtStart && splitsIntoSingleJobs\(incoming, directory \|\| Boolean\(dropFolderHint\)\)\) \{\s*(?:\/\/ [^\n]*\n\s*)?await addShellPickInOrder\(\s*incoming,/)
 		expect(chat).toMatch(/const readShellPickScope = \(\): ShellPickScope => \(\{\s*key: [^\n]*\s*live: !pageUnmountedRef\.current && !getChatAccessState\(\)\.locked,\s*\}\)/)
 		expect(addBody).toMatch(/const shellScopeAtStart = readShellPickScope\(\)[\s\S]*await sniffShellFiles\(picked\)/)
-		expect(addBody).toMatch(/if \(shellAtStart && !sameShellPickScope\(shellScopeAtStart, readShellPickScope\(\)\)\) return/)
+		expect(addBody).toMatch(/if \(shellAtStart && !sameShellPickScope\(shellScopeAtStart, readShellPickScope\(\)\)\) \{\s*if \(source === 'camera'\) setNativeCameraProcessing\(false\)\s*return\s*\}/)
 		expect(addBody).toMatch(/async file => \{ await addChatFilesRef\.current\?\.\(\[file\], null, source\) \}/)
 	})
 	it('a shell photo, video or PDF binds the guard before the shell hello is waited for, and the kind comes from the plaintext type', () => {
