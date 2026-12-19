@@ -1,17 +1,22 @@
 /**
  * @jest-environment jsdom
  */
-// jsdom's Blob has no arrayBuffer in this runner; FileReader gives the same bytes. Test-only shim.
+// jsdom's Blob has no arrayBuffer in this runner; FileReader gives the same bytes. Test-only shim. A test can hold the
+// reads behind blobGate to change the page while a header is being read; gateWaiters counts the held reads.
+let blobGate: Promise<void> | null = null
+let gateWaiters = 0
 if (typeof (Blob.prototype as { arrayBuffer?: unknown }).arrayBuffer !== 'function') {
 	Object.defineProperty(Blob.prototype, 'arrayBuffer', {
 		configurable: true,
 		value: function arrayBuffer(this: Blob): Promise<ArrayBuffer> {
-			return new Promise((resolve, reject) => {
+			const gate = blobGate
+			if (gate) gateWaiters += 1
+			return (gate ?? Promise.resolve()).then(() => new Promise((resolve, reject) => {
 				const reader = new FileReader()
 				reader.onload = () => resolve(reader.result as ArrayBuffer)
 				reader.onerror = () => reject(reader.error)
 				reader.readAsArrayBuffer(this)
-			})
+			}))
 		},
 	})
 }
@@ -722,6 +727,8 @@ describe('Chat shell media upload, component level', () => {
 	}
 
 	afterEach(() => {
+		blobGate = null
+		gateWaiters = 0
 		delete (window as any).CashTreesIOS
 		delete (window as any).CashTreesAndroid
 		delete (window as any).BeamioChat
@@ -768,6 +775,31 @@ describe('Chat shell media upload, component level', () => {
 		})
 		await settleUntil(() => countOf('finish') === 3 && sendButton() !== null)
 		expectCleanShellUpload(3)
+	})
+
+	it('(f) iPhone photo pick with a generic type, the chat changes session while the header is read: no attachment, and the processing notice clears', async () => {
+		const view = await mountShell('cashtreesios')
+		let release: () => void = () => undefined
+		blobGate = new Promise<void>(resolve => {
+			release = resolve
+		})
+		await act(async () => {
+			iosPhoto(JPEG_BYTES, 'application/octet-stream', 'IMG_0004')
+		})
+		await settleUntil(() => gateWaiters > 0)
+		expect(gateWaiters).toBeGreaterThan(0)
+		expect(screen.queryByText(/Processing your camera video/)).not.toBeNull()
+		await act(async () => {
+			view.rerender(<Chat allNodes={[]} chatData={makeChatDataFor(PEER2_EOA)} privateKey={PK_A} />)
+		})
+		await act(async () => {
+			blobGate = null
+			release()
+		})
+		await settleUntil(() => screen.queryByText(/Processing your camera video/) === null, 20000)
+		expect(countOf('begin')).toBe(0)
+		expect(sendButton()).toBeNull()
+		expect(screen.queryByText(/Processing your camera video/)).toBeNull()
 	})
 
 	it('(e) Android 3 files, file 1 unfinished when the session changes: the new session holds no attachment and files 2 and 3 never start', async () => {
