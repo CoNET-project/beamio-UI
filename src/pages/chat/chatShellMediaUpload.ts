@@ -126,13 +126,27 @@ export function waitShellHello(signal: AbortSignal): Promise<HelloResult | null>
 /** The draft a shell pick belongs to, read live: the key is the account and the peer; live is false once the page is gone or locked. */
 export type ShellPickScope = { key: string; live: boolean }
 
-/** Red stage stub: starts every file regardless of the scope. */
+/**
+ * Adds a multi-file shell pick one file at a time, in order. The scope is read live before each file: when the account,
+ * the peer or the page changed since the start, or the page is gone or locked, the files not yet started are dropped
+ * (nothing is added for them). A file that fails does not stop the next ones. Returns how many files were started.
+ */
 export async function addShellPickInOrder(
 	files: File[],
 	scopeNow: () => ShellPickScope,
 	addOne: (file: File) => Promise<void>,
 ): Promise<number> {
-	void scopeNow
-	for (const file of files) await addOne(file)
-	return files.length
+	const start = scopeNow()
+	let started = 0
+	for (const file of files) {
+		const now = scopeNow()
+		if (!start.live || !now.live || now.key !== start.key) break
+		started += 1
+		try {
+			await addOne(file)
+		} catch {
+			// one file's failure is that file's job; the next file still goes on
+		}
+	}
+	return started
 }

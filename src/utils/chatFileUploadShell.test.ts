@@ -231,7 +231,9 @@ describe('chat.tsx wiring (static, coverage type: source check)', () => {
 
 	it('the shell media pick is sniffed and split before routing; a folder or other pick keeps the single-job path', () => {
 		expect(addBody).toMatch(/const incoming = shellAtStart \? await sniffShellFiles\(picked\) : picked/)
-		expect(addBody).toMatch(/if \(shellAtStart && splitsIntoSingleJobs\(incoming, directory \|\| Boolean\(dropFolderHint\)\)\) \{\s*for \(const file of incoming\) await addChatFilesRef\.current\?\.\(\[file\], null, source\)\s*return\s*\}/)
+		expect(addBody).toMatch(/if \(shellAtStart && splitsIntoSingleJobs\(incoming, directory \|\| Boolean\(dropFolderHint\)\)\) \{\s*(?:\/\/ [^\n]*\n\s*)?await addShellPickInOrder\(\s*incoming,/)
+		expect(addBody).toMatch(/live: !pageUnmountedRef\.current && !getChatAccessState\(\)\.locked/)
+		expect(addBody).toMatch(/async file => \{ await addChatFilesRef\.current\?\.\(\[file\], null, source\) \}/)
 	})
 	it('a shell photo, video or PDF binds the guard before the shell hello is waited for, and the kind comes from the plaintext type', () => {
 		const guard = addBody.indexOf('beginImageUpload(draftWallet')

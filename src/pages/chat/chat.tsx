@@ -165,7 +165,7 @@ import { createDraftAutosaver, type DraftAutosaver } from '@/services/chatDraftS
 import { sendMediaJobs, conversationMediaContext, type MediaSendContext } from '@/services/chatMediaSend'
 import { createFileDraftSendGate, nativeCaptureErrorText, type FileDraftSendGate } from './chatFileDraftSend'
 import { dropItemsAreDirectory, FILE_EMPTY_TEXT, FILE_READ_FAILED_TEXT, FOLDER_READ_FAILED_TEXT, hasFolderPath, isNotFoundReadError, readFailureText, thumbnailErrorText } from './chatFileReadError'
-import { shellMediaFailureText, sniffShellFiles, splitsIntoSingleJobs, waitShellHello } from './chatShellMediaUpload'
+import { addShellPickInOrder, shellMediaFailureText, sniffShellFiles, splitsIntoSingleJobs, waitShellHello } from './chatShellMediaUpload'
 import { abortUpload, discardVoice, forgetUploadController, heldFiles, heldVoice, holdRecording, holdUploadController, sendHeldVoice, subscribeDrafts, updateHeldFiles } from '@/services/mediaDraftHolder'
 import { acceptOutgoingText, inputAfterAccept, readConversationQueue, messagesForUnlisted, queueItemFromDraft, restoreOnMount } from '@/services/sendFlow'
 import { armorContextFor, noteArmorContextUnreadable } from '@/services/sendArmorContext'
@@ -2346,6 +2346,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	// the unsent recording and file drafts of this conversation live outside the component (mediaDraftHolder.ts)
 	const draftWallet = String(profiles?.[0]?.keyID || '')
 	const draftPeer = String(chatData?.address || '')
+	// The draft a multi-file shell pick belongs to, read live before each of its files (see addChatFiles).
+	const shellPickScopeRef = useRef({ wallet: draftWallet, peer: draftPeer })
+	shellPickScopeRef.current = { wallet: draftWallet, peer: draftPeer }
 	const imageJobs = useRef(new Set<AbortController>())
 	useLayoutEffect(() => {
 		const jobs = imageJobs.current
@@ -7449,7 +7452,15 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const incoming = shellAtStart ? await sniffShellFiles(picked) : picked
 		// Several shell photos, videos or PDFs are taken one job per file, in order; a failure of one does not stop the rest.
 		if (shellAtStart && splitsIntoSingleJobs(incoming, directory || Boolean(dropFolderHint))) {
-			for (const file of incoming) await addChatFilesRef.current?.([file], null, source)
+			// Files not yet started are dropped when the account, the peer, the lock or the page changes: they never reach a new session.
+			await addShellPickInOrder(
+				incoming,
+				() => ({
+					key: `${String(CoNET_Data?.profiles?.[0]?.keyID ?? shellPickScopeRef.current.wallet)}|${shellPickScopeRef.current.peer}`,
+					live: !pageUnmountedRef.current && !getChatAccessState().locked,
+				}),
+				async file => { await addChatFilesRef.current?.([file], null, source) },
+			)
 			return
 		}
 		const controller = new AbortController()
