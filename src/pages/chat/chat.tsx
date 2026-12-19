@@ -17,6 +17,7 @@ import { getChatAccessState, subscribeChatAccess } from '@/services/passcode/cha
 import { SHELL_SESSION_KEY_CLEARED_EVENT, shellSessionEoa, shellSessionPrivateKeyFor } from '@/services/shellSessionSigner'
 import { isShellContext } from '@/services/shellContext'
 import { getSigningPrivateKeyArmor } from '@/services/derivedSigningArmor'
+import { pickVoiceSigningArmor } from '@/services/voiceSendSigningKey'
 import { incomingCancelApplies, nativeV4ActiveKeyIsCall, preconnectCancelDue, preconnectCancelTerminalDecision, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
 import { probeHasSigner } from '@/services/mailboxProbeSigning'
 import { CHAT_WINDOW_INITIAL, anchoredScrollTop, hiddenCount, nextWindowCount, shouldExpandWindow, viewportForScroller, windowTail } from "@/utils/chatWindow"
@@ -7945,10 +7946,20 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}, [draftWallet, draftPeer])
 
 	const sendVoiceDraft = useCallback(async () => {
-		// The pure getter; no key returns before any send (the existing guard of this function)
-		const key = getSigningPrivateKeyArmor(profiles?.[0])
-		if (!key) return
-		// (key read above through the getter)
+		// The key is chosen at the click: shell session, then the in-memory account, then the page copy. Each must derive
+		// the draft's wallet, and a locked chat gives none. With no key the draft stays and nothing enters the sending state.
+		const key = pickVoiceSigningArmor({
+			wallet: draftWallet,
+			locked: getChatAccessState().locked,
+			shellKey: shellSessionPrivateKeyFor,
+			memoryProfile: CoNET_Data?.profiles?.[0],
+			pageProfile: profiles?.[0],
+			eoaOf: accountEoaFor,
+		})
+		if (!key) {
+			setVoiceError(tu('no_signing_key_available'))
+			return
+		}
 		setVoiceError(null)
 		// counted as unsent from the click until accepted or discarded; the recording stays in the holder until then
 		const result = await sendHeldVoice<Awaited<ReturnType<typeof encryptVoiceBlob>>, ChatMessage>(draftWallet, draftPeer, {
@@ -11386,6 +11397,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 										"h-8 w-8 rounded-full",
 										"grid place-items-center",
 										"transition active:scale-[0.95]",
+										"disabled:opacity-50",
 										canSend
 										? [
 											"bg-[rgba(22,82,240,0.60)]",
