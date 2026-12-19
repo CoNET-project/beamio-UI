@@ -165,7 +165,7 @@ import { createDraftAutosaver, type DraftAutosaver } from '@/services/chatDraftS
 import { sendMediaJobs, conversationMediaContext, type MediaSendContext } from '@/services/chatMediaSend'
 import { createFileDraftSendGate, nativeCaptureErrorText, type FileDraftSendGate } from './chatFileDraftSend'
 import { dropItemsAreDirectory, FILE_EMPTY_TEXT, FILE_READ_FAILED_TEXT, FOLDER_READ_FAILED_TEXT, hasFolderPath, isNotFoundReadError, readFailureText, thumbnailErrorText } from './chatFileReadError'
-import { addShellPickInOrder, shellMediaFailureText, sniffShellFiles, splitsIntoSingleJobs, waitShellHello } from './chatShellMediaUpload'
+import { addShellPickInOrder, sameShellPickScope, shellMediaFailureText, sniffShellFiles, splitsIntoSingleJobs, waitShellHello, type ShellPickScope } from './chatShellMediaUpload'
 import { abortUpload, discardVoice, forgetUploadController, heldFiles, heldVoice, holdRecording, holdUploadController, sendHeldVoice, subscribeDrafts, updateHeldFiles } from '@/services/mediaDraftHolder'
 import { acceptOutgoingText, inputAfterAccept, readConversationQueue, messagesForUnlisted, queueItemFromDraft, restoreOnMount } from '@/services/sendFlow'
 import { armorContextFor, noteArmorContextUnreadable } from '@/services/sendArmorContext'
@@ -7433,6 +7433,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 
 	const runningRef = useRef(false)
 
+	// The live draft of this page: the account, the peer, and whether the page is still here and unlocked.
+	const readShellPickScope = (): ShellPickScope => ({
+		key: `${String(CoNET_Data?.profiles?.[0]?.keyID ?? shellPickScopeRef.current.wallet)}|${shellPickScopeRef.current.peer}`,
+		live: !pageUnmountedRef.current && !getChatAccessState().locked,
+	})
 	const addChatFiles = useCallback(async (
 		picked: File[],
 		dropFolderHint?: string | null,
@@ -7448,6 +7453,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		// real directory evidence only (drop folder entry or a folder path); never a stub name or a 0-byte file
 		const directory = directoryEvidence || hasFolderPath(picked)
 		const shellAtStart = isShellContext()
+		// The draft the pick starts in, read before any file header is read.
+		const shellScopeAtStart = readShellPickScope()
 		// Shell picks: a missing or generic type is confirmed from the file's header, then its name (a declared type is kept).
 		const incoming = shellAtStart ? await sniffShellFiles(picked) : picked
 		// Several shell photos, videos or PDFs are taken one job per file, in order; a failure of one does not stop the rest.
@@ -7455,10 +7462,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			// Files not yet started are dropped when the account, the peer, the lock or the page changes: they never reach a new session.
 			await addShellPickInOrder(
 				incoming,
-				() => ({
-					key: `${String(CoNET_Data?.profiles?.[0]?.keyID ?? shellPickScopeRef.current.wallet)}|${shellPickScopeRef.current.peer}`,
-					live: !pageUnmountedRef.current && !getChatAccessState().locked,
-				}),
+				shellScopeAtStart,
+				readShellPickScope,
 				async file => { await addChatFilesRef.current?.([file], null, source) },
 			)
 			return

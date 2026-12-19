@@ -229,46 +229,65 @@ describe('waitShellHello: the cold-start window, not the 10 s classification tim
 describe('addShellPickInOrder: a multi-file shell pick stops at a changed draft, a locked or gone page, and keeps going past a failed file', () => {
 	const files = ['a', 'b', 'c'].map(name => fileOf(JPEG, `${name}.jpg`, 'image/jpeg'))
 	const names = (list: File[]) => list.map(f => f.name)
+	const START: ShellPickScope = { key: 'acc|peerA', live: true }
+
+	it('a change while the header of the pick was read (before the first file): nothing is started', async () => {
+		const later: ShellPickScope = { key: 'acc|peerB', live: true }
+		const started: string[] = []
+		const count = await addShellPickInOrder(files, START, () => later, async file => {
+			started.push(file.name)
+		})
+		expect(count).toBe(0)
+		expect(started).toEqual([])
+	})
 
 	it('a session change while file 1 is in flight: files 2 and 3 are never started', async () => {
 		let scope: ShellPickScope = { key: 'acc|peerA', live: true }
 		const started: string[] = []
-		const started2 = await addShellPickInOrder(files, () => scope, async file => {
+		const count = await addShellPickInOrder(files, START, () => scope, async file => {
 			started.push(file.name)
 			scope = { key: 'acc|peerB', live: true }
 		})
 		expect(names(files.slice(0, 1))).toEqual(['a.jpg'])
 		expect(started).toEqual(['a.jpg'])
-		expect(started2).toBe(1)
+		expect(count).toBe(1)
 	})
 
 	it('an account change while file 1 is in flight: files 2 and 3 are never started', async () => {
-		let scope: ShellPickScope = { key: 'accA|peer', live: true }
+		let scope: ShellPickScope = { key: 'acc|peerA', live: true }
 		const started: string[] = []
-		await addShellPickInOrder(files, () => scope, async file => {
+		await addShellPickInOrder(files, START, () => scope, async file => {
 			started.push(file.name)
-			scope = { key: 'accB|peer', live: true }
+			scope = { key: 'accB|peerA', live: true }
 		})
 		expect(started).toEqual(['a.jpg'])
 	})
 
 	it('an unmount or a lock while file 1 is in flight: files 2 and 3 are never started', async () => {
-		let scope: ShellPickScope = { key: 'acc|peer', live: true }
+		let scope: ShellPickScope = { key: 'acc|peerA', live: true }
 		const started: string[] = []
-		await addShellPickInOrder(files, () => scope, async file => {
+		await addShellPickInOrder(files, START, () => scope, async file => {
 			started.push(file.name)
-			scope = { key: 'acc|peer', live: false }
+			scope = { key: 'acc|peerA', live: false }
 		})
 		expect(started).toEqual(['a.jpg'])
 	})
 
 	it('a failed file 1 does not stop files 2 and 3', async () => {
-		const scope: ShellPickScope = { key: 'acc|peer', live: true }
 		const started: string[] = []
-		await addShellPickInOrder(files, () => scope, async file => {
+		await addShellPickInOrder(files, START, () => START, async file => {
 			started.push(file.name)
 			if (file.name === 'a.jpg') throw new Error('upload_failed')
 		})
 		expect(started).toEqual(['a.jpg', 'b.jpg', 'c.jpg'])
+	})
+
+	it('a scope that is already not live at the start starts nothing', async () => {
+		const started: string[] = []
+		const count = await addShellPickInOrder(files, { key: 'acc|peerA', live: false }, () => ({ key: 'acc|peerA', live: false }), async file => {
+			started.push(file.name)
+		})
+		expect(count).toBe(0)
+		expect(started).toEqual([])
 	})
 })

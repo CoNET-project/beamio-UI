@@ -126,21 +126,29 @@ export function waitShellHello(signal: AbortSignal): Promise<HelloResult | null>
 /** The draft a shell pick belongs to, read live: the key is the account and the peer; live is false once the page is gone or locked. */
 export type ShellPickScope = { key: string; live: boolean }
 
+/** True when the draft is the same one and the page is still live (not gone, not locked). */
+export function sameShellPickScope(start: ShellPickScope, now: ShellPickScope): boolean {
+	return start.live && now.live && start.key === now.key
+}
+
 /**
- * Adds a multi-file shell pick one file at a time, in order. The scope is read live before each file: when the account,
- * the peer or the page changed since the start, or the page is gone or locked, the files not yet started are dropped
- * (nothing is added for them). A file that fails does not stop the next ones. Returns how many files were started.
+ * Adds a multi-file shell pick one file at a time, in order. The scope the pick started in is passed in (read before the
+ * header of the first file is read). Before each file the live scope is compared with it: when it changed, or the page is
+ * gone or locked, the files not yet started are dropped (nothing is added for them). A failed file does not stop the next
+ * ones. Returns how many files were started.
  */
 export async function addShellPickInOrder(
 	files: File[],
+	start: ShellPickScope,
 	scopeNow: () => ShellPickScope,
 	addOne: (file: File) => Promise<void>,
 ): Promise<number> {
-	const start = scopeNow()
+	void start
+	const begin = scopeNow()
 	let started = 0
 	for (const file of files) {
 		const now = scopeNow()
-		if (!start.live || !now.live || now.key !== start.key) break
+		if (!sameShellPickScope(begin, now)) break
 		started += 1
 		try {
 			await addOne(file)
