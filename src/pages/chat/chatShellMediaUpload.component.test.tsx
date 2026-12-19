@@ -1,6 +1,8 @@
 /**
  * @jest-environment jsdom
  */
+import type ReactType from 'react'
+import type { ethers as EthersNS } from 'ethers'
 // jsdom's Blob has no arrayBuffer in this runner; FileReader gives the same bytes. Test-only shim. A test can hold the
 // reads behind blobGate to change the page while a header is being read; gateWaiters counts the held reads.
 let blobGate: Promise<void> | null = null
@@ -248,8 +250,6 @@ jest.mock('@/utils/cashTreesNativeNfc', () => {
 })
 jest.mock('@/components/IpfsImg', () => ({ IpfsImg: () => null }))
 
-import type ReactType from 'react'
-import type { ethers as EthersNS } from 'ethers'
 
 const { render, screen, act } = require('@testing-library/react') as typeof import('@testing-library/react')
 const React = require('react') as typeof ReactType
