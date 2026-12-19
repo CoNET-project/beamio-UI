@@ -1,4 +1,3 @@
-import { probeNativeCapabilities } from '@/services/nativeChatRouteRegister'
 import { finishVoiceCallLocally } from '@/services/voiceCallTeardown'
 import { pendingBrowserV4Accept, VOICE_V4_SIGNAL_AVAILABLE } from '@/services/voiceV4Inbox'
 import { V4_RELAY_INTEROP_READY } from '@/services/voiceV4Media'
@@ -166,6 +165,7 @@ import { createDraftAutosaver, type DraftAutosaver } from '@/services/chatDraftS
 import { sendMediaJobs, conversationMediaContext, type MediaSendContext } from '@/services/chatMediaSend'
 import { createFileDraftSendGate, nativeCaptureErrorText, type FileDraftSendGate } from './chatFileDraftSend'
 import { dropItemsAreDirectory, FILE_EMPTY_TEXT, FILE_READ_FAILED_TEXT, FOLDER_READ_FAILED_TEXT, hasFolderPath, isNotFoundReadError, readFailureText, thumbnailErrorText } from './chatFileReadError'
+import { shellMediaFailureText, sniffShellFiles, splitsIntoSingleJobs, waitShellHello } from './chatShellMediaUpload'
 import { abortUpload, discardVoice, forgetUploadController, heldFiles, heldVoice, holdRecording, holdUploadController, sendHeldVoice, subscribeDrafts, updateHeldFiles } from '@/services/mediaDraftHolder'
 import { acceptOutgoingText, inputAfterAccept, readConversationQueue, messagesForUnlisted, queueItemFromDraft, restoreOnMount } from '@/services/sendFlow'
 import { armorContextFor, noteArmorContextUnreadable } from '@/services/sendArmorContext'
@@ -388,7 +388,7 @@ function beginImageUpload(
 	boundOwner: string,
 	liveOwner: () => string,
 	controller: AbortController,
-): { valid: () => boolean; signingValue: () => string; dispose: () => void } {
+): { valid: () => boolean; dispose: () => void } {
 	const normalizeOwner = (value: string): string | null => {
 		const owner = value.trim().toLowerCase()
 		return /^0x[0-9a-f]{40}$/.test(owner) ? owner : null
@@ -451,19 +451,6 @@ function beginImageUpload(
 	}
 	return {
 		valid,
-		signingValue: (): string => {
-			if (!bound || !valid()) throw new Error('signing key unavailable')
-			const key = heldAtStart ? shellSessionPrivateKeyFor(bound) : hadLiveArmor ? liveArmor() : ''
-			if (!key) throw new Error('signing key unavailable')
-			let matches = false
-			try {
-				matches = normalizeOwner(accountEoaFor(key)) === bound
-			} catch {
-				// Keep malformed key material out of the error shown by the job.
-			}
-			if (!matches || !valid()) throw new Error('signing key unavailable')
-			return key
-		},
 		dispose,
 	}
 }
@@ -7444,30 +7431,36 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const runningRef = useRef(false)
 
 	const addChatFiles = useCallback(async (
-		incoming: File[],
+		picked: File[],
 		dropFolderHint?: string | null,
 		source: 'drop' | 'picker' | 'camera' = 'drop',
 		directoryEvidence = false,
 	) => {
-		if (!hasRoute || !incoming.length) return
+		if (!hasRoute || !picked.length) return
 		// A later successful drop must not leave the previous folder-read alert
 		// attached to the composer. Failed jobs are also stale for this new
 		// user action; keeping them would continue rendering their alert <p>.
 		setFileError(null)
 		const extraDirectoryNames = extraDirectoryNamesFromHint(dropFolderHint)
 		// real directory evidence only (drop folder entry or a folder path); never a stub name or a 0-byte file
-		const directory = directoryEvidence || hasFolderPath(incoming)
+		const directory = directoryEvidence || hasFolderPath(picked)
 		const shellAtStart = isShellContext()
+		// Shell picks: a missing or generic type is confirmed from the file's header, then its name (a declared type is kept).
+		const incoming = shellAtStart ? await sniffShellFiles(picked) : picked
+		// Several shell photos, videos or PDFs are taken one job per file, in order; a failure of one does not stop the rest.
+		if (shellAtStart && splitsIntoSingleJobs(incoming, directory || Boolean(dropFolderHint))) {
+			for (const file of incoming) await addChatFilesRef.current?.([file], null, source)
+			return
+		}
 		const controller = new AbortController()
 		const id = crypto.randomUUID()
 		let held = false
 		const shellSingle = shellAtStart && incoming.length === 1 && !dropFolderHint
 			&& !incoming[0].webkitRelativePath?.includes('/')
-		// A shell PDF or video takes chat.fileUpload.v1 only when the shell's hello declares it. Without the
-		// declaration (old shell, browser) the page path runs as before. The hello is read before the guard binds the session.
-		const shellFileHello = shellSingle && shellFileKindOf(incoming[0]) ? await probeNativeCapabilities() : null
-		const shellFileUpload = !!shellFileHello?.answered && shellFileHello.capabilities.includes('chat.fileUpload.v1')
-		const imageGuard = shellSingle && (incoming[0].type.startsWith('image/') || shellFileUpload)
+		// A shell PDF or video is uploaded by the shell (chat.fileUpload.v1), a picture by the shell (chat.imageUpload.v1).
+		// The page never signs these inside the shell; the capability is read after the guard binds the session.
+		const shellKind = shellSingle ? shellFileKindOf(incoming[0]) : null
+		const imageGuard = shellSingle && (incoming[0].type.startsWith('image/') || shellKind !== null)
 			? beginImageUpload(draftWallet, () => String(CoNET_Data?.profiles?.[0]?.keyID ?? ''), controller)
 			: null
 		if (imageGuard) imageJobs.current.add(controller)
@@ -7597,19 +7590,23 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					setFileJobs(previous => previous.map(item => item.id === id ? { ...item, progress } : item))
 				}
 				let fragmentHash: string
-				const hello = imageGuard ? await probeNativeCapabilities() : null
+				// The shell's hello is waited for inside its window; an account change, a lock or a removal ends the wait.
+				const shellHello = imageGuard ? await waitShellHello(controller.signal) : null
 				if (imageGuard && !imageGuard.valid()) return
-				if (imageGuard && !hello?.answered) throw new Error('signing key unavailable')
-				if (imageGuard && shellFileUpload) {
-					// chat.fileUpload.v1: the kind comes from the plaintext type; the page reads no signing key.
-					const fileKind = files.length === 1 && !isFolderSelection && encrypted.manifest.count === 1 ? shellFileKindOf(files[0]) : null
-					if (!fileKind || !hello?.capabilities.includes('chat.fileUpload.v1')) throw new Error('upload_failed')
-					fragmentHash = await uploadShellFile(draftWallet, draftPeer, fileKind, encrypted.dataUrl, imageGuard.valid, controller.signal, progressUpdate)
-				} else if (imageGuard && hello?.capabilities.includes('chat.imageUpload.v1')) {
-					if (encrypted.manifest.count !== 1 || encrypted.manifest.mediaKind !== 'image') throw new Error('invalid image')
-					fragmentHash = await uploadShellImage(draftWallet, draftPeer, encrypted.dataUrl, imageGuard.valid, controller.signal, progressUpdate)
+				if (imageGuard) {
+					if (!shellHello) throw new Error('upload_failed')
+					if (shellKind) {
+						// chat.fileUpload.v1: the kind comes from the plaintext type; the page reads no signing key.
+						const fileKind = files.length === 1 && !isFolderSelection && encrypted.manifest.count === 1 ? shellFileKindOf(files[0]) : null
+						if (!fileKind || !shellHello.capabilities.includes('chat.fileUpload.v1')) throw new Error('upload_failed')
+						fragmentHash = await uploadShellFile(draftWallet, draftPeer, fileKind, encrypted.dataUrl, imageGuard.valid, controller.signal, progressUpdate)
+					} else {
+						if (!shellHello.capabilities.includes('chat.imageUpload.v1')) throw new Error('upload_failed')
+						if (encrypted.manifest.count !== 1 || encrypted.manifest.mediaKind !== 'image') throw new Error('invalid image')
+						fragmentHash = await uploadShellImage(draftWallet, draftPeer, encrypted.dataUrl, imageGuard.valid, controller.signal, progressUpdate)
+					}
 				} else {
-					const fileKey = imageGuard ? imageGuard.signingValue() : getSigningPrivateKeyArmor(profiles[0])
+					const fileKey = getSigningPrivateKeyArmor(profiles[0])
 					if (!fileKey) throw new Error('signing key unavailable')
 					fragmentHash = await uploadEncryptedChatFileDataUrl(fileKey, encrypted.dataUrl, progressUpdate, controller.signal)
 				}
@@ -7622,7 +7619,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				if (error instanceof DOMException && error.name === 'AbortError') {
 					setFileJobs(previous => previous.filter(item => item.id !== id))
 				} else {
-					setFileJobs(previous => previous.map(item => item.id === id ? { ...item, status: 'failed', error: readFailureText(error, directory) } : item))
+					setFileJobs(previous => previous.map(item => item.id === id ? { ...item, status: 'failed', error: imageGuard ? shellMediaFailureText(error) : readFailureText(error, directory) } : item))
 				}
 			}
 		} finally {

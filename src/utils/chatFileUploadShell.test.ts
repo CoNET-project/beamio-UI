@@ -229,36 +229,40 @@ describe('chat.tsx wiring (static, coverage type: source check)', () => {
 	const addStart = chat.indexOf('const addChatFiles = useCallback(')
 	const addBody = chat.slice(addStart, chat.indexOf('addChatFilesRef.current = addChatFiles', addStart))
 
-	it('the hello is read before the guard binds the session, and only for a shell PDF or video', () => {
-		const probe = addBody.indexOf('const shellFileHello = ')
+	it('the shell media pick is sniffed and split before routing; a folder or other pick keeps the single-job path', () => {
+		expect(addBody).toMatch(/const incoming = shellAtStart \? await sniffShellFiles\(picked\) : picked/)
+		expect(addBody).toMatch(/if \(shellAtStart && splitsIntoSingleJobs\(incoming, directory \|\| Boolean\(dropFolderHint\)\)\) \{\s*for \(const file of incoming\) await addChatFilesRef\.current\?\.\(\[file\], null, source\)\s*return\s*\}/)
+	})
+	it('a shell photo, video or PDF binds the guard before the shell hello is waited for, and the kind comes from the plaintext type', () => {
 		const guard = addBody.indexOf('beginImageUpload(draftWallet')
-		expect(probe).toBeGreaterThan(0)
-		expect(probe).toBeLessThan(guard)
-		expect(addBody).toMatch(/const shellFileHello = shellSingle && shellFileKindOf\(incoming\[0\]\) \? await probeNativeCapabilities\(\) : null/)
+		const wait = addBody.indexOf('await waitShellHello(controller.signal)')
+		expect(guard).toBeGreaterThan(0)
+		expect(wait).toBeGreaterThan(guard)
+		expect(addBody).toMatch(/const shellKind = shellSingle \? shellFileKindOf\(incoming\[0\]\) : null/)
+		expect(addBody).toMatch(/const imageGuard = shellSingle && \(incoming\[0\]\.type\.startsWith\('image\/'\) \|\| shellKind !== null\)/)
 	})
-	it('the new path needs the declared chat.fileUpload.v1 capability', () => {
-		expect(addBody).toMatch(/const shellFileUpload = !!shellFileHello\?\.answered && shellFileHello\.capabilities\.includes\('chat\.fileUpload\.v1'\)/)
-		expect(addBody).toMatch(/\(incoming\[0\]\.type\.startsWith\('image\/'\) \|\| shellFileUpload\)/)
+	it('the shell media hello waits its cold-start window, not the 10 s probe, and the probe is no longer read here', () => {
+		expect(addBody).toMatch(/const shellHello = imageGuard \? await waitShellHello\(controller\.signal\) : null/)
+		expect(addBody).not.toMatch(/probeNativeCapabilities|shellFileHello|shellFileUpload/)
 	})
-	it('the file branch uses uploadShellFile with the guard, reads no key, and throws instead of falling back', () => {
-		const at = addBody.indexOf('if (imageGuard && shellFileUpload) {')
-		const end = addBody.indexOf("} else if (imageGuard && hello?.capabilities.includes('chat.imageUpload.v1')) {")
+	it('the PDF or video branch uses uploadShellFile with the guard, reads no key, and throws instead of falling back', () => {
+		const at = addBody.indexOf('if (shellKind) {')
+		const end = addBody.indexOf("if (!shellHello.capabilities.includes('chat.imageUpload.v1'))")
 		expect(at).toBeGreaterThan(0)
 		expect(end).toBeGreaterThan(at)
 		const branch = addBody.slice(at, end)
 		expect(branch).toMatch(/uploadShellFile\(draftWallet, draftPeer, fileKind, encrypted\.dataUrl, imageGuard\.valid, controller\.signal, progressUpdate\)/)
 		expect(branch).not.toMatch(/getSigningPrivateKeyArmor|signingValue|uploadEncryptedChatFileDataUrl/)
 		expect(branch).toMatch(/throw new Error\('upload_failed'\)/)
-	})
-	it('the image branch and the page-key fallback are unchanged', () => {
-		expect(addBody).toMatch(/\} else if \(imageGuard && hello\?\.capabilities\.includes\('chat\.imageUpload\.v1'\)\) \{\s*if \(encrypted\.manifest\.count !== 1 \|\| encrypted\.manifest\.mediaKind !== 'image'\) throw new Error\('invalid image'\)\s*fragmentHash = await uploadShellImage\(draftWallet, draftPeer, encrypted\.dataUrl, imageGuard\.valid, controller\.signal, progressUpdate\)/)
-		expect(addBody).toMatch(/const fileKey = imageGuard \? imageGuard\.signingValue\(\) : getSigningPrivateKeyArmor\(profiles\[0\]\)/)
-	})
-	it('the file branch sets no user-visible text: failures stay silent here and reach the existing job error path', () => {
-		const at = addBody.indexOf('if (imageGuard && shellFileUpload) {')
-		const end = addBody.indexOf("} else if (imageGuard && hello?.capabilities.includes('chat.imageUpload.v1')) {")
-		const branch = addBody.slice(at, end)
 		expect(branch).not.toMatch(/setFileError|setFileJobs|alert\(/)
+	})
+	it('the picture branch needs the declared chat.imageUpload.v1 and never falls back to the page key', () => {
+		expect(addBody).toMatch(/if \(!shellHello\.capabilities\.includes\('chat\.imageUpload\.v1'\)\) throw new Error\('upload_failed'\)\s*if \(encrypted\.manifest\.count !== 1 \|\| encrypted\.manifest\.mediaKind !== 'image'\) throw new Error\('invalid image'\)\s*fragmentHash = await uploadShellImage\(draftWallet, draftPeer, encrypted\.dataUrl, imageGuard\.valid, controller\.signal, progressUpdate\)/)
+		expect(addBody).toMatch(/\} else \{\s*const fileKey = getSigningPrivateKeyArmor\(profiles\[0\]\)/)
+		expect(addBody).not.toMatch(/signingValue/)
+	})
+	it('a shell media failure shows a file text (internal codes never reach the user); other failures keep the existing mapping', () => {
+		expect(addBody).toMatch(/error: imageGuard \? shellMediaFailureText\(error\) : readFailureText\(error, directory\)/)
 	})
 
 	it('the photo-picker error handler only shows the text, then returns: no resend, no reopen (static)', () => {
