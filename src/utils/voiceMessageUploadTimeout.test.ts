@@ -79,8 +79,17 @@ function installFetch(mode: Mode): jest.Mock {
 	return fetchMock
 }
 
-async function flush(turns = 400): Promise<void> {
-	for (let i = 0; i < turns; i++) await Promise.resolve()
+// Real macrotask ticks: the encryption runs on a thread pool, so microtasks alone are not enough.
+const realSetImmediate = globalThis.setImmediate
+const realTick = (): Promise<void> => new Promise<void>(resolve => realSetImmediate(() => resolve()))
+
+async function flush(turns = 50): Promise<void> {
+	for (let i = 0; i < turns; i++) await realTick()
+}
+
+// Waits (bounded) until the mocked fetch has been called the given number of times.
+async function untilCalls(fetchMock: jest.Mock, count: number, maxTicks = 20000): Promise<void> {
+	for (let i = 0; i < maxTicks && fetchMock.mock.calls.length < count; i++) await realTick()
 }
 
 function track<T>(promise: Promise<T>): { state: () => 'pending' | 'resolved' | 'rejected'; error: () => string } {
@@ -106,7 +115,7 @@ describe('voice upload timeouts', () => {
 	it('fails the status request after 45 s and never starts a chunk or a direct upload', async () => {
 		const fetchMock = installFetch('hang')
 		const run = track(uploadEncryptedVoiceDataUrl(PRIVATE_KEY, dataUrl))
-		await flush()
+		await untilCalls(fetchMock, 1)
 		expect(fetchMock).toHaveBeenCalledTimes(1)
 		jest.advanceTimersByTime(LIMIT_MS)
 		await flush()
@@ -122,7 +131,7 @@ describe('voice upload timeouts', () => {
 		})
 		;(globalThis as unknown as { fetch: unknown }).fetch = fetchMock
 		const run = track(uploadEncryptedVoiceDataUrl(PRIVATE_KEY, dataUrl))
-		await flush()
+		await untilCalls(fetchMock, 2)
 		jest.advanceTimersByTime(LIMIT_MS)
 		await flush()
 		expect(run.state()).toBe('rejected')
@@ -133,7 +142,7 @@ describe('voice upload timeouts', () => {
 	it('fails a direct upload that hangs after a 500 on the chunk, after 45 s', async () => {
 		const fetchMock = installFetch('chunk-500')
 		const run = track(uploadEncryptedVoiceDataUrl(PRIVATE_KEY, dataUrl))
-		await flush()
+		await untilCalls(fetchMock, 3)
 		expect(fetchMock.mock.calls.some(c => String(c[0]).endsWith('/storageFragment'))).toBe(true)
 		jest.advanceTimersByTime(LIMIT_MS)
 		await flush()
@@ -142,9 +151,9 @@ describe('voice upload timeouts', () => {
 	})
 
 	it('counts a body that never finishes reading as a timeout, not as a swallowed null', async () => {
-		installFetch('body-hang')
+		const fetchMock = installFetch('body-hang')
 		const run = track(uploadEncryptedVoiceDataUrl(PRIVATE_KEY, dataUrl))
-		await flush()
+		await untilCalls(fetchMock, 1)
 		jest.advanceTimersByTime(LIMIT_MS)
 		await flush()
 		expect(run.state()).toBe('rejected')
@@ -178,7 +187,7 @@ describe('voice upload timeouts', () => {
 			context: () => ({ peer }) as never,
 		} as unknown as VoiceSendSteps<unknown, unknown>
 		const first = track(sendHeldVoice(wallet, peer, steps))
-		await flush()
+		await untilCalls(fetchMock, 1)
 		expect(heldVoice(wallet, peer)?.sending).toBe(true)
 		jest.advanceTimersByTime(LIMIT_MS)
 		await flush()
@@ -187,7 +196,7 @@ describe('voice upload timeouts', () => {
 		expect(heldVoice(wallet, peer)?.sending).toBe(false)
 
 		const second = track(sendHeldVoice(wallet, peer, steps))
-		await flush()
+		await untilCalls(fetchMock, 2)
 		jest.advanceTimersByTime(LIMIT_MS)
 		await flush()
 		expect(second.state()).toBe('resolved')
