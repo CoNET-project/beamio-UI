@@ -232,7 +232,9 @@ describe('chat.tsx wiring (static, coverage type: source check)', () => {
 	it('the shell media pick is sniffed and split before routing; a folder or other pick keeps the single-job path', () => {
 		expect(addBody).toMatch(/const incoming = shellAtStart \? await sniffShellFiles\(picked\) : picked/)
 		expect(addBody).toMatch(/if \(shellAtStart && splitsIntoSingleJobs\(incoming, directory \|\| Boolean\(dropFolderHint\)\)\) \{\s*(?:\/\/ [^\n]*\n\s*)?await addShellPickInOrder\(\s*incoming,/)
-		expect(addBody).toMatch(/live: !pageUnmountedRef\.current && !getChatAccessState\(\)\.locked/)
+		expect(chat).toMatch(/const readShellPickScope = \(\): ShellPickScope => \(\{\s*key: [^\n]*\s*live: !pageUnmountedRef\.current && !getChatAccessState\(\)\.locked,\s*\}\)/)
+		expect(addBody).toMatch(/const shellScopeAtStart = readShellPickScope\(\)[\s\S]*await sniffShellFiles\(picked\)/)
+		expect(addBody).toMatch(/if \(shellAtStart && !sameShellPickScope\(shellScopeAtStart, readShellPickScope\(\)\)\) return/)
 		expect(addBody).toMatch(/async file => \{ await addChatFilesRef\.current\?\.\(\[file\], null, source\) \}/)
 	})
 	it('a shell photo, video or PDF binds the guard before the shell hello is waited for, and the kind comes from the plaintext type', () => {

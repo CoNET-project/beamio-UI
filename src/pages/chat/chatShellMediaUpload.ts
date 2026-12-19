@@ -143,12 +143,9 @@ export async function addShellPickInOrder(
 	scopeNow: () => ShellPickScope,
 	addOne: (file: File) => Promise<void>,
 ): Promise<number> {
-	void start
-	const begin = scopeNow()
 	let started = 0
 	for (const file of files) {
-		const now = scopeNow()
-		if (!sameShellPickScope(begin, now)) break
+		if (!sameShellPickScope(start, scopeNow())) break
 		started += 1
 		try {
 			await addOne(file)

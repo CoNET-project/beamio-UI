@@ -7457,6 +7457,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const shellScopeAtStart = readShellPickScope()
 		// Shell picks: a missing or generic type is confirmed from the file's header, then its name (a declared type is kept).
 		const incoming = shellAtStart ? await sniffShellFiles(picked) : picked
+		// The account, the peer, the lock or the page changed while the header was read: the pick is dropped, no job is made.
+		if (shellAtStart && !sameShellPickScope(shellScopeAtStart, readShellPickScope())) return
 		// Several shell photos, videos or PDFs are taken one job per file, in order; a failure of one does not stop the rest.
 		if (shellAtStart && splitsIntoSingleJobs(incoming, directory || Boolean(dropFolderHint))) {
 			// Files not yet started are dropped when the account, the peer, the lock or the page changes: they never reach a new session.
