@@ -14,7 +14,7 @@ jest.mock('./shellRecordTransport', () => ({
 		return mockNextAnswer ?? { kind: 'payload', payload: { type: 'ack', ok: true, result: {} } }
 	},
 }))
-import { throughPwaSyncGate, withPgpRestoreGate } from './pwaSyncRestoreGate'
+import { throughPwaSyncGate, withPgpRestoreGate } from './pwaSyncChannel'
 import { sendPwaWalletSyncCipher } from './pwaWalletSyncTransport'
 import { pwaWalletSyncReqIdFor } from './reqIdSpaces'
 

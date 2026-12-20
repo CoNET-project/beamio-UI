@@ -5,7 +5,7 @@
  * The seq is admitted only when it is not older than the highest one sent in this page session; a generation bump (sign-out or sign-in)
  * makes the replies of the older generation stale; the in-flight flag is true while a send through the gate has not settled.
  */
-import { admitSeq, bumpSyncGeneration, currentSyncGeneration, pwaSyncInFlight, throughPwaSyncGate } from './pwaSyncRestoreGate'
+import { admitSeq, bumpSyncGeneration, currentSyncGeneration, pwaSyncInFlight, throughPwaSyncGate } from './pwaSyncChannel'
 import { clearShellSignedOut, isShellSignedOut, markShellSignedOut } from './shellSignedOutMarker'
 
 describe('S2: seq admission', () => {

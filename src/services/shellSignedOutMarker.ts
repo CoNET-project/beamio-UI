@@ -10,7 +10,7 @@
  * restore page for an account without a passcode, a restore that completes, and a new account created. A page reload clears it; the
  * storage key that would keep it across a reload is not added (it would be a new stored key, which needs Peter's approval).
  */
-import { bumpSyncGeneration } from './pwaSyncRestoreGate'
+import { bumpSyncGeneration } from './pwaSyncChannel'
 
 let signedOut = false
 

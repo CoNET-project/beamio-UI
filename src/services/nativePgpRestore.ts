@@ -17,7 +17,7 @@ import { eventPayloadOf, NATIVE_EVENT_NAMES, NATIVE_QUERY_REQ_BASE } from './nat
 import type { PgpRestoreFailure } from './pgpRestore'
 import { PGP_IDENTITY_CREATE_ENABLED } from '../utils/pgpIdentityCreateFlag'
 import { CHAIN_REGISTRATION_STATES, LEGACY_REPORT_STATES, pgpCreateEligible, type ChainRegistrationState, type LegacyReportState } from './pgpIdentityEligibility'
-import { withPgpRestoreGate } from './pwaSyncRestoreGate'
+import { withPgpRestoreGate } from './pwaSyncChannel'
 
 export const NATIVE_PGP_EVALUATE_COMMAND = 'pgpRestoreEvaluate'
 export const NATIVE_PGP_RESTORE_COMMAND = 'pgpRestore'

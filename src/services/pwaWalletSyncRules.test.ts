@@ -8,6 +8,9 @@
  * - W3  the answer is read from ok and error only (SPEC v5 §1.2; result.code is not read);
  * - W11 an account that has a passcode never sends its plaintext.
  */
+// S2: each test starts a new page session (no seq sent yet), so the fixed seqs of these cases are admitted.
+beforeEach(() => resetPwaSyncChannelForTests())
+
 const sent: Array<Record<string, unknown>> = []
 jest.mock('./shellRecordTransport', () => ({
 	sendShellWalletSyncCommand: async (cmd: Record<string, unknown>) => {
@@ -20,6 +23,7 @@ import { sha256 } from '@noble/hashes/sha256'
 import { decideFirstHomeSync } from './coldStartSync'
 import { setMnemonicKdfForTest, sealMnemonicV3 } from './passcode/mnemonicCipherV3'
 import { isRetryableSyncCode, mapCipherSyncReply, mapSyncReply, sendPwaWalletSync, sendPwaWalletSyncCipher } from './pwaWalletSyncTransport'
+import { resetPwaSyncChannelForTests } from './pwaSyncChannel'
 
 // the Jest node page does not expose WebCrypto as a global; the sealing and the checks use node's webcrypto (the same API)
 if (!(globalThis as { crypto?: { subtle?: unknown } }).crypto?.subtle) Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true })

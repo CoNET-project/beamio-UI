@@ -119,7 +119,7 @@ import { pageRecordHasPasscode, passcodeSessionUnlockedFor, sessionAccountOf } f
 import { registerShellImportRestoreEntry } from '@/services/restoreRetryEntry'
 import { clearShellSignedOut, isShellSignedOut } from '@/services/shellSignedOutMarker'
 import { decideNoKeyResend, noKeyResendOnce, pageAccountStable, type ResendFacts } from '@/services/noKeyResend'
-import { pwaSyncInFlight } from '@/services/pwaSyncRestoreGate'
+import { pwaSyncInFlight } from '@/services/pwaSyncChannel'
 import { readNativeIdentityPublic } from '@/services/nativeIdentityPublic'
 import { rereadNativeAccountState } from '@/services/shellMnemonicSync'
 import { canonicalPhrase } from '@/services/mnemonicCanonical'
@@ -3105,8 +3105,11 @@ export default function AppEntryGate() {
 						setRestoreFromHold(false)
 						setRequireWalletRecover(false)
 						// H27: closing the restore page counts as returning to the old account; with a passcode it is cleared at the unlock.
+						// S2 (c3): without a passcode the marker is cleared and one ordinary startup sync runs (the same page sync as the start).
 						void walletVaultHasPasscode().then((hasPasscode) => {
-							if (!hasPasscode) clearShellSignedOut()
+							if (hasPasscode) return
+							clearShellSignedOut()
+							syncPageMnemonicToShell()
 						})
 					}}
 					requireBeamioTagCreate={requireBeamioTagCreate}

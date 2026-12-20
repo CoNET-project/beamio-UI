@@ -21,7 +21,7 @@ import { mnemonicEoa } from './shellLegacyIdbInit'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { prereadReqIdFor, pwaWalletSyncReqIdFor } from './reqIdSpaces'
 import { isMnemonicCipherEnvelope } from './pageMnemonicField'
-import { admitSeq, currentSyncGeneration, throughPwaSyncGate } from './pwaSyncRestoreGate'
+import { channelSend } from './pwaSyncChannel'
 import { isShellSignedOut } from './shellSignedOutMarker'
 import { openMnemonicV3 } from './passcode/mnemonicCipherV3'
 
@@ -82,18 +82,16 @@ export async function sendPwaWalletSync(command: string, seq: number, phrase: st
 		publishNativePwaLog('warn', '[pwaWalletSync] phrase is not a qualifying mnemonic: not sent')
 		return { code: 'bad_request' }
 	}
-	// S2: an older seq than one already sent in this session is refused locally (stale_seq, nothing sent)
-	if (!admitSeq(seq)) return { code: 'stale_seq' }
-	const generation = currentSyncGeneration()
+	// S2: the channel admits the seq (an older one is stale, nothing sent) and discards a reply of an older generation
 	const cmd = { type: command, reqId: reqIdFor(seq), phrase: canon }
-	let answer
+	let sent
 	try {
-		answer = await throughPwaSyncGate(() => sendShellWalletSyncCommand(cmd))
+		sent = await channelSend(seq, () => sendShellWalletSyncCommand(cmd))
 	} catch {
 		return { code: 'no_answer' }
 	}
-	// S2: a reply of an older generation (a sign-out or sign-in since the send) is discarded
-	if (generation !== currentSyncGeneration()) return { code: 'stale_seq' }
+	if (sent.kind === 'stale') return { code: 'stale_seq' }
+	const answer = sent.value
 	if (answer.kind === 'origin_refused') return { code: 'untrusted_source' }
 	if (answer.kind !== 'payload') return { code: 'no_answer' }
 	return mapSyncReply(answer.payload)
@@ -135,18 +133,16 @@ export async function sendPwaWalletSyncCipher(command: string, seq: number, ciph
 	if (typeof passcode !== 'string' || !PASSCODE_RE.test(passcode)) return { code: 'bad_request' }
 	const check = await checkCipherForSend(cipher, passcode)
 	if (check.code !== 'ok') return { code: check.code }
-	// S2: an older seq than one already sent in this session is refused locally (stale_seq, nothing sent)
-	if (!admitSeq(seq)) return { code: 'stale_seq' }
-	const generation = currentSyncGeneration()
+	// S2: the channel admits the seq (an older one is stale, nothing sent) and discards a reply of an older generation
 	const cmd: Record<string, unknown> = { type: command, reqId: reqIdFor(seq), cipher, passcode }
-	let answer
+	let sent
 	try {
-		answer = await throughPwaSyncGate(() => sendShellWalletSyncCommand(cmd as never))
+		sent = await channelSend(seq, () => sendShellWalletSyncCommand(cmd as never))
 	} catch {
 		return { code: 'no_answer' }
 	}
-	// S2: a reply of an older generation (a sign-out or sign-in since the send) is discarded
-	if (generation !== currentSyncGeneration()) return { code: 'stale_seq' }
+	if (sent.kind === 'stale') return { code: 'stale_seq' }
+	const answer = sent.value
 	if (answer.kind === 'origin_refused') return { code: 'untrusted_source' }
 	if (answer.kind !== 'payload') return { code: 'no_answer' }
 	return mapCipherSyncReply(answer.payload, true)

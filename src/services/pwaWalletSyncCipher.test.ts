@@ -5,6 +5,9 @@
  * The request is {type, reqId, cipher, passcode}; it is sent only after the cipher opens with the passcode and the phrase is qualifying.
  * Nothing is sent without a passcode. Node environment: the cipher is sealed and opened here.
  */
+// S2: each test starts a new page session (no seq sent yet), so the fixed seqs of these cases are admitted.
+beforeEach(() => resetPwaSyncChannelForTests())
+
 const sent: Array<Record<string, unknown>> = []
 jest.mock('./shellRecordTransport', () => ({
 	sendShellWalletSyncCommand: async (cmd: Record<string, unknown>) => {
@@ -16,6 +19,7 @@ import { webcrypto } from 'crypto'
 import { sha256 } from '@noble/hashes/sha256'
 import { setMnemonicKdfForTest, sealMnemonicV3 } from './passcode/mnemonicCipherV3'
 import { mapCipherSyncReply, sendPwaWalletSyncCipher, isMnemonicCipherEnvelope } from './pwaWalletSyncTransport'
+import { resetPwaSyncChannelForTests } from './pwaSyncChannel'
 
 // the Jest node page does not expose WebCrypto as a global; the sealing and the checks use node's webcrypto (the same API)
 if (!(globalThis as { crypto?: { subtle?: unknown } }).crypto?.subtle) Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true })

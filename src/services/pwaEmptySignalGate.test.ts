@@ -13,7 +13,7 @@ jest.mock('./shellRecordTransport', () => ({
 jest.mock('./shellContext', () => ({ isShellContext: () => true }))
 jest.mock('@/utils/cashTreesNativePwaLog', () => ({ publishNativePwaLog: () => undefined }))
 import { sendPwaEmptySignalIfExplicitEmpty } from './pwaEmptySignal'
-import { withPgpRestoreGate } from './pwaSyncRestoreGate'
+import { withPgpRestoreGate } from './pwaSyncChannel'
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 beforeEach(() => {

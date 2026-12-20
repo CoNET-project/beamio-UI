@@ -23,6 +23,10 @@ jest.mock('./shellLegacyIdbInit', () => {
 import { createShellMnemonicSync, SHELL_MNEMONIC_SYNC_COMMAND } from './shellMnemonicSync'
 import { mapSyncReply, pwaWalletSyncTransportAvailable, sendNativeMnemonicPreread, sendPwaWalletSync } from './pwaWalletSyncTransport'
 import { getShellSyncState, resetShellSyncStatus } from './shellSyncStatus'
+import { resetPwaSyncChannelForTests } from './pwaSyncChannel'
+
+// S2: each test starts a new page session (no seq sent yet), so the fixed seqs of these cases are admitted.
+beforeEach(() => resetPwaSyncChannelForTests())
 
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
