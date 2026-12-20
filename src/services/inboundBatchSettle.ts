@@ -148,10 +148,10 @@ export async function settleInboundBatch(input: InboundBatchInput, deps: Inbound
 	const nativeVoiceHashes = browser ? [] : free(unique(deps.hashesOf(voiceLines)))
 		.filter(h => !rowOrDup.has(h) && !deps.target.alreadyAcked(h))
 	// native, with `consumedDropLines`: the hashes of every line of the batch, per line, also taken before the commit and the release
-	const nativeHashesOfLine = new Map<string, string[]>()
+	const batchLineHashes = new Map<string, string[]>()
 	if (!browser && deps.consumedDropLines) {
 		for (const line of [...(deps.batchLines ?? []), ...input.rowLines, ...(input.duplicateLines ?? []), ...(input.voiceLines ?? []), ...input.dropLines, ...held]) {
-			if (!nativeHashesOfLine.has(line)) nativeHashesOfLine.set(line, unique(deps.hashesOf([line])))
+			if (!batchLineHashes.has(line)) batchLineHashes.set(line, unique(deps.hashesOf([line])))
 		}
 	}
 	const dropHashesAll = free(unique(deps.hashesOf(dropLines)))
@@ -208,8 +208,8 @@ export async function settleInboundBatch(input: InboundBatchInput, deps: Inbound
 		const consumed = new Set(dropLines.filter((l) => proven.has(l))) // `dropLines` is without the held lines here
 		// the exclusion is by hash: what a row, a duplicate copy, a V4 signal, a held line, a rejected line or a line without proof also carries is not ACKed here
 		const blocked = new Set<string>([...rowOrDup, ...heldHashes])
-		nativeHashesOfLine.forEach((hashes, line) => { if (!consumed.has(line)) hashes.forEach((h) => blocked.add(h)) })
-		const consumedHashes = unique([...consumed].flatMap((l) => nativeHashesOfLine.get(l) ?? []))
+		batchLineHashes.forEach((hashes, line) => { if (!consumed.has(line)) hashes.forEach((h) => blocked.add(h)) })
+		const consumedHashes = unique([...consumed].flatMap((l) => batchLineHashes.get(l) ?? []))
 			.filter((h) => !blocked.has(h) && !deps.target.alreadyAcked(h) && !isDurablePending(h))
 		if (consumedHashes.length) deps.target.ackDisplayed(consumedHashes)
 	}
