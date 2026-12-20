@@ -76,7 +76,7 @@ import { nativeRoutes } from "@/services/chatWorkerBridge"
 import { nativeReceiptPath } from "@/services/receiptCapability"
 import { nativeSendReuseNegotiated, awaitWorkerHistoryTail, onHistoryBuffer, loadWorkerHistory, resumeNativeChatListen, onWorkerReady, readDecryptedChatHistory, boundAccountOfActiveClient, setCurrentAccountGetter, captureInboundAckTarget, nativeAckAfterAppendActive, releaseInboundLines, inboundAckIsBrowser, inboundArmorHashesOf, isInboundLineMarked, isWorkerGossipActive, isNativeChatListenOwner } from "@/services/chatWorkerBridge"
 import { clearBrowserInfraNodeSessionRevocation, infraNodeRoster, invalidateBrowserInfraNodeSession, isBrowserInfraNodeSessionRevoked, stopInfraNodeRoster } from '@/services/infraNodeTable'
-import { settleInboundBatch } from "@/services/inboundBatchSettle"
+import { ownMessageDelivered, settleInboundBatch } from "@/services/inboundBatchSettle"
 import { createQueueStore } from "@/services/sendQueue"
 import { createReceiptStore, persistBatchReceipts, persistReceiptEvidence } from "@/services/receiptEvidence"
 import { docTaggerFor, mayUseChatDocs, queueCodecFor } from "@/services/sendQueueCodec"
@@ -2611,6 +2611,10 @@ function AppShell() {
 		const startChats: chatData[] = [...chats]
 		const startPhoneCalls = profile.phoneCalls
 		const batchDelivered: Array<{ sendId: string; from: string; line: string }> = []
+		// native: the dropped lines of this batch that are proven consumed (inboundBatchSettle.ts consumedDropLines). Each is added where its handling succeeded; a dropped line that is not here is never ACKed there.
+		const consumedDropLines: string[] = []
+		// the receipts whose handling below ran to its end (a subset of batchDelivered)
+		const handledReceipts: typeof batchDelivered = []
 		const chatsToAutoReply: chatData[] = []
 		let newChatMessageCount = 0
 		// Calls whose end is in this same batch (a cold start replays the whole
@@ -3292,7 +3296,7 @@ function AppShell() {
 				if (isV4Voice) throw new Error('voice_dispatch_failed')
 			}
 			if (isV4Voice) { consumeV4Voice(); continue }
-			if (voiceControlConsumed) { recordDroppedLine(inboundLists, raw); continue }
+			if (voiceControlConsumed) { recordDroppedLine(inboundLists, raw); consumedDropLines.push(raw); continue }
 
 			// Delivery receipt → mark sender bubble Delivered; never a chat bubble / unread.
 			// Still mailbox-ACK this armor (cancels offline APNs); do NOT emit another sender receipt.
@@ -3330,6 +3334,7 @@ function AppShell() {
 						mailboxDomains: ackCtx.mailboxDomains,
 					})
 				}
+				handledReceipts.push({ sendId: deliveryReceipt.sendId, from: signAddr, line: raw })
 				continue
 			}
 
@@ -3579,6 +3584,10 @@ function AppShell() {
 		// the account this batch is stored for (its receipts are bound to it)
 		const batchAccount = String((profile as { keyID?: string }).keyID || '').toLowerCase()
 		const stillTheBatchAccount = (): boolean => !!batchAccount && String((CoNET_Data as { profiles?: Array<{ keyID?: string }> } | undefined)?.profiles?.[0]?.keyID || '').toLowerCase() === batchAccount
+		// receipt line -> its receipt, when the only proof is the delivered mark on the user's own message: checked again on the record as it is after the commit
+		const provenByRow = new Map<string, { sendId: string; from: string }>()
+		// the persisted record keeps the messages (the case of a shell); a record written without bodies proves nothing about a delivered mark
+		const recordKeepsMessages = (): boolean => libraryPersistModeFor(batchAccount) === 'record'
 		void settleInboundBatch(settleInputOf(inboundLists), {
 			target: {
 				...ackTarget,
@@ -3598,17 +3607,29 @@ function AppShell() {
 					const codecNow = queueCodecFor(armorNow)
 					const tagsNow = docTaggerFor(armorNow, eoaNow)
 					const queueStore = createQueueStore({ eoa: eoaNow, doc: chatDraftDocAdapter, codec: codecNow })
+					const receiptStore = createReceiptStore({ eoa: eoaNow, doc: chatDraftDocAdapter, codec: codecNow, tags: tagsNow })
 					// a browser without its key armor writes nothing (and reads nothing) with the keyless tagger: its receipt lines are held until the key is there
 					const step = await persistReceiptEvidence({
 						receipts: batchDelivered,
 						queueDoc: (sid) => queueStore.inspect(sid),
-						store: createReceiptStore({ eoa: eoaNow, doc: chatDraftDocAdapter, codec: codecNow, tags: tagsNow }),
+						store: receiptStore,
 						canReadSealed: mayUseChatDocs(tagsNow, isShellContext()),
 						unreadable: receiptUnreadableRef.current,
 					})
 					const heldLines = step.held.map((h) => h.line as string)
 					const heldSet = new Set(heldLines)
 					for (const line of receiptLines) if (!heldSet.has(line)) heldLinesRef.current.clear(line) // a line that is no longer held starts its back-off again next time
+					// native: "not held" is not "kept" (a receipt without a queue document is neither held nor written), so each receipt needs its own proof: its document reads back, or the user's own message carries the mark
+					if (!ackTarget.browser) {
+						for (const r of handledReceipts) {
+							if (heldSet.has(r.line)) continue
+							if (await receiptStore.has(r.from, r.sendId)) consumedDropLines.push(r.line)
+							else if (recordKeepsMessages() && ownMessageDelivered(mergedChats, r.sendId, r.from)) {
+								provenByRow.set(r.line, r)
+								consumedDropLines.push(r.line)
+							}
+						}
+					}
 					return { heldLines }
 				} })
 				: undefined,
@@ -3627,6 +3648,15 @@ function AppShell() {
 			unmarkHashes: forgetInboundDedupeMarkers,
 			commit: storeSystemDataNow,
 			release: releaseInboundLines,
+			batchLines: uniqLines,
+			// asked after the commit: nothing is proven once another account is current, and a delivered mark must still be in the record
+			consumedDropLines: () => {
+				if (!sameAccountNow || !stillTheBatchAccount()) return []
+				return consumedDropLines.filter((line) => {
+					const r = provenByRow.get(line)
+					return !r || (recordKeepsMessages() && ownMessageDelivered(CoNET_Data?.profiles?.[0]?.chats, r.sendId, r.from))
+				})
+			},
 			// the wait for the history append stops when the page's account is no longer the one this batch was stored for (no ACK then: the mailbox redelivers on the next listen)
 			durableOptions: { onAbandoned: (m) => { if (m.msgKey) { processedIdsRef.current.delete(m.msgKey); storedRowKeysRef.current.delete(m.msgKey) } }, log: (message) => publishNativePwaLog('warn', `[inboundAck] ${message}`), alive: ((eoaAtBatch) => () => profileEoaOf((CoNET_Data?.profiles ?? []) as unknown[]) === eoaAtBatch)(profileEoaOf((CoNET_Data?.profiles ?? []) as unknown[])) },
 		}).then(() => undefined, () => undefined).finally(endCommitLock)

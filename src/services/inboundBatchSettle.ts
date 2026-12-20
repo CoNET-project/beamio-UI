@@ -13,12 +13,14 @@
  *   3b. the commit succeeded: the pending entries are released, then
  *       - browser: the mailbox ACK for every line (rows, duplicate copies and dropped lines), after the commit;
  *       - native: `ackInbound` for the hashes of new rows, and for a duplicate copy only when no `ackInbound` was ever sent for its hash
- * Native also acknowledges verified V4 signaling after dispatch and commit. Other consumed lines receive no native ACK.
+ * Native also acknowledges verified V4 signaling after dispatch and commit, and the dropped lines that the caller PROVES consumed (`consumedDropLines`: a delivery receipt whose evidence is on disk, a verified
+ * control line that was handled). The proof is positive: `dropLines` also carries bad signatures, parse failures and non-chat lines, so a dropped line the caller does not name receives no native ACK.
  *
  * `target` is captured by the caller at store time (the client and the capability), so a later change of the active client does not
  * redirect the ACK.
  */
 import { isDurablePending, startDurableAck, type DurableMirror, type DurableOptions } from './inboundDurable'
+import { messageStatusRank } from './messageStatusOrder'
 
 
 /** the last 8 hex digits of an armor hash, as a code word for the hook events ('h' + 8 hex) */
@@ -37,8 +39,8 @@ export type InboundAckTarget = {
 	ackDisplayed: (armorHashes: string[]) => void
 	/**
 	 * native shell that declares `inbound.deferAck`: the `ackInbound` of a message line (new row or duplicate copy, with or without a sendId) waits for its `historyAppend` result, through the
-	 * same wait as the browser (inboundDurable.ts); a failure or a timeout sends nothing and asks again. Lines that are not written to history (receipts, call signalling, drafts, any dropped line) keep the old native
-	 * behaviour: this step never sends `ackInbound` for them.
+	 * same wait as the browser (inboundDurable.ts); a failure or a timeout sends nothing and asks again. Lines that are not written to history have no append to wait for: verified V4 signaling and the dropped lines
+	 * proven consumed (`consumedDropLines`) are ACKed after the commit, whatever this flag says; any other dropped line gets no `ackInbound`.
 	 */
 	nativeAckAfterAppend?: boolean
 }
@@ -80,11 +82,34 @@ export type InboundBatchSettleDeps = {
 	commit: () => Promise<boolean>
 	/** Drops the pending entries of these lines after a successful commit. */
 	release: (lines: readonly string[]) => void
+	/**
+	 * native only: the dropped lines of this batch that are proven consumed. Asked once, after the commit returned true, so the caller can check its proof against what was committed. A line that is held, or that is
+	 * not in `dropLines`, is ignored. Absent, or a throw: no dropped line is ACKed. Never asked in the browser, whose dropped lines are ACKed as before.
+	 */
+	consumedDropLines?: () => readonly string[]
+	/** native only, with `consumedDropLines`: every line the batch was given, also the rejected ones and those whose handling failed. An armor hash that one of them shares with a proven line is not ACKed. */
+	batchLines?: readonly string[]
 	/** timing of the wait for the history append (tests inject a clock); defaults in inboundDurable.ts */
 	durableOptions?: DurableOptions
 }
 
 const unique = (hashes: readonly string[]): string[] => [...new Set(hashes)]
+
+/**
+ * True when the conversation of `fromAddress` holds the user's own message with this sendId and that message is at least `delivered`: the row already carries what the receipt says. The match is the one of
+ * chatRowMerge.ts markDeliveredFrom (the receipt's signer, then the sendId, or the id of a row without one). No such row is not a proof.
+ */
+export function ownMessageDelivered(chats: unknown, sendId: string, fromAddress: string): boolean {
+	const id = String(sendId || '').trim()
+	const from = String(fromAddress || '').trim().toLowerCase()
+	if (!id || !from || !Array.isArray(chats)) return false
+	return chats.some((chat: { address?: unknown; messages?: unknown } | null | undefined) => {
+		const messages: unknown = chat?.messages
+		if (String(chat?.address ?? '').trim().toLowerCase() !== from || !Array.isArray(messages)) return false
+		return messages.some((m: { from?: unknown; sendId?: unknown; id?: unknown; status?: unknown } | null | undefined) =>
+			!!m && m.from === 'me' && (typeof m.sendId === 'string' && m.sendId ? m.sendId : m.id) === id && messageStatusRank(m.status) >= messageStatusRank('delivered'))
+	})
+}
 
 /** Resolves true when the batch was committed (and the ACK, if any, was handed to `target`). False when the commit failed. */
 export async function settleInboundBatch(input: InboundBatchInput, deps: InboundBatchSettleDeps): Promise<boolean> {
@@ -122,6 +147,13 @@ export async function settleInboundBatch(input: InboundBatchInput, deps: Inbound
 	for (const line of [...rowLines, ...duplicateLines]) hashesOfLine.set(line, free(unique(deps.hashesOf([line]))))
 	const nativeVoiceHashes = browser ? [] : free(unique(deps.hashesOf(voiceLines)))
 		.filter(h => !rowOrDup.has(h) && !deps.target.alreadyAcked(h))
+	// native, with `consumedDropLines`: the hashes of every line of the batch, per line, also taken before the commit and the release
+	const nativeHashesOfLine = new Map<string, string[]>()
+	if (!browser && deps.consumedDropLines) {
+		for (const line of [...(deps.batchLines ?? []), ...input.rowLines, ...(input.duplicateLines ?? []), ...(input.voiceLines ?? []), ...input.dropLines, ...held]) {
+			if (!nativeHashesOfLine.has(line)) nativeHashesOfLine.set(line, unique(deps.hashesOf([line])))
+		}
+	}
 	const dropHashesAll = free(unique(deps.hashesOf(dropLines)))
 	const dropHashes = browser ? dropHashesAll.filter((h) => !rowOrDup.has(h)) : dropHashesAll
 	// The dedupe marker of a message line is the proof that its append was confirmed (written by the wait, after the confirmation, right before the ACK); this step marks DROPPED lines only, and never a hash whose wait
@@ -170,6 +202,17 @@ export async function settleInboundBatch(input: InboundBatchInput, deps: Inbound
 		return true
 	}
 	if (nativeVoiceHashes.length) deps.target.ackDisplayed(nativeVoiceHashes)
+	if (deps.consumedDropLines) {
+		let proven = new Set<string>()
+		try { proven = new Set(deps.consumedDropLines()) } catch { /* no proof: no dropped line is ACKed */ }
+		const consumed = new Set(dropLines.filter((l) => proven.has(l))) // `dropLines` is without the held lines here
+		// the exclusion is by hash: what a row, a duplicate copy, a V4 signal, a held line, a rejected line or a line without proof also carries is not ACKed here
+		const blocked = new Set<string>([...rowOrDup, ...heldHashes])
+		nativeHashesOfLine.forEach((hashes, line) => { if (!consumed.has(line)) hashes.forEach((h) => blocked.add(h)) })
+		const consumedHashes = unique([...consumed].flatMap((l) => nativeHashesOfLine.get(l) ?? []))
+			.filter((h) => !blocked.has(h) && !deps.target.alreadyAcked(h) && !isDurablePending(h))
+		if (consumedHashes.length) deps.target.ackDisplayed(consumedHashes)
+	}
 	if (deps.target.nativeAckAfterAppend) {
 		// native, ack after append. The same wait as the browser; its ACK is `ackInbound`. A duplicate copy whose hash was already ACKed needs nothing; a row or duplicate with no append to wait for is NOT ACKed (the
 		// shell keeps the armor and replays it); there are no page dedupe markers on this path (the shell owns the replay), so the wait marks nothing.
