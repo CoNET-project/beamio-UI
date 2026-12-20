@@ -8114,6 +8114,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	// A change of account or conversation clears a voice send error; a send's failure is shown only on the session it was made on.
 	useEffect(() => {
 		voiceSessionKeyRef.current = `${draftWallet}|${draftPeer}`
+		// a voice upload of the previous conversation, queued or in flight, ends at once: it sends no begin and keeps its recording
+		voiceUploadAbortRef.current?.abort()
 		setVoiceError(null)
 	}, [draftWallet, draftPeer])
 
