@@ -61,8 +61,3 @@ export function pageAccountStable(p: { current: string; before: string | null; a
 	if (current === '') return false
 	return (p.before ?? '').toLowerCase() === current && (p.after ?? '').toLowerCase() === current && p.genBefore === p.genAfter
 }
-
-/** F2: a sync is in flight on the shell channel (shellSyncStatus: kind 'syncing' is published before every send). */
-export function syncInFlight(state: { kind: string }): boolean {
-	return state.kind === 'syncing'
-}

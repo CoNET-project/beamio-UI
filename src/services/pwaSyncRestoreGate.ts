@@ -15,9 +15,41 @@
 
 type Gate = { promise: Promise<void>; open: () => void }
 
+/**
+ * S2 (H27 approved): the one background channel. Every pwaWalletSync send from the three entries (the home bridge handoff, the cold start
+ * and the mnemonic sync) passes this gate, so the channel state lives here:
+ *   - the in-flight state (pwaSyncInFlight), read by the resend (F2);
+ *   - the seq: a seq older than the highest one sent in this page session is refused locally (stale_seq, nothing sent); equal is allowed (a retry);
+ *   - the generation: a sign-out or a sign-in bumps it; a reply of an older generation is discarded (stale_seq to the caller, no state change).
+ */
+let syncGeneration = 0
+let highestSeqSent = 0
+
 let gate: Gate | null = null
 let holders = 0
 const syncsInFlight = new Set<Promise<unknown>>()
+
+/** True while a pwaWalletSync request sent through the channel has not settled. */
+export function pwaSyncInFlight(): boolean {
+	return syncsInFlight.size > 0
+}
+
+/** The current channel generation. A send captures it before it is queued. */
+export function currentSyncGeneration(): number {
+	return syncGeneration
+}
+
+/** Bumped at every sign-out and every sign-in: the replies of the older generation are discarded. */
+export function bumpSyncGeneration(): void {
+	syncGeneration += 1
+}
+
+/** False (nothing recorded) when the seq is older than the highest one sent in this page session; equal is a retry and is allowed. */
+export function admitSeq(seq: number): boolean {
+	if (!Number.isInteger(seq) || seq < highestSeqSent) return false
+	highestSeqSent = seq
+	return true
+}
 
 /** Sends one pwaWalletSync request once no pgpRestore is pending, and tracks it until it settles. */
 export async function throughPwaSyncGate<T>(send: () => Promise<T>): Promise<T> {

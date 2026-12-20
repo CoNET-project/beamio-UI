@@ -1,6 +1,6 @@
 /**
  * H27 wiring, checked on the source: the one silent resend runs from the live native no_key watcher (the gate has decided on a page account);
- * F1 reads the page account and its generation before and after the reads; F2 reads the shell sync state; F3 reads the page lock.
+ * F1 reads the page account and its generation before and after the reads; F2 reads the channel in-flight state (pwaSyncInFlight); F3 reads the page lock.
  * restorePageCopy has no caller in the gate, so it is not the trigger.
  */
 import { readFileSync } from 'fs'
@@ -26,7 +26,7 @@ describe('no_key resend wiring (H27)', () => {
 		expect(body).toContain('const account0 = acceptedEoaRef.current')
 		expect(body).toContain('pageAccountStable({ current, before: account0, after: acceptedEoaRef.current')
 		expect(body).toContain('locked: lockedBefore || vaultLockedRef.current')
-		expect(body).toContain('inFlight: syncInFlight(getShellSyncState())')
+		expect(body).toContain('inFlight: pwaSyncInFlight()')
 		expect(body).toContain('decideNoKeyResend(facts) !== \'send\'')
 		expect(body).toContain('noKeyResendOnce.take(current)')
 		expect(body).not.toContain('nativeMnemonicPreread') // the resend never uses the preread command

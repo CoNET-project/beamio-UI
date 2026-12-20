@@ -1,7 +1,7 @@
 /**
  * H27: the one silent resend on no_key. Each condition on its own holds the resend; all of them together send it once per account.
  */
-import { decideNoKeyResend, NoKeyResendOnce, pageAccountStable, syncInFlight, type ResendFacts } from './noKeyResend'
+import { decideNoKeyResend, NoKeyResendOnce, pageAccountStable, type ResendFacts } from './noKeyResend'
 
 const ALL_OK: ResendFacts = {
 	walletEoaNoKey: true,
@@ -89,11 +89,6 @@ describe('F1: the page account is stable across the reads', () => {
 })
 
 describe('F2: an in-flight sync holds the resend', () => {
-	it('a syncing state is in flight; any other state is not', () => {
-		expect(syncInFlight({ kind: 'syncing' })).toBe(true)
-		expect(syncInFlight({ kind: 'idle' })).toBe(false)
-		expect(syncInFlight({ kind: 'synced' })).toBe(false)
-	})
 	it('the decision holds while a send is in flight', () => {
 		expect(decideNoKeyResend({ ...ALL_OK, inFlight: true })).toBe('hold')
 	})

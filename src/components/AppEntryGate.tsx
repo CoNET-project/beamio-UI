@@ -118,7 +118,8 @@ import {
 import { pageRecordHasPasscode, passcodeSessionUnlockedFor, sessionAccountOf } from '@/services/passcode/walletVault'
 import { registerShellImportRestoreEntry } from '@/services/restoreRetryEntry'
 import { clearShellSignedOut, isShellSignedOut } from '@/services/shellSignedOutMarker'
-import { decideNoKeyResend, noKeyResendOnce, pageAccountStable, syncInFlight, type ResendFacts } from '@/services/noKeyResend'
+import { decideNoKeyResend, noKeyResendOnce, pageAccountStable, type ResendFacts } from '@/services/noKeyResend'
+import { pwaSyncInFlight } from '@/services/pwaSyncRestoreGate'
 import { readNativeIdentityPublic } from '@/services/nativeIdentityPublic'
 import { rereadNativeAccountState } from '@/services/shellMnemonicSync'
 import { canonicalPhrase } from '@/services/mnemonicCanonical'
@@ -820,7 +821,7 @@ export default function AppEntryGate() {
 			locked: lockedBefore || vaultLockedRef.current,
 			unchangedAfterReads: pageAccountStable({ current, before: account0, after: acceptedEoaRef.current, genBefore: gen0, genAfter: entryGenRef.current }),
 			// F2: a sync already in flight on the shell channel (every shellMnemonicSync send publishes its state here)
-			inFlight: syncInFlight(getShellSyncState()),
+			inFlight: pwaSyncInFlight(),
 		}
 		if (decideNoKeyResend(facts) !== 'send') return false
 		if (!noKeyResendOnce.take(current)) return false

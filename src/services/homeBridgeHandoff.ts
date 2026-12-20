@@ -318,6 +318,8 @@ async function attemptHomeHandoff(generation: number): Promise<HandoffOutcome> {
 			// The transaction may have reached the shell, but a newer account owns the page now. Its reply cannot clear or ready that account.
 			return { result: 'skipped', stage: 'stale_reply', code, seq, mode }
 		}
+		// S2: locked (the wallet is locked, or the copy was signed out) is a wait, not a failed takeover: no failed view, the pending copy stays for the next start.
+		if (code === 'locked') return { result: 'skipped', stage: 'locked_wait', code, seq, mode }
 		// mapSyncReply already folds updated|idempotent|unchanged → code 'ok'
 		if (code === 'ok') {
 			homeHandoffDone = true
