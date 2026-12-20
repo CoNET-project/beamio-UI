@@ -318,7 +318,37 @@ export function shellFileKindOf(file: { type: string }): ShellFileKind | null {
  * (begin, chunk, finish, cancel; owner and peer; total and digest). Only a finish whose fragmentHash equals the
  * digest resolves; failure, cancellation and a changed session reject and never resolve to a hash.
  */
-export async function uploadShellFile(owner:string, peer:string, kind:ShellFileKind, dataUrl:string, current:()=>boolean, signal:AbortSignal, progress:(p:number)=>void):Promise<string>{
+/**
+ * The shell's voice channel holds one task at a time. Voice uploads therefore queue here, in the order they were started:
+ * the next one begins only after the previous one has finished, failed or been cancelled. A queued upload that is cancelled,
+ * or whose session, account or lock has changed when its turn comes, sends no begin. pdf and video are not queued.
+ */
+let voiceUploadQueue:Promise<void>=Promise.resolve()
+
+export function uploadShellFile(owner:string, peer:string, kind:ShellFileKind, dataUrl:string, current:()=>boolean, signal:AbortSignal, progress:(p:number)=>void):Promise<string>{
+ if(kind!=='voice') return uploadShellFileNow(owner, peer, kind, dataUrl, current, signal, progress)
+ const ahead=voiceUploadQueue
+ let leave:()=>void=()=>undefined
+ voiceUploadQueue=new Promise<void>(resolve=>{ leave=resolve })
+ return new Promise<string>((resolve,reject)=>{
+  const onAbort=()=>reject(new Error('cancelled'))
+  if(signal.aborted) onAbort()
+  else signal.addEventListener('abort',onAbort,{once:true})
+  void ahead.then(async()=>{
+   signal.removeEventListener('abort',onAbort)
+   try{
+    if(signal.aborted||!current()) throw new Error('cancelled')
+    resolve(await uploadShellFileNow(owner, peer, kind, dataUrl, current, signal, progress))
+   }catch(error){
+    reject(error)
+   }finally{
+    leave()
+   }
+  })
+ })
+}
+
+async function uploadShellFileNow(owner:string, peer:string, kind:ShellFileKind, dataUrl:string, current:()=>boolean, signal:AbortSignal, progress:(p:number)=>void):Promise<string>{
  const PREFIX='data:application/octet-stream;base64,'
  const CHUNK=32768
  const MAX_TOTAL=FILE_MAX_DATA_URL_CHARS

@@ -8165,7 +8165,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			if (!hello.capabilities.includes('chat.fileUpload.v1') || !hello.capabilities.includes('chat.voiceUpload.v1')) {
 				throw new Error('unsupported')
 			}
-			return uploadShellFile(draftWallet, draftPeer, 'voice', sealed.dataUrl, guard.valid, controller.signal, () => undefined)
+			// the queued upload is also cancelled when the conversation of this draft is no longer the one on screen
+			const stillThisSession = () => guard.valid() && voiceSessionKeyRef.current === sessionKey
+			return uploadShellFile(draftWallet, draftPeer, 'voice', sealed.dataUrl, stillThisSession, controller.signal, () => undefined)
 		}
 		// counted as unsent from the click until accepted or discarded; the recording stays in the holder until then
 		let result: Awaited<ReturnType<typeof sendHeldVoice<Awaited<ReturnType<typeof encryptVoiceBlob>>, ChatMessage>>>
