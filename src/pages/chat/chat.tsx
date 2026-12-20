@@ -18,7 +18,7 @@ import { isShellContext } from '@/services/shellContext'
 import { getSigningPrivateKeyArmor } from '@/services/derivedSigningArmor'
 import { pickVoiceSigningArmor } from '@/services/voiceSendSigningKey'
 import { beginRecordingSession, type RecordingOwner, type RecordingSession, type RecorderLike, type StreamLike } from '@/services/voiceRecorderSession'
-import { clickMatchesPress, createVoiceSendGate, voiceComposerMode, voiceSendFailureText, VOICE_SEND_FAILED_TEXT, type VoiceComposerMode } from './voiceComposerAction'
+import { clickMatchesPress, createPressRecord, createVoiceSendGate, voiceComposerMode, voiceSendFailureText, VOICE_SEND_FAILED_TEXT, type VoiceComposerMode } from './voiceComposerAction'
 import { getCashTreesAppLifecyclePhase } from '@/utils/cashTreesAppLifecycle'
 import { incomingCancelApplies, nativeV4ActiveKeyIsCall, preconnectCancelDue, preconnectCancelTerminalDecision, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
 import { probeHasSigner } from '@/services/mailboxProbeSigning'
@@ -2340,8 +2340,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const voiceSessionRef = useRef<RecordingSession | null>(null)
 	const voiceStartLockRef = useRef(false)
 	const voiceStoppingRef = useRef(false)
+	// the voice send's account and conversation, read when its failure is shown
+	const voiceSessionKeyRef = useRef('')
+	// native call live (contract C3): read in the same event turn, never through a render, by the recording gate
+	const nativeLiveRef = useRef(false)
 	// The mode a press was made in; a click in another mode is ignored (voiceComposerAction.ts).
-	const voicePressedModeRef = useRef<VoiceComposerMode | null>(null)
+	const voicePressRef = useRef(createPressRecord())
 	// The upload of a voice draft: aborted when the page unmounts; the draft stays and can be sent again.
 	const voiceUploadAbortRef = useRef<AbortController | null>(null)
 	// The latest call state for the recording guard, read by the session without a render.
@@ -2424,7 +2428,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		let active = true
 		const ask = () => {
 			void queryNativeCallLive().then((live) => {
-				if (active) setNativeCallLive(live)
+				if (active) {
+					nativeLiveRef.current = live
+					setNativeCallLive(live)
+				}
 			})
 		}
 		ask()
@@ -5755,6 +5762,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				// Native call live (contract C3): the event carries only `live`, so it is read here, before the guard below.
 				const liveNow = nativeCallLiveFromEvent(detail)
 				if (liveNow !== null) {
+					nativeLiveRef.current = liveNow
 					setNativeCallLive(liveNow)
 					return
 				}
@@ -7453,11 +7461,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		voiceDraft: Boolean(voiceDraftBlob),
 		canSendAll: canSend || (hasRoute && text.trim().length > 0),
 	})
+	/** the round button's look follows its action (blue send, rose stop, outline record) */
+	const voiceButtonSends = voiceMode === 'sendVoice' || voiceMode === 'sendAll'
 
 	/** the composer button acts in the mode it was pressed in (voiceComposerAction.ts); a stop never becomes a send */
-	const handleVoiceComposerClick = (rendered: VoiceComposerMode): void => {
-		const pressed = voicePressedModeRef.current
-		voicePressedModeRef.current = null
+	const handleVoiceComposerClick = (rendered: VoiceComposerMode, detail: number): void => {
+		const pressed = voicePressRef.current.take(detail)
 		if (!clickMatchesPress(pressed, rendered)) return
 		if (rendered === 'stop') {
 			voiceGate.arm()
@@ -7950,6 +7959,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		if (getChatAccessState().locked) return 'locked'
 		const latest = voiceLatestRef.current
 		if (latest.call === 'outgoing' || latest.incoming || voiceCallLiveRef.current || voiceCallStartingRef.current) return 'call'
+		if (nativeLiveRef.current) return 'call'
 		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 'background'
 		if (getCashTreesAppLifecyclePhase() === 'background') return 'background'
 		return null
@@ -8071,7 +8081,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}
 		const onNative = (event: Event): void => {
 			const detail = (event as CustomEvent<{ action?: string; phase?: string; live?: unknown }>).detail
-			if (nativeCallLiveFromEvent(detail) === true) {
+			const live = nativeCallLiveFromEvent(detail)
+			if (live !== null) nativeLiveRef.current = live
+			if (live === true) {
 				endNow('native_call')
 				return
 			}
@@ -8099,6 +8111,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		void voiceSessionRef.current?.stop('session_changed')
 	}, [draftWallet, draftPeer])
 
+	// A change of account or conversation clears a voice send error; a send's failure is shown only on the session it was made on.
+	useEffect(() => {
+		voiceSessionKeyRef.current = `${draftWallet}|${draftPeer}`
+		setVoiceError(null)
+	}, [draftWallet, draftPeer])
+
 	const cancelVoiceDraft = useCallback(() => {
 		// the user discards the recording: nothing is unsent any more on its account. While it is being sent nothing happens.
 		if (!discardVoice(draftWallet, draftPeer)) return
@@ -8108,6 +8126,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}, [draftWallet, draftPeer])
 
 	const sendVoiceDraft = useCallback(async () => {
+		// a second tap while this draft is sending does nothing: the first send owns the upload controller
+		if (heldVoice(draftWallet, draftPeer)?.sending) return
+		const sessionKey = `${draftWallet}|${draftPeer}`
 		// In a shell the voice draft is uploaded by the shell (chat.fileUpload.v1, kind "voice") and signed inside the SDK:
 		// the page reads no key there, even when it holds one. In a browser the key is chosen at the click; without one the
 		// draft stays and nothing enters the sending state.
@@ -8183,10 +8204,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			guard?.dispose()
 			if (voiceUploadAbortRef.current === controller) voiceUploadAbortRef.current = null
 		}
-		if (result.kind === 'not_saved') setVoiceError(tu('chat.send.not_saved'))
-		else if (result.kind === 'failed') {
+		// shown only while the draft's account and conversation are the current ones
+		const stillHere = voiceSessionKeyRef.current === sessionKey
+		if (result.kind === 'not_saved') {
+			if (stillHere) setVoiceError(tu('chat.send.not_saved'))
+		} else if (result.kind === 'failed') {
 			const text = voiceSendFailureText(result.error, shell)
-			setVoiceError(text)
+			if (stillHere) setVoiceError(text)
 		}
 	}, [allNodes, chatData, privateKey, profiles, draftWallet, draftPeer])
 
@@ -11569,37 +11593,36 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 									type="button"
 									tabIndex={-1}
 									key={voiceMode}
-									onClick={() => handleVoiceComposerClick(voiceMode)}
+									onClick={e => handleVoiceComposerClick(voiceMode, e.detail)}
 									disabled={voiceSending || !chatCryptoActionsOn || voiceStopping}
 									onPointerDown={e => {
 										// Keep focus until send() snapshots DOM value + remounts; avoids IME commit-on-blur refill.
-										voicePressedModeRef.current = voiceMode
+										voicePressRef.current.down(voiceMode)
 										if (voiceDraftBlob || canSend || (hasRoute && (inputRef.current?.value ?? "").trim())) {
 											e.preventDefault()
 										}
 									}}
-									onPointerLeave={() => { voicePressedModeRef.current = null }}
-									onPointerCancel={() => { voicePressedModeRef.current = null }}
+									onPointerCancel={() => { voicePressRef.current.cancel() }}
 									className={[
 										"absolute right-2 bottom-2",
 										"h-8 w-8 rounded-full",
 										"grid place-items-center",
 										"transition active:scale-[0.95]",
 										"disabled:opacity-50",
-										canSend
+										voiceButtonSends
 										? [
 											"bg-[rgba(22,82,240,0.60)]",
 											"shadow-[0_4px_12px_rgba(22,82,240,0.15)]"
 											].join(" ")
-										: isRecordingVoice
+										: voiceMode === 'stop'
 											? ["bg-rose-500", "ring-1 ring-rose-600"].join(" ")
 											: ["bg-transparent", "ring-1 ring-slate-300/70"].join(" ")
 									].join(" ")}
 									aria-label={voiceMode === 'stop' ? "Stop voice recording" : voiceMode === 'record' ? "Record voice message" : tu('send')}
 									>
-									{canSend ? (
+									{voiceButtonSends ? (
 										<ArrowUp className="h-4 w-4 text-white/70" strokeWidth={2.8} />
-									) : isRecordingVoice ? (
+									) : voiceMode === 'stop' ? (
 										<div className="h-3 w-3 rounded-sm bg-white" aria-hidden />
 									) : (
 										<Mic className="h-4 w-4 text-slate-400" strokeWidth={2.4} />

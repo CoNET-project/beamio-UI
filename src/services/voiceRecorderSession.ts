@@ -111,16 +111,16 @@ export function beginRecordingSession(deps: RecordingSessionDeps): RecordingSess
 			return Promise.resolve()
 		}
 		return new Promise<void>(resolve => {
-			rec.onstop = () => {
-				releaseTracks()
-				resolve()
-			}
+			// the microphone is released as soon as the recorder is asked to stop; the stop event only completes the last chunk
+			rec.onstop = () => resolve()
 			try {
 				rec.stop()
 			} catch {
 				releaseTracks()
 				resolve()
+				return
 			}
+			releaseTracks()
 		})
 	}
 

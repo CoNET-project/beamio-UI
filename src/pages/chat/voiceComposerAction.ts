@@ -62,6 +62,30 @@ export function clickMatchesPress(pressed: VoiceComposerMode | null, rendered: V
 	return pressed === null || pressed === rendered
 }
 
+/**
+ * The press a click answers. A press is recorded at pointer down. Leaving the button does not clear it (on touch, pointerleave
+ * comes before click); a cancel does. A click with detail 0 (keyboard or reader) has no press.
+ */
+export interface PressRecord {
+	down(mode: VoiceComposerMode): void
+	cancel(): void
+	/** the mode of the press the click answers, or null; the press is used up */
+	take(detail: number): VoiceComposerMode | null
+}
+
+export function createPressRecord(): PressRecord {
+	let pressed: VoiceComposerMode | null = null
+	return {
+		down(mode) { pressed = mode },
+		cancel() { pressed = null },
+		take(detail) {
+			const answered = detail === 0 ? null : pressed
+			pressed = null
+			return answered
+		},
+	}
+}
+
 /** the codes of a voice send that ended because the account, the lock or the page changed: no message on the new session */
 const SILENT_VOICE_CODES: ReadonlySet<string> = new Set(['locked', 'session_changed', 'cancelled'])
 
