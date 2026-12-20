@@ -1023,6 +1023,7 @@
   "home_handoff_starting.body": "This wallet is stored on this device. Chat will appear after its identity is ready.",
   "home_handoff_start_retry": "Retry chat start",
   "chat.import_retry.unavailable": "The PWA restore flow is not available yet. This chat remains closed.",
+  "shell.switch_wallet.backup_notice": "Back up your recovery phrase before switching. A wallet without a backup cannot be restored.",
   "shell_sync_native_unavailable_title": "Native wallet sync is unavailable",
   "shell_sync_native_unavailable_body": "Your wallet data on this device is kept and the home stays available. Retry later by hand.",
   "shell_sync_old_copy_unverified_body": "The wallet previously on this device could not be verified, so it is not synced yet. You can keep using the app.",

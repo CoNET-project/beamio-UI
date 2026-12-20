@@ -22,6 +22,7 @@ import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { prereadReqIdFor, pwaWalletSyncReqIdFor } from './reqIdSpaces'
 import { isMnemonicCipherEnvelope } from './pageMnemonicField'
 import { throughPwaSyncGate } from './pwaSyncRestoreGate'
+import { isShellSignedOut } from './shellSignedOutMarker'
 import { openMnemonicV3 } from './passcode/mnemonicCipherV3'
 
 const ERROR_CODES: ReadonlySet<string> = new Set(['untrusted_source', 'key_over_bridge_refused', 'bad_request', 'stale_seq', 'write_failed', 'locked'])
@@ -73,6 +74,8 @@ function isQualifiedPhrase(canon: string): boolean {
  * bad_request and nothing is sent. The request carries no account field and nothing is compared with one (SPEC v4 §1.1).
  */
 export async function sendPwaWalletSync(command: string, seq: number, phrase: string): Promise<PwaSyncReply> {
+	// H27: after a sign-out the page's copy is not sent until the marker is cleared (shellSignedOutMarker.ts). Nothing is sent.
+	if (isShellSignedOut()) return { code: 'locked' }
 	const canon = canonicalPhrase(phrase)
 	if (!Number.isInteger(seq) || seq <= 0 || !PHRASE_RE.test(canon)) return { code: 'bad_request' }
 	if (!isQualifiedPhrase(canon)) {
@@ -122,6 +125,7 @@ async function checkCipherForSend(cipher: unknown, passcode: string): Promise<Se
  * The shell sets trustedOrigin. Completion is the shell's ok (mapCipherSyncReply).
  */
 export async function sendPwaWalletSyncCipher(command: string, seq: number, cipher: unknown, passcode?: string): Promise<PwaSyncReply> {
+	if (isShellSignedOut()) return { code: 'locked' }
 	if (!Number.isInteger(seq) || seq <= 0 || !isMnemonicCipherEnvelope(cipher)) return { code: 'bad_request' }
 	if (typeof passcode !== 'string' || !PASSCODE_RE.test(passcode)) return { code: 'bad_request' }
 	const check = await checkCipherForSend(cipher, passcode)

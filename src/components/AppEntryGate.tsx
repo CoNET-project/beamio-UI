@@ -9,7 +9,7 @@ import { Outlet } from 'react-router-dom'
 import { useDaemonContext } from '@/providers/DaemonProvider'
 import { checkStorageWithStatus, checkStorageWithStatusWithTimeout, checkStorageWithTransientRetry, persistPageIdbMnemonic, registrationStateVia, persistPageIdbPasscodeRecord, readPageCipherEnvelope, readStoredRecordForVerify, shellCiphertextRecordAccount, sendPendingProfileSync } from '@/services/beamio'
 import { sendPwaEmptySignalIfExplicitEmpty } from '@/services/pwaEmptySignal'
-import { allowRestoreWrite, dropStorageCheckInFlight, endRestoreWriteWindow, setPageWritePermit, type PageWritePermit } from '@/services/beamio'
+import { allowRestoreWrite, dropStorageCheckInFlight, endRestoreWriteWindow, setPageWritePermit, walletVaultHasPasscode, type PageWritePermit } from '@/services/beamio'
 import { checkRecoveredRecord, checkShellReadBack, recoveredPageRecord } from '@/services/recoveredMnemonicRecord'
 import { releaseShellSessionSignerHold, holdShellSessionFromPhrase, loadShellSessionSigner, recordCarriesAccountKey, refreshShellSessionInMemory, shellSessionEoa } from '@/services/shellSessionSigner'
 import { pageCopyAction, readWalletCredential, type PageCopyAction } from '@/services/walletCredential'
@@ -117,6 +117,10 @@ import {
 } from '@/services/coldStartSync'
 import { pageRecordHasPasscode, passcodeSessionUnlockedFor, sessionAccountOf } from '@/services/passcode/walletVault'
 import { registerShellImportRestoreEntry } from '@/services/restoreRetryEntry'
+import { clearShellSignedOut, isShellSignedOut } from '@/services/shellSignedOutMarker'
+import { decideNoKeyResend, noKeyResendOnce, type ResendFacts } from '@/services/noKeyResend'
+import { readNativeIdentityPublic } from '@/services/nativeIdentityPublic'
+import { rereadNativeAccountState } from '@/services/shellMnemonicSync'
 import { canonicalPhrase } from '@/services/mnemonicCanonical'
 import { mnemonicEoa } from '@/services/shellLegacyIdbInit'
 
@@ -777,6 +781,47 @@ export default function AppEntryGate() {
 	 * this native account; only a verified write then runs the page sync. Nothing is stored for another account.
 	 */
 	const readPageRecordForCopy = () => checkStorageWithTransientRetry()
+	/**
+	 * H27 (approved): the one silent resend of the page copy when the native side answers no_key. Sent only when every fact of decideNoKeyResend
+	 * holds; once per account (noKeyResendOnce). A send that does not confirm returns false: the recovery entry is shown, nothing is retried by
+	 * this path. A held copy (a passcode account not unlocked) is never sent in plaintext.
+	 */
+	const tryNoKeyResend = async (data: unknown, eoa: string): Promise<boolean> => {
+		const current = eoa.toLowerCase()
+		const field = pageMnemonicField(data)
+		const hasPasscode = pageRecordHasPasscode(data)
+		const envelope = field.kind === 'envelope' ? field.envelope : null
+		const passcode = envelope ? heldPasscodeFor(envelope) : undefined
+		let accountMatches = false
+		let secretReady = false
+		if (envelope && passcode !== undefined) {
+			secretReady = true
+			accountMatches = passcodeSessionUnlockedFor(envelope) && ((await sessionAccountOf(envelope).catch(() => null))?.toLowerCase() ?? '') === current
+		} else if (!envelope && !hasPasscode && field.kind === 'phrase') {
+			secretReady = true
+			accountMatches = mnemonicEoa(canonicalPhrase(field.phrase)).toLowerCase() === current
+		}
+		const reread = await rereadNativeAccountState()
+		const identity = await readNativeIdentityPublic()
+		const after = await readWalletEoaAddress()
+		const facts: ResendFacts = {
+			walletEoaNoKey: after.kind === 'refused' && after.code === NO_KEY_ERROR,
+			rereadAbsent: reread === 'absent',
+			identityNoKey: identity.kind === 'no_key',
+			kPresent: identity.kind === 'no_key' ? identity.kPresent : undefined,
+			secretReady,
+			accountMatches,
+			signedOut: isShellSignedOut(),
+			locked: false,
+			unchangedAfterReads: after.kind === 'refused' && after.code === NO_KEY_ERROR,
+			inFlight: false,
+		}
+		if (decideNoKeyResend(facts) !== 'send') return false
+		if (!noKeyResendOnce.take(current)) return false
+		const out = envelope && passcode !== undefined ? await shellMnemonicSync.syncCipher(envelope, passcode) : await shellMnemonicSync.sync(canonicalPhrase((field as { phrase: string }).phrase))
+		publishNativePwaLog('info', `[AppEntryGate] no_key resend (once): ${out.kind}`)
+		return out.kind === 'synced'
+	}
 	const restorePageCopy = async (eoa: string): Promise<PageCopyAction> => {
 		try {
 			const stored = await readPageRecordForCopy()
@@ -788,6 +833,7 @@ export default function AppEntryGate() {
 			if (nativeAccount.kind === 'refused' && nativeAccount.code === NO_KEY_ERROR) {
 				const entry = decideNoKeyEntry(await readNoKeyFacts(), read.status === 'loaded' ? 'present' : read.status === 'empty' ? 'empty' : 'unknown')
 				publishNativePwaLog('warn', `[AppEntryGate] walletEoaAddress no_key: ${entry}; the page copy is kept, nothing is written`)
+				if (entry === 'native_key_missing' && read.status === 'loaded' && (await tryNoKeyResend(read.data, eoa))) return 'retry'
 				if (entry === 'native_key_missing') return 'native_key_missing'
 				return entry === 'onboarding' ? 'none' : 'retry'
 			}
@@ -2930,6 +2976,7 @@ export default function AppEntryGate() {
 					onForgot={() => forgotPasscodeToOnboarding(() => setVaultLocked(false))}
 					onUnlocked={() => {
 						setVaultLocked(false)
+						clearShellSignedOut()
 						setSplashVisible(true)
 						// claims the chat start for this unlock before init(): the App's start runs once (src/services/unlockChatRestart.ts)
 						requestChatRestartAfterUnlock()
@@ -2944,6 +2991,7 @@ export default function AppEntryGate() {
 						const reqId = prereadCipher.reqId
 						const sentCipher = prereadCipher.cipher
 						setPrereadCipher(null)
+						clearShellSignedOut()
 						setSplashVisible(true)
 						void adoptPrereadMnemonic(phrase, eoa, reqId, isMnemonicCipherEnvelope(sentCipher) ? { cipher: sentCipher, passcode } : undefined)
 					}}
@@ -3039,15 +3087,23 @@ export default function AppEntryGate() {
 						setShowBeamioOnboardingModal(false)
 						setRestoreFromHold(false)
 						setRequireWalletRecover(false)
+						// H27: closing the restore page counts as returning to the old account; with a passcode it is cleared at the unlock.
+						void walletVaultHasPasscode().then((hasPasscode) => {
+							if (!hasPasscode) clearShellSignedOut()
+						})
 					}}
 					requireBeamioTagCreate={requireBeamioTagCreate}
 					resumeCreate={resumeCreate}
-					onNewAccountCreated={() => setWritePermit('new_account_created', 'onboarding: new account created')}
+					onNewAccountCreated={() => {
+						clearShellSignedOut()
+						setWritePermit('new_account_created', 'onboarding: new account created')
+					}}
 					onRestoreWriteStart={onRestoreWriteStart}
 					onRestoreWriteEnd={onRestoreWriteEnd}
 					bootResolved={bootResolved}
 					bootCoNETData={bootCoNETData}
 					home={() => {
+						clearShellSignedOut()
 						setShowBeamioOnboardingModal(false)
 						setRequireWalletRecover(false)
 						if (resumeCreateRef.current) clearResumeFired(resumeCreateRef.current.eoa)

@@ -14,6 +14,9 @@ import { AppButton } from '@/components/button/AppButton'
 import GetPicture from '@/components/GetPicture/GetPicture'
 import { tu } from '@/locale/beamioLocale'
 import PendingServerSyncNotice from '@/components/PendingServerSyncNotice'
+import { signOutLocalWallet } from '@/services/signOutLocal'
+import { requestShellImportRestoreEntry } from '@/services/restoreRetryEntry'
+import { switchWalletAfterBackupConfirm } from '@/services/shellSwitchWallet'
 const ipfsEndpoint = `https://ipfs.conet.network/api/getFragment?hash=`
 const defaultName = 'Beamio'
 
@@ -461,6 +464,40 @@ export default function BeamioAccountScreen({ colse }: prof) {
 		/>
     {/* the approved notice, only while an unsynced profile update is queued (shown on the account page). */}
     <PendingServerSyncNotice />
+    {/* H27: shell only. Switch / Restore Wallet: backup confirmation, then the sign-out and the existing restore flow. */}
+    {isShellContext() ? <SwitchWalletSection /> : null}
     </aside>
+  )
+}
+
+/**
+ * H27 (approved): the Switch / Restore Wallet entry, shell only. The label is fixed in both languages. The backup notice is confirmed
+ * before anything is signed out; cancel does nothing. The sign-out and the restore flow are the existing ones.
+ */
+function SwitchWalletSection() {
+  const [confirming, setConfirming] = useState(false)
+  const [notice, setNotice] = useState('')
+  const onConfirm = async (confirmed: boolean) => {
+    setConfirming(false)
+    const outcome = await switchWalletAfterBackupConfirm(confirmed, {
+      signOut: () => signOutLocalWallet(),
+      openRestore: () => requestShellImportRestoreEntry(),
+    })
+    setNotice(outcome === 'restore_unavailable' ? tu('chat.import_retry.unavailable') : '')
+  }
+  return (
+    <div className="mt-8">
+      <AppButton onClick={() => setConfirming(true)} fullWidth>Switch / Restore Wallet</AppButton>
+      {confirming ? (
+        <div role="dialog" className="mt-3 rounded-2xl border border-slate-200 p-4 text-sm">
+          <p>{tu('shell.switch_wallet.backup_notice')}</p>
+          <div className="mt-3 flex gap-3">
+            <AppButton onClick={() => void onConfirm(false)}>{tu('cancel')}</AppButton>
+            <AppButton onClick={() => void onConfirm(true)}>{tu('continue')}</AppButton>
+          </div>
+        </div>
+      ) : null}
+      {notice ? <p role="status" className="mt-3 text-sm">{notice}</p> : null}
+    </div>
   )
 }

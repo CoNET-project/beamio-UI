@@ -2,8 +2,9 @@
  * The page's decision when the native account answers `walletEoaAddress` with `no_key` (the native layer holds no key).
  *
  * - A page record (copy) is present: the native layer does not hold the key, so the state is definite: "the native key is
- *   missing, recovery is needed". Only the native recovery entry is shown. Nothing here creates an account, nothing is
- *   overwritten or deleted, and no EOA private key or mnemonic from the copy is handed to the native layer.
+ *   missing, recovery is needed". First one silent resend of the copy may run (noKeyResend.ts, H27, approved: once per account,
+ *   only when every fact holds, never when kPresent is true); if it does not confirm, the recovery entry is shown. Nothing here
+ *   creates an account, nothing is overwritten or deleted.
  * - No page record: onboarding only when the native layer confirms it: walletStatus is `no_key` and identityPublic reports
  *   `kPresent: false` (the kPresent answer is read only when the shell declares identity.kpresent.v1). Anything else is a retry.
  */
