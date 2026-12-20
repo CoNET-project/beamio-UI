@@ -180,5 +180,8 @@ describe('voice queue and send wiring (H11 round 2, static)', () => {
 		expect(listener).not.toContain('startVoiceRecording')
 		expect(listener).not.toMatch(/live === false/)
 	})
+	it('a session change aborts the voice upload, queued or in flight, so a queued one ends at once and sends no begin', () => {
+		const effect = between('// A change of account or conversation clears a voice send error', 'const cancelVoiceDraft')
+		expect(effect).toContain('voiceUploadAbortRef.current?.abort()')
+	})
 })
-
