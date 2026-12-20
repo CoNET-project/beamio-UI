@@ -143,6 +143,13 @@ export async function startShellChatFromNativeIdentity(deps: ShellChatStartDeps)
 		deps.log('info', 'shell chat: ignored legacy identityPublic not_ready; no notice or retry; a later ready event can re-enter')
 		return 'identity_pending'
 	}
+	// H27 step 3: a locked wallet is neutral, not a failed try. The start waits for the unlock (the passcode watcher re-enters the start); no counted retry, no notice.
+	if (id.kind === 'locked') {
+		deps.setGossip(false)
+		deps.setIdentityPending(false)
+		deps.log('info', 'shell chat: identityPublic locked; no counted retry; the unlock re-enters the start')
+		return 'identity_pending'
+	}
 	if (id.kind !== 'ok') {
 		deps.setGossip(false)
 		deps.log('warn', `shell chat: identityPublic answered ${id.kind}; the start is retried`)

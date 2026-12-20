@@ -360,6 +360,22 @@ describe('deprecated first_identity evaluation is not a PWA screen or retry stat
 		expect(c.calls.showPgpFailure).toBeUndefined()
 	})
 
+	// H27 step 3: a locked identity is neutral (no counted retry, no notice); not_ready is neutral as well (already covered by the legacy case).
+	it('H27: identityPublic locked is neutral: no counted retry, no notice, the start waits for the unlock', async () => {
+		resetShellChatStartLoopGuard()
+		const { deps, calls } = fakeDeps({ kind: 'locked' })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
+		expect(calls.retry ?? []).toEqual([])
+		expect(calls.showPgpFailure).toBeUndefined()
+	})
+
+	it('H27: identityPublic not_ready is neutral: no counted retry', async () => {
+		resetShellChatStartLoopGuard()
+		const { deps, calls } = fakeDeps({ kind: 'not_ready' })
+		await expect(startShellChatFromNativeIdentity(deps)).resolves.toBe('identity_pending')
+		expect(calls.retry ?? []).toEqual([])
+	})
+
 	// r4 §3.5 (replaces the removed preview case of ChatList.voiceV4.test.tsx): already_exists → pgp_restored → continue → started.
 	// No preview branch: the continue start reads the ready identity and starts the native listen once.
 	it('§3.5 chain: already_exists → pgp_restored; the continue start (identityPublic now ready) reaches started with one listen and no second PGP work', async () => {
