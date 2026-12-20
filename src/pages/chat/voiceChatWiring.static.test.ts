@@ -16,11 +16,12 @@ function between(start: string, end: string): string {
 describe('composer: one button, a key per mode, a press-mode check, one stop function', () => {
 	it('the button element is keyed by its mode and its click goes through the mode handler', () => {
 		expect(chat).toContain('key={voiceMode}')
-		expect(chat).toContain('onClick={() => handleVoiceComposerClick(voiceMode)}')
+		expect(chat).toContain('onClick={e => handleVoiceComposerClick(voiceMode, e.detail)}')
 	})
 	it('a press records its mode; a click in another mode is ignored by the handler', () => {
-		expect(chat).toContain('voicePressedModeRef.current = voiceMode')
+		expect(chat).toContain('voicePressRef.current.down(voiceMode)')
 		const handler = between('const handleVoiceComposerClick = ', 'const runningRef = useRef(false)')
+		expect(handler).toContain('take(detail)')
 		expect(handler).toContain('clickMatchesPress(pressed, rendered)')
 		expect(handler).toContain("if (rendered === 'stop')")
 		expect(handler).toContain("if (rendered === 'sendVoice')")
@@ -50,7 +51,7 @@ describe('recording lifecycle: one session, one teardown path, native call-live 
 	})
 	it('the native call-live event (live true) ends the recording directly in the listener', () => {
 		const listener = between("const onNative = (event: Event): void => {", 'const onIncoming = ')
-		expect(listener).toContain('if (nativeCallLiveFromEvent(detail) === true) {')
+		expect(listener).toContain('if (live === true) {')
 		expect(listener).toContain("endNow('native_call')")
 		expect(chat).toContain("window.addEventListener('cashtreesios', onNative)")
 		expect(chat).toContain("window.addEventListener('cashtreesandroid', onNative)")
@@ -120,5 +121,41 @@ describe('getUserMedia inventory (pinned): a new call site in chat.tsx turns thi
 	})
 	it.each(CALLS)('each pinned site is present: %s', (snippet) => {
 		expect(chat).toContain(snippet)
+	})
+})
+
+describe('round button, pointer order, native live, session change and double tap (H12 items 2-6)', () => {
+	it('the button look and icon follow its action, not the text state', () => {
+		expect(chat).toContain('const voiceButtonSends = voiceMode === \'sendVoice\' || voiceMode === \'sendAll\'')
+		expect(chat).toMatch(/voiceButtonSends\n\t*\? \[/)
+		expect(chat).toContain('{voiceButtonSends ? (')
+		expect(chat).toMatch(/voiceMode === 'stop'\n\t*\? \["bg-rose-500"/)
+		expect(chat).toContain(") : voiceMode === 'stop' ? (")
+		expect(chat).not.toMatch(/\n\t*canSend\n\t*\? \[/)
+	})
+	it('a pointer leave keeps the press; only a cancel clears it', () => {
+		const button = between('key={voiceMode}', 'aria-label={voiceMode')
+		expect(button).not.toContain('onPointerLeave')
+		expect(button).toContain('onPointerCancel={() => { voicePressRef.current.cancel() }}')
+	})
+	it('the native call-live flag is read from a ref set in the event turn, and a live call blocks the recording start', () => {
+		const block = between('const voiceBlockedReason = useCallback(', 'const startVoiceMeter = ')
+		expect(block).toContain('if (nativeLiveRef.current) return \'call\'')
+		const listener = between('const onNative = (event: Event): void => {', 'const onIncoming = ')
+		expect(listener).toContain('const live = nativeCallLiveFromEvent(detail)')
+		expect(listener).toContain('if (live !== null) nativeLiveRef.current = live')
+		expect(listener).toContain('if (live === true) {')
+		expect(chat).toContain('if (active) {\n\t\t\t\t\tnativeLiveRef.current = live')
+	})
+	it('a second tap while the draft is sending returns before any controller is made', () => {
+		const send = between('const sendVoiceDraft = useCallback(async () => {', 'const reflashdata = async () => {')
+		expect(send).toContain('if (heldVoice(draftWallet, draftPeer)?.sending) return')
+		expect(send.indexOf('if (heldVoice(draftWallet, draftPeer)?.sending) return')).toBeLessThan(send.indexOf('new AbortController()'))
+	})
+	it('a send failure is shown only on the account and conversation it was made on; a change clears the voice error', () => {
+		const send = between('const sendVoiceDraft = useCallback(async () => {', 'const reflashdata = async () => {')
+		expect(send).toContain('const stillHere = voiceSessionKeyRef.current === sessionKey')
+		expect(send).toContain('if (stillHere) setVoiceError(text)')
+		expect(chat).toContain("voiceSessionKeyRef.current = `${draftWallet}|${draftPeer}`")
 	})
 })

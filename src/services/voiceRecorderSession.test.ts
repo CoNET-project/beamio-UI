@@ -146,6 +146,22 @@ describe('every end stops the recorder, waits for the last chunk, and releases e
 		expect(order).toEqual(['recorder.stop', 'track.stop', 'track.stop', 'keep:15'])
 	})
 
+	it('the microphone is released at once when the recorder is stopped, even if its stop event is late; a last chunk that arrives later still goes into the draft', async () => {
+		const rec = fakeRecorder([new Uint8Array(10)])
+		rec.stop = jest.fn(() => { rec.state = 'inactive' })
+		const { d, stream, keep } = deps({ recorder: rec })
+		const session = beginRecordingSession(d)
+		await session.started
+		const tracks = stream.getTracks() as Array<ReturnType<typeof fakeTrack>>
+		const pending = session.stop('native_call')
+		for (const track of tracks) expect(track.stop).toHaveBeenCalledTimes(1)
+		rec.ondataavailable?.({ data: new Blob([new Uint8Array(5)]) })
+		rec.onstop?.()
+		const result = await pending
+		expect(result.bytes).toBe(15)
+		expect(keep).toHaveBeenCalledTimes(1)
+	})
+
 	it('a track that ends by itself stops the session with track_ended', async () => {
 		const { d, stream, onEnded } = deps()
 		const session = beginRecordingSession(d)

@@ -2,6 +2,7 @@ import {
 	VOICE_DRAFT_SILENCE_MS,
 	VOICE_SEND_FAILED_TEXT,
 	clickMatchesPress,
+	createPressRecord,
 	createVoiceSendGate,
 	voiceComposerMode,
 	voiceSendFailureText,
@@ -83,5 +84,37 @@ describe('voiceSendFailureText: a shell never shows an internal code; a silent e
 	it('a browser keeps its own message; an empty message falls back to the voice text', () => {
 		expect(voiceSendFailureText(new Error('Voice message is too large'), false)).toBe('Voice message is too large')
 		expect(voiceSendFailureText(new Error(''), false)).toBe(VOICE_SEND_FAILED_TEXT)
+	})
+})
+
+describe('press record: the click answers the press made on the button', () => {
+	it('touch order (pointerdown, pointerup, pointerleave, click): the click matches the press', () => {
+		const rec = createPressRecord()
+		rec.down('record')
+		// pointerleave: nothing is cleared
+		expect(clickMatchesPress(rec.take(1), 'record')).toBe(true)
+	})
+	it('a press in one mode and a click rendered in another mode is refused', () => {
+		const rec = createPressRecord()
+		rec.down('stop')
+		expect(clickMatchesPress(rec.take(1), 'sendVoice')).toBe(false)
+	})
+	it('a keyboard or reader click (detail 0) has no press and acts on the rendered mode', () => {
+		const rec = createPressRecord()
+		rec.down('stop')
+		expect(rec.take(0)).toBeNull()
+		expect(clickMatchesPress(null, 'sendVoice')).toBe(true)
+	})
+	it('a cancelled press is not answered by a later click', () => {
+		const rec = createPressRecord()
+		rec.down('record')
+		rec.cancel()
+		expect(rec.take(1)).toBeNull()
+	})
+	it('a press is used up by the click it answers', () => {
+		const rec = createPressRecord()
+		rec.down('record')
+		expect(rec.take(1)).toBe('record')
+		expect(rec.take(1)).toBeNull()
 	})
 })
