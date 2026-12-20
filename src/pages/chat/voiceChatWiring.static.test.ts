@@ -159,3 +159,26 @@ describe('round button, pointer order, native live, session change and double ta
 		expect(chat).toContain("voiceSessionKeyRef.current = `${draftWallet}|${draftPeer}`")
 	})
 })
+
+describe('voice queue and send wiring (H11 round 2, static)', () => {
+	it('the queued voice upload is cancelled when the session changes: its current check includes the session key', () => {
+		const send = between('const sendVoiceDraft = useCallback(async () => {', 'const reflashdata = async () => {')
+		expect(send).toMatch(/const stillThisSession = \(\) => guard\.valid\(\) && voiceSessionKeyRef\.current === sessionKey/)
+		expect(send).toContain("uploadShellFile(draftWallet, draftPeer, 'voice', sealed.dataUrl, stillThisSession, controller.signal, () => undefined)")
+	})
+	it('a missing voice capability is refused before the upload, and no page key is read on that path', () => {
+		const send = between('const sendVoiceDraft = useCallback(async () => {', 'const reflashdata = async () => {')
+		const gate = send.indexOf("hello.capabilities.includes('chat.voiceUpload.v1')")
+		const call = send.indexOf("uploadShellFile(draftWallet, draftPeer, 'voice'")
+		expect(gate).toBeGreaterThan(0)
+		expect(gate).toBeLessThan(call)
+		expect(send).not.toContain('getSigningPrivateKeyArmor')
+	})
+	it('live:false never restarts a recording: the native listener only ends one on live true', () => {
+		const listener = between('const onNative = (event: Event): void => {', 'const onIncoming = ')
+		expect(listener).toContain('if (live === true) {')
+		expect(listener).not.toContain('startVoiceRecording')
+		expect(listener).not.toMatch(/live === false/)
+	})
+})
+
