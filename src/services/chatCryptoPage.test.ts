@@ -115,7 +115,7 @@ describe('Y.81 gate and real history signal on the chat page (R45 blockers)', ()
 	})
 
 	it('the composer button is disabled consistently with the gate', () => {
-		expect(chat).toContain('disabled={voiceSending || !chatCryptoActionsOn}')
+		expect(chat).toContain('disabled={voiceSending || !chatCryptoActionsOn || voiceStopping}')
 	})
 
 	it('the local history signal comes from the local library read, not a hard-coded value', () => {
