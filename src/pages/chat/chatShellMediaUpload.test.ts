@@ -119,9 +119,14 @@ describe('splitsIntoSingleJobs: several shell media files are taken one job each
 	it('one file is never split', () => {
 		expect(splitsIntoSingleJobs([pic()], false)).toBe(false)
 	})
-	it('a docx in the pick keeps the existing multi-file path', () => {
+	it('a mixed pick with one supported item is split: the picture uploads, the docx fails alone (it does not block the rest)', () => {
 		const docx = fileOf(DOCX, 'a.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-		expect(splitsIntoSingleJobs([pic(), docx], false)).toBe(false)
+		expect(splitsIntoSingleJobs([pic(), docx], false)).toBe(true)
+	})
+	it('a pick with no supported item keeps one job (it fails as one)', () => {
+		const docx = fileOf(DOCX, 'a.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+		const zip = fileOf(DOCX, 'b.zip', 'application/zip')
+		expect(splitsIntoSingleJobs([docx, zip], false)).toBe(false)
 	})
 	it('a folder selection is never split', () => {
 		expect(splitsIntoSingleJobs([pic(), pic()], true)).toBe(false)
@@ -289,5 +294,36 @@ describe('addShellPickInOrder: a multi-file shell pick stops at a changed draft,
 		})
 		expect(count).toBe(0)
 		expect(started).toEqual([])
+	})
+})
+
+describe('audio kinds: a declared audio type is kept; an untyped audio name decides before the header (H12)', () => {
+	const M4A_MP42 = ftyp('mp42')
+	const M4A_BRAND = ftyp('M4A ')
+	it('a declared audio/mp4 file whose header brand is mp42 is not rewritten to video/mp4', async () => {
+		const [out] = await sniffShellFiles([fileOf(M4A_MP42, 'memo.m4a', 'audio/mp4')])
+		expect(out.type).toBe('audio/mp4')
+	})
+	it('an untyped .m4a with an mp42 header is audio/mp4 (the extension is an audio type)', async () => {
+		const [out] = await sniffShellFiles([fileOf(M4A_MP42, 'memo.m4a', '')])
+		expect(out.type).toBe('audio/mp4')
+	})
+	it('an untyped file with the M4A brand and no name is audio/mp4', async () => {
+		const [out] = await sniffShellFiles([fileOf(M4A_BRAND, 'voice', '')])
+		expect(out.type).toBe('audio/mp4')
+	})
+	it('an untyped .mp3 is audio/mpeg by its extension', async () => {
+		const [out] = await sniffShellFiles([fileOf(ascii('ID3'), 'song.mp3', '')])
+		expect(out.type).toBe('audio/mpeg')
+	})
+	it('an untyped mp42 file with no audio name stays video/mp4 (picture, video and PDF results do not change)', async () => {
+		const [out] = await sniffShellFiles([fileOf(M4A_MP42, 'clip', '')])
+		expect(out.type).toBe('video/mp4')
+	})
+	it('a mixed pick pdf + docx + m4a splits in order with the audio item among the supported ones', () => {
+		const pdf = fileOf(PDF, 'd.pdf', 'application/pdf')
+		const docx = fileOf(DOCX, 'a.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+		const m4a = fileOf(M4A_MP42, 'memo.m4a', 'audio/mp4')
+		expect(splitsIntoSingleJobs([pdf, docx, m4a], false)).toBe(true)
 	})
 })

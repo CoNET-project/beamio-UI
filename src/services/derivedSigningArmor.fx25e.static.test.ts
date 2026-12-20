@@ -51,9 +51,9 @@ describe('change points (static)', () => {
 		expect(chat).toMatch(/const refreshChatRoutes = async \(profile: profile\): Promise<profile> => \{\s*\n\s*if \(!profile\?\.chats\?\.length \|\| !profile\.privateKeyArmor\) return profile/)
 	})
 
-	it('E-5 (H1 chat.tsx): the file upload key and the voice draft key come from the getter; each has an existing early exit', () => {
+	it('E-5 (H1 chat.tsx): the file upload key comes from the getter with an early exit; the voice draft key is picked per browser only, a shell reads none', () => {
 		const page = read('pages/chat/chat.tsx')
-		expect(page).toMatch(/const fileKey = getSigningPrivateKeyArmor\(profiles\[0\]\)\s*\n\s*if \(!fileKey\) throw new Error\('signing key unavailable'\)/)
+		expect(page).toMatch(/const fileKey = getSigningPrivateKeyArmor\(profiles\[0\]\)\s*\n\s*if \(!fileKey\) throw new Error\('upload_failed'\)/)
 		expect(page).toMatch(/uploadEncryptedChatFileDataUrl\(\s*\n\s*fileKey,/)
 		expect(page).toMatch(/const key = getSigningPrivateKeyArmor\(profiles\?\.\[0\]\)\s*\n\s*if \(!key\) return/)
 		expect(page).not.toMatch(/profiles\[0\]\?\.privateKeyArmor/)

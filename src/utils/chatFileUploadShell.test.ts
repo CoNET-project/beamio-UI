@@ -74,7 +74,7 @@ describe('shellFileKindOf: the plaintext type decides the kind (positive and rev
 })
 
 describe('uploadShellFile positive: chatFileUpload with kind, verified fragmentHash, no image type', () => {
-	it.each<ShellFileKind>(['pdf', 'video'])('%s: begin, chunks and finish carry chatFileUpload, kind, one uploadId and the digest', async (kind) => {
+	it.each<ShellFileKind>(['pdf', 'video', 'voice'])('%s: begin, chunks and finish carry chatFileUpload, kind, one uploadId and the digest', async (kind) => {
 		const { requests, digest } = fakeNative(DATA_URL)
 		const progress: number[] = []
 		const result = await uploadShellFile(OWNER, PEER, kind, DATA_URL, () => true, signal().signal, p => progress.push(p))
@@ -243,14 +243,14 @@ describe('chat.tsx wiring (static, coverage type: source check)', () => {
 		expect(guard).toBeGreaterThan(0)
 		expect(wait).toBeGreaterThan(guard)
 		expect(addBody).toMatch(/const shellKind = shellSingle \? shellFileKindOf\(incoming\[0\]\) : null/)
-		expect(addBody).toMatch(/const imageGuard = shellSingle && \(incoming\[0\]\.type\.startsWith\('image\/'\) \|\| shellKind !== null\)/)
+		expect(addBody).toMatch(/const imageGuard = shellSingle && \(incoming\[0\]\.type\.startsWith\('image\/'\) \|\| shellKind !== null \|\| shellAudio\)/)
 	})
 	it('the shell media hello waits its cold-start window, not the 10 s probe, and the probe is no longer read here', () => {
 		expect(addBody).toMatch(/const shellHello = imageGuard \? await waitShellHello\(controller\.signal\) : null/)
 		expect(addBody).not.toMatch(/probeNativeCapabilities|shellFileHello|shellFileUpload/)
 	})
 	it('the PDF or video branch uses uploadShellFile with the guard, reads no key, and throws instead of falling back', () => {
-		const at = addBody.indexOf('if (shellKind) {')
+		const at = addBody.indexOf('if (shellKind || shellAudio) {')
 		const end = addBody.indexOf("if (!shellHello.capabilities.includes('chat.imageUpload.v1'))")
 		expect(at).toBeGreaterThan(0)
 		expect(end).toBeGreaterThan(at)
@@ -262,11 +262,13 @@ describe('chat.tsx wiring (static, coverage type: source check)', () => {
 	})
 	it('the picture branch needs the declared chat.imageUpload.v1 and never falls back to the page key', () => {
 		expect(addBody).toMatch(/if \(!shellHello\.capabilities\.includes\('chat\.imageUpload\.v1'\)\) throw new Error\('upload_failed'\)\s*if \(encrypted\.manifest\.count !== 1 \|\| encrypted\.manifest\.mediaKind !== 'image'\) throw new Error\('invalid image'\)\s*fragmentHash = await uploadShellImage\(draftWallet, draftPeer, encrypted\.dataUrl, imageGuard\.valid, controller\.signal, progressUpdate\)/)
-		expect(addBody).toMatch(/\} else \{\s*const fileKey = getSigningPrivateKeyArmor\(profiles\[0\]\)/)
+		expect(addBody).toMatch(/if \(shellAtStart\) throw new Error\('upload_failed'\)\s*\n\s*const fileKey = getSigningPrivateKeyArmor\(profiles\[0\]\)/)
 		expect(addBody).not.toMatch(/signingValue/)
 	})
 	it('a shell media failure shows a file text (internal codes never reach the user); other failures keep the existing mapping', () => {
-		expect(addBody).toMatch(/error: imageGuard \? shellMediaFailureText\(error\) : readFailureText\(error, directory\)/)
+		expect(addBody).toMatch(/const failedText = imageGuard\s*\n\s*\? shellMediaFailureText\(error\)/)
+		expect(addBody).toMatch(/error\.message === 'upload_failed' \? tu\('upload_failed'\) : readFailureText\(error, directory\)/)
+		expect(addBody).toMatch(/error: failedText/)
 	})
 
 	it('the photo-picker error handler only shows the text, then returns: no resend, no reopen (static)', () => {
@@ -275,5 +277,17 @@ describe('chat.tsx wiring (static, coverage type: source check)', () => {
 		const block = chat.slice(at, at + 220)
 		expect(block).toMatch(/const captureError = nativeCaptureErrorText\(detail\.action, detail\.error\)\s*if \(captureError\) setFileError\(captureError\)\s*return/)
 		expect(block).not.toMatch(/addChatFiles|requestNativeAck|fileInputRef|photoInputRef|click\(\)/)
+	})
+})
+
+describe('uploadShellFile kind voice (H11): the same chatFileUpload wire, kind "voice", never picked from a file type', () => {
+	it('a voice upload that is not acknowledged is a failure, never a hash, and sends no second begin', async () => {
+		const { requests } = fakeNative(DATA_URL, { failOp: 'finish' })
+		await expect(uploadShellFile(OWNER, PEER, 'voice', DATA_URL, () => true, signal().signal, () => undefined)).rejects.toThrow('upload_failed')
+		expect(requests.filter(r => r.op === 'begin')).toHaveLength(1)
+	})
+	it('shellFileKindOf never returns voice: a voice kind is given only by the voice send', () => {
+		expect(shellFileKindOf({ type: 'audio/mp4' })).toBeNull()
+		expect(shellFileKindOf({ type: 'audio/mpeg' })).toBeNull()
 	})
 })
