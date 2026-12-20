@@ -303,9 +303,9 @@ export async function uploadShellImage(owner:string, peer:string, dataUrl:string
 }
 
 /** The kinds chat.fileUpload.v1 accepts. Decided from the plaintext MIME type before encryption. */
-export type ShellFileKind = 'pdf' | 'video'
+export type ShellFileKind = 'pdf' | 'video' | 'voice'
 
-/** application/pdf is a pdf and video/* is a video; any other type is not this command and keeps the page path. */
+/** application/pdf is a pdf and video/* is a video; any other type is not this command and keeps the page path. A voice message is never decided here: its kind is given by the voice send (chat.voiceUpload.v1). */
 export function shellFileKindOf(file: { type: string }): ShellFileKind | null {
 	if (file.type === 'application/pdf') return 'pdf'
 	if (file.type.startsWith('video/')) return 'video'
@@ -329,7 +329,7 @@ export async function uploadShellFile(owner:string, peer:string, kind:ShellFileK
  type Result={received?:unknown; fragmentHash?:unknown}
  const ownerKey=owner.toLowerCase()
  const peerKey=peer.toLowerCase()
- if(kind!=='pdf'&&kind!=='video') throw new Error('invalid_input')
+ if(kind!=='pdf'&&kind!=='video'&&kind!=='voice') throw new Error('invalid_input')
  if(typeof dataUrl!=='string'||!dataUrl.startsWith(PREFIX)||!/^[\x20-\x7e]+$/.test(dataUrl)||!ADDR.test(ownerKey)||!ADDR.test(peerKey)) throw new Error('invalid_input')
  const total=dataUrl.length
  if(total<=PREFIX.length||total>MAX_TOTAL) throw new Error('invalid_input')

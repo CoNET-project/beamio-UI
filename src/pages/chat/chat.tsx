@@ -17,6 +17,9 @@ import { SHELL_SESSION_KEY_CLEARED_EVENT, shellSessionEoa, shellSessionPrivateKe
 import { isShellContext } from '@/services/shellContext'
 import { getSigningPrivateKeyArmor } from '@/services/derivedSigningArmor'
 import { pickVoiceSigningArmor } from '@/services/voiceSendSigningKey'
+import { beginRecordingSession, type RecordingOwner, type RecordingSession, type RecorderLike, type StreamLike } from '@/services/voiceRecorderSession'
+import { clickMatchesPress, createVoiceSendGate, voiceComposerMode, voiceSendFailureText, VOICE_SEND_FAILED_TEXT, type VoiceComposerMode } from './voiceComposerAction'
+import { getCashTreesAppLifecyclePhase } from '@/utils/cashTreesAppLifecycle'
 import { incomingCancelApplies, nativeV4ActiveKeyIsCall, preconnectCancelDue, preconnectCancelTerminalDecision, sendBrowserPreAnswerCancel, sendPreconnectCancelOnce } from '@/services/preconnectCancelSend'
 import { probeHasSigner } from '@/services/mailboxProbeSigning'
 import { CHAT_WINDOW_INITIAL, anchoredScrollTop, hiddenCount, nextWindowCount, shouldExpandWindow, viewportForScroller, windowTail } from "@/utils/chatWindow"
@@ -416,7 +419,9 @@ function beginImageUpload(
 			&& (!heldAtStart || normalizeOwner(heldAtStart) === bound)
 	}
 	const liveArmor = (): string => getSigningPrivateKeyArmor(CoNET_Data?.profiles?.[0])
-	const hadLiveArmor = !heldAtStart && !startAccess.locked && ownsSession() && !!liveArmor()
+	// In a shell the page key is never read (the shell signs inside its SDK), so the guard does not look at it there.
+	const usesPageKey = !isShellContext()
+	const hadLiveArmor = usesPageKey && !heldAtStart && !startAccess.locked && ownsSession() && !!liveArmor()
 	let disposed = false
 	let cleared = false
 	const valid = (): boolean => {
@@ -428,7 +433,7 @@ function beginImageUpload(
 			access === startAccess &&
 			!access.locked &&
 			ownsSession() &&
-			(!hadLiveArmor || !!liveArmor())
+			(!usesPageKey || !hadLiveArmor || !!liveArmor())
 		if (!ok) abortJob()
 		return ok
 	}
@@ -2320,9 +2325,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const [inputSession, setInputSession] = useState(0)
 	/** Guard rapid double-tap / IME echo re-send of the same body. */
 	const lastSentGuardRef = useRef<{ text: string; at: number }>({ text: '', at: 0 })
-	const recorderRef = useRef<MediaRecorder | null>(null)
 	const recordingStartedAtRef = useRef(0)
-	const recordingChunksRef = useRef<Blob[]>([])
 	const recordingTimerRef = useRef<number | null>(null)
 	const voiceLevelRafRef = useRef<number | null>(null)
 	const voiceAnalyserRef = useRef<AnalyserNode | null>(null)
@@ -2330,6 +2333,19 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const remoteVoiceAnalyserRef = useRef<AnalyserNode | null>(null)
 	const remoteVoiceAudioContextRef = useRef<AudioContext | null>(null)
 	const [isRecordingVoice, setIsRecordingVoice] = useState(false)
+	const [voiceStopping, setVoiceStopping] = useState(false)
+	// One gate per page: a voice draft that appears from a stop is silent for a short time (voiceComposerAction.ts).
+	const [voiceGate] = useState(() => createVoiceSendGate(() => performance.now()))
+	// The recording session of the page (services/voiceRecorderSession.ts), set from the start click until it ends.
+	const voiceSessionRef = useRef<RecordingSession | null>(null)
+	const voiceStartLockRef = useRef(false)
+	const voiceStoppingRef = useRef(false)
+	// The mode a press was made in; a click in another mode is ignored (voiceComposerAction.ts).
+	const voicePressedModeRef = useRef<VoiceComposerMode | null>(null)
+	// The upload of a voice draft: aborted when the page unmounts; the draft stays and can be sent again.
+	const voiceUploadAbortRef = useRef<AbortController | null>(null)
+	// The latest call state for the recording guard, read by the session without a render.
+	const voiceLatestRef = useRef<{ call: string; incoming: boolean }>({ call: 'idle', incoming: false })
 	const [voiceDurationMs, setVoiceDurationMs] = useState(0)
 	const [voiceRecordedBytes, setVoiceRecordedBytes] = useState(0)
 	const [voiceLevelSamples, setVoiceLevelSamples] = useState<number[]>([])
@@ -7431,6 +7447,35 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		return !!toAddress && !!hasRoute && (text.trim().length > 0 || !!voiceDraftBlob || fileJobs.some(job => job.status === 'ready'))
 	}, [toAddress, hasRoute, text, voiceDraftBlob, fileJobs])
 
+	const voiceMode = voiceComposerMode({
+		recording: isRecordingVoice,
+		stopping: voiceStopping,
+		voiceDraft: Boolean(voiceDraftBlob),
+		canSendAll: canSend || (hasRoute && text.trim().length > 0),
+	})
+
+	/** the composer button acts in the mode it was pressed in (voiceComposerAction.ts); a stop never becomes a send */
+	const handleVoiceComposerClick = (rendered: VoiceComposerMode): void => {
+		const pressed = voicePressedModeRef.current
+		voicePressedModeRef.current = null
+		if (!clickMatchesPress(pressed, rendered)) return
+		if (rendered === 'stop') {
+			voiceGate.arm()
+			void finishVoiceRecording()
+			return
+		}
+		if (rendered === 'sendVoice') {
+			if (!voiceGate.admit()) return
+			void sendVoiceDraft()
+			return
+		}
+		if (rendered === 'sendAll') {
+			void sendAll()
+			return
+		}
+		void startVoiceRecording()
+	}
+
 	const runningRef = useRef(false)
 
 	// The live draft of this page: the account, the peer, and whether the page is still here and unlocked.
@@ -7481,7 +7526,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		// A shell PDF or video is uploaded by the shell (chat.fileUpload.v1), a picture by the shell (chat.imageUpload.v1).
 		// The page never signs these inside the shell; the capability is read after the guard binds the session.
 		const shellKind = shellSingle ? shellFileKindOf(incoming[0]) : null
-		const imageGuard = shellSingle && (incoming[0].type.startsWith('image/') || shellKind !== null)
+		// A single audio file goes to the shell as kind "voice" (chat.voiceUpload.v1); its message stays an ordinary file message.
+		const shellAudio = shellSingle && incoming[0].type.startsWith('audio/')
+		const imageGuard = shellSingle && (incoming[0].type.startsWith('image/') || shellKind !== null || shellAudio)
 			? beginImageUpload(draftWallet, () => String(CoNET_Data?.profiles?.[0]?.keyID ?? ''), controller)
 			: null
 		if (imageGuard) imageJobs.current.add(controller)
@@ -7616,10 +7663,15 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				if (imageGuard && !imageGuard.valid()) return
 				if (imageGuard) {
 					if (!shellHello) throw new Error('upload_failed')
-					if (shellKind) {
-						// chat.fileUpload.v1: the kind comes from the plaintext type; the page reads no signing key.
-						const fileKind = files.length === 1 && !isFolderSelection && encrypted.manifest.count === 1 ? shellFileKindOf(files[0]) : null
-						if (!fileKind || !shellHello.capabilities.includes('chat.fileUpload.v1')) throw new Error('upload_failed')
+					if (shellKind || shellAudio) {
+						// chat.fileUpload.v1: the kind comes from the plaintext type (audio is "voice", which the shell must also announce);
+						// the page reads no signing key.
+						const fileKind = shellAudio
+							? 'voice'
+							: files.length === 1 && !isFolderSelection && encrypted.manifest.count === 1 ? shellFileKindOf(files[0]) : null
+						const capable = shellHello.capabilities.includes('chat.fileUpload.v1')
+							&& (fileKind !== 'voice' || shellHello.capabilities.includes('chat.voiceUpload.v1'))
+						if (!fileKind || !capable) throw new Error('upload_failed')
 						fragmentHash = await uploadShellFile(draftWallet, draftPeer, fileKind, encrypted.dataUrl, imageGuard.valid, controller.signal, progressUpdate)
 					} else {
 						if (!shellHello.capabilities.includes('chat.imageUpload.v1')) throw new Error('upload_failed')
@@ -7627,8 +7679,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 						fragmentHash = await uploadShellImage(draftWallet, draftPeer, encrypted.dataUrl, imageGuard.valid, controller.signal, progressUpdate)
 					}
 				} else {
+					// A shell never signs with the page key: a shell file that is not a picture, PDF, video or audio file fails here.
+					if (shellAtStart) throw new Error('upload_failed')
 					const fileKey = getSigningPrivateKeyArmor(profiles[0])
-					if (!fileKey) throw new Error('signing key unavailable')
+					if (!fileKey) throw new Error('upload_failed')
 					fragmentHash = await uploadEncryptedChatFileDataUrl(fileKey, encrypted.dataUrl, progressUpdate, controller.signal)
 				}
 				if (imageGuard && !imageGuard.valid()) return
@@ -7640,7 +7694,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				if (error instanceof DOMException && error.name === 'AbortError') {
 					setFileJobs(previous => previous.filter(item => item.id !== id))
 				} else {
-					setFileJobs(previous => previous.map(item => item.id === id ? { ...item, status: 'failed', error: imageGuard ? shellMediaFailureText(error) : readFailureText(error, directory) } : item))
+					const failedText = imageGuard
+						? shellMediaFailureText(error)
+						: (error instanceof Error && error.message === 'upload_failed' ? tu('upload_failed') : readFailureText(error, directory))
+					setFileJobs(previous => previous.map(item => item.id === id ? { ...item, status: 'failed', error: failedText } : item))
 				}
 			}
 		} finally {
@@ -7878,82 +7935,169 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}, 250)
 	}, [stopVoiceDurationTimer])
 
+	// Unmount ends a recording through its session (the last chunk is kept under the account it started in) and aborts a shell upload.
 	useEffect(() => () => {
 		stopVoiceDurationTimer()
-		stopVoiceLevelMeter()
-		try { recorderRef.current?.stop() } catch { /* already stopped */ }
-	}, [stopVoiceDurationTimer, stopVoiceLevelMeter])
+		void voiceSessionRef.current?.stop('unmount')
+		voiceUploadAbortRef.current?.abort()
+	}, [stopVoiceDurationTimer])
+
+	// The page's view of the call state, read by the recording guard inside a session (no render needed).
+	voiceLatestRef.current = { call: voiceCallState, incoming: Boolean(incomingVoiceOffer) }
+
+	/** a recording may not start (or continue) while the account is locked, a call is up or ringing, or the page is in background */
+	const voiceBlockedReason = useCallback((): string | null => {
+		if (getChatAccessState().locked) return 'locked'
+		const latest = voiceLatestRef.current
+		if (latest.call === 'outgoing' || latest.incoming || voiceCallLiveRef.current || voiceCallStartingRef.current) return 'call'
+		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 'background'
+		if (getCashTreesAppLifecyclePhase() === 'background') return 'background'
+		return null
+	}, [])
+
+	/** the level meter of a recording: it shares the page's analyser refs; stopping it releases them */
+	const startVoiceMeter = useCallback((stream: MediaStream): { stop: () => void } | null => {
+		const AudioContextCtor =
+			window.AudioContext ||
+			(window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+		if (!AudioContextCtor) return null
+		const audioContext = new AudioContextCtor()
+		const source = audioContext.createMediaStreamSource(stream)
+		const analyser = audioContext.createAnalyser()
+		analyser.fftSize = 256
+		source.connect(analyser)
+		voiceAudioContextRef.current = audioContext
+		voiceAnalyserRef.current = analyser
+		voiceLevelRafRef.current = window.requestAnimationFrame(sampleVoiceLevel)
+		return { stop: stopVoiceLevelMeter }
+	}, [sampleVoiceLevel, stopVoiceLevelMeter])
+
+	/** the session ended for any reason: the page shows no recording */
+	const endVoiceUi = useCallback(() => {
+		voiceSessionRef.current = null
+		stopVoiceDurationTimer()
+		setIsRecordingVoice(false)
+	}, [stopVoiceDurationTimer])
+
+	/** a finished recording is kept under the account and conversation it started in; a kept draft makes the silent window */
+	const keepVoiceRecording = useCallback((owner: RecordingOwner, input: { recording: Blob; durationMs: number }): boolean => {
+		const kept = holdRecording(owner.wallet, owner.peer, input)
+		if (kept) voiceGate.arm()
+		return kept
+	}, [voiceGate])
 
 	const startVoiceRecording = useCallback(async () => {
-		if (!hasRoute || isRecordingVoice || voiceSending) return
+		if (!hasRoute || isRecordingVoice || voiceSending || voiceStartLockRef.current || voiceSessionRef.current) return
+		if (heldVoice(draftWallet, draftPeer)) return
 		setVoiceError(null)
 		if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
 			setVoiceError('Voice recording is not supported by this browser.')
 			return
 		}
-		try {
-			const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-			const mimeType = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm']
-				.find(type => MediaRecorder.isTypeSupported(type)) || ''
-			const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
-			recordingChunksRef.current = []
-			setVoiceLevelSamples([])
-			recorder.ondataavailable = event => {
-				if (event.data.size > 0) {
-					recordingChunksRef.current.push(event.data)
-					setVoiceRecordedBytes(prev => prev + event.data.size)
-				}
-			}
-			recorder.onerror = () => setVoiceError('Voice recording failed. Please try again.')
-			recorderRef.current = recorder
-			recordingStartedAtRef.current = Date.now()
-			setVoiceDurationMs(0)
-			setVoiceRecordedBytes(0)
-			setIsRecordingVoice(true)
-			const AudioContextCtor =
-				window.AudioContext ||
-				(window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-			if (AudioContextCtor) {
-				const audioContext = new AudioContextCtor()
-				const source = audioContext.createMediaStreamSource(stream)
-				const analyser = audioContext.createAnalyser()
-				analyser.fftSize = 256
-				source.connect(analyser)
-				voiceAudioContextRef.current = audioContext
-				voiceAnalyserRef.current = analyser
-				voiceLevelRafRef.current = window.requestAnimationFrame(sampleVoiceLevel)
-			}
-			recorder.start(250)
-			scheduleVoiceDurationTimer()
-		} catch {
-			setVoiceError('Microphone access was denied or unavailable.')
-		}
-	}, [hasRoute, isRecordingVoice, sampleVoiceLevel, scheduleVoiceDurationTimer, voiceSending])
-
-	const finishVoiceRecording = useCallback(async () => {
-		const recorder = recorderRef.current
-		if (!recorder || recorder.state === 'inactive') return
-		stopVoiceDurationTimer()
-		stopVoiceLevelMeter()
-		const durationMs = Math.max(1, Date.now() - recordingStartedAtRef.current)
-		setVoiceDurationMs(durationMs)
-		setIsRecordingVoice(false)
-		await new Promise<void>(resolve => {
-			recorder.onstop = () => resolve()
-			recorder.stop()
+		// the in-flight lock is a ref: a second click before the stream arrives takes no second stream
+		voiceStartLockRef.current = true
+		const session = beginRecordingSession({
+			owner: { wallet: draftWallet, peer: draftPeer },
+			getStream: () => navigator.mediaDevices.getUserMedia({ audio: true }) as unknown as Promise<StreamLike>,
+			createRecorder: (stream) => {
+				const mimeType = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm']
+					.find(type => MediaRecorder.isTypeSupported(type)) || ''
+				const recorder = mimeType
+					? new MediaRecorder(stream as unknown as MediaStream, { mimeType })
+					: new MediaRecorder(stream as unknown as MediaStream)
+				return recorder as unknown as RecorderLike
+			},
+			startMeter: (stream) => startVoiceMeter(stream as unknown as MediaStream),
+			blockedReason: voiceBlockedReason,
+			keep: keepVoiceRecording,
+			now: () => Date.now(),
+			onEnded: () => endVoiceUi(),
+			onBytes: (bytes) => setVoiceRecordedBytes(prev => prev + bytes),
+			onRecorderError: () => setVoiceError('Voice recording failed. Please try again.'),
 		})
-		recorder.stream.getTracks().forEach(track => track.stop())
-		recorderRef.current = null
-		const blob = new Blob(recordingChunksRef.current, { type: recorder.mimeType || 'audio/webm' })
-		recordingChunksRef.current = []
-		if (!blob.size) {
+		voiceSessionRef.current = session
+		const result = await session.started
+		voiceStartLockRef.current = false
+		if (!result.ok) {
+			if (voiceSessionRef.current === session) voiceSessionRef.current = null
+			// a call or ringing refuses the recording with the existing text; other ends (lock, background, a stop while the stream came) are silent
+			if (result.reason === 'call' || result.reason === 'start_failed') {
+				setVoiceError('Microphone access was denied or unavailable.')
+			}
+			return
+		}
+		if (!session.active()) return
+		recordingStartedAtRef.current = Date.now()
+		setVoiceDurationMs(0)
+		setVoiceRecordedBytes(0)
+		setVoiceLevelSamples([])
+		setIsRecordingVoice(true)
+		scheduleVoiceDurationTimer()
+	}, [draftPeer, draftWallet, endVoiceUi, hasRoute, isRecordingVoice, keepVoiceRecording, scheduleVoiceDurationTimer, startVoiceMeter, voiceBlockedReason, voiceSending])
+
+	/** the one stop: the panel's Stop and the composer's button both come here; a second stop while one is running does nothing */
+	const finishVoiceRecording = useCallback(async () => {
+		const session = voiceSessionRef.current
+		if (!session || voiceStoppingRef.current || !session.active()) return
+		voiceStoppingRef.current = true
+		setVoiceStopping(true)
+		stopVoiceDurationTimer()
+		setIsRecordingVoice(false)
+		voiceGate.arm()
+		const result = await session.stop('stopped')
+		voiceStoppingRef.current = false
+		setVoiceStopping(false)
+		if (result.empty) {
 			setVoiceError('No audio was recorded. Please try again.')
 			return
 		}
-		holdRecording(draftWallet, draftPeer, { recording: blob, durationMs })
-		setVoiceRecordedBytes(blob.size)
+		if (!result.kept) {
+			setVoiceError(tu('chat.send.not_saved'))
+			return
+		}
+		setVoiceRecordedBytes(result.bytes)
 		setVoiceError(null)
-	}, [stopVoiceDurationTimer, stopVoiceLevelMeter, draftWallet, draftPeer])
+	}, [stopVoiceDurationTimer, voiceGate])
+
+	// Any end of a recording is one path: the session stops its recorder, waits for the last chunk and releases every track.
+	// The native call-live event (live true) and the incoming offer end it at once, from the event itself.
+	useEffect(() => {
+		const endNow = (reason: string): void => {
+			const session = voiceSessionRef.current
+			if (session) void session.stop(reason)
+		}
+		const onVisibility = (): void => {
+			if (document.visibilityState === 'hidden') endNow('background')
+		}
+		const onNative = (event: Event): void => {
+			const detail = (event as CustomEvent<{ action?: string; phase?: string; live?: unknown }>).detail
+			if (nativeCallLiveFromEvent(detail) === true) {
+				endNow('native_call')
+				return
+			}
+			if (detail?.action === 'appLifecycle' && String(detail.phase || '').toLowerCase() === 'background') endNow('background')
+		}
+		const onIncoming = (): void => endNow('incoming')
+		const unsubscribeAccess = subscribeChatAccess(() => {
+			if (getChatAccessState().locked) endNow('locked')
+		})
+		document.addEventListener('visibilitychange', onVisibility)
+		window.addEventListener('cashtreesios', onNative)
+		window.addEventListener('cashtreesandroid', onNative)
+		window.addEventListener(INCOMING_VOICE_OFFER_AVAILABLE, onIncoming)
+		return () => {
+			document.removeEventListener('visibilitychange', onVisibility)
+			window.removeEventListener('cashtreesios', onNative)
+			window.removeEventListener('cashtreesandroid', onNative)
+			window.removeEventListener(INCOMING_VOICE_OFFER_AVAILABLE, onIncoming)
+			unsubscribeAccess()
+		}
+	}, [])
+
+	// A session belongs to one account and conversation: changing either ends it into the draft of its start.
+	useEffect(() => () => {
+		void voiceSessionRef.current?.stop('session_changed')
+	}, [draftWallet, draftPeer])
 
 	const cancelVoiceDraft = useCallback(() => {
 		// the user discards the recording: nothing is unsent any more on its account. While it is being sent nothing happens.
@@ -7964,54 +8108,86 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}, [draftWallet, draftPeer])
 
 	const sendVoiceDraft = useCallback(async () => {
-		// The key is chosen at the click: shell session, then the in-memory account, then the page copy. Each must derive
-		// the draft's wallet, and a locked chat gives none. With no key the draft stays and nothing enters the sending state.
-		const key = pickVoiceSigningArmor({
-			wallet: draftWallet,
-			locked: getChatAccessState().locked,
-			shellKey: shellSessionPrivateKeyFor,
-			memoryProfile: CoNET_Data?.profiles?.[0],
-			pageProfile: profiles?.[0],
-			eoaOf: accountEoaFor,
-		})
-		if (!key) {
-			setVoiceError(tu('no_signing_key_available'))
-			return
+		// In a shell the voice draft is uploaded by the shell (chat.fileUpload.v1, kind "voice") and signed inside the SDK:
+		// the page reads no key there, even when it holds one. In a browser the key is chosen at the click; without one the
+		// draft stays and nothing enters the sending state.
+		const shell = isShellContext()
+		let key = ''
+		if (!shell) {
+			key = pickVoiceSigningArmor({
+				wallet: draftWallet,
+				locked: getChatAccessState().locked,
+				shellKey: shellSessionPrivateKeyFor,
+				memoryProfile: CoNET_Data?.profiles?.[0],
+				pageProfile: profiles?.[0],
+				eoaOf: accountEoaFor,
+			})
+			if (!key) {
+				setVoiceError(VOICE_SEND_FAILED_TEXT)
+				return
+			}
 		}
 		setVoiceError(null)
+		// the account, the lock and the session are bound at the click (beginImageUpload), and an abort ends the shell upload
+		const controller = new AbortController()
+		const guard = shell
+			? beginImageUpload(draftWallet, () => String(CoNET_Data?.profiles?.[0]?.keyID ?? ''), controller)
+			: null
+		voiceUploadAbortRef.current = controller
+		const endedCode = (): string => (getChatAccessState().locked ? 'locked' : 'session_changed')
+		const upload = async (sealed: { dataUrl: string }): Promise<string> => {
+			if (!guard) return uploadEncryptedVoiceDataUrl(key, sealed.dataUrl)
+			if (!guard.valid()) throw new Error(endedCode())
+			const hello = await waitShellHello(controller.signal)
+			if (!guard.valid()) throw new Error(endedCode())
+			if (!hello) throw new Error('not_ready')
+			if (!hello.capabilities.includes('chat.fileUpload.v1') || !hello.capabilities.includes('chat.voiceUpload.v1')) {
+				throw new Error('unsupported')
+			}
+			return uploadShellFile(draftWallet, draftPeer, 'voice', sealed.dataUrl, guard.valid, controller.signal, () => undefined)
+		}
 		// counted as unsent from the click until accepted or discarded; the recording stays in the holder until then
-		const result = await sendHeldVoice<Awaited<ReturnType<typeof encryptVoiceBlob>>, ChatMessage>(draftWallet, draftPeer, {
-			newSendId: () => crypto.randomUUID(),
-			now: () => Date.now(),
-			seal: (recording, durationMs) => encryptVoiceBlob(recording, durationMs),
-			upload: (sealed) => uploadEncryptedVoiceDataUrl(key, sealed.dataUrl),
-			job: ({ sendId, createdAt: now, sealed, fragmentHash }) => {
-				const payload: ChatMessage = {
-					id: `tmp_${now}_${Math.random().toString(16).slice(2)}`,
-					sendId,
-					from: 'me',
-					text: '',
-					createdAt: now,
-					status: 'sending',
-					voiceMessage: { ...sealed.manifest, fragmentHash },
-				}
-				const wirePayload = {
-					sendId,
-					from: 'me' as const,
-					text: '',
-					createdAt: now,
-					voiceMessage: payload.voiceMessage,
-				}
-				return { jobId: `voice:${sendId}`, sendId, createdAt: now, wire: JSON.stringify(wirePayload), message: payload }
-			},
-			// the conversation of the click: encryption and upload take time, and the page may show another one by the end
-			context: () => mediaSendContext(() => {
-				setVoiceDurationMs(0)
-				setVoiceRecordedBytes(0)
-			}),
-		})
+		let result: Awaited<ReturnType<typeof sendHeldVoice<Awaited<ReturnType<typeof encryptVoiceBlob>>, ChatMessage>>>
+		try {
+			result = await sendHeldVoice<Awaited<ReturnType<typeof encryptVoiceBlob>>, ChatMessage>(draftWallet, draftPeer, {
+				newSendId: () => crypto.randomUUID(),
+				now: () => Date.now(),
+				seal: (recording, durationMs) => encryptVoiceBlob(recording, durationMs),
+				upload,
+				job: ({ sendId, createdAt: now, sealed, fragmentHash }) => {
+					const payload: ChatMessage = {
+						id: `tmp_${now}_${Math.random().toString(16).slice(2)}`,
+						sendId,
+						from: 'me',
+						text: '',
+						createdAt: now,
+						status: 'sending',
+						voiceMessage: { ...sealed.manifest, fragmentHash },
+					}
+					const wirePayload = {
+						sendId,
+						from: 'me' as const,
+						text: '',
+						createdAt: now,
+						voiceMessage: payload.voiceMessage,
+					}
+					return { jobId: `voice:${sendId}`, sendId, createdAt: now, wire: JSON.stringify(wirePayload), message: payload }
+				},
+				// the conversation of the click: encryption and upload take time, and the page may show another one by the end
+				context: () => mediaSendContext(() => {
+					setVoiceDurationMs(0)
+					setVoiceRecordedBytes(0)
+				}),
+			})
+		} finally {
+			guard?.dispose()
+			if (voiceUploadAbortRef.current === controller) voiceUploadAbortRef.current = null
+		}
 		if (result.kind === 'not_saved') setVoiceError(tu('chat.send.not_saved'))
-		else if (result.kind === 'failed') setVoiceError(result.error instanceof Error ? result.error.message : 'Voice message could not be sent.')
+		else if (result.kind === 'failed') {
+			const text = voiceSendFailureText(result.error, shell)
+			setVoiceError(text)
+		}
 	}, [allNodes, chatData, privateKey, profiles, draftWallet, draftPeer])
 
 	const reflashdata = async () => {
@@ -11392,24 +11568,18 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 									<button
 									type="button"
 									tabIndex={-1}
-									onClick={() => {
-										if (voiceDraftBlob) {
-											void sendVoiceDraft()
-										} else if (canSend || (hasRoute && (inputRef.current?.value ?? text).trim())) {
-										void sendAll()
-										} else if (isRecordingVoice) {
-											void finishVoiceRecording()
-										} else {
-											void startVoiceRecording()
-										}
-									}}
-									disabled={voiceSending || !chatCryptoActionsOn}
+									key={voiceMode}
+									onClick={() => handleVoiceComposerClick(voiceMode)}
+									disabled={voiceSending || !chatCryptoActionsOn || voiceStopping}
 									onPointerDown={e => {
 										// Keep focus until send() snapshots DOM value + remounts; avoids IME commit-on-blur refill.
+										voicePressedModeRef.current = voiceMode
 										if (voiceDraftBlob || canSend || (hasRoute && (inputRef.current?.value ?? "").trim())) {
 											e.preventDefault()
 										}
 									}}
+									onPointerLeave={() => { voicePressedModeRef.current = null }}
+									onPointerCancel={() => { voicePressedModeRef.current = null }}
 									className={[
 										"absolute right-2 bottom-2",
 										"h-8 w-8 rounded-full",
@@ -11425,7 +11595,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 											? ["bg-rose-500", "ring-1 ring-rose-600"].join(" ")
 											: ["bg-transparent", "ring-1 ring-slate-300/70"].join(" ")
 									].join(" ")}
-									aria-label={voiceDraftBlob || canSend ? tu('send') : isRecordingVoice ? "Stop voice recording" : "Record voice message"}
+									aria-label={voiceMode === 'stop' ? "Stop voice recording" : voiceMode === 'record' ? "Record voice message" : tu('send')}
 									>
 									{canSend ? (
 										<ArrowUp className="h-4 w-4 text-white/70" strokeWidth={2.8} />

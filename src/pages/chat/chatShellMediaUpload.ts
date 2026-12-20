@@ -23,6 +23,15 @@ const EXTENSION_TYPES: ReadonlyMap<string, string> = new Map([
 	['m4v', 'video/mp4'],
 	['mov', 'video/quicktime'],
 	['pdf', 'application/pdf'],
+	['m4a', 'audio/mp4'],
+	['mp3', 'audio/mpeg'],
+	['aac', 'audio/aac'],
+	['wav', 'audio/wav'],
+	['ogg', 'audio/ogg'],
+	['opus', 'audio/opus'],
+	['flac', 'audio/flac'],
+	['amr', 'audio/amr'],
+	['caf', 'audio/x-caf'],
 ])
 
 const ascii = (head: Uint8Array, start: number, end: number): string => {
@@ -45,6 +54,7 @@ export function mediaTypeFromHeader(head: Uint8Array): string | null {
 		if (HEIC_BRANDS.has(brand)) return 'image/heic'
 		if (HEIF_BRANDS.has(brand)) return 'image/heif'
 		if (brand === 'qt  ') return 'video/quicktime'
+		if (brand === 'M4A ') return 'audio/mp4'
 		if (MP4_BRANDS.has(brand)) return 'video/mp4'
 	}
 	return null
@@ -57,10 +67,13 @@ export function mediaTypeFromName(name: string): string | null {
 	return EXTENSION_TYPES.get(name.slice(dot + 1).toLowerCase()) ?? null
 }
 
-/** A picture, a video or a PDF with its own declared type. Only other types (empty, octet-stream, unrecognised) are confirmed. */
+/** A picture, a video, an audio file or a PDF with its own declared type. Only other types (empty, octet-stream, unrecognised) are confirmed. */
 function isClaimedMediaType(type: string): boolean {
-	return type.startsWith('image/') || type.startsWith('video/') || type === 'application/pdf'
+	return type.startsWith('image/') || type.startsWith('video/') || type.startsWith('audio/') || type === 'application/pdf'
 }
+
+/** A declared audio type, or a name whose extension is an audio type: decided before the header, so a header brand cannot rewrite it. */
+const isAudioName = (name: string): boolean => (mediaTypeFromName(name) ?? '').startsWith('audio/')
 
 /**
  * The file with its type confirmed: a missing, generic or unrecognised type is set from the header first, then from the
@@ -77,7 +90,8 @@ async function sniffShellFile(file: File): Promise<File> {
 		// an unreadable file keeps its type; the read step reports the failure
 		return file
 	}
-	const type = mediaTypeFromHeader(head) ?? mediaTypeFromName(file.name)
+	// an audio extension is decided first (an mp4 brand is also the header of an .m4a); other names keep the header first
+	const type = isAudioName(file.name) ? mediaTypeFromName(file.name) : (mediaTypeFromHeader(head) ?? mediaTypeFromName(file.name))
 	if (!type || type === file.type) return file
 	return new File([file], file.name, { type, lastModified: file.lastModified })
 }
@@ -88,10 +102,14 @@ export async function sniffShellFiles(files: File[]): Promise<File[]> {
 	return out
 }
 
-/** A multi-file shell pick made only of pictures, videos and PDFs is taken one job per file, in order. Any other pick keeps the single-job path. */
+/**
+ * A multi-file shell pick (not a folder) with at least one supported item (picture, video, PDF or audio) is taken one job
+ * per file, in order: the supported files upload, an unsupported file fails alone, and one file's failure does not stop
+ * the others. A pick with no supported item keeps the single-job path (one job, which fails).
+ */
 export function splitsIntoSingleJobs(files: File[], directory: boolean): boolean {
 	return !directory && files.length > 1
-		&& files.every(file => isClaimedMediaType(file.type) && !file.webkitRelativePath?.includes('/'))
+		&& files.some(file => isClaimedMediaType(file.type) && !file.webkitRelativePath?.includes('/'))
 }
 
 /**
