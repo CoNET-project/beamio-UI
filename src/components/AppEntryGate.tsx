@@ -118,7 +118,7 @@ import {
 import { pageRecordHasPasscode, passcodeSessionUnlockedFor, sessionAccountOf } from '@/services/passcode/walletVault'
 import { registerShellImportRestoreEntry } from '@/services/restoreRetryEntry'
 import { clearShellSignedOut, isShellSignedOut } from '@/services/shellSignedOutMarker'
-import { decideNoKeyResend, noKeyResendOnce, type ResendFacts } from '@/services/noKeyResend'
+import { decideNoKeyResend, noKeyResendOnce, pageAccountStable, syncInFlight, type ResendFacts } from '@/services/noKeyResend'
 import { readNativeIdentityPublic } from '@/services/nativeIdentityPublic'
 import { rereadNativeAccountState } from '@/services/shellMnemonicSync'
 import { canonicalPhrase } from '@/services/mnemonicCanonical'
@@ -788,6 +788,10 @@ export default function AppEntryGate() {
 	 */
 	const tryNoKeyResend = async (data: unknown, eoa: string): Promise<boolean> => {
 		const current = eoa.toLowerCase()
+		// F1: the page's current account and its generation, read before the reads and again after them (the same source each time)
+		const account0 = acceptedEoaRef.current
+		const gen0 = entryGenRef.current
+		const lockedBefore = vaultLockedRef.current
 		const field = pageMnemonicField(data)
 		const hasPasscode = pageRecordHasPasscode(data)
 		const envelope = field.kind === 'envelope' ? field.envelope : null
@@ -812,9 +816,11 @@ export default function AppEntryGate() {
 			secretReady,
 			accountMatches,
 			signedOut: isShellSignedOut(),
-			locked: false,
-			unchangedAfterReads: after.kind === 'refused' && after.code === NO_KEY_ERROR,
-			inFlight: false,
+			// F3: the lock state of the page (the same ref the lock screen drives), at the start and at the decision
+			locked: lockedBefore || vaultLockedRef.current,
+			unchangedAfterReads: pageAccountStable({ current, before: account0, after: acceptedEoaRef.current, genBefore: gen0, genAfter: entryGenRef.current }),
+			// F2: a sync already in flight on the shell channel (every shellMnemonicSync send publishes its state here)
+			inFlight: syncInFlight(getShellSyncState()),
 		}
 		if (decideNoKeyResend(facts) !== 'send') return false
 		if (!noKeyResendOnce.take(current)) return false
@@ -833,7 +839,6 @@ export default function AppEntryGate() {
 			if (nativeAccount.kind === 'refused' && nativeAccount.code === NO_KEY_ERROR) {
 				const entry = decideNoKeyEntry(await readNoKeyFacts(), read.status === 'loaded' ? 'present' : read.status === 'empty' ? 'empty' : 'unknown')
 				publishNativePwaLog('warn', `[AppEntryGate] walletEoaAddress no_key: ${entry}; the page copy is kept, nothing is written`)
-				if (entry === 'native_key_missing' && read.status === 'loaded' && (await tryNoKeyResend(read.data, eoa))) return 'retry'
 				if (entry === 'native_key_missing') return 'native_key_missing'
 				return entry === 'onboarding' ? 'none' : 'retry'
 			}
@@ -2881,7 +2886,18 @@ export default function AppEntryGate() {
 		}) : null
 		const removeNoKeyWatcher = nativeShell ? installNativeNoKeyWatcher(() => {
 			// Race (3.3): the import route only after the gate has decided and found no page account.
-			if (!noKeyCtl.onNativeNoKey()) return
+			if (!noKeyCtl.onNativeNoKey()) {
+				// H27 (approved): a page account is present and the native side says no_key: one silent resend of the copy (tryNoKeyResend decides).
+				void (async () => {
+					const account = acceptedEoaRef.current
+					if (!account) return
+					const stored = await checkStorageWithTransientRetry().catch(() => null)
+					if (!stored || stored.status !== 'loaded') return
+					const sent = await tryNoKeyResend(stored.data, account)
+					publishNativePwaLog('info', `[AppEntryGate] native no_key with a page account: resend ${sent ? 'confirmed' : 'not sent or not confirmed'}`)
+				})()
+				return
+			}
 			// Per spec r2.4 item 42(2): both sides confirmed no mnemonic. The existing onboarding holds the two recovery entries; no import route.
 			void openOnboardingConfirmed('native no_key event')
 		}) : null

@@ -1,6 +1,7 @@
 /**
- * H27 wiring, checked on the source: the page-copy restore path runs the one silent resend only in the page-copy branch, after the
- * decision says native_key_missing, and the resend goes through the shell sync (not the dedupe sets of the page) and is consumed once.
+ * H27 wiring, checked on the source: the one silent resend runs from the live native no_key watcher (the gate has decided on a page account);
+ * F1 reads the page account and its generation before and after the reads; F2 reads the shell sync state; F3 reads the page lock.
+ * restorePageCopy has no caller in the gate, so it is not the trigger.
  */
 import { readFileSync } from 'fs'
 import { join } from 'path'
@@ -9,24 +10,34 @@ const SRC = join(__dirname, '..')
 const text = (f: string) => readFileSync(join(SRC, f), 'utf8')
 
 describe('no_key resend wiring (H27)', () => {
-	it('the page-copy branch calls the resend only for native_key_missing with a loaded copy', () => {
+	it('the live native no_key watcher calls the resend when the gate has decided on a page account', () => {
 		const s = text('components/AppEntryGate.tsx')
-		expect(s).toContain("if (entry === 'native_key_missing' && read.status === 'loaded' && (await tryNoKeyResend(read.data, eoa))) return 'retry'")
-		expect(s).toContain('decideNoKeyResend(facts) !== \'send\'')
-		expect(s).toContain('noKeyResendOnce.take(current)')
+		const i = s.indexOf('installNativeNoKeyWatcher(() => {')
+		expect(i).toBeGreaterThan(0)
+		const body = s.slice(i, i + 1200)
+		expect(body).toContain('if (!noKeyCtl.onNativeNoKey())')
+		expect(body).toContain('await tryNoKeyResend(stored.data, account)')
 	})
 
-	it('the resend reads the native side again (rereadNativeAccountState and identityPublic) before it sends', () => {
+	it('the resend checks the page account before and after the reads (F1), the lock (F3) and the in-flight state (F2)', () => {
 		const s = text('components/AppEntryGate.tsx')
-		expect(s).toContain('const reread = await rereadNativeAccountState()')
-		expect(s).toContain('const identity = await readNativeIdentityPublic()')
-		// the resend body never uses the preread command (its comment says why); other parts of the file may
-		const body = s.slice(s.indexOf('const tryNoKeyResend'), s.indexOf("return out.kind === 'synced'"))
-		expect(body.length).toBeGreaterThan(200)
-		expect(body).not.toContain('nativeMnemonicPreread')
+		const i = s.indexOf('const tryNoKeyResend')
+		const body = s.slice(i, s.indexOf("publishNativePwaLog('info', `[AppEntryGate] no_key resend (once)", i))
+		expect(body).toContain('const account0 = acceptedEoaRef.current')
+		expect(body).toContain('pageAccountStable({ current, before: account0, after: acceptedEoaRef.current')
+		expect(body).toContain('locked: lockedBefore || vaultLockedRef.current')
+		expect(body).toContain('inFlight: syncInFlight(getShellSyncState())')
+		expect(body).toContain('decideNoKeyResend(facts) !== \'send\'')
+		expect(body).toContain('noKeyResendOnce.take(current)')
+		expect(body).not.toContain('nativeMnemonicPreread') // the resend never uses the preread command
 	})
 
-	it('decideNoKeyEntry keeps its decision (kPresent true stays recovery entry only; the tests for it are unchanged)', () => {
+	it('restorePageCopy is unchanged (no caller; the static test that counts its name stays as it was)', () => {
+		const s = text('components/AppEntryGate.tsx')
+		expect(s.match(/\brestorePageCopy\b/g)?.length).toBe(1)
+	})
+
+	it('decideNoKeyEntry keeps its decision (kPresent true stays recovery entry only)', () => {
 		const s = text('services/noKeyEntry.ts')
 		expect(s).toContain("if (facts.kPresent === true) return 'native_key_missing'")
 	})

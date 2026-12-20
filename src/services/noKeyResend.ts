@@ -51,3 +51,18 @@ export class NoKeyResendOnce {
 
 /** The gate of the app: one instance for the page. */
 export const noKeyResendOnce = new NoKeyResendOnce()
+
+/**
+ * F1: the page's account is the same before and after the reads, it is the account of the copy, and the entry generation did not change.
+ * The account and the generation come from the same source on both sides (the accepted entry of the gate).
+ */
+export function pageAccountStable(p: { current: string; before: string | null; after: string | null; genBefore: number; genAfter: number }): boolean {
+	const current = p.current.toLowerCase()
+	if (current === '') return false
+	return (p.before ?? '').toLowerCase() === current && (p.after ?? '').toLowerCase() === current && p.genBefore === p.genAfter
+}
+
+/** F2: a sync is in flight on the shell channel (shellSyncStatus: kind 'syncing' is published before every send). */
+export function syncInFlight(state: { kind: string }): boolean {
+	return state.kind === 'syncing'
+}
