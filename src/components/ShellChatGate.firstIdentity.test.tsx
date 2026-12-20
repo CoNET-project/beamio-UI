@@ -16,34 +16,19 @@ afterEach(() => act(() => {
 }))
 
 describe('ShellChatGate during the first identity setup (QA builds)', () => {
-	it('setting up: the notice, no button, no chat', () => {
-		render(<ShellChatGate><div data-testid="chat" /></ShellChatGate>)
-		expect(screen.getByTestId('chat')).toBeTruthy()
-		act(() => setFirstIdentitySetup('setting_up'))
-		expect(screen.getByTestId('first-identity-setting-up')).toBeTruthy()
-		expect(screen.queryByTestId('chat')).toBeNull()
-		expect(screen.queryAllByRole('button')).toHaveLength(0)
-		expect(screen.getByText('chat.identity_setting_up.title')).toBeTruthy()
-	})
-	it('failed: the failure notice, no button; idle again: the chat returns', () => {
-		render(<ShellChatGate><div data-testid="chat" /></ShellChatGate>)
-		act(() => setFirstIdentitySetup('failed'))
-		expect(screen.getByTestId('first-identity-failed')).toBeTruthy()
-		expect(screen.queryAllByRole('button')).toHaveLength(0)
-		act(() => setFirstIdentitySetup('idle'))
-		expect(screen.getByTestId('chat')).toBeTruthy()
-	})
+	// S4 (H27 c3): RETIRED. The setting-up and failed branches had no production caller (git grep: setFirstIdentitySetup is only defined);
+	// their replacement is ShellChatGate.deadBranches.static.test.ts (the branches are gone and the chat is not replaced).
 	it('a stale PGP temporary flag cannot create a page notice or retry action', () => {
 		act(() => setShellPgpTemporary(true))
 		render(<ShellChatGate><div data-testid="chat" /></ShellChatGate>)
 		expect(screen.getByTestId('chat')).toBeTruthy()
 		expect(screen.queryByRole('button', { name: 'native_not_ready_retry_action' })).toBeNull()
 	})
-	// adapted (ed5c11c8 expected the inline status bar; the full-page gate shows the retry-exhausted notice instead)
-	it('generic retry exhaustion shows the retry-exhausted notice, not a PGP retry-exhausted message', () => {
+	// S4 (H27 c3): rewritten (was: the retry-exhausted notice replaces the chat). The notice shows above the chat, and the chat stays mounted.
+	it('generic retry exhaustion shows the retry-exhausted notice above the chat, not a PGP retry-exhausted message', () => {
 		act(() => setShellRetryExhausted(true))
 		render(<ShellChatGate><div data-testid="chat" /></ShellChatGate>)
-		expect(screen.queryByTestId('chat')).toBeNull()
+		expect(screen.getByTestId('chat')).toBeTruthy()
 		expect(screen.getByText('chat.try_later.title')).toBeTruthy()
 		expect(screen.queryByText('pgp.temporary.stopped')).toBeNull()
 	})

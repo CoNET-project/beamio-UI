@@ -20,7 +20,9 @@ describe('Switch / Restore Wallet wiring (H27)', () => {
 	it('the gate clears the marker at the passcode unlocks, the restore close, a restore success and a new account', () => {
 		const s = text('components/AppEntryGate.tsx')
 		expect((s.match(/clearShellSignedOut\(\)/g) ?? []).length).toBeGreaterThanOrEqual(5)
-		expect(s).toContain('if (!hasPasscode) clearShellSignedOut()')
+		// S2 (c3): the no-passcode close clears the marker and runs one page sync (was: `if (!hasPasscode) clearShellSignedOut()`)
+		expect(s).toContain('if (hasPasscode) return')
+		expect(s).toContain('syncPageMnemonicToShell()')
 	})
 
 	it('the sign-out itself keeps its behaviour: the sign-out deletes no wallet (signOutLocal.ts)', () => {

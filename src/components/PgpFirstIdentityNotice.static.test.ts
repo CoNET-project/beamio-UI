@@ -21,10 +21,7 @@ describe('first identity entry', () => {
 		expect(src).not.toMatch(/pgp_restore_failed|chat\.restore_failed/)
 	})
 
-	it('the gate shows the first-identity entry', () => {
-		const src = read('components/ShellChatUnavailableNotice.tsx')
-		expect(src).toMatch(/if \(firstIdentity\) return <PgpFirstIdentityNotice \/>/)
-	})
+	// S4 (H27 c3): RETIRED (the gate shows the first-identity entry…): the branch it asserted is removed (dead, see ShellChatGate.deadBranches.static.test.ts).
 
 	it('the locale has the chat.* keys in both languages', () => {
 		for (const f of ['locale/en.json', 'locale/zh-CN.json']) {

@@ -10,11 +10,8 @@ import { tu } from '../locale/beamioLocale'
 import { getShellChatUiState, subscribeShellChatUiState } from '../services/shellChatUiState'
 import type { UiState } from '../services/shellChatState'
 import { getShellOfflineNotice, subscribeShellOfflineNotice } from '../services/shellOfflineNotice'
-import { getShellFirstIdentity, getShellIdentityPending, subscribeShellFirstIdentity, subscribeShellIdentityPending } from '../services/shellIdentitySource'
-import PgpFirstIdentityNotice from './PgpFirstIdentityNotice'
 import { ShellIdentityClosedNotice, ShellRetryExhaustedNotice, useIdentityClosedState, useShellRetryExhausted } from './ShellIdentityClosedNotice'
 import { requestShellRetryNow } from '../services/shellChatRetryCap'
-import { getFirstIdentitySetup, subscribeFirstIdentitySetup, type FirstIdentitySetup } from '../services/shellFirstIdentitySetup'
 import { useHelloWindowOpen, useVisibleReadPoll } from '../hooks/useHelloWait'
 import { getNativeIdentityCapability, requestNativeIdentityRetry, subscribeNativeIdentityCapability } from '../services/nativeIdentityProbeRetry'
 import HomeBridgeHandoffNotice from './Home/HomeBridgeHandoffNotice'
@@ -71,68 +68,6 @@ export function useShellOfflineNotice(): boolean {
 	return offline
 }
 
-export function useShellFirstIdentity(): boolean {
-	const [first, setFirst] = useState<boolean>(() => getShellFirstIdentity())
-	useEffect(() => subscribeShellFirstIdentity(setFirst), [])
-	return first
-}
-
-export function useFirstIdentitySetup(): FirstIdentitySetup {
-	return useSyncExternalStore(subscribeFirstIdentitySetup, getFirstIdentitySetup, getFirstIdentitySetup)
-}
-
-/** The SDK is setting up the first chat identity. No button: nothing is asked of the user. */
-export function FirstIdentitySettingUpNotice() {
-	return (
-		<div role="status" aria-busy="true" data-testid="first-identity-setting-up" className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[#071126] px-6 text-center text-white">
-			<div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/10 p-6 shadow-2xl backdrop-blur-xl">
-				<h1 className="text-xl font-semibold">{tu('chat.identity_setting_up.title')}</h1>
-				<p className="mt-2 text-sm leading-6 text-white/85">{tu('chat.identity_setting_up.body')}</p>
-			</div>
-		</div>
-	)
-}
-
-/** The first chat identity could not be set up (a final answer). No button, no retry, nothing is overwritten. */
-export function FirstIdentityFailedNotice() {
-	return (
-		<div role="status" data-testid="first-identity-failed" className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[#071126] px-6 text-center text-white">
-			<div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/10 p-6 shadow-2xl backdrop-blur-xl">
-				<p className="text-sm leading-6 text-white/85">{tu('chat.first_identity_failed.body')}</p>
-			</div>
-		</div>
-	)
-}
-
-export function useShellIdentityPending(): boolean {
-	const [pending, setPending] = useState<boolean>(() => getShellIdentityPending())
-	useEffect(() => subscribeShellIdentityPending(setPending), [])
-	return pending
-}
-
-/**no identity source after a restart. The page shows "retry later" and guesses nothing. */
-/** The chat identity is pending (first-identity rule): the copy says so; it is not an app-update notice. */
-export function ShellIdentityPendingNotice() {
-	return (
-		<div role="status" className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[#071126] px-6 text-center text-white">
-			<div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/10 p-6 shadow-2xl backdrop-blur-xl">
-				<h1 className="text-xl font-semibold">{tu('chat.identity_pending.title')}</h1>
-				<p className="mt-2 text-sm leading-6 text-white/85">{tu('chat.identity_pending.body')}</p>
-			</div>
-		</div>
-	)
-}
-
-export function ShellIdentityRetryNotice() {
-	return (
-		<div role="status" className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[#071126] px-6 text-center text-white">
-			<div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/10 p-6 shadow-2xl backdrop-blur-xl">
-				<h1 className="text-xl font-semibold">{tu('chat.restore_retry.body')}</h1>
-			</div>
-		</div>
-	)
-}
-
 /** Offline copy: the offline copy in the same retry position (same markup); shown at once, not counted as a retry. */
 export function ShellOfflineRetryNotice() {
 	return (
@@ -145,27 +80,28 @@ export function ShellOfflineRetryNotice() {
 }
 
 /**
- * Renders the chat in place of the notice unless the shell says otherwise. Order: a closed identity module, then
- * stopped automatic retries, then the unavailable state, then the identity and restore notices.
+ * S4 (H27 c3): the six in-page states. The chat mounts and the notice shows above it (with its own retry where it has one). The one
+ * full-page state kept is the home handoff (HomeBridgeHandoffNotice): the old native history must not render while the handoff is pending.
+ * Order of the in-page notices: a closed identity module, then stopped automatic retries, then the offline copy, then the unavailable state.
+ * Account mismatch and the native lock have no in-page notice yet (see the receipt: their state and copy are not approved).
  */
 export function ShellChatGate({ children }: { children: ReactNode }) {
 	const homeHandoff = useHomeHandoffView()
 	const state = useShellChatUiState()
-	const identityPending = useShellIdentityPending()
-	const firstIdentity = useShellFirstIdentity()
-	const setup = useFirstIdentitySetup()
 	const closed = useIdentityClosedState()
 	const retriesStopped = useShellRetryExhausted()
 	const offline = useShellOfflineNotice()
 	if (homeHandoff.kind === 'pending' || homeHandoff.kind === 'syncing' || homeHandoff.kind === 'failed' || homeHandoff.kind === 'awaiting_init') return <HomeBridgeHandoffNotice />
-	if (closed) return <ShellIdentityClosedNotice />
-	if (retriesStopped) return <ShellRetryExhaustedNotice />
-	if (offline) return <ShellOfflineRetryNotice />
-	if (state === 'chat_unavailable') return <ShellChatUnavailableNotice />
-	if (state === 'identity_pending') return <ShellIdentityPendingNotice />
-	if (identityPending) return <ShellIdentityRetryNotice />
-	if (setup === 'setting_up') return <FirstIdentitySettingUpNotice />
-	if (setup === 'failed') return <FirstIdentityFailedNotice />
-	if (firstIdentity) return <PgpFirstIdentityNotice />
-	return <>{children}</>
+	const inPage = closed ? <ShellIdentityClosedNotice />
+		: retriesStopped ? <ShellRetryExhaustedNotice />
+		: offline ? <ShellOfflineRetryNotice />
+		: state === 'chat_unavailable' ? <ShellChatUnavailableNotice />
+		: null
+	if (inPage === null) return <>{children}</>
+	return (
+		<>
+			<div data-testid="shell-chat-inpage-notice" className="shrink-0">{inPage}</div>
+			{children}
+		</>
+	)
 }

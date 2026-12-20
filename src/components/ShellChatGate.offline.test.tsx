@@ -16,12 +16,13 @@ afterEach(() => act(() => {
 
 // Offline copy: the offline copy shows at once in the existing retry position, replacing the chat; it is not a retry count.
 describe('ShellChatGate for offline case (no local data, offline)', () => {
-	it('shows the offline copy at once and hides the chat', () => {
+	// S4 (H27 c3): rewritten (was: the copy replaces the chat). The copy shows above the chat, and the chat stays mounted.
+	it('shows the offline copy at once, above the chat; the chat stays mounted and no button is added', () => {
 		render(<ShellChatGate><div data-testid="chat" /></ShellChatGate>)
 		expect(screen.getByTestId('chat')).toBeTruthy()
 		act(() => setShellOfflineNotice(true))
 		expect(screen.getByText('chat.offline_retry.body')).toBeTruthy()
-		expect(screen.queryByTestId('chat')).toBeNull()
+		expect(screen.getByTestId('chat')).toBeTruthy()
 		expect(screen.queryAllByRole('button')).toHaveLength(0)
 	})
 	it('clears back to the chat', () => {
