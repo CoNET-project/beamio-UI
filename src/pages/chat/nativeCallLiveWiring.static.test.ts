@@ -17,7 +17,7 @@ describe('chat native call live wiring', () => {
 		const guard = chat.indexOf('if (!detail?.action || (!detail.callId && !detail.sessionId)) return')
 		expect(live).toBeGreaterThan(0)
 		expect(guard).toBeGreaterThan(live)
-		expect(chat.slice(live, guard)).toMatch(/if \(liveNow !== null\) \{\s*setNativeCallLive\(liveNow\)\s*return\s*\}/)
+		expect(chat.slice(live, guard)).toMatch(/if \(liveNow !== null\) \{\s*nativeLiveRef\.current = liveNow\s*setNativeCallLive\(liveNow\)\s*return\s*\}/)
 	})
 
 	it('the query runs at cold start (the first ask) and on every return to the foreground, and only inside the shell', () => {
@@ -26,7 +26,7 @@ describe('chat native call live wiring', () => {
 		expect(block).toMatch(/if \(!isCashTreesNativeWebView\(\)\) return/)
 		expect(block).toMatch(/ask\(\)\s*const onVisible/)
 		expect(block).toMatch(/document\.addEventListener\('visibilitychange', onVisible\)/)
-		expect(block).toMatch(/void queryNativeCallLive\(\)\.then\(\(live\) => \{\s*if \(active\) setNativeCallLive\(live\)/)
+		expect(block).toMatch(/void queryNativeCallLive\(\)\.then\(\(live\) => \{\s*if \(active\) \{\s*nativeLiveRef\.current = live\s*setNativeCallLive\(live\)/)
 	})
 
 	it('the header gets the live flag, and the header passes it to the button view', () => {
