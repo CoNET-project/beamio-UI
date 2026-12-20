@@ -156,7 +156,7 @@ describe('round button, pointer order, native live, session change and double ta
 		const send = between('const sendVoiceDraft = useCallback(async () => {', 'const reflashdata = async () => {')
 		expect(send).toContain('const stillHere = voiceSessionKeyRef.current === sessionKey')
 		expect(send).toContain('if (stillHere) setVoiceError(text)')
-		expect(chat).toContain("voiceSessionKeyRef.current = `${draftWallet}|${draftPeer}`")
+		expect(chat).toMatch(/voiceSessionKeyRef\.current = `\$\{draftWallet\}\|\$\{draftPeer\}`/)
 	})
 })
 
