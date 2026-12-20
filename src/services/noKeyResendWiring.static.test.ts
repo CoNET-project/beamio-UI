@@ -27,6 +27,8 @@ describe('no_key resend wiring (H27)', () => {
 		expect(body).toContain('pageAccountStable({ current, before: account0, after: acceptedEoaRef.current')
 		expect(body).toContain('locked: lockedBefore || vaultLockedRef.current')
 		expect(body).toContain('inFlight: pwaSyncInFlight()')
+		// the native no_key fact is read from the walletEoaAddress answer made after the reads (not a constant)
+		expect(body).toContain("walletEoaNoKey: after.kind === 'refused' && after.code === NO_KEY_ERROR")
 		expect(body).toContain('decideNoKeyResend(facts) !== \'send\'')
 		expect(body).toContain('noKeyResendOnce.take(current)')
 		expect(body).not.toContain('nativeMnemonicPreread') // the resend never uses the preread command
