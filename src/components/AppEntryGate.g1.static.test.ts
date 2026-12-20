@@ -11,7 +11,14 @@ const controller = readFileSync(join(__dirname, 'appEntryNoKeyController.ts'), '
 
 describe('G1: the import route waits for the shell capability', () => {
 	it('the no_key watcher answers through the controller (no direct show)', () => {
-		expect(gate).toContain('if (!noKeyCtl.onNativeNoKey()) return')
+		// H27 rewrite (was: `if (!noKeyCtl.onNativeNoKey()) return`): the not-taken-over branch now also runs the one silent resend, then returns.
+		// The controller still decides first, and the onboarding call stays after that return.
+		expect(gate).toContain('if (!noKeyCtl.onNativeNoKey()) {')
+		const ctl = gate.indexOf('if (!noKeyCtl.onNativeNoKey()) {')
+		const ret = gate.indexOf('return\n\t\t\t}', ctl)
+		const onb = gate.indexOf("void openOnboardingConfirmed('native no_key event')", ctl)
+		expect(ret).toBeGreaterThan(ctl)
+		expect(ret).toBeLessThan(onb)
 	})
 
 	it('the hello answer re-decides a held no_key through the controller', () => {
