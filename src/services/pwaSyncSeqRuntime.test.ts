@@ -12,27 +12,30 @@ jest.mock('./shellRecordTransport', () => ({
 	shellRecordTransportKind: () => 'native',
 }))
 
-import { sendPwaWalletSync } from './pwaWalletSyncTransport'
+// S2 (c4): the transport and the channel are loaded fresh before each case (jest.resetModules): each case starts a new page session.
+let T: typeof import('./pwaWalletSyncTransport')
 
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 
 describe('S2 runtime: seq regression never reaches the native side', () => {
 	beforeEach(() => {
+		jest.resetModules()
+		T = require('./pwaWalletSyncTransport')
 		mockSend.mockReset()
 		mockSend.mockImplementation(async () => ({ kind: 'payload', payload: { ok: false, error: 'stale_seq' } }))
 	})
 
 	it('a newer seq is sent; an older seq is answered stale_seq and the native command is not called for it', async () => {
-		await sendPwaWalletSync('pwaWalletSync', 700, PHRASE)
+		await T.sendPwaWalletSync('pwaWalletSync', 700, PHRASE)
 		expect(mockSend).toHaveBeenCalledTimes(1)
-		const r = await sendPwaWalletSync('pwaWalletSync', 699, PHRASE)
+		const r = await T.sendPwaWalletSync('pwaWalletSync', 699, PHRASE)
 		expect(r).toEqual({ code: 'stale_seq' })
 		expect(mockSend).toHaveBeenCalledTimes(1)
 	})
 
 	it('an equal seq (a retry) is sent again', async () => {
-		await sendPwaWalletSync('pwaWalletSync', 800, PHRASE)
-		await sendPwaWalletSync('pwaWalletSync', 800, PHRASE)
+		await T.sendPwaWalletSync('pwaWalletSync', 800, PHRASE)
+		await T.sendPwaWalletSync('pwaWalletSync', 800, PHRASE)
 		expect(mockSend).toHaveBeenCalledTimes(2)
 	})
 })

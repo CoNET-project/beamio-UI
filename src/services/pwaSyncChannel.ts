@@ -103,8 +103,3 @@ export async function withPgpRestoreGate<T>(run: () => Promise<T>): Promise<T> {
 		}
 	}
 }
-
-/** Test-only: a new page session starts with no seq sent (the production page keeps the one monotonic counter, nextShellTxSeq). */
-export function resetPwaSyncChannelForTests(): void {
-	highestSeqSent = 0
-}

@@ -1,6 +1,6 @@
 /**
  * r94 (contract v3.2 §十一): pwaWalletSync and nativeMnemonicPreread over the REAL production transport
- * (sendPwaWalletSync / sendNativeMnemonicPreread → sendShellWalletSyncCommand → window.BeamioShellRecord).
+ * (T.sendPwaWalletSync / T.sendNativeMnemonicPreread → sendShellWalletSyncCommand → window.BeamioShellRecord).
  * A fake shell answers on the injected object's onmessage, in the flat envelope {type:"ack", reqId, ok, result?|error?, reason?}.
  * The fake records every request, so the cases can check what the page sent. SYNTHETIC values only
  * (the phrase is the public BIP-39 test vector, not an account).
@@ -20,13 +20,16 @@ jest.mock('./shellLegacyIdbInit', () => {
 	}
 })
 
-import { createShellMnemonicSync, SHELL_MNEMONIC_SYNC_COMMAND } from './shellMnemonicSync'
-import { mapSyncReply, pwaWalletSyncTransportAvailable, sendNativeMnemonicPreread, sendPwaWalletSync } from './pwaWalletSyncTransport'
-import { getShellSyncState, resetShellSyncStatus } from './shellSyncStatus'
-import { resetPwaSyncChannelForTests } from './pwaSyncChannel'
-
-// S2: each test starts a new page session (no seq sent yet), so the fixed seqs of these cases are admitted.
-beforeEach(() => resetPwaSyncChannelForTests())
+// S2 (c4): the sync, the transport and the status are loaded fresh before each case (jest.resetModules): each case starts a new page session.
+let SM: typeof import('./shellMnemonicSync')
+let T: typeof import('./pwaWalletSyncTransport')
+let SS: typeof import('./shellSyncStatus')
+beforeEach(() => {
+	jest.resetModules()
+	SM = require('./shellMnemonicSync')
+	T = require('./pwaWalletSyncTransport')
+	SS = require('./shellSyncStatus')
+})
 
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 const EOA = '0x9858effd232b4033e47d90003d41ec34ecaeda94'
@@ -60,13 +63,13 @@ const removeShell = () => {
 const noWait = async () => undefined
 /** The production sender and re-read with the fast retry policy (the shipped policy is 2 s, 10 s, 30 s). */
 function syncOverRealBridge() {
-	return createShellMnemonicSync({
-		send: (command, txId, mnemonic) => sendPwaWalletSync(command, txId, mnemonic),
-		reread: (seq) => sendNativeMnemonicPreread(seq),
+	return SM.createShellMnemonicSync({
+		send: (command, txId, mnemonic) => T.sendPwaWalletSync(command, txId, mnemonic),
+		reread: (seq) => T.sendNativeMnemonicPreread(seq),
 		retryDelaysMs: [1, 1, 1],
 		wait: noWait,
 		log: () => undefined,
-		bridgeAvailable: () => pwaWalletSyncTransportAvailable(),
+		bridgeAvailable: () => T.pwaWalletSyncTransportAvailable(),
 	})
 }
 
@@ -75,7 +78,7 @@ const OK_IDEMPOTENT: Envelope = { ok: true, result: { sync: 'idempotent' } }
 const fail = (error: string, reason?: string): Envelope => ({ ok: false, error, ...(reason ? { reason } : {}) })
 
 beforeEach(() => {
-	resetShellSyncStatus()
+	SS.resetShellSyncStatus()
 	removeShell()
 	sent = []
 })
@@ -87,24 +90,24 @@ describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () 
 		expect(await syncOverRealBridge().sync(PHRASE, EOA)).toEqual({ kind: 'synced', tx: 1 })
 		expect(sent.length).toBe(1)
 		expect(Object.keys(sent[0]).sort()).toEqual(['phrase', 'reqId', 'type'])
-		expect(sent[0].type).toBe(SHELL_MNEMONIC_SYNC_COMMAND)
+		expect(sent[0].type).toBe(SM.SHELL_MNEMONIC_SYNC_COMMAND)
 		expect(sent[0].phrase).toBe(PHRASE)
-		expect(getShellSyncState()).toEqual({ kind: 'synced' })
+		expect(SS.getShellSyncState()).toEqual({ kind: 'synced' })
 	})
 
 	it('idempotent (same account, same phrase) is ok as well; the state stays synced', async () => {
 		installShell(() => OK_IDEMPOTENT)
 		expect(await syncOverRealBridge().sync(PHRASE, EOA)).toEqual({ kind: 'synced', tx: 1 })
-		expect(getShellSyncState()).toEqual({ kind: 'synced' })
+		expect(SS.getShellSyncState()).toEqual({ kind: 'synced' })
 	})
 
 	it('write_failed with reason internal_state: one attempt, no automatic retry; retryable; the reason is kept (PHRASE_ONLY: the native side keeps answering the same)', async () => {
 		installShell((req) => (req.type === 'nativeMnemonicPreread' ? { ok: true, result: { code: 'ok', mnemonic: PHRASE_CANON, eoa: '0x9858effd232b4033e47d90003d41ec34ecaeda94' } } : fail('write_failed', 'internal_state')))
 		const out = await syncOverRealBridge().sync(PHRASE, EOA)
 		expect(out).toEqual({ kind: 'failed', tx: 1, code: 'write_failed', retryable: true, reason: 'internal_state' })
-		expect(sent.filter((r) => r.type === SHELL_MNEMONIC_SYNC_COMMAND).length).toBe(1)
+		expect(sent.filter((r) => r.type === SM.SHELL_MNEMONIC_SYNC_COMMAND).length).toBe(1)
 		expect(sent.filter((r) => r.type === 'nativeMnemonicPreread').length).toBe(0)
-		expect(getShellSyncState()).toEqual({ kind: 'failed', code: 'write_failed', retryable: true, reason: 'internal_state' })
+		expect(SS.getShellSyncState()).toEqual({ kind: 'failed', code: 'write_failed', retryable: true, reason: 'internal_state' })
 	})
 
 	it('write_failed with reason storage_write is kept as storage_write', async () => {
@@ -116,7 +119,7 @@ describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () 
 	it('a transport retry of the same transaction reuses its reqId and seq (the same request)', async () => {
 		installShell(() => fail('readback_failed'))
 		await syncOverRealBridge().sync(PHRASE, EOA)
-		const writes = sent.filter((r) => r.type === SHELL_MNEMONIC_SYNC_COMMAND)
+		const writes = sent.filter((r) => r.type === SM.SHELL_MNEMONIC_SYNC_COMMAND)
 		expect(writes.length).toBe(4)
 		expect(new Set(writes.map((r) => r.reqId)).size).toBe(1)
 		expect(new Set(writes.map((r) => r.seq)).size).toBe(1)
@@ -127,10 +130,10 @@ describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () 
 		installShell((req) => (req.type === 'nativeMnemonicPreread' ? { ok: true, result: { state: preread } } : fail('write_failed', 'internal_state')))
 		const sync = syncOverRealBridge()
 		expect((await sync.sync(PHRASE, EOA)).kind).toBe('failed')
-		expect(sent.filter((r) => r.type === SHELL_MNEMONIC_SYNC_COMMAND).length).toBe(1)
+		expect(sent.filter((r) => r.type === SM.SHELL_MNEMONIC_SYNC_COMMAND).length).toBe(1)
 		preread = 'unknown'
 		expect(await sync.sync(PHRASE, EOA)).toEqual({ kind: 'failed', tx: 2, code: 'write_failed', retryable: true, reason: 'internal_state' })
-		expect(sent.filter((r) => r.type === SHELL_MNEMONIC_SYNC_COMMAND).length).toBe(1)
+		expect(sent.filter((r) => r.type === SM.SHELL_MNEMONIC_SYNC_COMMAND).length).toBe(1)
 		expect(sent.filter((r) => r.type === 'nativeMnemonicPreread').length).toBe(1)
 	})
 
@@ -138,12 +141,12 @@ describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () 
 		installShell((req) => (req.type === 'nativeMnemonicPreread' ? { ok: true, result: { code: 'ok', mnemonic: PHRASE_CANON, eoa: '0x9858effd232b4033e47d90003d41ec34ecaeda94' } } : fail('write_failed', 'internal_state')))
 		const sync = syncOverRealBridge()
 		expect(await sync.sync(PHRASE, EOA)).toEqual({ kind: 'failed', tx: 1, code: 'write_failed', retryable: true, reason: 'internal_state' })
-		expect(sent.filter((r) => r.type === SHELL_MNEMONIC_SYNC_COMMAND).length).toBe(1)
+		expect(sent.filter((r) => r.type === SM.SHELL_MNEMONIC_SYNC_COMMAND).length).toBe(1)
 		// a user retry (a new sync) re-reads, sends once more and fails the same way: nothing is reported as synced
 		expect(await sync.sync(PHRASE, EOA)).toEqual({ kind: 'failed', tx: 2, code: 'write_failed', retryable: true, reason: 'internal_state' })
-		expect(sent.filter((r) => r.type === SHELL_MNEMONIC_SYNC_COMMAND).length).toBe(2)
-		expect(getShellSyncState()).toEqual({ kind: 'failed', code: 'write_failed', retryable: true, reason: 'internal_state' })
-		expect(getShellSyncState().kind).not.toBe('syncing')
+		expect(sent.filter((r) => r.type === SM.SHELL_MNEMONIC_SYNC_COMMAND).length).toBe(2)
+		expect(SS.getShellSyncState()).toEqual({ kind: 'failed', code: 'write_failed', retryable: true, reason: 'internal_state' })
+		expect(SS.getShellSyncState().kind).not.toBe('syncing')
 	})
 
 	it('only the first ack for a reqId counts: a second reply with the same reqId is ignored; the caller sees the first result', async () => {
@@ -159,7 +162,7 @@ describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () 
 			},
 		}
 		;(window as unknown as { BeamioShellRecord?: unknown }).BeamioShellRecord = host
-		const out = await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, 7, PHRASE)
+		const out = await T.sendPwaWalletSync(SM.SHELL_MNEMONIC_SYNC_COMMAND, 7, PHRASE)
 		expect(out).toEqual({ code: 'stale_seq' })
 		expect(sent.length).toBe(1)
 	})
@@ -175,7 +178,7 @@ describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () 
 			installShell(() => fail(code))
 			expect(await syncOverRealBridge().sync(PHRASE, EOA)).toEqual({ kind: 'failed', tx: 1, code, retryable: false })
 			expect(sent.length).toBe(1)
-			resetShellSyncStatus()
+			SS.resetShellSyncStatus()
 		}
 	})
 
@@ -186,8 +189,8 @@ describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () 
 		const out = await syncOverRealBridge().sync(PHRASE, EOA)
 		expect(out).toEqual({ kind: 'failed', tx: 1, code: 'stale_seq', retryable: false })
 		expect(sent.length).toBe(1)
-		expect(getShellSyncState()).toEqual({ kind: 'failed', code: 'stale_seq', retryable: false })
-		expect(getShellSyncState().kind).not.toBe('syncing')
+		expect(SS.getShellSyncState()).toEqual({ kind: 'failed', code: 'stale_seq', retryable: false })
+		expect(SS.getShellSyncState().kind).not.toBe('syncing')
 	})
 
 
@@ -216,13 +219,13 @@ describe('pwaWalletSync request and reply mapping (contract v3.2 §十一)', () 
 
 	it('a browser (no shell channel): unavailable, nothing is sent, the state is not changed', async () => {
 		expect(await syncOverRealBridge().sync(PHRASE, EOA)).toEqual({ kind: 'unavailable', tx: 1 })
-		expect(getShellSyncState()).toEqual({ kind: 'idle' })
+		expect(SS.getShellSyncState()).toEqual({ kind: 'idle' })
 	})
 
 	it('a malformed request is never sent: bad_request without a request (bad seq, phrase that is not a qualifying mnemonic)', async () => {
 		installShell(() => OK_UPDATED)
-		expect(await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, 0, PHRASE)).toEqual({ code: 'bad_request' })
-		expect(await sendPwaWalletSync(SHELL_MNEMONIC_SYNC_COMMAND, 1, 'Not A Phrase!')).toEqual({ code: 'bad_request' })
+		expect(await T.sendPwaWalletSync(SM.SHELL_MNEMONIC_SYNC_COMMAND, 0, PHRASE)).toEqual({ code: 'bad_request' })
+		expect(await T.sendPwaWalletSync(SM.SHELL_MNEMONIC_SYNC_COMMAND, 1, 'Not A Phrase!')).toEqual({ code: 'bad_request' })
 		expect(sent.length).toBe(0)
 	})
 })
@@ -232,28 +235,28 @@ const PHRASE_CANON = 'abandon abandon abandon abandon abandon abandon abandon ab
 describe('nativeMnemonicPreread (valid | absent | unknown; anything else is unknown)', () => {
 	it('ok+mnemonic is valid, confirmed_missing is absent, anything else is unknown', async () => {
 		installShell((req) => ({ ok: true, result: req.seq === 1 ? { code: 'ok', mnemonic: PHRASE_CANON, eoa: '0x9858effd232b4033e47d90003d41ec34ecaeda94' } : req.seq === 2 ? { code: 'confirmed_missing' } : { code: 'unknown' } }) as Envelope)
-		expect(await sendNativeMnemonicPreread(1)).toBe('valid')
-		expect(await sendNativeMnemonicPreread(2)).toBe('absent')
-		expect(await sendNativeMnemonicPreread(9)).toBe('unknown')
+		expect(await T.sendNativeMnemonicPreread(1)).toBe('valid')
+		expect(await T.sendNativeMnemonicPreread(2)).toBe('absent')
+		expect(await T.sendNativeMnemonicPreread(9)).toBe('unknown')
 	})
 
 	it('a refused or silent preread is unknown', async () => {
 		installShell(() => fail('untrusted_source'))
-		expect(await sendNativeMnemonicPreread(4)).toBe('unknown')
+		expect(await T.sendNativeMnemonicPreread(4)).toBe('unknown')
 		installShell(() => 'silent')
 		removeShell()
-		expect(await sendNativeMnemonicPreread(5)).toBe('unknown')
+		expect(await T.sendNativeMnemonicPreread(5)).toBe('unknown')
 	})
 })
 
 describe('mapSyncReply (the closed wire set)', () => {
 	it('maps each wire answer; write_failed without a reason is internal_state', () => {
-		expect(mapSyncReply({ ok: true, result: { sync: 'updated' } })).toEqual({ code: 'ok' })
-		expect(mapSyncReply({ ok: true, result: { sync: 'idempotent' } })).toEqual({ code: 'ok' })
-		expect(mapSyncReply({ ok: false, error: 'write_failed', reason: 'storage_write' })).toEqual({ code: 'write_failed', reason: 'storage_write' })
-		expect(mapSyncReply({ ok: false, error: 'write_failed' })).toEqual({ code: 'write_failed', reason: 'internal_state' })
-		expect(mapSyncReply({ ok: false, error: 'key_over_bridge_refused' })).toEqual({ code: 'key_over_bridge_refused' })
+		expect(T.mapSyncReply({ ok: true, result: { sync: 'updated' } })).toEqual({ code: 'ok' })
+		expect(T.mapSyncReply({ ok: true, result: { sync: 'idempotent' } })).toEqual({ code: 'ok' })
+		expect(T.mapSyncReply({ ok: false, error: 'write_failed', reason: 'storage_write' })).toEqual({ code: 'write_failed', reason: 'storage_write' })
+		expect(T.mapSyncReply({ ok: false, error: 'write_failed' })).toEqual({ code: 'write_failed', reason: 'internal_state' })
+		expect(T.mapSyncReply({ ok: false, error: 'key_over_bridge_refused' })).toEqual({ code: 'key_over_bridge_refused' })
 		// C20: an ok completes whatever its sync value says (the value is not folded into the decision)
-		expect(mapSyncReply({ ok: true, result: { sync: 'other' } })).toEqual({ code: 'ok' })
+		expect(T.mapSyncReply({ ok: true, result: { sync: 'other' } })).toEqual({ code: 'ok' })
 	})
 })
