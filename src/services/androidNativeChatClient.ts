@@ -44,6 +44,7 @@ import {
 import { androidChatChannelKind, postAndroidChatCommand, postAndroidSignResponse } from '../utils/androidChatChannel'
 import { createNativeConetChatClient, initNativeIdentityOnly, type NativeChatBridge, type NativeChatConfig } from './nativeConetChatTransport'
 import { IDENTITY_CAPABILITY_MISSING } from './bridgeGuard'
+import type { HistoryLoadOutcome, HistoryLoadOutcomeSource } from './historyLoadOutcome'
 
 type ListenerBag<K extends ChatEventName> = Set<ChatEventListener<K>>
 
@@ -155,7 +156,7 @@ function createLegacyAndroidListenClient(config: NativeChatConfig): BeamioChatCl
 		})
 	}
 
-	const history: BeamioChatHistory = {
+	const history: BeamioChatHistory & HistoryLoadOutcomeSource = {
 		async load(_options?: HistoryLoadOptions): Promise<void> {
 			/* MVP: encrypted history stays on worker path; native listen-only. */
 		},
@@ -165,6 +166,8 @@ function createLegacyAndroidListenClient(config: NativeChatConfig): BeamioChatCl
 		async read(_options?: HistoryReadOptions): Promise<HistoryEntry[]> {
 			return []
 		},
+		/* The listen-only path never loads the history: its outcome is unknown, never complete, so an empty read is not shown as "no history". */
+		loadOutcome: (): HistoryLoadOutcome => 'unknown',
 		onBuffer(): Unsubscribe {
 			return () => undefined
 		},
