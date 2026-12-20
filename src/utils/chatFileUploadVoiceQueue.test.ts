@@ -206,6 +206,14 @@ describe('mixed shell pick (H11 round 2): pdf + docx + m4a is two successes and 
 })
 
 describe('external audio file message (H11 round 2): the same file message, no mediaKind', () => {
+	it('a declared audio/mp4 file with an mp42 header and a name with no audio extension keeps audio/mp4: the header never rewrites a declared audio type', async () => {
+		const mp42 = Uint8Array.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 0, 0, 0, 0])
+		const declared = new File([mp42], 'memo', { type: 'audio/mp4' })
+		const [out] = await sniffShellFiles([declared])
+		// primitives only: a failing object comparison would print the jsdom File and crash the worker
+		expect(out.type).toBe('audio/mp4')
+		expect(out === declared).toBe(true)
+	})
 	it('a declared audio/mp4 file is encrypted as an ordinary file message with no mediaKind and its type is not rewritten', async () => {
 		const mp42 = Uint8Array.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 0, 0, 0, 0])
 		const audio = new File([mp42], 'clip.m4a', { type: 'audio/mp4' })
