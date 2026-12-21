@@ -5,12 +5,14 @@
 // and holding no key at module scope. The stores that use it are made by the chat page exactly as before.
 import * as fs from 'fs'
 import * as path from 'path'
-import { base64JsonCodec, createDraftStore, createDraftWriteQueue, type DraftDocAdapter } from './chatDraftStore'
+import { base64JsonCodec, createDraftStore, createDraftWriteQueue, draftDocId, type DraftDocAdapter } from './chatDraftStore'
 import type { DraftRecord } from './chatDraftState'
 
 const EOA = '0xDEF0000000000000000000000000000000000031'
 const PEER_A = '0xaaa0000000000000000000000000000000000001'
 const PEER_B = '0xbbb0000000000000000000000000000000000002'
+const EOA_A = '0xAAA0000000000000000000000000000000000041'
+const EOA_B = '0xBBB0000000000000000000000000000000000042'
 
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 const never = () => new Promise<never>(() => undefined)
@@ -89,6 +91,59 @@ describe('page write queue of the draft book', () => {
 		// the draft really reached the book: a queue that skipped the write would also "finish"
 		const stored = JSON.parse(Buffer.from([...docs.values()][0], 'base64').toString()) as { book: Record<string, { draft?: { text?: string } }> }
 		expect(stored.book[PEER_B.toLowerCase()]?.draft?.text).toBe('new page')
+	})
+})
+
+describe('switching accounts: the old account never reaches the new account\'s document', () => {
+	it('the old queue is closed, its work after the switch touches nothing, and the new account is not blocked by it', async () => {
+		const idA = draftDocId(EOA_A)
+		const idB = draftDocId(EOA_B)
+		const docs = new Map<string, string>()
+		const touched: { op: 'read' | 'put'; id: string }[] = []
+		// the first write of account A never returns (it stays in flight); the next write of A waits behind it in A's queue
+		let holdFirstAPut = true
+		let releaseHeldA: () => void = () => undefined
+		const heldA = new Promise<void>(resolve => { releaseHeldA = resolve })
+		const adapter: DraftDocAdapter = {
+			read: async id => { touched.push({ op: 'read', id }); await tick(); return docs.has(id) ? (docs.get(id) as string) : null },
+			put: async (id, text) => {
+				touched.push({ op: 'put', id })
+				if (id === idA && holdFirstAPut) { holdFirstAPut = false; await heldA }
+				docs.set(id, text)
+			},
+		}
+		const codec = base64JsonCodec()
+		// account A on this page: its own queue and store
+		const queueA = createDraftWriteQueue()
+		const storeA = createDraftStore({ eoa: EOA_A, doc: adapter, codec, queue: queueA })
+		const firstA = storeA.saveSlot(PEER_A, 'draft', rec('A first'))
+		const queuedA = storeA.saveSlot(PEER_A, 'draft', { ...rec('A queued'), v: 2 }) // a later version replaces the first one
+		// switch to account B: the page releases A's queue and makes a new one for B (index.tsx: useMemo keyed by the account)
+		queueA.releaseSoon()
+		await tick()
+		await tick()
+		const mark = touched.length
+		const queueB = createDraftWriteQueue()
+		const storeB = createDraftStore({ eoa: EOA_B, doc: adapter, codec, queue: queueB })
+		// B is not blocked by A's held write
+		const bDone = storeB.saveSlot(PEER_B, 'draft', rec('B draft'))
+		const blocked = new Promise<'blocked'>(resolve => setTimeout(() => resolve('blocked'), 1000))
+		await expect(Promise.race([bDone.then(() => 'written' as const), blocked])).resolves.toBe('written')
+		// A's store used after the switch: skipped, no read, no write, nothing in B's document
+		await expect(storeA.saveSlot(PEER_A, 'draft', rec('A after switch'))).resolves.toBeUndefined()
+		expect(await storeA.load()).toEqual({})
+		expect(touched.slice(mark).every(t => t.id === idB)).toBe(true)
+		// release A's held write: A's queued write (queued before the switch) lands in A's document only
+		releaseHeldA()
+		await firstA
+		await queuedA
+		const book = (id: string) => (JSON.parse(Buffer.from(docs.get(id) as string, 'base64').toString()) as { book: Record<string, { draft?: { text?: string } }> }).book
+		const bookA = book(idA)
+		const bookB = book(idB)
+		expect(bookA[PEER_A.toLowerCase()]?.draft?.text).toBe('A queued')
+		expect(JSON.stringify(bookA)).not.toContain('A after switch')
+		expect(Object.keys(bookB)).toEqual([PEER_B.toLowerCase()])
+		expect(bookB[PEER_B.toLowerCase()]?.draft?.text).toBe('B draft')
 	})
 })
 
