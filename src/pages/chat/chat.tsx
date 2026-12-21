@@ -34,6 +34,7 @@ import { motion, AnimatePresence } from "framer-motion"
 import { ethers } from "ethers"
 import { GlobalWorkerOptions } from "pdfjs-dist/legacy/build/pdf"
 import { checkSign, emitReactionAsNewMessage, createMembershipActivatedCard, sendVoiceCallOffer } from '@/services/chat'
+import { chatsKeptForAccount } from '@/services/entrySeed'
 import { backfillChatMessagesToHistory, mergeHistoryEntriesIntoMessages, mirrorChatMessageToHistory, mirrorChatMessageToHistoryAck, mirrorVerifiedHeldSend } from '@/services/chatHistoryMirror'
 import { libraryHoldsForClient, readLibraryStateBounded, senderCopyDurable } from '@/services/senderCopy'
 import { remoteUnsentInboundSendIds, subscribeUnsavedInbound, unsavedInboundSendIds } from '@/services/inboundDurable'
@@ -2819,6 +2820,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const nextProfiles = currentProfiles.slice()
 		nextProfiles[0] = {
 			...currentProfiles[0],
+			// The module record may hold an empty or older chat list: the React profile's chats are kept (same account; union by address).
+			chats: chatsKeptForAccount(currentProfiles[0], profiles?.[0]),
 			phoneCalls: replacePhoneCallInRows(current, merged)
 				.sort((a, b) => b.createdAt - a.createdAt)
 				.slice(0, 200),

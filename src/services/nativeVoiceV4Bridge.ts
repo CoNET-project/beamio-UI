@@ -191,15 +191,24 @@ export class NativeVoiceV4Bridge {
     if(this.resumedGeneration===c.generation)return true
     if(pending.resumeSent)return false
     pending.resumeSent=true
+    // A failed resume (not a timeout) frees the send for a later event of the same session. Only that session is reset: when the call
+    // or the pending unlock has changed, the flag belongs to an object no longer held, and a timeout keeps its flag (the answer is closed).
+    const freeResume=():void=>{ if(this.pendingUnlock===pending&&this.call===c&&this.resumedGeneration!==c.generation) pending.resumeSent=false }
     try {
       const ack=await command(id)
       if(ack.error==='timeout'&&this.call===c&&!c.terminal) { this.closeAnswer(id,'resume_timeout'); return false }
       if(this.call!==c||this.pendingUnlock!==pending||!pending.unlocked||!this.uiReadyFor(eoa)||
         !this.answerUnlockContext(eoa)||
-        ack.ok!==true||ack.generation!==c.generation||ack.result?.phase!=='answer_authorized')return false
+        ack.ok!==true||ack.generation!==c.generation||ack.result?.phase!=='answer_authorized') {
+        if(ack.error!=='timeout') freeResume()
+        return false
+      }
       this.resumedGeneration=c.generation
       return true
-    } catch{ return this.refuse('resume_error') }
+    } catch{
+      freeResume()
+      return this.refuse('resume_error')
+    }
   }
 
   bind(offer:V4Offer,eoa:string,generation:string):boolean {

@@ -156,6 +156,7 @@ import { appendFailureOf } from '@/services/historyAppendAck'
 import { planReplayAcks } from '@/services/inboundReplay'
 
 import { loadUserInfoWithBackoff } from "@/services/userInfoLoad"
+import { chatsKeptForAccount, recordAfterAwait } from "@/services/entrySeed"
 import { ACCOUNT_INFO_RETRY_EVENT, setAccountInfoUnavailable } from "@/services/accountInfoUnavailable"
 import { AccountInfoUnavailableNotice } from "@/components/AccountInfoUnavailableNotice"
 import { withBootTimeout } from "@/utils/bootTimeout"
@@ -1167,7 +1168,8 @@ function AppShell() {
 		setBeamio (bo)
 		temp.beamio = bo
 		
-		setCoNET_Data(temp)
+		// The awaits above can run after a write made the module record newer (chats, call rows): that record is kept for the same account.
+		setCoNET_Data(recordAfterAwait(temp, CoNET_Data))
 		await storeSystemData()
 		const eoa = profiles[0]?.keyID?.trim()
 		if (eoa && ethers.isAddress(eoa)) {
@@ -1400,6 +1402,7 @@ function AppShell() {
 		const next = currentProfiles.slice()
 		next[0] = {
 			...current,
+			chats: chatsKeptForAccount(current, profilesForVoiceDeclineRef.current?.[0]),
 			phoneCalls: replacePhoneCallInRows(rows, merged)
 				.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
 				.slice(0, 200),
@@ -1440,6 +1443,7 @@ function AppShell() {
 				const next = currentProfiles.slice()
 				next[0] = {
 					...p0,
+					chats: chatsKeptForAccount(p0, profilesForVoiceDeclineRef.current?.[0]),
 					phoneCalls: replacePhoneCallInRows(rows, merged)
 						.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
 						.slice(0, 200),
@@ -1763,6 +1767,7 @@ function AppShell() {
 					const next = currentProfiles.slice()
 					next[0] = {
 						...currentProfiles[0],
+						chats: chatsKeptForAccount(currentProfiles[0], profilesForVoiceDeclineRef.current?.[0]),
 						phoneCalls: replacePhoneCallInRows(rows, merged)
 							.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
 							.slice(0, 200),
@@ -1838,6 +1843,7 @@ function AppShell() {
 			const next = currentProfiles.slice()
 			next[0] = {
 				...currentProfiles[0],
+				chats: chatsKeptForAccount(currentProfiles[0], profilesForVoiceDeclineRef.current?.[0]),
 				phoneCalls: changed
 					.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
 					.slice(0, 200),

@@ -874,6 +874,8 @@ export default function AppEntryGate() {
 					return held.code === 'eoa_mismatch' ? 'eoa_mismatch' : 'retry'
 				}
 				const seed = publicWalletSeed(eoa)
+				// the same-account rows of the module record are kept in the seed (keepConversations fills it in place)
+				keepConversations(seed, CoNET_Data)
 				const writtenRecord = recoveredPageRecord(seed, answer.mnemonic, answer.blob)
 					setCoNET_Data(writtenRecord as never)
 				refreshShellSessionInMemory()
@@ -1655,7 +1657,7 @@ export default function AppEntryGate() {
 	const enterPrereadInMemory = (eoa: string, phrase: string, reqId: string, owns: (() => boolean) | undefined, entryState: { entered: boolean }, cipherSync?: { cipher: Record<string, unknown>; passcode: string }): void => {
 		entryState.entered = true
 		prereadInMemoryPasscodeRef.current = cipherSync !== undefined
-		const memoryRecord = recoveredPageRecord(publicWalletSeed(eoa), phrase)
+		const memoryRecord = recoveredPageRecord(keepConversations(publicWalletSeed(eoa), CoNET_Data), phrase)
 		setCoNET_Data(memoryRecord as never)
 		refreshShellSessionInMemory()
 		applyLocalWallet(eoa, owns, {
@@ -1791,7 +1793,7 @@ export default function AppEntryGate() {
 			enterPrereadInMemory(eoa, phrase, reqId, owns, entryState ?? { entered: false }, cipherSync)
 			return
 		}
-		const writtenRecord = recoveredPageRecord(publicWalletSeed(eoa), phrase)
+		const writtenRecord = recoveredPageRecord(keepConversations(publicWalletSeed(eoa), CoNET_Data), phrase)
 		prereadInMemoryPasscodeRef.current = false
 		setCoNET_Data(writtenRecord as never)
 		refreshShellSessionInMemory()
