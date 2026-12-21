@@ -22,7 +22,7 @@ import { buildShellRecordWriteCommand, shellRecordAsWalletRecord, shellRecordRea
 import { isPasscodeNotProvidedAnswer, isUntrustedSourceAnswer, shellStorageErrorReason, shellStorePendingReason } from './shellStoreWait'
 import { setShellReadHold } from './shellTerminalState'
 import { commitStoredRead, type StoredReadEffects } from './walletCopyCommit'
-import { assertNoPgpPrivate } from './shellRecordSanitizer'
+import { assertNoPgpPrivate, stripPublicPgpKeyContainers } from './shellRecordSanitizer'
 import { notifyPasscodeStateChanged } from './walletVaultEvents'
 import { shellMnemonicSync } from './shellMnemonicSync'
 import { sendPwaWalletSyncCipher } from './pwaWalletSyncTransport'
@@ -74,7 +74,7 @@ import { readWalletEoaAddress } from './walletEoaAddress'
 import { NO_KEY_ERROR } from './nativeKeyState'
 import { shellRecordReadState } from './pageRecordDecision'
 import { injectShellSessionKey } from './shellSessionSigner'
-import { clearPersistFailed, setPersistFailed, setPersistRetry } from './persistNoticeStatus'
+import { clearPersistFailed, persistFailureName, setPersistFailed, setPersistRetry } from './persistNoticeStatus'
 import { shellChatBlockedNow } from './shellChatCapability'
 import { markPendingSync } from './pendingSync'
 import {
@@ -1832,11 +1832,14 @@ export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void
     const written = withoutPeerArmorForShell(withFloor)
     // the shell write whitelist (PGP private and public fields, size) is checked here, synchronously, as before the save resolves
 
-    buildShellRecordWriteCommand(0, written as unknown as Loose, 0)
-    await persistPageIdbCopy(written, replaceRetained ? { replaceRetained } : {})
+    // 0.53.102: the PUBLIC-only PGP key containers of a legacy record are removed here, after the private refusal ran on the unstripped copy
+    // (stripPublicPgpKeyContainers). Any other PGP public field is still refused by the shell write whitelist (pgp_field_not_allowed).
+    const writtenForStore = stripPublicPgpKeyContainers(written)
+    buildShellRecordWriteCommand(0, writtenForStore as unknown as Loose, 0)
+    await persistPageIdbCopy(writtenForStore, replaceRetained ? { replaceRetained } : {})
     // D142 B1 (J432 Q1), clearing points 3 and 4: a new account landing (no page record before) and a retired record (replaced above) clear the counter
     if (pageState.status === 'absent' || replaceRetained !== null) await clearDeviceCounterAfterSave()
-    const sync = syncShellNativeCopy(written)
+    const sync = syncShellNativeCopy(writtenForStore)
     shellNativeSyncs.add(sync)
     void sync.finally(() => shellNativeSyncs.delete(sync))
     return
@@ -3087,7 +3090,8 @@ export const storeSystemData = async () => {
       // 0.53.44: a refused overwrite is final for this save. One attempt, no retry notice (a retry would be refused the same way).
       if (!(ex instanceof Error && ex.message === PAGE_RECORD_OVERWRITE_REFUSED)) {
         // 0.53.39 (item 3): the save did not complete; the notice shows it and offers a retry (no record is shown)
-        setPersistFailed()
+        // 0.53.102: the notice also shows the printable failure name only (fixed set; anything else is `unknown`; no message text, no path, no value)
+        setPersistFailed(persistFailureName(ex))
       }
     }
     if (stored) clearPersistFailed()

@@ -2881,8 +2881,16 @@ const Home = (_props: HomeProps) => {
 				backgroundImage: 'radial-gradient(circle at 70% 17%, rgba(77,166,255,.34), transparent 24%), radial-gradient(circle at 70% 72%, rgba(74,151,255,.16), transparent 25%), linear-gradient(150deg, #f8fcff 0%, #eef8ff 52%, #f8fbff 100%)',
 			}}
 		>
-			<HomeBridgeHandoffNotice />
-			<ShellSyncNotice />
+			{/* 0.53.102: the notices sit below the fixed wallet capsule (top max(1rem, safe-area), about 58px tall). The stack starts at the same
+				clearance as the scroll area's top spacer, and `empty:hidden` keeps it at zero height while no notice is shown. */}
+			<div
+				className="empty:hidden"
+				style={{ paddingTop: 'calc(max(1rem, env(safe-area-inset-top, 0px)) + 5rem)' }}
+				data-home-notice-stack
+			>
+				<HomeBridgeHandoffNotice />
+				<ShellSyncNotice />
+			</div>
 			{/* <div className="px-5 pt-6 flex flex-col gap-2">
 				<button
 					type="button"

@@ -5,7 +5,7 @@
 import React, { useEffect, useState } from 'react'
 import { tu } from '@/locale/beamioLocale'
 import { checkShellManualRetry, retryShellSync, useShellSyncState } from '@/services/shellSyncStatus'
-import { retryPersist, usePersistNoticeFailed } from '@/services/persistNoticeStatus'
+import { retryPersist, usePersistFailedName, usePersistNoticeFailed } from '@/services/persistNoticeStatus'
 
 function ShellSyncBody() {
 	const state = useShellSyncState()
@@ -75,11 +75,13 @@ function ShellSyncBody() {
  */
 export default function ShellSyncNotice() {
 	const persistFailed = usePersistNoticeFailed()
+	const failedName = usePersistFailedName()
 	return (
 		<>
 			{persistFailed && (
 				<div role="status" className="mx-4 mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
 					<div className="font-semibold">{tu('persist_save_not_completed')}</div>
+					{failedName ? <div className="mt-1 text-xs" data-persist-failure-name>{failedName}</div> : null}
 					<button
 						type="button"
 						className="mt-2 rounded-lg bg-amber-600 px-3 py-1 text-white"

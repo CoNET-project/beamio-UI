@@ -16,6 +16,15 @@ export function keepConversations(seed: encrypt_keys_object, current: unknown): 
 	return seed
 }
 
+/** A row's content as a comparable string (the same rule as chatsFloor's sameJson: a row that cannot be serialized never matches another). */
+const contentKeyOf = (row: unknown): string => {
+	try {
+		return JSON.stringify(row) ?? ''
+	} catch {
+		return `unserializable:${Math.random()}`
+	}
+}
+
 const sameAccountKey = (a: unknown, b: unknown): boolean => {
 	const x = String(a ?? '').trim().toLowerCase()
 	return x !== '' && x === String(b ?? '').trim().toLowerCase()
@@ -34,12 +43,18 @@ export function chatsKeptForAccount<T extends { address?: unknown }>(
 	if (!latest || !Array.isArray(latest.chats) || !sameAccountKey(base?.keyID, latest.keyID)) return baseChats
 	if (!baseChats) return latest.chats
 	const seen = new Set<string>()
+	// 0.53.102: a row with no address is kept once, by content (as chatsFloor does), so the union never grows on every write
+	const seenNoAddress = new Set<string>()
 	const out: T[] = []
 	for (const row of [...latest.chats, ...baseChats]) {
 		const key = String(row?.address ?? '').trim().toLowerCase()
 		if (key) {
 			if (seen.has(key)) continue
 			seen.add(key)
+		} else {
+			const content = contentKeyOf(row)
+			if (seenNoAddress.has(content)) continue
+			seenNoAddress.add(content)
 		}
 		out.push(row)
 	}

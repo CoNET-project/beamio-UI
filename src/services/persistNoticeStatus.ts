@@ -5,17 +5,41 @@
 import { useSyncExternalStore } from 'react'
 
 let failed = false
+let failedName: string | null = null
 let retryFn: (() => void) | null = null
 const listeners = new Set<() => void>()
+
+/**
+ * 0.53.102: the fixed set of failure names the save path can produce, shown as a small code on the notice (a name only: no message, no value,
+ * no path). Any other failure is shown as `unknown`. Closed set: a new name is a change to this list.
+ */
+const PERSIST_FAILURE_NAMES: ReadonlySet<string> = new Set([
+	'pgp_field_not_allowed',
+	'pgp_private_in_payload',
+	'page_idb_unknown',
+	'page_record_overwrite_refused',
+	'too_large',
+	'chats_floor',
+	'explicit_restore_owner_scope_mismatch',
+])
+
+/** The printable name of a save failure: the leading code of an Error message when it is in the fixed set, otherwise `unknown`. */
+export function persistFailureName(err: unknown): string {
+	if (!(err instanceof Error)) return 'unknown'
+	const head = String(err.message ?? '').split(':')[0]?.trim() ?? ''
+	return PERSIST_FAILURE_NAMES.has(head) ? head : 'unknown'
+}
 
 const emit = (): void => {
 	listeners.forEach((l) => l())
 }
 
-/** The save did not complete: the data on disk is unchanged. */
-export function setPersistFailed(): void {
-	if (failed) return
+/** The save did not complete: the data on disk is unchanged. `name` is the printable failure name (persistFailureName), or none. */
+export function setPersistFailed(name?: string): void {
+	const next = name !== undefined && PERSIST_FAILURE_NAMES.has(name) ? name : name !== undefined ? 'unknown' : null
+	if (failed && next === failedName) return
 	failed = true
+	failedName = next
 	emit()
 }
 
@@ -23,11 +47,21 @@ export function setPersistFailed(): void {
 export function clearPersistFailed(): void {
 	if (!failed) return
 	failed = false
+	failedName = null
 	emit()
 }
 
 export function isPersistFailed(): boolean {
 	return failed
+}
+
+/** The printable failure name of the current notice, or null when none was given. */
+export function persistFailedName(): string | null {
+	return failedName
+}
+
+export function usePersistFailedName(): string | null {
+	return useSyncExternalStore(subscribePersistNotice, persistFailedName, persistFailedName)
 }
 
 /** The writer registers how to save again (the same debounced write). Null when nothing can retry. */
@@ -56,6 +90,7 @@ export function subscribePersistNotice(listener: () => void): () => void {
 /** For tests: back to the start state. */
 export function resetPersistNotice(): void {
 	failed = false
+	failedName = null
 	retryFn = null
 	emit()
 }

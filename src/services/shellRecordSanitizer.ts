@@ -230,6 +230,62 @@ export function pgpPublicPaths(record: unknown): string[] {
 	return out
 }
 
+/**
+ * 0.53.102: a PGP key container is removable as a PUBLIC field only when its content is provably a public key block: the only keys are
+ * publicKeyArmor (a PUBLIC KEY BLOCK) and publicKeyObj (an object), and nothing in it names or carries a private part. Any other shape is not
+ * removable and stays refused by pgpPublicPaths.
+ */
+/**
+ * The attributes a public key container may hold, each already shown to be public where it is written or read:
+ * keyID and publicKey (ownPgpPublic.ts:17, shellPgpForServerRequest sends them as public material), publicKeyArmor and publicKeyObj
+ * (pgpKeyPair, types.d.ts:105), routes (chain route list, initBeamioPGPKeysRet, types.d.ts:667; chat.ts:1016 registers it publicly),
+ * origin (the local 'auto' marker, types.d.ts:673). Any other attribute makes the container not removable.
+ */
+const PGP_PUBLIC_CONTAINER_KEYS: readonly string[] = ['keyID', 'publicKey', 'publicKeyArmor', 'publicKeyObj', 'routes', 'origin']
+const PGP_PUBLIC_BLOCK = '-----BEGIN PGP PUBLIC KEY BLOCK-----'
+
+/** An armored value that is a public key block and carries no private marker or private word. */
+function isPublicArmor(s: unknown): boolean {
+	return typeof s === 'string' && s.includes(PGP_PUBLIC_BLOCK) && pgpHeaderCount(s) === 0 && !/private/i.test(s)
+}
+
+/**
+ * True only when the container is provably public: a bare public armor string, or an object whose every attribute is in the public list,
+ * whose armor (publicKey / publicKeyArmor, at least one present, all present ones) is a public key block, and that names nothing private.
+ * Unknown attributes, mixed or private content, and anything undecidable return false, so the caller keeps the refusal.
+ */
+function isPublicOnlyPgpKeyContainer(v: unknown): boolean {
+	if (typeof v === 'string') return isPublicArmor(v)
+	if (!isObject(v)) return false
+	const keys = Object.keys(v)
+	if (keys.length === 0 || !keys.every((k) => PGP_PUBLIC_CONTAINER_KEYS.includes(k))) return false
+	const armors = [v.publicKey, v.publicKeyArmor].filter((x) => x !== undefined)
+	if (armors.length === 0 || !armors.every(isPublicArmor)) return false
+	if (v.keyID !== undefined && typeof v.keyID !== 'string') return false
+	if (v.routes !== undefined && typeof v.routes !== 'string') return false
+	if (v.origin !== undefined && v.origin !== 'auto') return false
+	if (v.publicKeyObj !== undefined && !isObject(v.publicKeyObj)) return false
+	return !/private/i.test(JSON.stringify(v))
+}
+
+/**
+ * 0.53.102 (persistInitRecord, before the shell write): returns a copy of the record without the PUBLIC-only PGP key containers
+ * (profiles[*].pgpKey and profiles[*].chatManager.pgpKey) that a legacy record can carry. The private refusal runs FIRST, on the
+ * unstripped record (assertNoPgpPrivate, unchanged); a container that is not provably public is left in place so pgpPublicPaths still
+ * refuses it. The input is not changed.
+ */
+export function stripPublicPgpKeyContainers<T>(record: T): T {
+	assertNoPgpPrivate(record)
+	const copy = JSON.parse(JSON.stringify(record ?? null)) as T
+	if (!isObject(copy)) return copy
+	walkProfiles((copy as Loose).profiles, (p) => {
+		if (isPublicOnlyPgpKeyContainer(p.pgpKey)) delete p.pgpKey
+		const cm = p.chatManager
+		if (isObject(cm) && isPublicOnlyPgpKeyContainer(cm.pgpKey)) delete cm.pgpKey
+	})
+	return copy
+}
+
 /** A chat's data without its peer PGP public armor: in a shell the peer key is not kept in the page copy. */
 export function withoutPeerPublicArmor<T>(chatData: T): T {
 	if (!isObject(chatData)) return chatData
