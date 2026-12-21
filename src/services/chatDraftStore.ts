@@ -90,15 +90,46 @@ export interface DraftStore {
 	removeSlot(peer: string, slot: 'draft', sendId?: string): Promise<void>
 }
 
-/** Reads and writes the book document. Writes run one after the other (the book is read, changed and written back as a whole; it is small). */
-export function createDraftStore(input: { eoa: string; doc: DraftDocAdapter; codec: DraftCodec }): DraftStore {
-	const id = draftDocId(input.eoa)
+/**
+ * A write queue of the book documents. It holds only the tail of the queued work: no key, no codec, no document.
+ * A chat page owns one per account and hands it to every draft store it makes, so two chat instances of that page (the hidden call host and the thread on screen) queue their writes together.
+ * releaseSoon() closes the queue one macrotask later (so the flushes of the same commit still queue); keep() cancels a scheduled release (React StrictMode runs an effect's cleanup and setup again at once).
+ */
+export interface DraftWriteQueue {
+	/** runs the task after the queued work; a closed queue does not run it and resolves with `skipped` */
+	run<T>(task: () => Promise<T>, skipped: T): Promise<T>
+	releaseSoon(): void
+	keep(): void
+}
+
+export function createDraftWriteQueue(): DraftWriteQueue {
 	let tail: Promise<unknown> = Promise.resolve()
-	const serial = <T,>(task: () => Promise<T>): Promise<T> => {
-		const run = tail.catch(() => undefined).then(task)
-		tail = run
-		return run
+	let closed = false
+	let timer: ReturnType<typeof setTimeout> | null = null
+	return {
+		run: <T,>(task: () => Promise<T>, skipped: T): Promise<T> => {
+			if (closed) return Promise.resolve(skipped)
+			const run = tail.catch(() => undefined).then(task)
+			tail = run
+			return run
+		},
+		releaseSoon: () => {
+			if (timer !== null) return
+			timer = setTimeout(() => { timer = null; closed = true }, 0)
+		},
+		keep: () => {
+			if (timer === null) return
+			clearTimeout(timer)
+			timer = null
+		},
 	}
+}
+
+/** Reads and writes the book document. Writes run one after the other (the book is read, changed and written back as a whole; it is small). A store made with no queue has its own. */
+export function createDraftStore(input: { eoa: string; doc: DraftDocAdapter; codec: DraftCodec; queue?: DraftWriteQueue }): DraftStore {
+	const id = draftDocId(input.eoa)
+	const queue = input.queue ?? createDraftWriteQueue()
+	const serial = <T,>(task: () => Promise<T>, skipped: T): Promise<T> => queue.run(task, skipped)
 	const readBook = async (): Promise<DraftBook> => {
 		const text = await input.doc.read(id)
 		if (text === null) return {}
@@ -120,7 +151,7 @@ export function createDraftStore(input: { eoa: string; doc: DraftDocAdapter; cod
 		await input.doc.put(id, await input.codec.encode(JSON.stringify({ book })))
 	}
 	return {
-		load: () => serial(readBook),
+		load: () => serial(readBook, {}),
 		saveSlot: (peer, slot, rec) =>
 			serial(async () => {
 				const key = peer.trim().toLowerCase()
@@ -130,7 +161,7 @@ export function createDraftStore(input: { eoa: string; doc: DraftDocAdapter; cod
 				entry[slot] = rec
 				book[key] = entry
 				await writeBook(book)
-			}),
+			}, undefined),
 		removeSlot: (peer, slot, sendId) =>
 			serial(async () => {
 				const key = peer.trim().toLowerCase()
@@ -143,7 +174,7 @@ export function createDraftStore(input: { eoa: string; doc: DraftDocAdapter; cod
 				if (!next.draft) delete book[key]
 				else book[key] = next
 				await writeBook(book)
-			}),
+			}, undefined),
 	}
 }
 

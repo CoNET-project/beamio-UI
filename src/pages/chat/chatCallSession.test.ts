@@ -144,13 +144,36 @@ describe('static wiring checks', () => {
 		const guard = 'if (voiceCallOwnedElsewhereRef.current) return'
 		const hits = src.split(guard).length - 1
 		// onShowActiveCall, onActive, onTerminal (native listeners) + startVoiceCall (second dial)
-			expect(hits).toBe(4)
+		// + onPeerStopped and onNativeCallAction (they write the call record; a thread that does not own the call must not write it)
+		expect(hits).toBe(6)
 	})
 
-	it('chat.tsx: forceClearUnread is gated by the instance not being on screen', () => {
-		const src = read('chat.tsx')
-		const i = src.indexOf('const forceClearUnread = () => {')
+	/** the first statement of a function body, comments and blank lines skipped */
+	const firstStatement = (src: string, head: string): string => {
+		const i = src.indexOf(head)
 		expect(i).toBeGreaterThan(-1)
-		expect(src.slice(i, i + 400)).toContain('if (hiddenInstanceRef.current) return')
+		const rest = src.slice(i + head.length)
+		return rest.split('\n').map(s => s.trim()).find(s => s && !s.startsWith('//')) ?? ''
+	}
+
+	it('chat.tsx: forceClearUnread returns first when the instance is hidden', () => {
+		const src = read('chat.tsx')
+		expect(firstStatement(src, 'const forceClearUnread = () => {')).toBe('if (hiddenInstanceRef.current) return')
+	})
+
+	it('chat.tsx: clearUnreadIfNeeded returns before it marks the one-shot flag', () => {
+		const src = read('chat.tsx')
+		expect(firstStatement(src, 'const clearUnreadIfNeeded = () => {')).toBe('if (hiddenInstanceRef.current) return')
+		const from = src.indexOf('const clearUnreadIfNeeded = () => {')
+		const body = src.slice(from, src.indexOf('forceClearUnread()', from))
+		expect(body.indexOf('hiddenInstanceRef.current')).toBeLessThan(body.indexOf('clearedRef.current = true'))
+	})
+
+	it('chat.tsx: the send recipient is this instance prop, not a module-level variable', () => {
+		const src = read('chat.tsx')
+		expect(src).toContain('const chatDataRef = useRef(chatData)')
+		expect(src).toContain('chatDataRef.current = chatData')
+		expect(src).toContain('const toAddress = chatData.address')
+		expect(src).not.toMatch(/^(let|var) [^\n]*(toAddress|peer)/m)
 	})
 })

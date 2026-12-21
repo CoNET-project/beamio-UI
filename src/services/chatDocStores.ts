@@ -6,7 +6,7 @@
  * A native shell has no page key by design and gets the keyless variant (base64 JSON, NOT encryption, as before).
  * Pure over the document adapter, so the rule is tested by counting the adapter's calls.
  */
-import { createDraftStore, type DraftCodec, type DraftStore } from './chatDraftStore'
+import { createDraftStore, type DraftCodec, type DraftStore, type DraftWriteQueue } from './chatDraftStore'
 import { createDeliveredStore, type DeliveredStore } from './deliveredMarks'
 import { createReceiptStore, type ReceiptStore } from './receiptEvidence'
 import { createQueueStore, type QueueDocAdapter, type QueueStore } from './sendQueue'
@@ -22,14 +22,15 @@ export interface ChatDocStores {
 }
 
 /** null when this is a browser without its key armor: nothing is created and nothing may be written */
-export function createChatDocStores(input: { eoa: string; privateKey: string | undefined | null; nativeShell: boolean; doc: QueueDocAdapter }): ChatDocStores | null {
+/** draftQueue: the page's write queue of the draft book (chatDraftStore.ts); none means the draft store has its own */
+export function createChatDocStores(input: { eoa: string; privateKey: string | undefined | null; nativeShell: boolean; doc: QueueDocAdapter; draftQueue?: DraftWriteQueue }): ChatDocStores | null {
 	const tags = docTaggerFor(input.privateKey, input.eoa)
 	if (!mayUseChatDocs(tags, input.nativeShell)) return null
 	const codec = queueCodecFor(input.privateKey)
 	return {
 		codec,
 		tags,
-		draftStore: createDraftStore({ eoa: input.eoa, doc: input.doc, codec }),
+		draftStore: createDraftStore({ eoa: input.eoa, doc: input.doc, codec, queue: input.draftQueue }),
 		queueStore: createQueueStore({ eoa: input.eoa, doc: input.doc, codec }),
 		receiptStore: createReceiptStore({ eoa: input.eoa, doc: input.doc, codec, tags }),
 		deliveredStore: createDeliveredStore({ eoa: input.eoa, doc: input.doc, codec, tags }),

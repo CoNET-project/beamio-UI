@@ -4,10 +4,11 @@ import {
 	createInboundChatSession, initMessage, dedupeChatsByAddress
 } from '@/services/chat'
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useNavigate } from "react-router-dom"
 import { useScrollCapsuleOpacity } from "@/hooks/useScrollCapsuleOpacity"
 import Chat from './chat'
+import { createDraftWriteQueue } from '@/services/chatDraftStore'
 
 import ChatList, { BrowserIncomingChatCall, type ChatListOpenOptions } from './components/ChatList'
 import { rememberedRingingV4Offers, sameCallId, type VoiceCallSignal } from '@/utils/voiceCallSession'
@@ -43,6 +44,13 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
   	} = useDaemonContext()
 	const { resolveTagPlain, avatarImgUrl } = useBeamioTagDatabase()
 	const chatAccount = String(profiles?.[0]?.keyID || '').trim().toLowerCase()
+	// one write queue of the draft book per account and page: the chat instances of this page share it. It holds no key (chatDraftStore.ts).
+	// It is released after the commit that leaves the account or the page, so the flushes of that commit still queue (StrictMode's re-run keeps it).
+	const draftWriteQueue = useMemo(() => createDraftWriteQueue(), [chatAccount])
+	useEffect(() => {
+		draftWriteQueue.keep()
+		return () => draftWriteQueue.releaseSoon()
+	}, [draftWriteQueue])
 	const currentOwnerRef = useRef(chatAccount)
 	currentOwnerRef.current = chatAccount
 	const [chatData, setChatData] = useState<chatData> ()
@@ -379,6 +387,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 				chatData={item}
 				voiceCallOwnedElsewhere={callOwnedElsewhere(item.address, callOwner)}
 				hiddenInstance={!shown}
+				draftWriteQueue={draftWriteQueue}
 				allNodes={allNodes}
 				privateKey={privateKey}
 				autoVoiceCallAction={browsing ? autoVoiceCallAction : null}

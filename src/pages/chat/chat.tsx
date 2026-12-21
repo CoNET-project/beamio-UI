@@ -165,7 +165,7 @@ import { createOutgoingPersister, sendWithRecord, retryWithRecord, isStageTimeou
 import { installWallClockWake, wakeWallClockLimitsNow } from '@/services/wallClockLimit'
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { sendStatusLabel } from '@/services/sendStatusLabel'
-import { createDraftAutosaver, type DraftAutosaver } from '@/services/chatDraftStore'
+import { createDraftAutosaver, type DraftAutosaver, type DraftWriteQueue } from '@/services/chatDraftStore'
 import { sendMediaJobs, conversationMediaContext, type MediaSendContext } from '@/services/chatMediaSend'
 import { createFileDraftSendGate, nativeCaptureErrorText, type FileDraftSendGate } from './chatFileDraftSend'
 import { dropItemsAreDirectory, FILE_EMPTY_TEXT, FILE_READ_FAILED_TEXT, FOLDER_READ_FAILED_TEXT, hasFolderPath, isNotFoundReadError, readFailureText, thumbnailErrorText } from './chatFileReadError'
@@ -1949,6 +1949,8 @@ type ChatProps = {
 	voiceCallOwnedElsewhere?: boolean
 	/** Not the thread on screen: this instance must not clear unread or start a call. */
 	hiddenInstance?: boolean
+	/** The page's write queue of the draft book (index.tsx makes one per account; the chat instances of that page share it). */
+	draftWriteQueue?: DraftWriteQueue
 }
 
 function fmtTime(ts: number) {
@@ -2213,7 +2215,7 @@ function stopTracksSafely(stream: MediaStream | null): void {
 	}
 }
 
-function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, autoVoiceCallOffer, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, handoffVoiceError, onHandoffVoiceErrorConsumed, onVoiceCallActive, onShowThread, threadHidden = false, voiceCallOwnedElsewhere = false, hiddenInstance = false }: ChatProps) {
+function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, autoVoiceCallOffer, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, handoffVoiceError, onHandoffVoiceErrorConsumed, onVoiceCallActive, onShowThread, threadHidden = false, voiceCallOwnedElsewhere = false, hiddenInstance = false, draftWriteQueue }: ChatProps) {
 	const navigate = useNavigate()
 	const chatRouteVisible = useLocation().pathname.toLowerCase() === '/chat'
 	const [text, setText] = useState("")
@@ -5692,6 +5694,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 
 	useEffect(() => {
 		const onPeerStopped = (stopped: 'declined' | 'timed_out') => (event: Event) => {
+			// only the instance that owns the call writes its record (a thread that is not the call's owner stays out of it)
+			if (voiceCallOwnedElsewhereRef.current) return
 			const detail = (event as CustomEvent<{ callId?: string; sessionId?: string; reason?: string }>).detail
 			// A decline with reason "busy": the callee is in another call.
 			const status: 'declined' | 'timed_out' | 'busy' = stopped === 'declined' && detail?.reason === 'busy' ? 'busy' : stopped
@@ -5763,6 +5767,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 
 	useEffect(() => {
 		const onNativeCallAction = (event: Event) => {
+			// the call belongs to the owning instance: another thread's mounted instance does not act on it
+			if (voiceCallOwnedElsewhereRef.current) return
 			const detail = (event as CustomEvent<{
 				action?: string
 				callId?: string
@@ -9564,6 +9570,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}
 
 	const clearUnreadIfNeeded = () => {
+		// a hidden instance returns before it marks the one-shot flag: when this thread is shown again, its own scroll can still clear unread
+		if (hiddenInstanceRef.current) return
 		if (!chatData?.unreadCount || chatData.unreadCount <= 0) return
 		if (!isAtBottom()) return
 
@@ -9717,7 +9725,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		}
 		// a browser page without its key armor (its first mount, before the key state is set) creates NO store and writes NO document (chatDocStores.ts): with no key the codec is base64 JSON, and a
 		// draft, a queue item or a receipt written then would be plaintext that the keyed page can never read again. The effect runs again when the key arrives. A native shell has no key by design and goes on.
-		const stores = createChatDocStores({ eoa, privateKey, nativeShell: isShellContext(), doc: chatDraftDocAdapter })
+		const stores = createChatDocStores({ eoa, privateKey, nativeShell: isShellContext(), doc: chatDraftDocAdapter, draftQueue: draftWriteQueue })
 		if (!stores) {
 			draftAutosaverRef.current = null
 			sendQueueRef.current = null
@@ -9861,7 +9869,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			if (deliveredStoreRef.current === deliveredStore) deliveredStoreRef.current = null
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [chatData?.address, profiles?.[0]?.keyID, privateKey, queueReadAttempt])
+	}, [chatData?.address, profiles?.[0]?.keyID, privateKey, queueReadAttempt, draftWriteQueue])
 
 	// the text of the input is the draft (not while an IME composition is open: the composed text arrives with compositionend)
 	useEffect(() => {
