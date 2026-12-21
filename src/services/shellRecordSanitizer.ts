@@ -237,9 +237,10 @@ export function pgpPublicPaths(record: unknown): string[] {
  */
 /**
  * The attributes a public key container may hold, each already shown to be public where it is written or read:
- * keyID and publicKey (ownPgpPublic.ts:17, shellPgpForServerRequest sends them as public material), publicKeyArmor and publicKeyObj
- * (pgpKeyPair, types.d.ts:105), routes (chain route list, initBeamioPGPKeysRet, types.d.ts:667; chat.ts:1016 registers it publicly),
- * origin (the local 'auto' marker, types.d.ts:673). Any other attribute makes the container not removable.
+ * keyID and publicKey (the browser reads them as the public keyID and armor at ownPgpPublic.ts:26 and :48),
+ * publicKeyArmor and publicKeyObj (pgpKeyPair, types.d.ts:21, used at types.d.ts:105), routes (chain route list read as
+ * keyInfo.routersArmoreds, chat.ts:1158, part of initBeamioPGPKeysRet, types.d.ts:667-674; the reviewer must confirm it is public), origin
+ * (the local 'auto' marker, types.d.ts:674). Any other attribute makes the container not removable.
  */
 const PGP_PUBLIC_CONTAINER_KEYS: readonly string[] = ['keyID', 'publicKey', 'publicKeyArmor', 'publicKeyObj', 'routes', 'origin']
 const PGP_PUBLIC_BLOCK = '-----BEGIN PGP PUBLIC KEY BLOCK-----'
