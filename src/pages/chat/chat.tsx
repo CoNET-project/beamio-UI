@@ -3532,9 +3532,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			prepareWaiterRef.current = prepareWaiter
 			const reserveDeclaredRead = nativePrepared ? dialReserveDeclared() : null
 		const cancelledByAccessLoss = () => !!browserCall && accessLossEndedCallsRef.current.has(browserCall)
-		// The warm-up runs once and never inside the native shells (micPrewarm.ts): the shell owns the audio session and the mic there.
+		// The warm-up runs once and never inside the iOS native shell (micPrewarm.ts): the shell owns the audio session and the mic there.
+		// Only the iOS shell (host 'ios'); isCashTreesNativeWebView() is also true for the Android shell, which keeps its warm-up.
 		const prewarmAudio = createMicPrewarm({
-			nativeShell: isCashTreesNativeWebView(),
+			nativeShell: getCashTreesNativeNfcHost() === 'ios',
 			nativeNfcHost: getCashTreesNativeNfcHost(),
 			hasMediaDevices: !!navigator.mediaDevices?.getUserMedia,
 			live: () => voiceCallLiveRef.current,

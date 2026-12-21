@@ -1,7 +1,7 @@
 /**
  * The audio warm-up of an outgoing call (chat.tsx prewarmAudio): it arms the voice playback and asks for the microphone once, so the answer is not
- * held back by the first permission request. Inside the iOS and Android native shells the shell owns the audio session and the mic; the page must not
- * touch them, or WKWebView's GPU process keeps the microphone and the Bluetooth hands-free link busy for the whole call.
+ * held back by the first permission request. Inside the iOS native shell the shell owns the audio session and the mic; the page must not touch them,
+ * or WKWebView's GPU process keeps the microphone and the Bluetooth hands-free link busy for the whole call. The Android shell is not affected.
  */
 
 export interface MicPreopenSlot {
@@ -28,7 +28,7 @@ export interface MicPrewarmInput {
 export function createMicPrewarm(input: MicPrewarmInput): () => void {
 	let done = false
 	return () => {
-		// native shell: nothing here, from any entry point (the shell arms its own playback and holds its own mic)
+		// iOS native shell: nothing here, from any entry point (the shell arms its own playback and holds its own mic)
 		if (input.nativeShell) return
 		if (done || !input.live() || input.cancelled()) return
 		done = true

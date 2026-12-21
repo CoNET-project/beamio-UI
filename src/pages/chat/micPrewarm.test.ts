@@ -91,7 +91,7 @@ describe('chat.tsx is wired to the helper', () => {
 	it('prewarmAudio is made by createMicPrewarm with the native shell flag, and the page exit releases the pre-open', () => {
 		const src = fs.readFileSync(path.join(__dirname, 'chat.tsx'), 'utf8')
 		expect(src).toContain('const prewarmAudio = createMicPrewarm({')
-		expect(src).toContain('nativeShell: isCashTreesNativeWebView(),')
+		expect(src).toContain("nativeShell: getCashTreesNativeNfcHost() === 'ios',")
 		expect(src).toContain('useEffect(() => () => releaseMicPreopen(')
 		expect(src).not.toContain("if (getCashTreesNativeNfcHost() !== 'android' && navigator.mediaDevices?.getUserMedia) {")
 	})
