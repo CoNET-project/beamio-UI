@@ -166,6 +166,7 @@ import { installWallClockWake, wakeWallClockLimitsNow } from '@/services/wallClo
 import { publishNativePwaLog } from '@/utils/cashTreesNativePwaLog'
 import { sendStatusLabel } from '@/services/sendStatusLabel'
 import { createDraftAutosaver, type DraftAutosaver, type DraftWriteQueue } from '@/services/chatDraftStore'
+import { createMicPrewarm, releaseMicPreopen } from './micPrewarm'
 import { sendMediaJobs, conversationMediaContext, type MediaSendContext } from '@/services/chatMediaSend'
 import { createFileDraftSendGate, nativeCaptureErrorText, type FileDraftSendGate } from './chatFileDraftSend'
 import { dropItemsAreDirectory, FILE_EMPTY_TEXT, FILE_READ_FAILED_TEXT, FOLDER_READ_FAILED_TEXT, hasFolderPath, isNotFoundReadError, readFailureText, thumbnailErrorText } from './chatFileReadError'
@@ -2652,6 +2653,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	const voiceCallLiveRef = useRef(false)
 	/** Desktop: open the mic on the Call click, not when the peer answers. */
 	const outgoingMicPreopenRef = useRef<MediaStream | null>(null)
+	// leaving the page stops a microphone that was pre-opened for a call and empties the slot (micPrewarm.ts)
+	useEffect(() => () => releaseMicPreopen({ get: () => outgoingMicPreopenRef.current, set: (stream) => { outgoingMicPreopenRef.current = stream } }, stopTracksSafely), [])
 	const [voiceCallConnecting, setVoiceCallConnecting] = useState(false)
 	/** Browser: a dial failed before ringing; the call window shows why until End. */
 	const [voiceDialFailed, setVoiceDialFailed] = useState(false)
@@ -3529,23 +3532,18 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			prepareWaiterRef.current = prepareWaiter
 			const reserveDeclaredRead = nativePrepared ? dialReserveDeclared() : null
 		const cancelledByAccessLoss = () => !!browserCall && accessLossEndedCallsRef.current.has(browserCall)
-		let audioPrewarmed = false
-		const prewarmAudio = () => {
-			if (audioPrewarmed || !voiceCallLiveRef.current || cancelledWhileStarting()) return
-			audioPrewarmed = true
-			armVoicePlayback()
-			if (getCashTreesNativeNfcHost() !== 'android' && navigator.mediaDevices?.getUserMedia) {
-				void navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
-					if (!voiceCallLiveRef.current || cancelledWhileStarting()) {
-						stopTracksSafely(stream)
-						return
-					}
-					const previous = outgoingMicPreopenRef.current
-					outgoingMicPreopenRef.current = stream
-					stopTracksSafely(previous ?? null)
-				}).catch(() => { /* answer-time open is the fallback */ })
-			}
-		}
+		// The warm-up runs once and never inside the native shells (micPrewarm.ts): the shell owns the audio session and the mic there.
+		const prewarmAudio = createMicPrewarm({
+			nativeShell: isCashTreesNativeWebView(),
+			nativeNfcHost: getCashTreesNativeNfcHost(),
+			hasMediaDevices: !!navigator.mediaDevices?.getUserMedia,
+			live: () => voiceCallLiveRef.current,
+			cancelled: () => cancelledWhileStarting(),
+			armVoicePlayback,
+			requestMic: () => navigator.mediaDevices.getUserMedia({ audio: true }),
+			stopStream: stopTracksSafely,
+			preopen: { get: () => outgoingMicPreopenRef.current, set: (stream) => { outgoingMicPreopenRef.current = stream } },
+		})
 		if (nativePrepared) {
 			// The shell plays and records the dialed call natively. In WKWebView
 			// the audio context and mic request switch the app's audio session
