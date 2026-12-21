@@ -98,7 +98,7 @@ describe('shell voice upload: the shell signs, the page never reads a key there'
 describe('getUserMedia inventory (pinned): a new call site in chat.tsx turns this test red', () => {
 	// The sites, each with the trigger that reaches it (checked by reading the code at the time of this test):
 	// startVoiceMedia (primary, secondary, retry) run from the call start and the call accept only;
-	// startVoiceCall prewarm (no Android shell) runs from an outgoing call start only;
+	// startVoiceCall prewarm (micPrewarm.ts, never inside a native shell) runs from an outgoing call start only;
 	// toggleSoftLocalVideo runs from a live voice call only (voiceCallState outgoing and voiceCallLiveRef true);
 	// acceptVoiceCall early mic (Android) runs after an accept only;
 	// the incoming prewarm effect runs while an incoming offer is present (ringing or call);
@@ -108,7 +108,7 @@ describe('getUserMedia inventory (pinned): a new call site in chat.tsx turns thi
 		'return await navigator.mediaDevices.getUserMedia(primary)',
 		'return await navigator.mediaDevices.getUserMedia(secondary)',
 		'const fresh = await navigator.mediaDevices.getUserMedia(voiceCaptureConstraints(true))',
-		'void navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {',
+		'requestMic: () => navigator.mediaDevices.getUserMedia({ audio: true }),',
 		'const stream = await navigator.mediaDevices.getUserMedia({',
 		'earlyMicStream = await navigator.mediaDevices.getUserMedia(voiceCaptureConstraints(true))',
 		'const stream = await navigator.mediaDevices.getUserMedia(voiceCaptureConstraints(true))',

@@ -16,7 +16,7 @@ describe('chat call button on an old shell', () => {
 	it('the tap decision is the first thing after the in-flight guard, before timing, prepare, audio and any bridge request', () => {
 		const guard = body.indexOf("dialTapAction(getCallCapabilityState()) === 'prompt_upgrade'")
 		expect(guard).toBeGreaterThan(0)
-		for (const later of ['beginCallTiming(', "dispatchNativeSystemCallAction('prepareSystemCall'", 'armVoicePlayback()', 'getUserMedia', 'resolveTrustedRoute(', 'probeCallCapabilityNow(']) {
+		for (const later of ['beginCallTiming(', "dispatchNativeSystemCallAction('prepareSystemCall'", 'createMicPrewarm({', 'getUserMedia', 'resolveTrustedRoute(', 'probeCallCapabilityNow(']) {
 			expect(body.indexOf(later)).toBeGreaterThan(guard)
 		}
 		const block = body.slice(guard, guard + 200)
