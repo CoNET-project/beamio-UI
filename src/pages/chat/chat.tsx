@@ -185,6 +185,7 @@ import { gateChatFromStore, heldBubble, verifyModeDecision, type HeldBubble } fr
 import { useBeamioTagDatabase } from '@/providers/BeamioTagDatabaseProvider'
 import { fiatPrefix } from '@/services/currency'
 import { beginCallTiming, markCallTiming, timeCallStep } from '@/utils/callTiming'
+import { useBrowserVoiceCallProbe } from './browserVoiceCallProbeOwner'
 import { cachedWallet, prewarmDialKeys } from '@/utils/dialKeyCache'
 import { createDialStateGate } from '@/utils/dialPathHelpers'
 import { VOICE_LINK, newVoiceLinkState, noteVoiceLinkRx, tickVoiceLink, type VoiceLinkState } from '@/utils/voiceLinkPolicy'
@@ -238,7 +239,6 @@ import {
 import {
 	decryptVoiceFrame,
 	encryptVoiceFrame,
-	registerBrowserVoiceCallProbe,
 	reportNativeIncomingSystemCall,
 	isVoiceCallProtocolMessage,
 	claimedVoiceCallerAddress,
@@ -1945,6 +1945,10 @@ type ChatProps = {
 	onVoiceCallActive?: (active: boolean) => void
 	onShowThread?: () => void
 	threadHidden?: boolean
+	/** Another mounted thread hosts the live call; this instance must not drive it. */
+	voiceCallOwnedElsewhere?: boolean
+	/** Not the thread on screen: this instance must not clear unread or start a call. */
+	hiddenInstance?: boolean
 }
 
 function fmtTime(ts: number) {
@@ -2209,7 +2213,7 @@ function stopTracksSafely(stream: MediaStream | null): void {
 	}
 }
 
-function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, autoVoiceCallOffer, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, handoffVoiceError, onHandoffVoiceErrorConsumed, onVoiceCallActive, onShowThread, threadHidden = false }: ChatProps) {
+function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, autoVoiceCallOffer, onAutoVoiceCallActionHandled, onAutoVoiceRejectDone, handoffVoiceError, onHandoffVoiceErrorConsumed, onVoiceCallActive, onShowThread, threadHidden = false, voiceCallOwnedElsewhere = false, hiddenInstance = false }: ChatProps) {
 	const navigate = useNavigate()
 	const chatRouteVisible = useLocation().pathname.toLowerCase() === '/chat'
 	const [text, setText] = useState("")
@@ -2699,6 +2703,11 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	// Minimize is now changed only by the explicit minimize/reveal actions.
 
 	const pendingShowActiveCallRef = useRef(false)
+	// Read by the global native listeners below, so they need no effect dependency.
+	const voiceCallOwnedElsewhereRef = useRef(voiceCallOwnedElsewhere)
+	voiceCallOwnedElsewhereRef.current = voiceCallOwnedElsewhere
+	const hiddenInstanceRef = useRef(hiddenInstance)
+	hiddenInstanceRef.current = hiddenInstance
 	// Must be declared before any effect that closes over it — TDZ crash blanked
 	// the soft-dial chat thread (`Cannot access 'incomingVoiceOffer' before initialization`).
 	const [incomingVoiceOffer, setIncomingVoiceOffer] = useState<Record<string, any> | null>(null)
@@ -2718,6 +2727,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		const onShowActiveCall = (event: Event) => {
 			const detail = (event as CustomEvent<{ action?: string }>).detail
 			if (detail?.action !== 'showActiveVoiceCall') return
+			if (voiceCallOwnedElsewhereRef.current) return
 			// After Hang Up, ignore shell "show active" until a real new call starts.
 			// Queuing while idle reopened the full-screen dialer on a late callAnswered.
 			if (voiceCallState !== 'outgoing') {
@@ -3464,6 +3474,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}, [])
 
 	const startVoiceCall = useCallback(async (event?: { timeStamp?: number }) => {
+		// A thread that does not host the live call must not dial a second call.
+		if (voiceCallOwnedElsewhereRef.current) return
 		if (voiceCallStartingRef.current || voiceCallState !== 'idle') return
 		// An old shell (no valid hello with voiceCallV4 and a valid native version) gets the update prompt on this tap and nothing else: the
 		// tap returns before any dial step, so no prepare request, no dial bridge request and no signalling is sent. A browser, a compatible
@@ -5191,6 +5203,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	useEffect(() => {
 		if (!isCashTreesNativeWebView()) return
 		const onActive = (event?: Event) => {
+			if (voiceCallOwnedElsewhereRef.current) return
 			const id = event
 				? (event as CustomEvent<{callId:string;sessionId:string;eoa:string;generation:string}>).detail
 				: nativeVoiceV4Bridge.activeIdentity()
@@ -5226,6 +5239,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 				createdAt:Number((incoming||bridged)?.createdAt)||Date.now(),answeredAt:Date.now()})
 		}
 		const onTerminal=(event:Event)=>{
+			if (voiceCallOwnedElsewhereRef.current) return
 			const detail=(event as CustomEvent<{callId:string;sessionId:string;cause:string}>).detail
 			if (!detail) return
 			const current=voiceCallOfferRef.current
@@ -5529,14 +5543,12 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}, [voiceCallAnswered])
 	endVoiceCallRef.current = endVoiceCall
 	// Browser busy: a new offer while this page has a call up is answered "busy" (App.tsx).
-	useEffect(() => {
-		registerBrowserVoiceCallProbe(() => ({
-			live: voiceCallLiveRef.current || voiceCallStartingRef.current,
-			callId: voiceCallOfferRef.current?.callId,
-			sessionId: voiceCallOfferRef.current?.sessionId,
-		}))
-		return () => registerBrowserVoiceCallProbe(null)
-	}, [])
+	// Shared probe: this thread reports its call; other mounted threads do not overwrite or clear it.
+	useBrowserVoiceCallProbe(() => ({
+		live: voiceCallLiveRef.current || voiceCallStartingRef.current,
+		callId: voiceCallOfferRef.current?.callId,
+		sessionId: voiceCallOfferRef.current?.sessionId,
+	}))
 	// Nobody answered yet? Also reads the call record and the shell's answered
 	// mark: inside the shell the accept can reach the shell before this page.
 	const ringTimeoutStillApplies = (offer: { callId?: string; sessionId?: string }): boolean => {
@@ -8904,6 +8916,8 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	}, [text])
 
 	const forceClearUnread = () => {
+		// A hidden instance (another thread is on screen) never clears unread, even on a late scroll or message.
+		if (hiddenInstanceRef.current) return
 		const ps = Array.isArray(profiles) ? profiles : []
 		if (ps.length === 0 || !chatData?.address) return
 

@@ -31,6 +31,7 @@ import { isCashTreesNativeWebView } from '@/utils/cashTreesNativeNfc'
 import { DeliveryHealthBanner } from '@/components/DeliveryHealthBanner'
 import { getHistoryListStatus, requestHistoryRetry, subscribeHistoryListStatus } from '@/services/historyListStatus'
 import { isShellContext } from '@/services/shellContext'
+import { markThreadRead } from '../chatCallSession'
 
 
 // 注意：不再接受 `list` prop。ChatList 内部直接从 useDaemonContext().profiles[0].chats
@@ -643,11 +644,9 @@ export default function ChatList({
 		let shouldPersistReadState = false
 
 		if (p0 && Array.isArray(p0.chats)) {
-			const idx = p0.chats.findIndex(c => String(c?.address || "").toLowerCase() === addr)
-			if (idx >= 0) {
-				const nextChats = [...p0.chats]
-				nextChats[idx] = { ...nextChats[idx], unreadCount: 0, lastReadTs: Date.now() }
-
+			// Only the opened thread's unread is cleared; other threads keep their counts.
+			const nextChats = markThreadRead(p0.chats, addr, Date.now())
+			if (nextChats) {
 				const nextProfiles = [...ps]
 				nextProfiles[0] = { ...p0, chats: nextChats }
 				setProfiles(nextProfiles)

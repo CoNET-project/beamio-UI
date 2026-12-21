@@ -16,6 +16,10 @@ import { useBeamioTagDatabase } from '@/providers/BeamioTagDatabaseProvider'
 import { tu } from '@/locale/beamioLocale'
 import { decideMountedAcceptHandoff } from '@/pages/chat/incomingVoiceAcceptGuards'
 import { getSigningPrivateKeyArmor } from '@/services/derivedSigningArmor'
+import {
+	callOwnedElsewhere, isThreadShown, mountedThreadAddresses, nextCallOwner,
+	normalizeChatAddress, receivesAutoActions,
+} from './chatCallSession'
 
 type ChatRouteLocationState = {
 	chatBackToDiscoverMerchantCard?: string
@@ -48,7 +52,24 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 	const [autoVoiceCallAction, setAutoVoiceCallAction] = useState<'accept' | 'reject' | null>(null)
 	const [autoVoiceCallOffer, setAutoVoiceCallOffer] = useState<ChatListOpenOptions['voiceOffer']>()
 	const [handoffVoiceError, setHandoffVoiceError] = useState<string | null>(null)
-	const [voiceCallActive, setVoiceCallActive] = useState(false)
+	// Live call owner: the thread whose mounted Chat hosts the call, with its data.
+	// Kept apart from the browsed thread (chatData) so opening another chat never moves the call.
+	// The host is bound to the account that started the call. After an account switch or clear,
+	// a host from the old account is treated as absent, so it is no longer mounted.
+	const [callHost, setCallHost] = useState<{ owner: string; data: chatData; account: string } | null>(null)
+	const liveCallHost = callHost && callHost.account === chatAccount ? callHost : null
+	const callOwner = liveCallHost?.owner ?? null
+	const callHostData = liveCallHost?.data
+	const voiceCallActive = callOwner !== null
+	const reportCallState = (item: chatData, active: boolean) => {
+		setCallHost(prev => {
+			const live = prev && prev.account === chatAccount ? prev : null
+			const owner = nextCallOwner(live?.owner ?? null, item.address, active)
+			if (owner === null) return null
+			if (live?.owner === owner) return live
+			return { owner, data: item, account: chatAccount }
+		})
+	}
 	// Decline from the list's incoming card: the thread mounts hidden only to send
 	// the reject, so the caller's conversation never opens.
 	const [backgroundReject, setBackgroundReject] = useState(false)
@@ -64,6 +85,7 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 		setAutoVoiceCallOffer(undefined)
 		setThreadHidden(false)
 		setBackgroundReject(false)
+		setCallHost(null)
 		setPrivate(getSigningPrivateKeyArmor(profiles?.[0]))
 	}, [chatAccount, profiles])
 	const {
@@ -220,9 +242,29 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 		return () => window.clearTimeout(timer)
 	}, [backgroundReject])
 
+	// Chat instances to keep mounted: the call host (hidden while browsing another chat)
+	// and the browsed thread. Each keeps its own key, so neither remounts on switching.
+	const browsedAddr = activeChatData ? normalizeChatAddress(activeChatData.address) : null
+	const threadInstances = mountedThreadAddresses(callOwner, browsedAddr).flatMap(addr => {
+		const item = addr === browsedAddr ? activeChatData : callHostData
+		if (!item) return []
+		return [{
+			item,
+			shown: isThreadShown(addr, browsedAddr, threadHidden, backgroundReject),
+			browsing: receivesAutoActions(item.address, browsedAddr),
+		}]
+	})
+
 	const openChat = (item: chatData, options?: ChatListOpenOptions) => {
-		if (voiceCallActive) {
+		// The call's own thread: show it again. Its host stays mounted and keeps the call.
+		// Any other thread opens normally; the call is not moved or re-targeted.
+		if (callOwner !== null && normalizeChatAddress(item.address) === callOwner) {
+			setChatData(item)
+			setChatDataOwner(chatAccount)
+			setAutoVoiceCallAction(null)
+			setAutoVoiceCallOffer(undefined)
 			setThreadHidden(false)
+			setBackgroundReject(false)
 			setShowFooter(false)
 			return
 		}
@@ -294,10 +336,9 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 			<BrowserIncomingChatCall currentPeer={activeChatData.address} onOpen={openChat} onDeclineV4={onDeclineV4} />
 		)}
 		{/* ✅ 选中后：Chat 全屏浮层 */}
-		{activeChatData && (
-			<div className={threadHidden || backgroundReject ? 'hidden' : 'contents'} aria-hidden={threadHidden || backgroundReject}>
+		{threadInstances.map(({ item, shown, browsing }) => (
+			<div key={normalizeChatAddress(item.address)} className={shown ? 'contents' : 'hidden'} aria-hidden={!shown}>
 			<Chat
-				key={activeChatData.address.toLowerCase()}
 				onBack={() => {
 					if (voiceCallActive) {
 						setThreadHidden(true)
@@ -326,27 +367,32 @@ const Home = ({ onDeclineV4 }: { onDeclineV4?: (offer: VoiceCallSignal) => void 
 					}
 					setShowFooter(true)
 				}}
-				onVoiceCallActive={setVoiceCallActive}
+				onVoiceCallActive={active => reportCallState(item, active)}
 				onShowThread={() => {
+					// Restore from the call host shows that host's thread again.
+					setChatData(item)
+					setChatDataOwner(chatAccount)
 					setThreadHidden(false)
 					setShowFooter(false)
 				}}
 				threadHidden={threadHidden}
-				chatData={activeChatData}
+				chatData={item}
+				voiceCallOwnedElsewhere={callOwnedElsewhere(item.address, callOwner)}
+				hiddenInstance={!shown}
 				allNodes={allNodes}
 				privateKey={privateKey}
-				autoVoiceCallAction={autoVoiceCallAction}
-				autoVoiceCallOffer={autoVoiceCallOffer}
+				autoVoiceCallAction={browsing ? autoVoiceCallAction : null}
+				autoVoiceCallOffer={browsing ? autoVoiceCallOffer : undefined}
 				onAutoVoiceCallActionHandled={() => {
 					setAutoVoiceCallAction(null)
 					setAutoVoiceCallOffer(undefined)
 				}}
-				onAutoVoiceRejectDone={onBackgroundRejectDone}
-				handoffVoiceError={handoffVoiceError}
+				onAutoVoiceRejectDone={browsing ? onBackgroundRejectDone : undefined}
+				handoffVoiceError={browsing ? handoffVoiceError : null}
 				onHandoffVoiceErrorConsumed={() => setHandoffVoiceError(null)}
 			/>
 			</div>
-		)}
+		))}
 		</div>
 	)
 }
