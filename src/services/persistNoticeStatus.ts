@@ -6,7 +6,7 @@ import { useSyncExternalStore } from 'react'
 
 let failed = false
 let failedName: string | null = null
-let retryFn: (() => void) | null = null
+let retryFn: (() => Promise<boolean>) | null = null
 const listeners = new Set<() => void>()
 
 /**
