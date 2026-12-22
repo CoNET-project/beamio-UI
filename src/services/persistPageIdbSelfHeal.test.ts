@@ -28,7 +28,7 @@ jest.mock('./passcode/passcodeWrapStore', () => {
 	}
 })
 
-type PouchFault = { op: 'get' | 'put'; name: string; status?: number; reason?: string; skip?: number; times: number; hang?: 'none' | 'nothing' | 'land' | 'other' | 'late'; docId?: string }
+type PouchFault = { op: 'get' | 'put'; name: string; status?: number; reason?: string; skip?: number; staleTitle?: string; times: number; hang?: 'none' | 'nothing' | 'land' | 'other' | 'late'; docId?: string }
 
 // the in-memory PouchDB with fault injection (the browser store's I/O boundary). Faults are set per test on globalThis.__pouchFault.
 jest.mock('pouchdb', () => {
@@ -71,7 +71,8 @@ jest.mock('pouchdb', () => {
 				if (f && f.hang === 'nothing') return new Promise(() => undefined)
 				// L3: the read answers late, with the value it held when it started (a stale continuation)
 				if (f && f.hang === 'late') {
-					const stale = docs.get(id) ? { ...docs.get(id)! } : null
+					// staleTitle: the value the read held when it started (another account's pointer); otherwise the stored doc at that time
+					const stale = f.staleTitle !== undefined ? { _id: id, _rev: '1-stale', title: f.staleTitle } : docs.get(id) ? { ...docs.get(id)! } : null
 					return new Promise((resolve, reject) =>
 						setTimeout(() => {
 							if (stale) resolve(stale)
@@ -417,6 +418,38 @@ describe('H47 shell page save: bounded steps, one transient retry, verify after 
 		warn.mockRestore()
 	})
 
+	it('(M1s) file send at the sendId level: the queue write landed, its read-back failed transiently; one fresh read decides, enqueue is ok (no Not saved) and one item is stored', async () => {
+		await reset()
+		const { createQueueStore, createSendQueue, queueDocId, queueDocPrefix } = require('./sendQueue')
+		const { base64JsonCodec } = require('./chatDraftStore')
+		const EOA = '0xaaaa000000000000000000000000000000000001'
+		// production wiring: the queue store writes through chatDraftDocAdapter (the unchecked putDocDurable)
+		const store = createQueueStore({ eoa: EOA, doc: mod.chatDraftDocAdapter, codec: base64JsonCodec() })
+		const q = createSendQueue({ store, peer: '0xpeer', resume: async () => ({ kind: 'waiting' }), persistConfirmed: async () => true, heartbeatMs: 0 })
+		// the first read is the existence check (skip 1); the read-back after the landed put is the one that fails
+		g.__pouchFault = { op: 'get', name: 'InvalidStateError', times: 1, skip: 1, docId: queueDocId(EOA, 'file-send-1') }
+		const res = await settle(q.enqueue({ v: 1, sendId: 'file-send-1', peer: '0xpeer', text: 'synthetic only', createdAt: 1, queuedAt: 1 }))
+		expect(res.ok && res.value.ok).toBe(true)
+		const stored = [...[...pouchDbs.values()][0].keys()].filter((k) => k.startsWith(queueDocPrefix(EOA)))
+		expect(stored).toEqual([queueDocId(EOA, 'file-send-1')])
+		q.dispose()
+	})
+
+	it('(M1t) file send at the sendId level: the queue write did not land; the failure is reported (Not saved) and no item is stored', async () => {
+		await reset()
+		const { createQueueStore, createSendQueue, queueDocId, queueDocPrefix } = require('./sendQueue')
+		const { base64JsonCodec } = require('./chatDraftStore')
+		const EOA = '0xaaaa000000000000000000000000000000000001'
+		const store = createQueueStore({ eoa: EOA, doc: mod.chatDraftDocAdapter, codec: base64JsonCodec() })
+		const q = createSendQueue({ store, peer: '0xpeer', resume: async () => ({ kind: 'waiting' }), persistConfirmed: async () => true, heartbeatMs: 0 })
+		g.__pouchFault = { op: 'put', name: 'InvalidStateError', times: 1, docId: queueDocId(EOA, 'file-send-2') }
+		const res = await settle(q.enqueue({ v: 1, sendId: 'file-send-2', peer: '0xpeer', text: 'synthetic only', createdAt: 1, queuedAt: 1 }))
+		expect(res.ok && res.value.ok).toBe(false)
+		const stored = [...[...pouchDbs.values()][0].keys()].filter((k) => k.startsWith(queueDocPrefix(EOA)))
+		expect(stored).toEqual([])
+		q.dispose()
+	})
+
 	it('(M1a) an unchecked queue write that landed, whose read-back fails transiently: one fresh read decides, the write is a success and is not repeated', async () => {
 		await reset()
 		// the unchecked write reads the document once before the put (skip 1); the read-back after the landed put is the one that fails
@@ -441,7 +474,8 @@ describe('H47 shell page save: bounded steps, one transient retry, verify after 
 		mod.allowRestoreWrite()
 		try {
 			// the first read of the account pointer hangs; it answers 20 s later with the stale value it held
-			g.__pouchFault = { op: 'get', name: 'UnknownError', times: 1, hang: 'late', docId: 'wallet-active' }
+			// the read held the previous account's pointer when it started; it answers with that value 20 s later
+			g.__pouchFault = { op: 'get', name: 'UnknownError', times: 1, hang: 'late', docId: 'wallet-active', staleTitle: JSON.stringify({ v: 1, doc: 'PREVIOUS-ACCOUNT-DOC' }) }
 			const res = await settle(mod.persistInitRecord(recWith('l3')))
 			expect(res.ok).toBe(true)
 			// precondition: the late read was really the one hung (the fault is spent), so the late continuation exists
