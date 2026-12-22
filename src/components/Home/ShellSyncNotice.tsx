@@ -5,7 +5,7 @@
 import React, { useEffect, useState } from 'react'
 import { tu } from '@/locale/beamioLocale'
 import { checkShellManualRetry, retryShellSync, useShellSyncState } from '@/services/shellSyncStatus'
-import { retryPersist, usePersistFailedName, usePersistNoticeFailed } from '@/services/persistNoticeStatus'
+import { retryPersist, usePersistFailedName, usePersistNoticeFailed, usePersistRetrying } from '@/services/persistNoticeStatus'
 
 function ShellSyncBody() {
 	const state = useShellSyncState()
@@ -76,6 +76,7 @@ function ShellSyncBody() {
 export default function ShellSyncNotice() {
 	const persistFailed = usePersistNoticeFailed()
 	const failedName = usePersistFailedName()
+	const retrying = usePersistRetrying()
 	return (
 		<>
 			{persistFailed && (
@@ -84,12 +85,14 @@ export default function ShellSyncNotice() {
 					{failedName ? <div className="mt-1 text-xs" data-persist-failure-name>{failedName}</div> : null}
 					<button
 						type="button"
-						className="mt-2 rounded-lg bg-amber-600 px-3 py-1 text-white"
+						disabled={retrying}
+						className="mt-2 rounded-lg bg-amber-600 px-3 py-1 text-white disabled:opacity-60"
 						onClick={() => {
-							retryPersist()
+							// H47: disabled while the save runs; a second click during the save starts no second save (persistNoticeStatus)
+							void retryPersist()
 						}}
 					>
-						{tu('persist_retry_action')}
+						{retrying ? tu('persist_retry_running') : tu('persist_retry_action')}
 					</button>
 				</div>
 			)}

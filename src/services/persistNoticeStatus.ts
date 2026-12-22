@@ -64,20 +64,48 @@ export function usePersistFailedName(): string | null {
 	return useSyncExternalStore(subscribePersistNotice, persistFailedName, persistFailedName)
 }
 
-/** The writer registers how to save again (the same debounced write). Null when nothing can retry. */
-export function setPersistRetry(fn: (() => void) | null): void {
+/** The writer registers how to save again: it resolves once the save has settled (true: written, false: not written). Null when nothing can retry. */
+export function setPersistRetry(fn: (() => Promise<boolean>) | null): void {
 	retryFn = fn
 }
 
-/** Runs the registered retry. Returns false when none is registered. */
-export function retryPersist(): boolean {
-	if (!retryFn) return false
-	try {
-		retryFn()
-	} catch {
-		return false
+/** H47: a retry is in flight (the notice shows Retrying… and its button is disabled). */
+let retryInFlight: Promise<boolean> | null = null
+let retrying = false
+
+/**
+ * Runs the registered retry once and waits for its settlement. A second call while one is in flight returns the same promise: no second save.
+ * Resolves false when none is registered, when the save throws, or when it is not written. The notice clears only through clearPersistFailed.
+ */
+export function retryPersist(): Promise<boolean> {
+	if (retryInFlight) return retryInFlight
+	const fn = retryFn
+	if (!fn) return Promise.resolve(false)
+	retrying = true
+	emit()
+	const run = async (): Promise<boolean> => {
+		try {
+			return (await fn()) === true
+		} catch {
+			return false
+		}
 	}
-	return true
+	const pending: Promise<boolean> = run().then((ok) => {
+		retrying = false
+		retryInFlight = null
+		emit()
+		return ok
+	})
+	retryInFlight = pending
+	return pending
+}
+
+export function isPersistRetrying(): boolean {
+	return retrying
+}
+
+export function usePersistRetrying(): boolean {
+	return useSyncExternalStore(subscribePersistNotice, isPersistRetrying, isPersistRetrying)
 }
 
 export function subscribePersistNotice(listener: () => void): () => void {
@@ -92,6 +120,8 @@ export function resetPersistNotice(): void {
 	failed = false
 	failedName = null
 	retryFn = null
+	retryInFlight = null
+	retrying = false
 	emit()
 }
 

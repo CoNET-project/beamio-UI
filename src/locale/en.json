@@ -1038,6 +1038,7 @@
   "create_account_close_native_retry": "Close the native creation page first, then try again.",
   "persist_save_not_completed": "Save not completed. Your data was not changed. Please try again.",
   "persist_retry_action": "Try again",
+  "persist_retry_running": "Retrying…",
   "call.upgrade.chat": "Please update the Beamio app before using voice or video calls.",
   "call.upgrade.incoming": "Please update the Beamio app before using voice or video calls.",
   "call.upgrade.link.app_store": "App Store",

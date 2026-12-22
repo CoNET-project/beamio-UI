@@ -34,9 +34,10 @@ describe('ShellSyncNotice: a save that did not complete', () => {
 		expect(retry).toHaveBeenCalledTimes(1)
 	})
 
-	it('with no retry registered, the retry reports false and the notice stays (never silent)', () => {
+	it('with no retry registered, the retry reports false and the notice stays (never silent)', async () => {
 		setPersistRetry(null)
-		expect(retryPersist()).toBe(false)
+		// H47: retryPersist resolves once the (absent) save has settled
+		await expect(retryPersist()).resolves.toBe(false)
 		render(<ShellSyncNotice />)
 		act(() => setPersistFailed())
 		expect(screen.getByText('persist_save_not_completed')).toBeTruthy()

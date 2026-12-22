@@ -1038,6 +1038,7 @@
   "create_account_close_native_retry": "请先关闭原生建号页，再重试。",
   "persist_save_not_completed": "保存未完成，数据未改动，请重试。",
   "persist_retry_action": "重试",
+  "persist_retry_running": "正在重试…",
   "call.upgrade.chat": "请升级 Beamio 应用后再使用语音或视频通话。",
   "call.upgrade.incoming": "请升级 Beamio 应用后再使用语音或视频通话。",
   "call.upgrade.link.app_store": "App Store",

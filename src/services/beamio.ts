@@ -1723,15 +1723,196 @@ const lockedOwnPageRaw = async (docId: string): Promise<string | null> => {
  * rules as before), then reads the mnemonic back from it. The save resolves on that verified write. The native copy is synced in the background
  * through the trusted bridge; its failure is a pending sync, never a failed save and never a change of the page copy.
  */
-const persistPageIdbCopy = async (written: encrypt_keys_object, options: { replaceRetained?: { raw: string } } = {}): Promise<void> => {
+// ---------------------------------------------------------------------------
+// H47: the shell page save (persistPageIdbCopy and the shell branch of persistInitRecord). Each local IndexedDB step is bounded at 5 s.
+// A transient failure closes the faulty connection and retries the whole shell save once, after 200 ms. Conflicts and business refusals
+// (PageIdbTargetChangedError, 409, page_record_overwrite_refused, chats_floor, locked, vault_unreadable, corrupt_record, invalid_phrase, ...)
+// are never retried. A timed-out write may still land: it is verified by a fresh read before anything else is written.
+// ---------------------------------------------------------------------------
+/** The bound of one local IndexedDB step of the shell page save (5 s). Reads already capped by readCappedTitle (5 s) are not capped twice. */
+export const PAGE_IDB_STEP_MS = 5_000
+/** The wait before the one retry of a transient failure (200 ms). */
+const PAGE_IDB_BACKOFF_MS = 200
+/** The bound of closing a faulty connection (1 s). The close never decides the save: its errors are swallowed. */
+const PAGE_IDB_CLOSE_MS = 1_000
+
+type PageIdbStage = 'docForRecord' | 'readPageIdb' | 'persistCopyRead' | 'putDocDurable'
+
+/** A step that failed in a way one retry may fix: a bounded step that timed out (its write may still land), or a transient read reason. */
+class PageIdbTransientError extends Error {
+  constructor(readonly stage: PageIdbStage, readonly reason: 'timeout' | 'read_failed') {
+    super('page_idb_transient')
+  }
+}
+
+/** Per shell save: the one retry budget, the stage in progress, the target document, and whether a later resolution moved the target. */
+type PageSaveCtx = { retried: boolean; stage: PageIdbStage; docId: string | null; docIdMoved: boolean }
+const newPageSaveCtx = (): PageSaveCtx => ({ retried: false, stage: 'docForRecord', docId: null, docIdMoved: false })
+
+/** One bounded local step. A step that outlives PAGE_IDB_STEP_MS rejects as a transient timeout; its own promise is left to settle. */
+const runPageIdbStep = <T>(stage: PageIdbStage, run: () => Promise<T>): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const bound = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new PageIdbTransientError(stage, 'timeout')), PAGE_IDB_STEP_MS)
+  })
+  return Promise.race([run(), bound]).finally(() => clearTimeout(timer))
+}
+
+const PAGE_IDB_TRANSIENT_NAMES: ReadonlySet<string> = new Set(['InvalidStateError', 'UnknownError', 'AbortError', 'TimeoutError'])
+
+/** Only a timed-out step or a listed transient IndexedDB error is retried. A conflict, a refusal or any unknown error is not. */
+const pageIdbErrorIsTransient = (err: unknown): boolean => {
+  if (err instanceof PageIdbTransientError) return true
+  if (err instanceof PageIdbTargetChangedError || err instanceof PageIdbSupersededError) return false
+  if (!err || typeof err !== 'object') return false
+  const e = err as { name?: unknown; status?: unknown }
+  if (e.status === 409 || e.status === '409' || String(e.name ?? '').toLowerCase() === 'conflict') return false
+  return PAGE_IDB_TRANSIENT_NAMES.has(String(e.name ?? ''))
+}
+
+/**
+ * H47: closes the local connection after a transient failure, so the next open does not reuse it. PouchDB 9 (IDB adapter) keeps ONE IndexedDB
+ * connection per database name ("conet") and close() closes that shared connection and removes its cache entry, for every instance of that name.
+ * Other callers in flight on the name fail their next transaction with InvalidStateError; a transaction already running finishes first.
+ * Bounded by PAGE_IDB_CLOSE_MS; errors are swallowed.
+ */
+const closeFaultyPageDb = async (): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const database = PouchDB(localDatabaseName, { auto_compaction: true })
+    await Promise.race([
+      Promise.resolve().then(() => database.close()),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, PAGE_IDB_CLOSE_MS)
+      }),
+    ])
+  } catch {
+    // swallowed: the close never decides the save
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** The target document of the record. A target that differs from the one the save started with is refused, never written. */
+const resolvePageTarget = async (written: encrypt_keys_object, ctx: PageSaveCtx): Promise<string> => {
+  ctx.stage = 'docForRecord'
+  const docId = await runPageIdbStep('docForRecord', () => docForRecord(written))
+  if (ctx.docId !== null && docId !== ctx.docId) {
+    ctx.docIdMoved = true
+    throw new Error('page_idb_target_changed')
+  }
+  ctx.docId = docId
+  return docId
+}
+
+/** The write gate is asked again before a retry and before a re-write: a closed gate writes nothing. */
+const retryGateOpen = (): void => {
+  if (!consultPageWriteGate('closed_at_retry')) throw new PageIdbSupersededError('[persistInitRecord] write gate closed before the retry: nothing written')
+}
+
+/**
+ * H47: a checked put that timed out or failed transiently. Nothing is replayed before the target is read again on a fresh connection.
+ * - target moved: refused (page_idb_target_changed), nothing written;
+ * - the record is already there (our write, or a late one): success;
+ * - revision still the one checked before: the single retry re-writes it with that same revision. A late write landing meanwhile makes the
+ *   re-write a conflict, which is refused, so a late write is never overwritten;
+ * - revision moved and the content is not ours: refused, never overwritten.
+ */
+const verifyAfterPutFailure = async (resolveDoc: () => Promise<string>, docId: string, raw: string, prevRev: string | null, ctx: PageSaveCtx): Promise<void> => {
+  await closeFaultyPageDb()
+  ctx.stage = 'docForRecord'
+  const resolved = await runPageIdbStep('docForRecord', resolveDoc)
+  if (resolved !== docId) {
+    ctx.docIdMoved = true
+    throw new Error('page_idb_target_changed')
+  }
+  ctx.stage = 'persistCopyRead'
+  const now = await runPageIdbStep('persistCopyRead', () => readDocTitleWithRev(docId))
+  if (now.title === raw) return
+  if (now.rev !== prevRev) throw new Error('page_idb_target_changed')
+  if (ctx.retried) throw new PageIdbTransientError('putDocDurable', 'timeout')
+  retryGateOpen()
+  ctx.retried = true
+  ctx.stage = 'putDocDurable'
+  try {
+    await runPageIdbStep('putDocDurable', () => putDocDurable(docId, raw, { rev: prevRev }, () => consultPageWriteGate('closed_at_retry')))
+  } catch (err) {
+    if (err instanceof PageIdbTargetChangedError) throw new Error('page_idb_target_changed')
+    throw err
+  }
+}
+
+/** The checked put of the record, bounded. A transient failure goes to verifyAfterPutFailure; a conflict is refused; anything else passes through. */
+const putCheckedPage = async (resolveDoc: () => Promise<string>, docId: string, raw: string, prevRev: string | null, ctx: PageSaveCtx): Promise<void> => {
+  ctx.stage = 'putDocDurable'
+  try {
+    await runPageIdbStep('putDocDurable', () => putDocDurable(docId, raw, { rev: prevRev }))
+  } catch (err) {
+    if (err instanceof PageIdbTargetChangedError) throw new Error('page_idb_target_changed')
+    if (!pageIdbErrorIsTransient(err)) throw err
+    await verifyAfterPutFailure(resolveDoc, docId, raw, prevRev, ctx)
+  }
+}
+
+/**
+ * H47: the account pointer is written once, bounded, and never replayed. A late older pointer must not overwrite a newer account: after a transient
+ * failure one fresh read decides. The pointer names this record: success. Otherwise the save is refused (page_idb_unknown, logged once).
+ */
+const activatePointerAfterWrite = async (docId: string, ctx: PageSaveCtx): Promise<void> => {
+  ctx.stage = 'putDocDurable'
+  try {
+    await runPageIdbStep('putDocDurable', () => activateAfterRestoreWrite(docId))
+  } catch (err) {
+    if (!pageIdbErrorIsTransient(err)) throw err
+    await closeFaultyPageDb()
+    ctx.stage = 'persistCopyRead'
+    const pointer = await runPageIdbStep('persistCopyRead', () => activeDoc())
+    if (pointer === docId) return
+    ctx.retried = true
+    throw new PageIdbTransientError('putDocDurable', 'timeout')
+  }
+}
+
+/** H47: the final log, once, before page_idb_unknown is thrown. Fields: stage, reason, retried, sameDoc. Nothing else is logged. */
+const logPageIdbUnknown = (ctx: PageSaveCtx, err: unknown): never => {
+  const stage = err instanceof PageIdbTransientError ? err.stage : ctx.stage
+  const reason: 'timeout' | 'read_failed' = err instanceof PageIdbTransientError ? err.reason : String((err as { name?: unknown })?.name ?? '') === 'TimeoutError' ? 'timeout' : 'read_failed'
+  // sameDoc: the target was resolved during this save and no resolution moved it
+  const sameDoc = ctx.docId !== null && !ctx.docIdMoved
+  publishNativePwaLog('warn', `[persistInitRecord] page_idb_unknown stage=${stage} reason=${reason} retried=${ctx.retried} sameDoc=${sameDoc}`)
+  throw new Error('page_idb_unknown')
+}
+
+/**
+ * H47: runs one shell page save. A transient failure closes the faulty connection; the first one is retried once after 200 ms, behind the write
+ * gate. A second transient failure (or a transient failure after a verified rewrite) is logged once and refused as page_idb_unknown.
+ * Any other error passes through unchanged.
+ */
+const runShellPageSave = async <T>(attempt: () => Promise<T>, ctx: PageSaveCtx): Promise<T> => {
+  for (;;) {
+    try {
+      return await attempt()
+    } catch (err) {
+      if (!pageIdbErrorIsTransient(err)) throw err
+      await closeFaultyPageDb()
+      if (ctx.retried) logPageIdbUnknown(ctx, err)
+      ctx.retried = true
+      retryGateOpen()
+      await new Promise<void>((resolve) => setTimeout(resolve, PAGE_IDB_BACKOFF_MS))
+    }
+  }
+}
+
+const persistPageIdbCopy = async (written: encrypt_keys_object, options: { replaceRetained?: { raw: string } } = {}, ctx: PageSaveCtx = newPageSaveCtx()): Promise<void> => {
   let read: { title: string | null; rev: string | null }
   let docId: string
 
   try {
-    docId = await docForRecord(written)
-    read = await readDocTitleWithRev(docId)
+    docId = await resolvePageTarget(written, ctx)
+    ctx.stage = 'persistCopyRead'
+    read = await runPageIdbStep('persistCopyRead', () => readDocTitleWithRev(docId))
   } catch (err) {
-
+    if (pageIdbErrorIsTransient(err) || (err instanceof Error && err.message === 'page_idb_target_changed')) throw err
     throw new Error('page_idb_unknown')
   }
   // D F2: a retained locked copy is replaced only while the document still holds the exact bytes that were retained; the record is then written as absent
@@ -1740,17 +1921,15 @@ const persistPageIdbCopy = async (written: encrypt_keys_object, options: { repla
 
   const record = (await wrapForDisk(pageIdbWalletStores(existing), written as unknown as Loose)) as Loose
 
-  try {
-    await putDocDurable(docId, encodeInitRaw(record), { rev: read.rev })
-  } catch (err) {
-    if (err instanceof PageIdbTargetChangedError) throw new Error('page_idb_target_changed')
-    throw err
-  }
-  await activateAfterRestoreWrite(docId)
+  await putCheckedPage(() => docForRecord(written), docId, encodeInitRaw(record), read.rev, ctx)
+  await activatePointerAfterWrite(docId, ctx)
 
   const phrase = typeof (written as Loose).mnemonicPhrase === 'string' ? ((written as Loose).mnemonicPhrase as string).trim() : ''
   if (phrase) {
+    ctx.stage = 'persistCopyRead'
     const back = await readPageIdbInit(docId)
+    // H47: a read that did not answer is transient (the save is retried once); a readable record that differs is a refusal
+    if (back.status === 'unknown' && (back.reason === 'timeout' || back.reason === 'read_failed')) throw new PageIdbTransientError('persistCopyRead', back.reason)
     if (back.status !== 'valid' || back.phrase !== phrase || back.eoa !== validMnemonicEoa(written)) throw new Error('page_idb_readback_mismatch')
   }
 }
@@ -1770,34 +1949,44 @@ const clearDeviceCounterAfterSave = (): Promise<void> => clearDeviceCounterOrOwe
 
 export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void> => {
   if (isShellContext()) {
-
+    // H47: the shell page save is one attempt (below); runShellPageSave retries a transient failure once. The native copy is synced after it.
+    const ctx = newPageSaveCtx()
+    const attempt = async (): Promise<{ writtenForStore: encrypt_keys_object; absentOrReplaced: boolean }> => {
     // the page record of the wallet being saved: another wallet's record is neither the floor nor a reason to refuse
     let ownDoc: string
     try {
-      ownDoc = await docForRecord(temp)
-    } catch {
+      ownDoc = await resolvePageTarget(temp, ctx)
+    } catch (err) {
+      if (pageIdbErrorIsTransient(err) || (err instanceof Error && err.message === 'page_idb_target_changed')) throw err
       throw new Error('page_idb_unknown')
     }
+    ctx.stage = 'readPageIdb'
     const pageState = await readPageIdbInit(ownDoc)
+    if (pageState.status === 'unknown' && (pageState.reason === 'timeout' || pageState.reason === 'read_failed')) throw new PageIdbTransientError('readPageIdb', pageState.reason)
     // D F2 (DESIGN-D-r1 §二 ①②): inside the onboarding scope, a locked copy of this owner is kept aside first (its exact bytes, read back equal);
     // this record then replaces it as absent. A failed retention writes nothing.
     let replaceRetained: { raw: string } | null = null
     if (pageState.status === 'unknown' && pageState.reason === 'locked' && inOnboardingScopeFor(temp)) {
       const raw = await lockedOwnPageRaw(ownDoc)
       if (raw === null) throw new Error('page_idb_unknown')
-      await retainLockedPageCopy(raw, ownerOfRecord(temp))
+      // H47: bounded as one step; the retention statement itself is unchanged (static guard shellStorageBackend.static pins it)
+      await runPageIdbStep('putDocDurable', async () => {
+        await retainLockedPageCopy(raw, ownerOfRecord(temp))
+      })
       replaceRetained = { raw }
     } else if (inOnboardingScopeFor(temp) && isDeterministicDamage(pageState) && validMnemonicEoa(temp as never) !== '' && validMnemonicEoa(temp as never) === ownerOfRecord(temp)) {
       // F1 (onboarding import, shell): a deterministic damage of this owner's page record (invalid, unparseable, no mnemonic), with a valid
       // mnemonic of the owner, is kept aside byte for byte first, then replaced. A failed retention writes nothing: the refusal stands.
       const damaged = await readPageIdbTarget(ownDoc)
       if (damaged.raw === null || !isDeterministicDamage(damaged.state)) throw new Error('page_idb_unknown')
+      const damagedRaw: string = damaged.raw
       try {
-        await retainDamagedPageCopy(damaged.raw, ownerOfRecord(temp))
-      } catch {
+        await runPageIdbStep('putDocDurable', () => retainDamagedPageCopy(damagedRaw, ownerOfRecord(temp)))
+      } catch (err) {
+        if (pageIdbErrorIsTransient(err)) throw err
         throw new Error('page_idb_unknown')
       }
-      replaceRetained = { raw: damaged.raw }
+      replaceRetained = { raw: damagedRaw }
     } else if (pageState.status === 'unknown') {
       throw new Error('page_idb_unknown')
     }
@@ -1836,10 +2025,13 @@ export const persistInitRecord = async (temp: encrypt_keys_object): Promise<void
     // (stripPublicPgpKeyContainers). Any other PGP public field is still refused by the shell write whitelist (pgp_field_not_allowed).
     const writtenForStore = stripPublicPgpKeyContainers(written)
     buildShellRecordWriteCommand(0, writtenForStore as unknown as Loose, 0)
-    await persistPageIdbCopy(writtenForStore, replaceRetained ? { replaceRetained } : {})
-    // D142 B1 (J432 Q1), clearing points 3 and 4: a new account landing (no page record before) and a retired record (replaced above) clear the counter
-    if (pageState.status === 'absent' || replaceRetained !== null) await clearDeviceCounterAfterSave()
-    const sync = syncShellNativeCopy(writtenForStore)
+    await persistPageIdbCopy(writtenForStore, replaceRetained ? { replaceRetained } : {}, ctx)
+    // D142 B1 (J432 Q1), clearing points 3 and 4 (after the save, in persistInitRecord): a new account landing (no page record before) and a retired record (replaced above) clear the counter
+    return { writtenForStore, absentOrReplaced: pageState.status === 'absent' || replaceRetained !== null }
+    }
+    const saved = await runShellPageSave(attempt, ctx)
+    if (saved.absentOrReplaced) await clearDeviceCounterAfterSave()
+    const sync = syncShellNativeCopy(saved.writtenForStore)
     shellNativeSyncs.add(sync)
     void sync.finally(() => shellNativeSyncs.delete(sync))
     return
@@ -3099,10 +3291,8 @@ export const storeSystemData = async () => {
   }, 200)
 }
 
-// the notice's retry runs the same debounced save again (registered once, at module load)
-setPersistRetry(() => {
-  void storeSystemData()
-})
+// the notice's retry runs the same debounced save again and resolves once it has settled (H47: Try again waits for the save; registered once, at module load)
+setPersistRetry(() => storeSystemDataAndWait())
 
 /**
  * Same debounced write as storeSystemData, but resolves only once the data
