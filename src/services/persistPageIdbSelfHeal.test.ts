@@ -61,6 +61,7 @@ jest.mock('pouchdb', () => {
 		return {
 			get: async (id: string) => {
 				const f = fault('get', id)
+				if (f && f.hang === 'nothing') return new Promise(() => undefined)
 				if (f) throw failure(f)
 				const d = docs.get(id)
 				if (!d) {
@@ -363,5 +364,49 @@ describe('H47 shell page save: bounded steps, one transient retry, verify after 
 		expect(res.ok).toBe(true)
 		expect(pouchDbs.get('conet')!.get('B-record-doc')?.title).toBe('UNTOUCHED')
 		expect(storedRecord()?.profiles?.[0]?.nickname).toBe('case8')
+	})
+
+	// H47 browser path (the page without the shell): the same bounded reads and one retry; the record write is not retried
+	const resetBrowser = async () => {
+		await reset()
+		g.__shellMode = false
+	}
+
+	it('(B1) browser: a transient read failure closes the connection, retries once, and writes the record once', async () => {
+		await resetBrowser()
+		g.__pouchFault = { op: 'get', name: 'InvalidStateError', times: 1 }
+		const res = await settle(mod.persistInitRecord(recWith('bcase1')))
+		expect(res.ok).toBe(true)
+		expect(stats.closes).toBeGreaterThanOrEqual(1)
+		expect(stats.puts).toBe(1)
+		expect(storedRecord()?.profiles?.[0]?.nickname).toBe('bcase1')
+		expect(persistNotice.isPersistFailed()).toBe(false)
+	})
+
+	it('(B2) browser: a read that never answers is released by the 5 s bound; after the retry it is page_idb_unknown with no write', async () => {
+		await resetBrowser()
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: Number.POSITIVE_INFINITY, hang: 'nothing' }
+		const putsBefore = stats.puts
+		const docsBefore = docCount()
+		const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+		const res = await settle(mod.persistInitRecord(recWith('bcase2')))
+		expect(res.ok).toBe(false)
+		expect(!res.ok && (res.error as Error).message).toBe('page_idb_unknown')
+		expect(stats.puts).toBe(putsBefore)
+		expect(docCount()).toBe(docsBefore)
+		const lines = warn.mock.calls.map((c) => String(c[0])).filter((t) => t.startsWith('[persistInitRecord] page_idb_unknown'))
+		expect(lines.length).toBe(1)
+		expect(lines[0]).toMatch(/^\[persistInitRecord\] page_idb_unknown stage=docForRecord reason=timeout retried=true sameDoc=false$/)
+		warn.mockRestore()
+	})
+
+	it('(B3) browser: a record write that fails after it started is not replayed by the save', async () => {
+		await resetBrowser()
+		g.__pouchFault = { op: 'put', name: 'InvalidStateError', times: 1 }
+		const res = await settle(mod.persistInitRecord(recWith('bcase3')))
+		expect(res.ok).toBe(false)
+		expect(!res.ok && (res.error as { name?: string }).name).toBe('InvalidStateError')
+		expect(stats.putAttempts).toBe(1)
+		expect(storedRecord()?.profiles?.[0]?.nickname).not.toBe('bcase3')
 	})
 })

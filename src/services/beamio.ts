@@ -2073,22 +2073,59 @@ const persistInitRecordBrowser = async (temp: encrypt_keys_object): Promise<void
   // absent / loaded / unreadable are kept apart. A stored record that exists but cannot be read now is never written over (the memory copy stays; the caller sees a failed write and retries).
   const owner = ownerOfRecord(temp)
   if (explicitRestoreOwnerOnly && owner !== explicitRestoreOwnerOnly) throw new Error('explicit_restore_owner_scope_mismatch')
-  const ownDoc = explicitRestoreOwnerOnly ? explicitRestoreTargetDoc : await docForRecord(temp)
+  // H47: the reads and the retained copy's checked write (rev null) are bounded at 5 s and retried once per save, with the shell helpers
+  // (runShellPageSave: close the faulty connection, 200 ms, one retry, then page_idb_unknown logged once). The record write below
+  // (writeInitObject → storageHashData) is neither bounded nor retried: a timed-out write may still land.
+  const ctx = newPageSaveCtx()
+  const ownDoc = explicitRestoreOwnerOnly
+    ? explicitRestoreTargetDoc
+    : await runShellPageSave(async () => {
+      ctx.stage = 'docForRecord'
+      return runPageIdbStep('docForRecord', () => docForRecord(temp))
+    }, ctx)
   if (!ownDoc) throw new Error('explicit_restore_owner_scope_missing')
+  ctx.docId = ownDoc
   // M-2 (PM c): a target classified as empty is the base of this write: its stored record is neither read, merged nor kept.
   // D F2/F5 (browser): inside the onboarding scope, a locked copy of this owner is kept aside first (its exact bytes, read back equal); this record
   // then replaces it as absent, and nothing of the locked copy is merged or kept here. A failed retention writes nothing.
   // F-1 (PWA review R3, J62/J74): the explicit browser restore ("forgot passcode → restore the same account") goes through the same retention.
   // Without it the passcode-wrapped record of this owner is the base of the write and the write throws vault_locked.
   const retainedRaw = inOnboardingScopeFor(temp) ? await lockedOwnPageRaw(ownDoc) : null
-  if (retainedRaw !== null) await retainLockedPageCopy(retainedRaw, owner)
+  if (retainedRaw !== null) {
+    const raw: string = retainedRaw
+    await runShellPageSave(async () => {
+      ctx.stage = 'putDocDurable'
+      await runPageIdbStep('putDocDurable', () => retainLockedPageCopy(raw, owner))
+    }, ctx)
+  }
   const emptyBase = (!!explicitRestoreOwnerOnly && explicitRestoreTreatAsEmpty) || retainedRaw !== null
   const own = emptyBase ? emptyBaseStores(walletStores(ownDoc)) : walletStores(ownDoc)
-  const plan = planBrowserWrite(await readPlainForFloor(own))
+  const floorRead = await runShellPageSave(async () => {
+    ctx.stage = 'readPageIdb'
+    const probed = await boundedProbeForFloor(own)
+    return readPlainForFloor({ ...own, probeInit: probed })
+  }, ctx)
+  const plan = planBrowserWrite(floorRead)
   if (plan.action === 'refuse') throw new Error(plan.code)
   const floored = keepStoredChats(temp, plan.floorFrom, floorOptionsFor(temp))
   const record = (await wrapForDisk(own, floored as unknown as Loose)) as Loose
   await writeInitObject(record, explicitRestoreOwnerOnly ? ownDoc : undefined, retainedRaw !== null ? { replaceRetained: true } : undefined)
+}
+
+/**
+ * H47: the stored-record read of the browser floor check, bounded as one step (5 s). A transient failure is raised for the save's one retry; any other
+ * answer is handed back unchanged, so readPlainForFloor folds it exactly as before (its own try/catch sees the same error or value).
+ */
+const boundedProbeForFloor = async (stores: WalletStores): Promise<() => Promise<Loose | null>> => {
+  try {
+    const value = await runPageIdbStep('readPageIdb', () => (stores.probeInit ? stores.probeInit() : stores.readInit()))
+    return async () => value
+  } catch (err) {
+    if (pageIdbErrorIsTransient(err)) throw err
+    return async () => {
+      throw err
+    }
+  }
 }
 
 const walletStores = (boundDoc?: string): WalletStores => ({
