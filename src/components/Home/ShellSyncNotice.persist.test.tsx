@@ -34,6 +34,35 @@ describe('ShellSyncNotice: a save that did not complete', () => {
 		expect(retry).toHaveBeenCalledTimes(1)
 	})
 
+	it('H47: a click disables the button and shows the running label until the save settles; a second click starts no save', async () => {
+		let settle: (ok: boolean) => void = () => undefined
+		// the registered save clears the notice itself on success (persistNoticeStatus: the notice clears only through clearPersistFailed)
+		const retry = jest.fn(() => new Promise<boolean>((resolve) => {
+			settle = (ok: boolean) => {
+				if (ok) clearPersistFailed()
+				resolve(ok)
+			}
+		}))
+		setPersistRetry(retry)
+		render(<ShellSyncNotice />)
+		act(() => setPersistFailed())
+		fireEvent.click(screen.getByText('persist_retry_action'))
+		const running = screen.getByText('persist_retry_running') as HTMLButtonElement
+		expect(running.closest('button')?.disabled).toBe(true)
+		fireEvent.click(running)
+		expect(retry).toHaveBeenCalledTimes(1)
+		// the same failure code again: the notice stays and the button is clickable again
+		await act(async () => settle(false))
+		expect(screen.getByText('persist_save_not_completed')).toBeTruthy()
+		const again = screen.getByText('persist_retry_action').closest('button') as HTMLButtonElement
+		expect(again.disabled).toBe(false)
+		fireEvent.click(again)
+		expect(retry).toHaveBeenCalledTimes(2)
+		// a successful save clears the notice
+		await act(async () => settle(true))
+		expect(screen.queryByText('persist_save_not_completed')).toBeNull()
+	})
+
 	it('with no retry registered, the retry reports false and the notice stays (never silent)', async () => {
 		setPersistRetry(null)
 		// H47: retryPersist resolves once the (absent) save has settled
