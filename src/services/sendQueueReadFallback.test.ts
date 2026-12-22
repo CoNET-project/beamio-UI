@@ -3,7 +3,7 @@
  */
 // 0.53.75: a queue record written by the keyless codec (base64 JSON) before the page had its key armor stays readable when the page
 // reads with the AES codec (read-only fallback; the next write uses the current codec). A record that neither codec opens is still
-// "unreadable": it stays on disk and is never deleted. The unreadable state has no retry button; the load_failed state keeps it.
+// "unreadable": it stays on disk and is never deleted. 0.53.104: the page shows no queue warning bar; the records stay on disk.
 import { ethers } from 'ethers'
 import { createChatDocStores } from './chatDocStores'
 import { createSendQueue, type QueueDocAdapter, type QueueItem } from './sendQueue'
@@ -119,20 +119,14 @@ describe('a queue record the keyed page can read only with the keyless codec', (
 		queue.dispose()
 	})
 
-	it('(e) the page has no retry button for an unreadable queue and keeps it for a failed read (source check)', () => {
+	it('(e) 0.53.104: the page shows no queue warning bar and no queue retry button; the read still reports its problem and keeps the record (source check)', () => {
 		// eslint-disable-next-line @typescript-eslint/no-var-requires
 		const src: string = require('fs').readFileSync(require('path').join(__dirname, '../pages/chat/chat.tsx'), 'utf8')
-		const start = src.indexOf('{queueProblem && (')
-		const block = src.slice(start, src.indexOf('{chatError && (', start))
-		expect(start).toBeGreaterThan(0)
-		expect(block).toContain('data-testid="send-queue-problem"')
-		expect(block).toContain("tu('chat.send.queue_unreadable')")
-		expect(block).toContain("queueProblem === 'load_failed' && (")
-		expect(block).toContain("tu('chat.send.queue_retry')")
-		expect(block).not.toContain('text-amber-200')
-		expect(block).toContain('border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800')
-		// the retry button sits inside the load_failed guard only
-		const guard = block.indexOf("queueProblem === 'load_failed' && (")
-		expect(block.indexOf("tu('chat.send.queue_retry')")).toBeGreaterThan(guard)
+		expect(src).not.toContain('data-testid="send-queue-problem"')
+		expect(src).not.toContain("tu('chat.send.queue_unreadable')")
+		expect(src).not.toContain("tu('chat.send.queue_retry')")
+		expect(src).not.toContain('{queueProblem && (')
+		// the read itself is unchanged: it still receives the problem setter, and the record stays on disk
+		expect(src).toContain('await readConversationQueue(queue, queueStore, setQueueProblem, () => !cancelled)')
 	})
 })

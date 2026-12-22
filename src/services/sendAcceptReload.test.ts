@@ -373,11 +373,18 @@ describe('the page uses these steps (source check)', () => {
 		expect(src.match(/onRetry=\{retryTapFor\(m, retryFailedSend\)\}/g)).toHaveLength(2)
 		expect(src).not.toContain('Please record and send the voice message again.')
 	})
-	it('retry and resume use the stored payload; the queue is read with the check and the problem is shown with a retry', () => {
+	it('retry and resume use the stored payload; the queue is read with the check and the problem is not shown as a warning bar (0.53.104)', () => {
 		expect(src).toContain('const plan = bubbleRetryPlan(m, m.sendId ? sendQueueRef.current?.wireOf(m.sendId) : undefined)')
 		expect(src).toContain('const wire = item.wire ?? heldWireFromMessage(m)')
 		expect(src).toContain('await readConversationQueue(queue, queueStore, setQueueProblem, () => !cancelled)')
-		expect(src).toContain('data-testid="send-queue-problem"')
+		expect(src).not.toContain('data-testid="send-queue-problem"')
 		expect(src).toContain('const rest = inputAfterAccept(inputRef.current?.value ?? t, t)')
+	})
+	it('0.53.104: clearing the remote video also expands the in-call tools (directed, static source check)', () => {
+		const body = bodyOf('const clearSoftRemoteVideo = useCallback', '}, [])')
+		expect(body).toContain('setPeerVoiceVideoEnabled(false)')
+		expect(body).toContain('setVoiceInCallToolsExpanded(true)')
+		// the expansion comes after the remote video is cleared, never before
+		expect(body.indexOf('setVoiceInCallToolsExpanded(true)')).toBeGreaterThan(body.indexOf('setPeerVoiceVideoEnabled(false)'))
 	})
 })

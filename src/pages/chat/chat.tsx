@@ -3818,6 +3818,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 		remoteVideoMinDeltaRef.current = null
 		setRemoteVoiceVideoUrl(null)
 		setPeerVoiceVideoEnabled(false)
+		setVoiceInCallToolsExpanded(true)
 	}, [])
 
 	/** The remote `<img>` takes its first frame from the ref when it mounts. */
@@ -9656,8 +9657,9 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 	 * one automatic attempt for a queued message (a reload, the network back, the page visible again, the retry timer). It is the retry button's attempt, run by the queue with the
 	 * same sendId, so the recipient never sees a second message and nobody has to tap Retry. A message that is held for the user (key not verified) is never sent here.
 	 */
-	const [queueProblem, setQueueProblem] = useState<null | 'load_failed' | 'unreadable'>(null)
-	const [queueReadAttempt, setQueueReadAttempt] = useState(0)
+	// 0.53.104: the bottom warning bar is gone; the state is still written by readConversationQueue and the records stay on disk
+	const [, setQueueProblem] = useState<null | 'load_failed' | 'unreadable'>(null)
+	const [queueReadAttempt] = useState(0)
 	const resumeSendRef = useRef<(item: QueueItem) => Promise<AttemptResult>>(async () => ({ kind: 'failed' }))
 	/** The recipient's delivery receipt for a queued sendId: the message turns delivered, is written, and only then does the queue let the item go. Returns whether the delivered state is on disk. */
 	const applyDeliveryReceiptRef = useRef<(sendId: string) => Promise<boolean>>(async () => false)
@@ -11405,15 +11407,6 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 									<button type="button" className="text-[#1652f0] underline" onClick={confirmVerifyPrompt}>{tu('chat.verify_once.action')}</button>
 									<button type="button" className="text-slate-600 underline" onClick={dismissVerifyPrompt}>{tu('chat.verify_once.later')}</button>
 								</div>
-							</div>
-						)}
-						{queueProblem && (
-							<div role="alert" data-testid="send-queue-problem" className="mb-2 flex items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-								<span className="flex-1">{tu('chat.send.queue_unreadable')}</span>
-								{/* a read that failed is transient: retry. An unreadable record is not re-read by a retry (it is kept on disk; the page reads again when its key arrives) */}
-								{queueProblem === 'load_failed' && (
-									<button type="button" className="shrink-0 font-semibold underline" onClick={() => { setQueueProblem(null); setQueueReadAttempt((n) => n + 1) }}>{tu('chat.send.queue_retry')}</button>
-								)}
 							</div>
 						)}
 						{chatError && (
