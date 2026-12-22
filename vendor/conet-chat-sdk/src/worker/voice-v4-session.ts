@@ -37,12 +37,14 @@ const validControl = (v: unknown, cfg: VoiceCallV4Config, last: number): v is {t
     (f.at as number) > Date.now()+5_000 || typeof f.sig !== 'string') return false
   try { return ethers.verifyMessage(controlTextFor(f), f.sig).toLowerCase() === cfg.peer.toLowerCase() } catch { return false }
 }
-const pageControl = (v:unknown, callId:string):boolean => {
+export const pageControl = (v:unknown, callId:string):boolean => {
   if (!v || typeof v!=='object' || Array.isArray(v)) return false
   const c=v as Record<string,unknown>
   // PLI carries only `at` (r3); caps may use the legacy timestamp when `at` is absent.
+  // Video on/off (CONTRACT-V4 media controls) accept `at` or the legacy `timestamp`, either one.
+  const videoControl = c.type==='voice_video_enable_v1' || c.type==='voice_video_disable_v1'
   const timeOk = c.type===VOICE_PLI_TYPE ? Number.isSafeInteger(c.at)
-    : Number.isSafeInteger(c.timestamp) || (c.type===VOICE_CAPS_TYPE && Number.isSafeInteger(c.at))
+    : Number.isSafeInteger(c.timestamp) || ((c.type===VOICE_CAPS_TYPE || videoControl) && Number.isSafeInteger(c.at))
   return c.callId===callId && timeOk && MEDIA_CONTROL_NAMES.includes(String(c.type))
 }
 

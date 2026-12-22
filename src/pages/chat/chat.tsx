@@ -290,8 +290,10 @@ import {
 import {
 	acceptPeerFrame,
 	applyPeerVideoControl,
+	buildPeerVideoControlV1,
 	isStalePeerFrame,
 	newPeerVideoGate,
+	peerControlTime,
 	VIDEO_OFF_REPEAT_MS,
 } from '@/services/voicePeerVideoGate'
 import {
@@ -4151,14 +4153,17 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			const localSessionId = voiceCallSessionRef.current?.trim() || ''
 			stopSoftLocalVideo()
 			const gen = ++softVideoToggleGenRef.current
-			if (callId && localSessionId) {
+			const localEoa = (() => { try { return new ethers.Wallet(privateKey).address } catch { return '' } })()
+			if (callId && localSessionId && localEoa) {
 				// One "off" time for every repeat, so the peer can order it against a later "on".
-				const body = new TextEncoder().encode(JSON.stringify({
-					type: 'voice_video_disable_v1',
+				// `at` and `timestamp` share that reading; `from` is required by the contract.
+				const body = new TextEncoder().encode(JSON.stringify(buildPeerVideoControlV1({
+					kind: 'disable',
 					callId,
 					sessionId: localSessionId,
-					timestamp: Date.now(),
-				}))
+					from: localEoa,
+					now: Date.now(),
+				})))
 				// A single control frame can be dropped on the way; repeat it until
 				// the camera comes back on or the call ends.
 				for (const delay of VIDEO_OFF_REPEAT_MS) {
@@ -4201,15 +4206,17 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 			}
 			const callId = voiceCallOfferRef.current?.callId || ''
 			const localSessionId = voiceCallSessionRef.current?.trim() || ''
-			if (callId && localSessionId) {
-				const body = new TextEncoder().encode(JSON.stringify({
-					type: 'voice_video_enable_v1',
+			const localEoa = (() => { try { return new ethers.Wallet(privateKey).address } catch { return '' } })()
+			if (callId && localSessionId && localEoa) {
+				// The peer learns our capability even if a caps frame was lost: `video` and `v` carry the same value.
+				const body = new TextEncoder().encode(JSON.stringify(buildPeerVideoControlV1({
+					kind: 'enable',
 					callId,
 					sessionId: localSessionId,
-					// The peer learns our capability even if a caps frame was lost.
+					from: localEoa,
 					video: currentLocalVideoCaps().video,
-					timestamp: Date.now(),
-				}))
+					now: Date.now(),
+				})))
 				void sendSoftVoiceUplink(body)
 				// The enable above can be dropped like any late control frame.
 				if (capsSenderNow() === 'worker') sendMediaCapsRef.current('video-on')
@@ -4344,7 +4351,7 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					: 'Camera could not start.',
 			)
 		}
-	}, [sendSoftVoiceUplink, softLocalVideoOn, startBv01Uplink, stopSoftLocalVideo, voiceCallState])
+	}, [privateKey, sendSoftVoiceUplink, softLocalVideoOn, startBv01Uplink, stopSoftLocalVideo, voiceCallState])
 
 	const detachLocalVoiceCall = useCallback(() => {
 		const call = browserCallRef.current
@@ -6367,10 +6374,13 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					return
 				}
 				if (control?.type === 'voice_video_enable_v1') {
+					// Send time: `at` first, `timestamp` for an older peer. Neither valid: dropped.
+					const peerAt = peerControlTime(control as { at?: unknown; timestamp?: unknown })
+					if (peerAt === null) return
 					const video = Number((control as { video?: unknown }).video || 0)
 					if (video > 0) peerVideoCapsRef.current = video
 					// Older than an "off" already applied: the camera is off now.
-					if (!applyPeerVideoControl(peerVideoGateRef.current, 'enable', (control as { timestamp?: unknown }).timestamp)) return
+					if (!applyPeerVideoControl(peerVideoGateRef.current, 'enable', peerAt)) return
 					// The peer is about to send video: make sure it knows what we can receive.
 					sendMediaCapsRef.current('peer-video-on')
 					setPeerVoiceVideoEnabled(true)
@@ -6383,8 +6393,10 @@ function ChatInterface({ onBack, chatData, privateKey, autoVoiceCallAction, auto
 					return
 				}
 				if (control?.type === 'voice_video_disable_v1') {
+					const peerAt = peerControlTime(control as { at?: unknown; timestamp?: unknown })
+					if (peerAt === null) return
 					// A repeated "off" older than a later "on": the camera is on again.
-					if (!applyPeerVideoControl(peerVideoGateRef.current, 'disable', (control as { timestamp?: unknown }).timestamp)) return
+					if (!applyPeerVideoControl(peerVideoGateRef.current, 'disable', peerAt)) return
 					// Take the picture down at once (last frame included) and show the
 					// audio-call background; late frames are dropped by the gate.
 					clearSoftRemoteVideo()
