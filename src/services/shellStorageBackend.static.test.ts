@@ -55,23 +55,27 @@ describe('owner-bound wallet record storage', () => {
 		// D F2 realigned (stage 3): an unknown page record still throws, except a locked copy of this owner inside the onboarding scope, which is
 		// retained first (retainLockedPageCopy) and then replaced as absent (replaceRetained). The write is the same call with that option.
 		const pageWrite = persist.indexOf('await persistPageIdbCopy(written')
-		const nativeSync = persist.indexOf('const sync = syncShellNativeCopy(written)')
+		// base 41a3a38c pinned syncShellNativeCopy(written); the code passes the stored copy (saved.writtenForStore) since 0.53.x. Stale shape, pin aligned (H47 separate commit).
+		const nativeSync = persist.indexOf('const sync = syncShellNativeCopy(saved.writtenForStore)')
 		expect(persist).toContain('let ownDoc: string')
 		expect(persist).toContain('const pageState = await readPageIdbInit(ownDoc)')
-		expect(persist).toContain("} else if (pageState.status === 'unknown') {\n      throw new Error('page_idb_unknown')")
+		// H47 M4: the refusal carries its stage and reason for the one log line (PageIdbUnknownError); it still refuses the unknown state
+		expect(persist).toContain("} else if (pageState.status === 'unknown') {\n      throw new PageIdbUnknownError(ctx.stage, ")
 		expect(persist).toContain('await retainLockedPageCopy(raw, ownerOfRecord(temp))')
 		expect(pageWrite).toBeGreaterThan(-1)
 		expect(nativeSync).toBeGreaterThan(pageWrite)
 
 		const browser = between(beamio, 'const persistInitRecordBrowser = async', 'const walletStores')
 		expect(browser).toContain('const owner = ownerOfRecord(temp)')
-		expect(browser).toContain('const ownDoc = explicitRestoreOwnerOnly ? explicitRestoreTargetDoc : await docForRecord(temp)')
+		// H47 (c041be6e): the owner document is resolved inside the bounded save wrapper, before any read
+		expect(browser).toMatch(/const ownDoc = explicitRestoreOwnerOnly\s*\?\s*explicitRestoreTargetDoc\s*:\s*await runShellPageSave\(/)
 		expect(browser).toContain('const own = emptyBase ? emptyBaseStores(walletStores(ownDoc)) : walletStores(ownDoc)')
-		expect(browser).toContain('const plan = planBrowserWrite(await readPlainForFloor(own))')
+		expect(browser).toContain('const plan = planBrowserWrite(floorRead)')
+		expect(browser).toContain('readPlainForFloor({ ...own, probeInit: probed })')
 		expect(browser).toContain("if (plan.action === 'refuse') throw new Error(plan.code)")
-		expect(browser.indexOf('await readPlainForFloor(own)')).toBeLessThan(browser.indexOf('await writeInitObject(record'))
+		expect(browser.indexOf('readPlainForFloor({ ...own, probeInit: probed })')).toBeLessThan(browser.indexOf('await writeInitObject(record'))
 		// D F2/F5 realigned (stage 3): the write names the retained option only when a locked copy was retained first
-		expect(browser).toContain('await writeInitObject(record, explicitRestoreOwnerOnly ? ownDoc : undefined, retainedRaw !== null ? { replaceRetained: true } : undefined)')
+		expect(browser).toContain('await writeInitObject(record, explicitRestoreOwnerOnly ? ownDoc : undefined, retainedRaw !== null ? { replaceRetained: true } : undefined, ctx)')
 	})
 
 	it('a Cache API backup is written only for the legacy init record and only after durable read-back', () => {

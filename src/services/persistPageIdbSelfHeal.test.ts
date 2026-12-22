@@ -28,16 +28,18 @@ jest.mock('./passcode/passcodeWrapStore', () => {
 	}
 })
 
-type PouchFault = { op: 'get' | 'put'; name: string; status?: number; times: number; hang?: 'none' | 'nothing' | 'land' | 'other'; docId?: string }
+type PouchFault = { op: 'get' | 'put'; name: string; status?: number; reason?: string; skip?: number; times: number; hang?: 'none' | 'nothing' | 'land' | 'other' | 'late'; docId?: string }
 
 // the in-memory PouchDB with fault injection (the browser store's I/O boundary). Faults are set per test on globalThis.__pouchFault.
 jest.mock('pouchdb', () => {
 	const dbs = new Map<string, Map<string, { _id: string; _rev: string; title?: string }>>()
 	const stats = { putAttempts: 0, puts: 0, closes: 0 }
 	const failure = (f: { name: string; status?: number }) => {
-		const e: { status?: number; name?: string; message?: string } = new Error(f.name)
+		const e: { status?: number; name?: string; message?: string; reason?: string } = new Error(f.name)
 		e.name = f.name
 		if (f.status !== undefined) e.status = f.status
+		// M3: PouchDB 9 IDB adapter errors carry a reason next to the name (shape taken from the real PouchDB 9.0.0 run, tmp/review/pouch-real.js)
+		if (f.reason !== undefined) e.reason = f.reason
 		return e
 	}
 	function PouchDB(name: string) {
@@ -46,6 +48,11 @@ jest.mock('pouchdb', () => {
 		const fault = (op: 'get' | 'put', docId: string): PouchFault | null => {
 			const f = (globalThis as { __pouchFault?: PouchFault | null }).__pouchFault
 			if (!f || f.op !== op || f.times <= 0 || (f.docId && f.docId !== docId)) return null
+			// skip: let the first matching calls through (the unchecked write reads the document once before it puts it)
+			if (f.skip && f.skip > 0) {
+				f.skip -= 1
+				return null
+			}
 			f.times -= 1
 			;(globalThis as { __onFault?: () => void }).__onFault?.()
 			return f
@@ -62,6 +69,21 @@ jest.mock('pouchdb', () => {
 			get: async (id: string) => {
 				const f = fault('get', id)
 				if (f && f.hang === 'nothing') return new Promise(() => undefined)
+				// L3: the read answers late, with the value it held when it started (a stale continuation)
+				if (f && f.hang === 'late') {
+					const stale = docs.get(id) ? { ...docs.get(id)! } : null
+					return new Promise((resolve, reject) =>
+						setTimeout(() => {
+							if (stale) resolve(stale)
+							else {
+								const e: { status?: number; name?: string } = new Error('missing')
+								e.status = 404
+								e.name = 'not_found'
+								reject(e)
+							}
+						}, 20_000),
+					)
+				}
 				if (f) throw failure(f)
 				const d = docs.get(id)
 				if (!d) {
@@ -371,6 +393,71 @@ describe('H47 shell page save: bounded steps, one transient retry, verify after 
 		await reset()
 		g.__shellMode = false
 	}
+
+	it('(M3a) indexed_db_went_bad (PouchDB 9 shape of a transaction that went bad) on a read is transient: closed, retried once, saved', async () => {
+		await reset()
+		g.__pouchFault = { op: 'get', name: 'indexed_db_went_bad', reason: 'unknown_error', times: 1 }
+		const res = await settle(mod.persistInitRecord(recWith('m3a')))
+		expect(res.ok).toBe(true)
+		expect(stats.closes).toBeGreaterThanOrEqual(1)
+		expect(persistNotice.isPersistFailed()).toBe(false)
+	})
+
+	it('(M3b) a quota failure (indexed_db_went_bad with a quota reason) is not transient: not retried, not closed, one log line with retried=false', async () => {
+		await reset()
+		g.__pouchFault = { op: 'get', name: 'indexed_db_went_bad', reason: 'QuotaExceededError: storage is full', times: Number.POSITIVE_INFINITY }
+		const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+		const res = await settle(mod.persistInitRecord(recWith('m3b')))
+		expect(res.ok).toBe(false)
+		expect(!res.ok && (res.error as Error).message).toBe('page_idb_unknown')
+		expect(stats.closes).toBe(0)
+		const lines = warn.mock.calls.map((c) => String(c[0])).filter((t) => t.startsWith('[persistInitRecord] page_idb_unknown'))
+		expect(lines.length).toBe(1)
+		expect(lines[0]).toMatch(/ retried=false /)
+		warn.mockRestore()
+	})
+
+	it('(M1a) an unchecked queue write that landed, whose read-back fails transiently: one fresh read decides, the write is a success and is not repeated', async () => {
+		await reset()
+		// the unchecked write reads the document once before the put (skip 1); the read-back after the landed put is the one that fails
+		g.__pouchFault = { op: 'get', name: 'InvalidStateError', times: 1, skip: 1, docId: 'chatdraft-m1a' }
+		const putsBefore = stats.puts
+		const res = await settle(mod.chatDraftDocAdapter.put('chatdraft-m1a', 'queued-item'))
+		expect(res.ok).toBe(true)
+		expect(stats.puts).toBe(putsBefore + 1)
+		expect([...pouchDbs.values()][0]?.get('chatdraft-m1a')?.title).toBe('queued-item')
+	})
+
+	it('(M1b) an unchecked queue write that did not land: the failure is reported as before and no item is stored', async () => {
+		await reset()
+		g.__pouchFault = { op: 'put', name: 'InvalidStateError', times: 1, docId: 'chatdraft-m1b' }
+		const res = await settle(mod.chatDraftDocAdapter.put('chatdraft-m1b', 'never-landed'))
+		expect(res.ok).toBe(false)
+		expect([...pouchDbs.values()][0]?.get('chatdraft-m1b')).toBeUndefined()
+	})
+
+	it('(L3) a late pointer continuation after its timeout writes nothing: the pointer another account set meanwhile stays', async () => {
+		await reset()
+		mod.allowRestoreWrite()
+		try {
+			// the first read of the account pointer hangs; it answers 20 s later with the stale value it held
+			g.__pouchFault = { op: 'get', name: 'UnknownError', times: 1, hang: 'late', docId: 'wallet-active' }
+			const res = await settle(mod.persistInitRecord(recWith('l3')))
+			expect(res.ok).toBe(true)
+			// precondition: the late read was really the one hung (the fault is spent), so the late continuation exists
+			expect(g.__pouchFault?.times).toBe(0)
+			// another account now owns the pointer
+			const OTHER = JSON.stringify({ v: 1, doc: 'OTHER-ACCOUNT-DOC' })
+			;[...pouchDbs.values()][0].set('wallet-active', { _id: 'wallet-active', _rev: '99-x', title: OTHER })
+			// the late continuation runs now: its pointer write is refused (the save abandoned it), so the other account's pointer stays
+			jest.advanceTimersByTime(25_000)
+			// the late continuation is a chain of awaits (pointer read, then the pointer put): flush it fully
+			for (let k = 0; k < 2000; k++) await Promise.resolve()
+			expect([...pouchDbs.values()][0].get('wallet-active')?.title).toBe(OTHER)
+		} finally {
+			mod.endRestoreWriteWindow()
+		}
+	})
 
 	it('(B1) browser: a transient read failure closes the connection, retries once, and writes the record once', async () => {
 		await resetBrowser()
