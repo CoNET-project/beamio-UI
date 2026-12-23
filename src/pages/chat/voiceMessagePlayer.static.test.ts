@@ -39,13 +39,14 @@ describe('VoiceMessagePlayer source', () => {
 		expect(player).toContain('!audio.paused && !audio.ended')
 	})
 
-	it('an end rewinds the position to 0 and returns the icon to Play', () => {
-		expect(player).toContain('currentTime = 0')
+	it('an end pauses first, then rewinds the position to 0 (finishVoicePlayback) and returns the icon to Play', () => {
 		expect(player).toMatch(/onEnded=\{[^\n]*\}/)
+		expect(player).toContain('finishVoicePlayback')
 	})
 
-	it('the end watchdog is armed only while playing and is cleared in its cleanup', () => {
-		expect(player).toContain('createStallDetector')
+	it('the end watchdog runs one tick per sample and applies its verdict (tickEndWatchdog); it has no early return on ended or paused', () => {
+		expect(player).toContain('tickEndWatchdog')
+		expect(player).not.toContain('el.paused || el.ended')
 		expect(player).toContain('window.setInterval')
 		expect(player).toContain('window.clearInterval')
 	})
