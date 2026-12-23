@@ -2,13 +2,20 @@ import { toggleMediaPlayback } from './mediaPlaybackControl'
 
 /**
  * Element that follows the HTML media rules used by the voice message player:
- * play() sets paused=false at once; a play() that is rejected puts it back to paused.
+ * play() sets paused=false at once; a play() that is rejected puts it back to paused;
+ * ended is true only when the position is at the end, so a seek back to 0 clears it.
  */
 class SpecMedia {
 	paused = true
-	ended = false
+	private reachedEnd = false
 	currentTime = 0
 	duration = 4.2
+	get ended(): boolean {
+		return this.reachedEnd && this.currentTime >= this.duration
+	}
+	set ended(value: boolean) {
+		this.reachedEnd = value
+	}
 	playImpl: (el: SpecMedia) => Promise<void> = async () => {}
 	play = jest.fn(() => {
 		this.paused = false
@@ -26,6 +33,7 @@ describe('voice toggle: first play, end position and retry (H48)', () => {
 	it('an element that reports ended while paused=false is not treated as playing', async () => {
 		const el = new SpecMedia()
 		el.paused = false
+		el.currentTime = 4.2
 		el.ended = true
 		await expect(toggleMediaPlayback(el, 'voice')).resolves.toEqual({ state: 'playing' })
 		expect(el.pause).not.toHaveBeenCalled()
@@ -100,6 +108,7 @@ describe('voice toggle: first play, end position and retry (H48)', () => {
 		el.playImpl = async (self) => {
 			calls++
 			if (calls === 1) {
+				self.currentTime = self.duration
 				self.ended = true
 				self.paused = true
 			}

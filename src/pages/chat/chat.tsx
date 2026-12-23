@@ -342,7 +342,16 @@ import {
 	uploadEncryptedChatFileDataUrl,
 	type ChatFileMessageManifest,
 } from '@/utils/chatFileMessage'
-import { toggleMediaPlayback, useStableMediaManifest, playbackErrorMessage, startVideoFromTap } from '@/utils/mediaPlaybackControl'
+import {
+	cancelMediaStart,
+	createStallDetector,
+	END_WATCHDOG,
+	playbackDurationSeconds,
+	toggleMediaPlayback,
+	useStableMediaManifest,
+	playbackErrorMessage,
+	startVideoFromTap,
+} from '@/utils/mediaPlaybackControl'
 /** when this page load began; a stored `sending` text message made before it has no send in flight any more (settleStaleSending). */
 const CHAT_PAGE_START_MS = Date.now()
 
@@ -1080,6 +1089,8 @@ function VoiceMessagePlayer({ manifest: manifestProp, isMe }: { manifest: VoiceM
 	const [menuOpen, setMenuOpen] = useState(false)
 	const [playbackRate, setPlaybackRate] = useState(1)
 	const audioRef = useRef<HTMLAudioElement | null>(null)
+	// The element the last tap started; kept so the cleanup can stop it after React has detached the ref.
+	const playbackElementRef = useRef<HTMLAudioElement | null>(null)
 	const voiceControlsRef = useRef<HTMLDivElement | null>(null)
 	useEffect(() => {
 		let cancelled = false
@@ -1102,6 +1113,11 @@ function VoiceMessagePlayer({ manifest: manifestProp, isMe }: { manifest: VoiceM
 		return () => {
 			cancelled = true
 			controller.abort()
+			// A message change or an unmount stops any start in flight (no retry, no late sound).
+			const stopping = playbackElementRef.current
+			playbackElementRef.current = null
+			cancelMediaStart(stopping)
+			stopping?.pause()
 			setPlaying(false)
 			setUrl(previous => {
 				if (previous) URL.revokeObjectURL(previous)
@@ -1132,13 +1148,36 @@ function VoiceMessagePlayer({ manifest: manifestProp, isMe }: { manifest: VoiceM
 		return () => document.removeEventListener('pointerdown', closeOnOutsideAction, true)
 	}, [menuOpen, volumeOpen])
 
+	// The icon follows the element, never the outcome of a call: Pause only while it is really running.
+	const syncPlaying = (audio: HTMLAudioElement) => setPlaying(!audio.paused && !audio.ended)
+	// End watchdog, armed only while playing. Some WebViews never fire ended for a voice message, so a clip whose
+	// position sits at its end and does not move for about 1 s is finished here (pause, rewind, Play).
+	useEffect(() => {
+		if (!playing) return
+		const audio = audioRef.current
+		if (!audio) return
+		const durationSec = playbackDurationSeconds(audio.duration, manifest.durationMs)
+		if (durationSec === null) return // no usable length: no time-based judgement
+		const isStalledAtEnd = createStallDetector(durationSec)
+		const timer = window.setInterval(() => {
+			const el = audioRef.current
+			if (!el || el.paused || el.ended) return
+			if (!isStalledAtEnd(el.currentTime)) return
+			el.pause()
+			el.currentTime = 0
+			setPlaying(false)
+		}, END_WATCHDOG.intervalMs)
+		return () => window.clearInterval(timer)
+	}, [playing, url, manifest.durationMs])
+
 	const togglePlayback = () => {
 		const audio = audioRef.current
 		if (!audio || !url) return
+		playbackElementRef.current = audio
 		setError(null)
 		void toggleMediaPlayback(audio, 'voice').then(result => {
 			if (result.state === 'error') setError(result.message)
-			else setPlaying(result.state === 'playing')
+			syncPlaying(audio)
 		})
 	}
 
@@ -1164,12 +1203,14 @@ function VoiceMessagePlayer({ manifest: manifestProp, isMe }: { manifest: VoiceM
 				>
 					<audio
 						ref={audioRef}
-						preload="metadata"
+						preload="auto"
+						playsInline
 						src={url}
-						className="hidden"
-						onPlay={() => setPlaying(true)}
-						onPause={() => setPlaying(false)}
-						onEnded={() => setPlaying(false)}
+						className="sr-only pointer-events-none"
+						aria-hidden="true"
+						onPlaying={event => syncPlaying(event.currentTarget)}
+						onPause={event => syncPlaying(event.currentTarget)}
+						onEnded={event => { event.currentTarget.currentTime = 0; setPlaying(false) }}
 						onError={() => setError(playbackErrorMessage('voice', audioRef.current?.error?.code === 4 ? { name: 'NotSupportedError' } : null))}
 					/>
 					<button

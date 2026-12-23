@@ -12,25 +12,168 @@ export function playbackErrorMessage(kind: MediaKind, error: unknown): string {
 	return `${what} could not be played.`
 }
 
-type PlayableElement = Pick<HTMLMediaElement, 'paused' | 'play' | 'pause'>
+type PlayableElement = Pick<HTMLMediaElement, 'paused' | 'play' | 'pause'> &
+	Partial<Pick<HTMLMediaElement, 'ended' | 'currentTime' | 'duration'>>
 
 export type ToggleResult = { state: 'playing' } | { state: 'paused' } | { state: 'error'; message: string }
+
+/** Same delay as the video start retry (startVideoFromTap). */
+const START_RETRY_MS = 50
+
+/** Sampling of the end watchdog: 250 ms steps, stalled for 4 samples (about 1 s) at the end of the clip. */
+export const END_WATCHDOG = {
+	intervalMs: 250,
+	stallSamples: 4,
+	stallEpsilonSec: 0.01,
+	endToleranceSec: 0.25,
+} as const
+
+export type PlaybackScheduler = (cb: () => void, ms: number) => () => void
+
+const defaultSchedule: PlaybackScheduler = (cb, ms) => {
+	const id = setTimeout(cb, ms)
+	return () => clearTimeout(id)
+}
+
+type PendingStart = { cancelled: boolean; abort: () => void }
+
+/** One start in flight per element. A tap during a start cancels it, so two starts never run together. */
+const pendingStarts = new WeakMap<object, PendingStart>()
+
+const errorName = (error: unknown): string => (error as { name?: string } | null)?.name || ''
+
+/** Not paused and not at its end: the element is audibly running. */
+export function isActivelyPlaying(el: { paused: boolean; ended?: boolean }): boolean {
+	return !el.paused && !el.ended
+}
+
+function isNearEnd(el: PlayableElement): boolean {
+	if (el.ended) return true
+	const duration = el.duration
+	return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 && (el.currentTime ?? 0) >= duration - 0.05
+}
+
+function rewind(el: PlayableElement): void {
+	try {
+		el.currentTime = 0
+	} catch {
+		/* some WebViews throw if seek before metadata */
+	}
+}
+
+/**
+ * Stops a start that is in flight (the tap was a pause, the message changed or the player unmounted).
+ * A cancelled start does not retry and does not leave the element playing.
+ */
+export function cancelMediaStart(el: PlayableElement | null): void {
+	if (!el) return
+	const pending = pendingStarts.get(el)
+	if (!pending) return
+	pendingStarts.delete(el)
+	pending.cancelled = true
+	pending.abort()
+	el.pause()
+}
 
 /**
  * Play when paused, pause when playing. play() is called in the same tick as
  * the tap, so the user gesture still counts.
+ * A position at the end is rewound first. A start that is not yet running (an
+ * AbortError, or an instant end after play()) is retried once after 50 ms;
+ * a NotAllowedError or any other error is reported at once.
  */
-export async function toggleMediaPlayback(el: PlayableElement | null, kind: MediaKind): Promise<ToggleResult> {
+export async function toggleMediaPlayback(
+	el: PlayableElement | null,
+	kind: MediaKind,
+	opts: { schedule?: PlaybackScheduler } = {},
+): Promise<ToggleResult> {
 	if (!el) return { state: 'error', message: playbackErrorMessage(kind, null) }
-	if (!el.paused) {
+	if (pendingStarts.has(el)) {
+		cancelMediaStart(el)
+		return { state: 'paused' }
+	}
+	if (isActivelyPlaying(el)) {
 		el.pause()
 		return { state: 'paused' }
 	}
+	if (isNearEnd(el)) rewind(el)
+	const handle: PendingStart = { cancelled: false, abort: () => {} }
+	pendingStarts.set(el, handle)
+	const finish = (result: ToggleResult): ToggleResult => {
+		if (pendingStarts.get(el) === handle) pendingStarts.delete(el)
+		return result
+	}
 	try {
 		await el.play()
-		return { state: 'playing' }
 	} catch (error) {
-		return { state: 'error', message: playbackErrorMessage(kind, error) }
+		if (handle.cancelled) return finish({ state: 'paused' })
+		if (errorName(error) !== 'AbortError') return finish({ state: 'error', message: playbackErrorMessage(kind, error) })
+		return retryOnce(el, kind, handle, finish, opts.schedule ?? defaultSchedule)
+	}
+	if (handle.cancelled) {
+		el.pause()
+		return finish({ state: 'paused' })
+	}
+	if (isActivelyPlaying(el)) return finish({ state: 'playing' })
+	return retryOnce(el, kind, handle, finish, opts.schedule ?? defaultSchedule)
+}
+
+async function retryOnce(
+	el: PlayableElement,
+	kind: MediaKind,
+	handle: PendingStart,
+	finish: (result: ToggleResult) => ToggleResult,
+	schedule: PlaybackScheduler,
+): Promise<ToggleResult> {
+	if (el.ended) rewind(el)
+	await new Promise<void>(resolve => {
+		const cancelTimer = schedule(resolve, START_RETRY_MS)
+		handle.abort = () => {
+			cancelTimer()
+			resolve()
+		}
+	})
+	if (handle.cancelled) return finish({ state: 'paused' })
+	if (isActivelyPlaying(el)) return finish({ state: 'playing' })
+	try {
+		await el.play()
+	} catch (error) {
+		if (handle.cancelled || errorName(error) === 'AbortError') return finish({ state: 'paused' })
+		return finish({ state: 'error', message: playbackErrorMessage(kind, error) })
+	}
+	if (handle.cancelled) {
+		el.pause()
+		return finish({ state: 'paused' })
+	}
+	return finish(isActivelyPlaying(el) ? { state: 'playing' } : { state: 'paused' })
+}
+
+/**
+ * Playable length in seconds. The element's duration is used when it is a
+ * usable number (NaN, Infinity and 0 are not); otherwise the manifest's
+ * durationMs. null when neither is usable: no time-based judgement then.
+ */
+export function playbackDurationSeconds(elementDuration: number, manifestDurationMs?: number): number | null {
+	if (Number.isFinite(elementDuration) && elementDuration > 0) return elementDuration
+	if (typeof manifestDurationMs === 'number' && Number.isFinite(manifestDurationMs) && manifestDurationMs > 0) {
+		return manifestDurationMs / 1000
+	}
+	return null
+}
+
+/**
+ * Feed it currentTime every END_WATCHDOG.intervalMs while playing. It returns
+ * true only when the position is at the end of the clip and has not moved for
+ * stallSamples samples in a row, so a buffering pause before the end, or a
+ * manifest length shorter than the audio while it keeps moving, never ends it.
+ */
+export function createStallDetector(durationSec: number): (currentTime: number) => boolean {
+	let last = Number.NEGATIVE_INFINITY
+	let stalled = 0
+	return currentTime => {
+		stalled = currentTime - last < END_WATCHDOG.stallEpsilonSec ? stalled + 1 : 0
+		last = currentTime
+		return currentTime >= durationSec - END_WATCHDOG.endToleranceSec && stalled >= END_WATCHDOG.stallSamples
 	}
 }
 
