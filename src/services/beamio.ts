@@ -15,7 +15,7 @@ import { clearDerivedSigningArmor, getSigningPrivateKeyArmor, rememberDerivedSig
 import { isExactRecordWrite, libraryPersistModeFor } from './chatLocalPurge'
 import { isChatAuxDocId, resetPrefixes, wipeChatAuxDocs } from './chatAuxDocs'
 import { announceActiveWalletChanged } from './walletSwitchSignal'
-import { ACTIVE_RECORD_DOC, activePointerValue, activeRecordDocId, groupDocId, metaDocIdFor, ownerOfRecord, ownerRouteDocId, recordDocIdForOwner, trustedOwnerRouteTarget } from './walletRecordGroups'
+import { ACTIVE_RECORD_DOC, BASE_RECORD_DOC, activePointerValue, activeRecordDocId, groupDocId, metaDocIdFor, ownerOfRecord, ownerRouteDocId, recordDocIdForOwner, trustedOwnerRouteTarget } from './walletRecordGroups'
 import { keepStoredChats, keepMemoryChats, withoutPeerArmorForShell, planBrowserWrite } from './chatsFloor'
 import { fallbackStartOutcome, nativeRecordFallbackOf, noteShellRecordFallback, OLD_SHELL_UPGRADE_REASON, type ShellRecordFallbackReason } from './shellRecordFallback'
 import { buildShellRecordWriteCommand, shellRecordAsWalletRecord, shellRecordRead, shellRecordWrite, prepareShellFreshWrite, validatedCopyAccount } from './shellRecordStore'
@@ -1591,12 +1591,12 @@ const writeInitObject = async (data: Loose, browserTargetDoc?: string, options: 
   // H47 (rework L1): the two reads before the write are bounded at 5 s and share the save's one retry (ctx). Nothing is written before them,
   // so a timed-out read is refused with nothing written. The write (storageHashData) is neither bounded nor retried.
   ctx.stage = 'docForRecord'
-  const docId = browserTargetDoc ?? await runShellPageSave(() => runPageIdbStep('docForRecord', () => docForRecord(data)), ctx)
+  const docId = browserTargetDoc ?? await runShellPageSave(() => runPageIdbStep('docForRecord', () => docForRecord(data), ctx), ctx)
   // M-2: a target classified as empty (explicit restore) has no stored record to keep.
   // D F2/F5: a locked copy retained by the caller (byte-equal) is replaced as absent, so the stored record is not read for the keep check
   const emptyBase = options.replaceRetained === true || (!!browserTargetDoc && explicitRestoreTreatAsEmpty && browserTargetDoc === explicitRestoreTargetDoc)
   ctx.stage = 'readPageIdb'
-  const storedBefore = emptyBase ? null : await runShellPageSave(() => runPageIdbStep('readPageIdb', () => readRecordDoc(docId)), ctx)
+  const storedBefore = emptyBase ? null : await runShellPageSave(() => runPageIdbStep('readPageIdb', () => readRecordDoc(docId), ctx), ctx)
   assertStoredSecretsKept((storedBefore ?? {}) as Loose, data)
   await storageHashData(docId, encodeInitRaw(data))
   await activateAfterRestoreWrite(docId)
@@ -1767,11 +1767,23 @@ class PageIdbUnknownError extends Error {
 }
 
 /** Per shell save: the one retry budget, the stage in progress, the target document, and whether a later resolution moved the target. */
-type PageSaveCtx = { retried: boolean; stage: PageIdbStage; docId: string | null; docIdMoved: boolean; logged: boolean; pointer: { abandoned: boolean } }
-const newPageSaveCtx = (): PageSaveCtx => ({ retried: false, stage: 'docForRecord', docId: null, docIdMoved: false, logged: false, pointer: { abandoned: false } })
+type PageSaveCtx = {
+  retried: boolean; stage: PageIdbStage; docId: string | null; docIdMoved: boolean; logged: boolean; pointer: { abandoned: boolean }
+  /** H47-106: the browser path. After a reconnect its slow steps only report (onSlow) and are never given up. */
+  browser: boolean; soft: boolean; onSlow?: () => void
+}
+const newPageSaveCtx = (opts: { browser?: boolean; onSlow?: () => void } = {}): PageSaveCtx => ({
+  retried: false, stage: 'docForRecord', docId: null, docIdMoved: false, logged: false, pointer: { abandoned: false },
+  browser: opts.browser === true, soft: false, onSlow: opts.onSlow,
+})
 
 /** One bounded local step. A step that outlives PAGE_IDB_STEP_MS rejects as a transient timeout; its own promise is left to settle. */
-const runPageIdbStep = <T>(stage: PageIdbStage, run: () => Promise<T>): Promise<T> => {
+const runPageIdbStep = <T>(stage: PageIdbStage, run: () => Promise<T>, ctx?: PageSaveCtx): Promise<T> => {
+  if (ctx?.soft) {
+    // H47-106: after the reconnect a slow step only reports (onSlow); it is not rejected and the connection is not closed.
+    const slow = setTimeout(() => ctx.onSlow?.(), PAGE_IDB_STEP_MS)
+    return run().finally(() => clearTimeout(slow))
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   const bound = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new PageIdbTransientError(stage, 'timeout')), PAGE_IDB_STEP_MS)
@@ -1978,6 +1990,8 @@ const runShellPageSave = async <T>(attempt: () => Promise<T>, ctx: PageSaveCtx):
         throw refusal
       }
       ctx.retried = true
+      // H47-106: on the browser path the retried save only reports a slow step from here on (never gives up on it)
+      if (ctx.browser) ctx.soft = true
       retryGateOpen()
       await new Promise<void>((resolve) => setTimeout(resolve, PAGE_IDB_BACKOFF_MS))
     }
@@ -2164,12 +2178,13 @@ const persistInitRecordBrowser = async (temp: encrypt_keys_object): Promise<void
   // H47: the reads and the retained copy's checked write (rev null) are bounded at 5 s and retried once per save, with the shell helpers
   // (runShellPageSave: close the faulty connection, 200 ms, one retry, then page_idb_unknown logged once). The record write below
   // (writeInitObject → storageHashData) is neither bounded nor retried: a timed-out write may still land.
-  const ctx = newPageSaveCtx()
+  // H47-106: a slow step after the reconnect shows the save-not-finished notice (setPersistFailed, generic text); a success clears it below.
+  const ctx = newPageSaveCtx({ browser: true, onSlow: () => setPersistFailed() })
   const ownDoc = explicitRestoreOwnerOnly
     ? explicitRestoreTargetDoc
     : await runShellPageSave(async () => {
       ctx.stage = 'docForRecord'
-      return runPageIdbStep('docForRecord', () => docForRecord(temp))
+      return runPageIdbStep('docForRecord', () => docForRecord(temp), ctx)
     }, ctx)
   if (!ownDoc) throw new Error('explicit_restore_owner_scope_missing')
   ctx.docId = ownDoc
@@ -2183,14 +2198,14 @@ const persistInitRecordBrowser = async (temp: encrypt_keys_object): Promise<void
     const raw: string = retainedRaw
     await runShellPageSave(async () => {
       ctx.stage = 'putDocDurable'
-      await runPageIdbStep('putDocDurable', () => retainLockedPageCopy(raw, owner))
+      await runPageIdbStep('putDocDurable', () => retainLockedPageCopy(raw, owner), ctx)
     }, ctx)
   }
   const emptyBase = (!!explicitRestoreOwnerOnly && explicitRestoreTreatAsEmpty) || retainedRaw !== null
   const own = emptyBase ? emptyBaseStores(walletStores(ownDoc)) : walletStores(ownDoc)
   const floorRead = await runShellPageSave(async () => {
     ctx.stage = 'readPageIdb'
-    const probed = await boundedProbeForFloor(own)
+    const probed = await boundedProbeForFloor(own, ctx)
     return readPlainForFloor({ ...own, probeInit: probed })
   }, ctx)
   const plan = planBrowserWrite(floorRead)
@@ -2199,19 +2214,21 @@ const persistInitRecordBrowser = async (temp: encrypt_keys_object): Promise<void
   // H47 (rework L1): the stored-record read inside wrapForDisk (wrapForPersist: one probe, then pure wrapping) is bounded as one step, with the save's retry
   const record = (await runShellPageSave(async () => {
     ctx.stage = 'readPageIdb'
-    const probed = await boundedProbeForFloor(own)
+    const probed = await boundedProbeForFloor(own, ctx)
     return wrapForDisk({ ...own, probeInit: probed }, floored as unknown as Loose)
   }, ctx)) as Loose
   await writeInitObject(record, explicitRestoreOwnerOnly ? ownDoc : undefined, retainedRaw !== null ? { replaceRetained: true } : undefined, ctx)
+  // H47-106: the record is saved: the notice from a slow save clears here (the save that owns the notice is the one that succeeded)
+  clearPersistFailed()
 }
 
 /**
  * H47: the stored-record read of the browser floor check, bounded as one step (5 s). A transient failure is raised for the save's one retry; any other
  * answer is handed back unchanged, so readPlainForFloor folds it exactly as before (its own try/catch sees the same error or value).
  */
-const boundedProbeForFloor = async (stores: WalletStores): Promise<() => Promise<Loose | null>> => {
+const boundedProbeForFloor = async (stores: WalletStores, ctx?: PageSaveCtx): Promise<() => Promise<Loose | null>> => {
   try {
-    const value = await runPageIdbStep('readPageIdb', () => (stores.probeInit ? stores.probeInit() : stores.readInit()))
+    const value = await runPageIdbStep('readPageIdb', () => (stores.probeInit ? stores.probeInit() : stores.readInit()), ctx)
     return async () => value
   } catch (err) {
     if (pageIdbErrorIsTransient(err)) throw err
@@ -3568,7 +3585,7 @@ const pageReadBackForOwner = async (record: encrypt_keys_object): Promise<encryp
  */
 export const persistAndVerifyLocalWallet = async (
   expectedAccountName?: string,
-  options: { explicitRecoveryOwnerOnly?: boolean } = {},
+  options: { explicitRecoveryOwnerOnly?: boolean; keepMemory?: () => boolean } = {},
 ): Promise<encrypt_keys_object> => {
   if (!CoNET_Data?.profiles?.length) {
     throw new Error('[persistAndVerifyLocalWallet] CoNET_Data is empty')
@@ -3643,7 +3660,8 @@ export const persistAndVerifyLocalWallet = async (
     const owner = ownerOfRecord(loaded)
     if (owner && owner === validMnemonicEoa(loaded)) await registerVerifiedOwnerRoute(owner, activeRecordDoc)
   }
-  setCoNET_Data(loaded)
+  // H47-106: a first account whose save was released early keeps the memory copy the user is working on (no overwrite with the saved snapshot)
+  if (!options.keepMemory?.()) setCoNET_Data(loaded)
   return loaded
 }
 
@@ -4514,12 +4532,32 @@ export async function assertUnregisteredBeforeCreate(
  * Test seam for createRecover: the local store probe and the new wallet, which read or write IndexedDB and the key store (not available
  * under jest). Production never passes deps: the defaults are the real functions.
  */
-export type CreateRecoverDeps = { checkStatus: typeof checkStorageWithStatus; createWallet: typeof createOrGetWallet; persist: typeof persistAndVerifyLocalWallet }
+export type CreateRecoverDeps = {
+  checkStatus: typeof checkStorageWithStatus
+  createWallet: typeof createOrGetWallet
+  persist: typeof persistAndVerifyLocalWallet
+  /** H47-106: the active pointer (wallet-active) as a document id; a read that throws is not the base record. */
+  readActivePointer: () => Promise<string | null>
+}
+/** H47-106: the first-account release bound (11 s), counted from the start of the save. */
+const FIRST_ACCOUNT_RELEASE_MS = 11_000
+/** H47-106: true only when the active pointer answers within the bound and names the base record. Slow, failed or other: false. */
+const pointerIsBaseBounded = async (deps: CreateRecoverDeps): Promise<boolean> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const bound = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), PAGE_IDB_STEP_MS)
+  })
+  try {
+    return await Promise.race([deps.readActivePointer().then((doc) => doc === BASE_RECORD_DOC, () => false), bound])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 export const createRecover = async (BeamioName: string, pin: string, options: { mustReuseKey?: boolean; createNewAlongside?: boolean; onboardingScope?: boolean; deps?: Partial<CreateRecoverDeps> } = {}) => {
 	// The test seam is honoured only under the test runner: NODE_ENV is fixed at build time, so a production page cannot pass deps (R78 2.2 (d)).
 	const testSeam = process.env.NODE_ENV === 'test' ? options.deps : undefined
-	const deps: CreateRecoverDeps = { checkStatus: checkStorageWithStatus, createWallet: createOrGetWallet, persist: persistAndVerifyLocalWallet, ...testSeam }
+	const deps: CreateRecoverDeps = { checkStatus: checkStorageWithStatus, createWallet: createOrGetWallet, persist: persistAndVerifyLocalWallet, readActivePointer: () => activeRecordDocId(readDocTitle), ...testSeam }
 	let step = 'createOrGetWallet'
 	const previousWalletCopy = CoNET_Data
 	let creatingBeside = options.createNewAlongside === true
@@ -4550,6 +4588,8 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 		if (source === 'refuse') throw new LocalCreateError('local_wallet_unconfirmed')
 		// the page opened for an existing key never creates a new wallet, even if the store reads as empty now.
 		if (!recoverAllowed(source, options.mustReuseKey === true)) throw new LocalCreateError('existing_key_required')
+		// H47-106: a first account on this device (nothing loaded, the active pointer at the base record) may be released early when its save is slow
+		const firstAccount = local.status === 'empty' && !creatingBeside && !options.createNewAlongside && await pointerIsBaseBounded(deps)
 		const temp = source === 'reuse_local' && local.status === 'loaded'
 			? ensureProfilePrivateKeyArmorFromMnemonic(local.data)
 			: await deps.createWallet('', keptBeside || options.createNewAlongside === true || onboardingPass)
@@ -4609,6 +4649,8 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 		step = 'persist'
 		const tag = BeamioName.trim().replace(/^@+/, '')
 		let persistFailed = false
+		// H47-106: set when the first account's save is released early; the save keeps the memory copy it is given
+		let releasedEarly = false
 		allowRestoreWrite()
 		try {
 			// D (DESIGN-D-r1 §四): the onboarding scope names this new record's owner for this one save only (cleared in finally).
@@ -4616,10 +4658,32 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 				if (tag) {
 					temp.beamio = buildMinimalBeamioFromAccountName(tag)
 					setCoNET_Data(temp)
-					await deps.persist(tag)
 				} else {
 					setCoNET_Data(temp)
-					await deps.persist()
+				}
+				const keepMemory = (): boolean => releasedEarly
+				if (!firstAccount) {
+					if (tag) await deps.persist(tag)
+					else await deps.persist()
+					return
+				}
+				// H47-106: the first account is released after FIRST_ACCOUNT_RELEASE_MS: the create goes on (the recovery code is shown),
+				// and the save keeps running in the background. Its own failure after the release shows the notice.
+				const pending = tag ? deps.persist(tag, { keepMemory }) : deps.persist(undefined, { keepMemory })
+				let releaseTimer: ReturnType<typeof setTimeout> | undefined
+				const released = new Promise<'released'>((resolve) => {
+					releaseTimer = setTimeout(() => resolve('released'), FIRST_ACCOUNT_RELEASE_MS)
+				})
+				let outcome: 'saved' | 'released'
+				try {
+					outcome = await Promise.race([pending.then(() => 'saved' as const), released])
+				} finally {
+					clearTimeout(releaseTimer)
+				}
+				if (outcome === 'released') {
+					releasedEarly = true
+					persistFailed = true
+					pending.catch((err) => setPersistFailed(persistFailureName(err)))
 				}
 			})
 			logRecoverStep('persist', 'ok')
