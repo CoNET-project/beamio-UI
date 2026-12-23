@@ -344,9 +344,10 @@ import {
 } from '@/utils/chatFileMessage'
 import {
 	cancelMediaStart,
-	createStallDetector,
+	createEndWatchdog,
 	END_WATCHDOG,
-	playbackDurationSeconds,
+	finishVoicePlayback,
+	tickEndWatchdog,
 	toggleMediaPlayback,
 	useStableMediaManifest,
 	playbackErrorMessage,
@@ -1154,18 +1155,11 @@ function VoiceMessagePlayer({ manifest: manifestProp, isMe }: { manifest: VoiceM
 	// position sits at its end and does not move for about 1 s is finished here (pause, rewind, Play).
 	useEffect(() => {
 		if (!playing) return
-		const audio = audioRef.current
-		if (!audio) return
-		const durationSec = playbackDurationSeconds(audio.duration, manifest.durationMs)
-		if (durationSec === null) return // no usable length: no time-based judgement
-		const isStalledAtEnd = createStallDetector(durationSec)
+		const watchdog = createEndWatchdog(manifest.durationMs)
 		const timer = window.setInterval(() => {
 			const el = audioRef.current
-			if (!el || el.paused || el.ended) return
-			if (!isStalledAtEnd(el.currentTime)) return
-			el.pause()
-			el.currentTime = 0
-			setPlaying(false)
+			if (!el) return
+			tickEndWatchdog(el, watchdog, () => setPlaying(false))
 		}, END_WATCHDOG.intervalMs)
 		return () => window.clearInterval(timer)
 	}, [playing, url, manifest.durationMs])
@@ -1175,7 +1169,7 @@ function VoiceMessagePlayer({ manifest: manifestProp, isMe }: { manifest: VoiceM
 		if (!audio || !url) return
 		playbackElementRef.current = audio
 		setError(null)
-		void toggleMediaPlayback(audio, 'voice').then(result => {
+		void toggleMediaPlayback(audio, 'voice', { onChange: () => syncPlaying(audio) }).then(result => {
 			if (result.state === 'error') setError(result.message)
 			syncPlaying(audio)
 		})
@@ -1210,7 +1204,7 @@ function VoiceMessagePlayer({ manifest: manifestProp, isMe }: { manifest: VoiceM
 						aria-hidden="true"
 						onPlaying={event => syncPlaying(event.currentTarget)}
 						onPause={event => syncPlaying(event.currentTarget)}
-						onEnded={event => { event.currentTarget.currentTime = 0; setPlaying(false) }}
+						onEnded={event => { finishVoicePlayback(event.currentTarget); setPlaying(false) }}
 						onError={() => setError(playbackErrorMessage('voice', audioRef.current?.error?.code === 4 ? { name: 'NotSupportedError' } : null))}
 					/>
 					<button

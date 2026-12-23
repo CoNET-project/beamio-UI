@@ -20,6 +20,9 @@ export type ToggleResult = { state: 'playing' } | { state: 'paused' } | { state:
 /** Same delay as the video start retry (startVideoFromTap). */
 const START_RETRY_MS = 50
 
+/** A clip this short that has ended inside the start window has played through: it is not replayed. */
+const SHORT_CLIP_SEC = 0.3
+
 /** Sampling of the end watchdog: 250 ms steps, stalled for 4 samples (about 1 s) at the end of the clip. */
 export const END_WATCHDOG = {
 	intervalMs: 250,
@@ -37,7 +40,7 @@ const defaultSchedule: PlaybackScheduler = (cb, ms) => {
 
 type PendingStart = { cancelled: boolean; abort: () => void }
 
-/** One start in flight per element. A tap during a start cancels it, so two starts never run together. */
+/** One start in flight per element (including its 50 ms window). A tap during a start cancels it. */
 const pendingStarts = new WeakMap<object, PendingStart>()
 
 const errorName = (error: unknown): string => (error as { name?: string } | null)?.name || ''
@@ -51,6 +54,11 @@ function isNearEnd(el: PlayableElement): boolean {
 	if (el.ended) return true
 	const duration = el.duration
 	return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 && (el.currentTime ?? 0) >= duration - 0.05
+}
+
+function isShortClipEnded(el: PlayableElement): boolean {
+	const duration = el.duration
+	return el.ended === true && typeof duration === 'number' && Number.isFinite(duration) && duration > 0 && duration <= SHORT_CLIP_SEC
 }
 
 function rewind(el: PlayableElement): void {
@@ -75,17 +83,25 @@ export function cancelMediaStart(el: PlayableElement | null): void {
 	el.pause()
 }
 
+export type ToggleOptions = {
+	schedule?: PlaybackScheduler
+	/** Called as soon as play() settles, so the icon follows the element without waiting for the window. */
+	onChange?: () => void
+}
+
 /**
  * Play when paused, pause when playing. play() is called in the same tick as
  * the tap, so the user gesture still counts.
- * A position at the end is rewound first. A start that is not yet running (an
- * AbortError, or an instant end after play()) is retried once after 50 ms;
- * a NotAllowedError or any other error is reported at once.
+ * A position at the end is rewound first. After play() settles, the 50 ms
+ * window runs and the real state is checked again: a start that is not
+ * running by then (an AbortError, an instant end, a stop inside the window) is
+ * retried once. A clip of 0.3 s or less that has ended inside the window is
+ * not replayed. NotAllowedError and other errors are reported at once.
  */
 export async function toggleMediaPlayback(
 	el: PlayableElement | null,
 	kind: MediaKind,
-	opts: { schedule?: PlaybackScheduler } = {},
+	opts: ToggleOptions = {},
 ): Promise<ToggleResult> {
 	if (!el) return { state: 'error', message: playbackErrorMessage(kind, null) }
 	if (pendingStarts.has(el)) {
@@ -103,29 +119,33 @@ export async function toggleMediaPlayback(
 		if (pendingStarts.get(el) === handle) pendingStarts.delete(el)
 		return result
 	}
+	const schedule = opts.schedule ?? defaultSchedule
+	const notify = () => opts.onChange?.()
 	try {
 		await el.play()
 	} catch (error) {
 		if (handle.cancelled) return finish({ state: 'paused' })
 		if (errorName(error) !== 'AbortError') return finish({ state: 'error', message: playbackErrorMessage(kind, error) })
-		return retryOnce(el, kind, handle, finish, opts.schedule ?? defaultSchedule)
+		notify()
+		return afterWindow(el, kind, handle, finish, notify, schedule)
 	}
 	if (handle.cancelled) {
 		el.pause()
 		return finish({ state: 'paused' })
 	}
-	if (isActivelyPlaying(el)) return finish({ state: 'playing' })
-	return retryOnce(el, kind, handle, finish, opts.schedule ?? defaultSchedule)
+	notify()
+	return afterWindow(el, kind, handle, finish, notify, schedule)
 }
 
-async function retryOnce(
+/** Waits the 50 ms window, then checks the real state: keep it, or retry once. */
+async function afterWindow(
 	el: PlayableElement,
 	kind: MediaKind,
 	handle: PendingStart,
 	finish: (result: ToggleResult) => ToggleResult,
+	notify: () => void,
 	schedule: PlaybackScheduler,
 ): Promise<ToggleResult> {
-	if (el.ended) rewind(el)
 	await new Promise<void>(resolve => {
 		const cancelTimer = schedule(resolve, START_RETRY_MS)
 		handle.abort = () => {
@@ -133,18 +153,39 @@ async function retryOnce(
 			resolve()
 		}
 	})
-	if (handle.cancelled) return finish({ state: 'paused' })
+	if (handle.cancelled) {
+		el.pause()
+		return finish({ state: 'paused' })
+	}
 	if (isActivelyPlaying(el)) return finish({ state: 'playing' })
+	if (isShortClipEnded(el)) return finish({ state: 'paused' })
+	return retryStart(el, kind, handle, finish, notify)
+}
+
+/** The one retry. */
+async function retryStart(
+	el: PlayableElement,
+	kind: MediaKind,
+	handle: PendingStart,
+	finish: (result: ToggleResult) => ToggleResult,
+	notify: () => void,
+): Promise<ToggleResult> {
+	if (el.ended) rewind(el)
 	try {
 		await el.play()
 	} catch (error) {
-		if (handle.cancelled || errorName(error) === 'AbortError') return finish({ state: 'paused' })
+		if (handle.cancelled) {
+			el.pause()
+			return finish({ state: 'paused' })
+		}
+		if (errorName(error) === 'AbortError') return finish({ state: 'paused' })
 		return finish({ state: 'error', message: playbackErrorMessage(kind, error) })
 	}
 	if (handle.cancelled) {
 		el.pause()
 		return finish({ state: 'paused' })
 	}
+	notify()
 	return finish(isActivelyPlaying(el) ? { state: 'playing' } : { state: 'paused' })
 }
 
@@ -175,6 +216,51 @@ export function createStallDetector(durationSec: number): (currentTime: number) 
 		last = currentTime
 		return currentTime >= durationSec - END_WATCHDOG.endToleranceSec && stalled >= END_WATCHDOG.stallSamples
 	}
+}
+
+export type WatchdogSample = { paused: boolean; ended: boolean; currentTime: number; duration: number }
+export type WatchdogVerdict = 'continue' | 'stop' | 'finish'
+
+/**
+ * One watchdog per playing period, fed one sample per tick.
+ * 'stop': paused without ended (a manual pause, or a lost pause event): the icon returns to Play, the position is kept.
+ * 'finish': ended (paused or not), or stalled at the end of the clip: pause, rewind to 0, icon to Play.
+ * The duration is read on every sample. An element duration that is Infinity (MediaRecorder webm) and later finite
+ * switches the time source, and the stall detector is rebuilt on each change.
+ */
+export function createEndWatchdog(manifestDurationMs?: number): (sample: WatchdogSample) => WatchdogVerdict {
+	let durationSec: number | null = null
+	let isStalledAtEnd: ((currentTime: number) => boolean) | null = null
+	return sample => {
+		if (sample.paused && !sample.ended) return 'stop'
+		const next = playbackDurationSeconds(sample.duration, manifestDurationMs)
+		if (next !== durationSec) {
+			durationSec = next
+			isStalledAtEnd = next === null ? null : createStallDetector(next)
+		}
+		if (sample.ended) return 'finish'
+		if (isStalledAtEnd && isStalledAtEnd(sample.currentTime)) return 'finish'
+		return 'continue'
+	}
+}
+
+/** End of a voice message: pause first, then rewind, so an element still running after ended does not resume from the end. */
+export function finishVoicePlayback(el: PlayableElement): void {
+	el.pause()
+	rewind(el)
+}
+
+/** Applies one watchdog sample to the element and reports the icon change through onStop. */
+export function tickEndWatchdog(el: PlayableElement, watchdog: (sample: WatchdogSample) => WatchdogVerdict, onStop: () => void): void {
+	const verdict = watchdog({
+		paused: el.paused,
+		ended: el.ended === true,
+		currentTime: el.currentTime ?? 0,
+		duration: el.duration ?? Number.NaN,
+	})
+	if (verdict === 'continue') return
+	if (verdict === 'finish') finishVoicePlayback(el)
+	onStop()
 }
 
 /**
