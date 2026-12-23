@@ -19,7 +19,7 @@ jest.mock('./pwaWalletSyncTransport', () => ({
 jest.mock('./shellMnemonicSync', () => ({
 	shellMnemonicSync: { sync: jest.fn(async () => ({ kind: 'unavailable', tx: 0 })) },
 }))
-jest.mock('@/services/argon2WorkerBridge', () => ({}))
+jest.mock('@/services/argon2WorkerBridge', () => ({ argon2idAsync: async (_p: Uint8Array, _s: Uint8Array, o: { dkLen: number }) => new Uint8Array(o.dkLen), warmArgon2Worker: () => undefined }))
 jest.mock('./passcode/passcodeWrapStore', () => {
 	const actual = jest.requireActual('./passcode/passcodeWrapStore')
 	return {
@@ -28,7 +28,7 @@ jest.mock('./passcode/passcodeWrapStore', () => {
 	}
 })
 
-type PouchFault = { op: 'get' | 'put'; name: string; status?: number; reason?: string; skip?: number; staleTitle?: string; times: number; hang?: 'none' | 'nothing' | 'land' | 'other' | 'late'; docId?: string }
+type PouchFault = { op: 'get' | 'put'; name: string; status?: number; reason?: string; skip?: number; staleTitle?: string; times: number; hang?: 'none' | 'nothing' | 'land' | 'other' | 'late' | 'hold'; docId?: string }
 
 // the in-memory PouchDB with fault injection (the browser store's I/O boundary). Faults are set per test on globalThis.__pouchFault.
 jest.mock('pouchdb', () => {
@@ -42,6 +42,7 @@ jest.mock('pouchdb', () => {
 		if (f.reason !== undefined) e.reason = f.reason
 		return e
 	}
+	const heldOps = (): Array<() => void> => ((globalThis as { __held?: Array<() => void> }).__held ??= [])
 	function PouchDB(name: string) {
 		if (!dbs.has(name)) dbs.set(name, new Map())
 		const docs = dbs.get(name)!
@@ -68,6 +69,7 @@ jest.mock('pouchdb', () => {
 		return {
 			get: async (id: string) => {
 				const f = fault('get', id)
+				if (f && f.hang === 'hold') return new Promise((resolve, reject) => { heldOps().push(() => { const d = docs.get(id); if (d) resolve({ ...d }); else { const e: { status?: number; name?: string } = new Error('missing'); e.status = 404; e.name = 'not_found'; reject(e) } }) })
 				if (f && f.hang === 'nothing') return new Promise(() => undefined)
 				// L3: the read answers late, with the value it held when it started (a stale continuation)
 				if (f && f.hang === 'late') {
@@ -110,6 +112,7 @@ jest.mock('pouchdb', () => {
 						docs.set(doc._id, { _id: doc._id, _rev: `${cur ? Number(cur._rev.split('-')[0]) + 1 : 1}-o`, title: 'OTHER-WRITER' })
 						return new Promise(() => undefined)
 					}
+					if (f.hang === 'hold') return new Promise((resolve) => { heldOps().push(() => resolve(writeDoc(doc))) })
 					if (f.hang === 'nothing') return new Promise(() => undefined)
 					throw failure(f)
 				}
@@ -504,20 +507,23 @@ describe('H47 shell page save: bounded steps, one transient retry, verify after 
 		expect(persistNotice.isPersistFailed()).toBe(false)
 	})
 
-	it('(B2) browser: a read that never answers is released by the 5 s bound; after the retry it is page_idb_unknown with no write', async () => {
+	it('(B2) browser: both reads hang; the second try only shows the notice and waits (no page_idb_unknown); after unlock it saves once, the notice clears', async () => {
 		await resetBrowser()
-		g.__pouchFault = { op: 'get', name: 'UnknownError', times: Number.POSITIVE_INFINITY, hang: 'nothing' }
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 2, hang: 'hold' }
 		const putsBefore = stats.puts
-		const docsBefore = docCount()
 		const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
-		const res = await settle(mod.persistInitRecord(recWith('bcase2')))
-		expect(res.ok).toBe(false)
-		expect(!res.ok && (res.error as Error).message).toBe('page_idb_unknown')
-		expect(stats.puts).toBe(putsBefore)
-		expect(docCount()).toBe(docsBefore)
-		const lines = warn.mock.calls.map((c) => String(c[0])).filter((t) => t.startsWith('[persistInitRecord] page_idb_unknown'))
-		expect(lines.length).toBe(1)
-		expect(lines[0]).toMatch(/^\[persistInitRecord\] page_idb_unknown stage=docForRecord reason=timeout retried=true sameDoc=false$/)
+		const box = track(mod.persistInitRecord(recWith('bcase2')))
+		await pump(12_000)
+		expect(box.done).toBe(false)
+		expect(stats.closes).toBeGreaterThanOrEqual(1)
+		expect(persistNotice.isPersistFailed()).toBe(true)
+		releaseHeld()
+		await pump(3_000)
+		expect(box.done && box.ok).toBe(true)
+		expect(stats.puts).toBe(putsBefore + 1)
+		expect(storedRecord()?.profiles?.[0]?.nickname).toBe('bcase2')
+		expect(persistNotice.isPersistFailed()).toBe(false)
+		expect(warn.mock.calls.map((c) => String(c[0])).filter((t) => t.startsWith('[persistInitRecord] page_idb_unknown'))).toHaveLength(0)
 		warn.mockRestore()
 	})
 
@@ -529,5 +535,245 @@ describe('H47 shell page save: bounded steps, one transient retry, verify after 
 		expect(!res.ok && (res.error as { name?: string }).name).toBe('InvalidStateError')
 		expect(stats.putAttempts).toBe(1)
 		expect(storedRecord()?.profiles?.[0]?.nickname).not.toBe('bcase3')
+	})
+	// H47-106 (late write, r6): helpers for the held operations, the notice and the account record. Synthetic values only.
+	const realImmediate: (cb: () => void) => unknown = require('timers').setImmediate
+	const releaseHeld = (): void => {
+		g.__pouchFault = null
+		const held = (globalThis as { __held?: Array<() => void> }).__held ?? []
+		;(globalThis as { __held?: Array<() => void> }).__held = []
+		held.forEach((release) => release())
+	}
+	const track = <T,>(p: Promise<T>) => {
+		const box: { done: boolean; ok: boolean; value?: T; error?: unknown } = { done: false, ok: false }
+		p.then(
+			(value) => {
+				box.done = true
+				box.ok = true
+				box.value = value
+			},
+			(error) => {
+				box.done = true
+				box.error = error
+			},
+		)
+		return box
+	}
+	/** Advances fake time in 100 ms steps, letting the awaited chains run between steps. */
+	const pump = async (ms: number): Promise<void> => {
+		for (let t = 0; t < ms; t += 100) {
+			for (let k = 0; k < 100; k++) await Promise.resolve()
+			// WebCrypto (AES-GCM in the create flow) answers from the thread pool: a real macrotask turn lets it land
+			for (let k = 0; k < 3; k++) await new Promise<void>((resolve) => realImmediate(resolve))
+			jest.advanceTimersByTime(100)
+		}
+		for (let k = 0; k < 200; k++) await Promise.resolve()
+	}
+	/** Account keyIDs of every stored record (the page database holds the init document and the account group documents). */
+	const storedKeyIds = (): string[] => {
+		const out: string[] = []
+		for (const docs of pouchDbs.values()) {
+			for (const d of docs.values()) {
+				try {
+					const rec = JSON.parse(Buffer.from(String(d.title ?? ''), 'base64').toString('utf8'))
+					const keyID = rec?.profiles?.[0]?.keyID
+					if (keyID) out.push(String(keyID).toLowerCase())
+				} catch {
+					// not a stored account record
+				}
+			}
+		}
+		return out
+	}
+	/** A save whose reads hang on both tries: the first try is released by the 5 s bound and reconnects; the second try only shows the notice. */
+	const lockedSave = async (tag: string, releaseAtMs: number) => {
+		await resetBrowser()
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 2, hang: 'hold' }
+		const putsBefore = stats.puts
+		const box = track(mod.persistInitRecord(recWith(tag)))
+		await pump(12_000)
+		expect(box.done).toBe(false)
+		expect(persistNotice.isPersistFailed()).toBe(true)
+		await pump(releaseAtMs - 12_000)
+		expect(box.done).toBe(false)
+		releaseHeld()
+		await pump(3_000)
+		expect(box.done && box.ok).toBe(true)
+		expect(stats.puts).toBe(putsBefore + 1)
+		expect(storedRecord()?.profiles?.[0]?.nickname).toBe(tag)
+		expect(persistNotice.isPersistFailed()).toBe(false)
+	}
+	const W = E0.Wallet.fromPhrase(PHRASE_B) as { address: string; privateKey: string }
+	const newWalletStub = async () => ({ mnemonicPhrase: PHRASE_B, profiles: [{ keyID: String(W.address).toLowerCase(), privateKeyArmor: W.privateKey }] })
+	const emptyStub = async () => ({ status: 'empty' })
+	const posts: string[] = []
+	const installFetch = (): void => {
+		posts.length = 0
+		;(globalThis as { fetch?: unknown }).fetch = jest.fn(async (url: unknown) => {
+			if (String(url).includes('/api/addUser')) posts.push(String(url))
+			return { ok: true, status: 200, json: async () => ({ ok: true }) }
+		})
+	}
+	const recoverFirst = (extra: Record<string, unknown>) =>
+		mod.createRecover('synthtag', '123456', { deps: { checkStatus: emptyStub, createWallet: newWalletStub, ...extra } as never })
+
+	it('(B1-r6) browser: a read that never answers is released by the 5 s bound, the reconnect saves it once, and no notice is left', async () => {
+		await resetBrowser()
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 1, hang: 'nothing' }
+		const res = await settle(mod.persistInitRecord(recWith('nb1')))
+		expect(res.ok).toBe(true)
+		expect(stats.closes).toBeGreaterThanOrEqual(1)
+		expect(stats.puts).toBe(1)
+		expect(storedRecord()?.profiles?.[0]?.nickname).toBe('nb1')
+		expect(persistNotice.isPersistFailed()).toBe(false)
+	})
+
+	it('(C-r6) browser: both reads hang for 30 s: the notice shows at once, nothing is given up, and the save lands after the unlock', async () => {
+		await lockedSave('nc30', 30_000)
+	})
+
+	it('(B2-r6) browser: both reads hang for 16 s: the save waits and lands at the unlock, with no give-up', async () => {
+		await lockedSave('nb16', 16_000)
+	})
+
+	it('(later-r6) browser: after the reconnect a later read (after the first try) holds past 5 s: no refusal, the save lands after the unlock', async () => {
+		await resetBrowser()
+		// the first read of the first try (the group document) never answers: the bound releases it and the connection is replaced
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 1, hang: 'nothing' }
+		const box = track(mod.persistInitRecord(recWith('nls')))
+		await pump(5_050)
+		expect(stats.closes).toBeGreaterThanOrEqual(1)
+		// the retry's own record-document read passes (skip 1); the read after it, a later step, never answers
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 1, hang: 'hold', docId: 'init', skip: 1 }
+		await pump(6_000)
+		expect(box.done).toBe(false)
+		expect(persistNotice.isPersistFailed()).toBe(true)
+		releaseHeld()
+		await pump(3_000)
+		expect(box.done && box.ok).toBe(true)
+		expect(storedRecord()?.profiles?.[0]?.nickname).toBe('nls')
+		expect(persistNotice.isPersistFailed()).toBe(false)
+	})
+
+	it('(reject-r6) browser: a real rejection on the second try is still page_idb_unknown, one log line, nothing written', async () => {
+		await resetBrowser()
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 1, hang: 'nothing' }
+		const putsBefore = stats.puts
+		const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+		const box = track(mod.persistInitRecord(recWith('nsr')))
+		await pump(5_050)
+		expect(stats.closes).toBeGreaterThanOrEqual(1)
+		g.__pouchFault = { op: 'get', name: 'InvalidStateError', times: Number.POSITIVE_INFINITY }
+		await pump(3_000)
+		expect(box.done && !box.ok).toBe(true)
+		expect((box.error as Error).message).toBe('page_idb_unknown')
+		expect(stats.puts).toBe(putsBefore)
+		const lines = warn.mock.calls.map((c) => String(c[0])).filter((t) => t.startsWith('[persistInitRecord] page_idb_unknown'))
+		expect(lines).toHaveLength(1)
+		expect(lines[0]).toMatch(/^\[persistInitRecord\] page_idb_unknown stage=docForRecord reason=read_failed retried=true sameDoc=(true|false)$/)
+		warn.mockRestore()
+	})
+
+	it('(tryagain-r6) a Try again pressed while the save is held queues a second save; both land after the unlock, no concurrent write, the notice clears', async () => {
+		await resetBrowser()
+		globals.setCoNET_Data(recWith('nta'))
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 2, hang: 'hold' }
+		const first = track(mod.storeSystemDataAndWait())
+		await pump(12_000)
+		expect(first.done).toBe(false)
+		expect(persistNotice.isPersistFailed()).toBe(true)
+		const again = track(persistNotice.retryPersist())
+		releaseHeld()
+		await pump(5_000)
+		expect(first.done && first.value).toBe(true)
+		expect(again.done && again.value).toBe(true)
+		expect(storedRecord()?.profiles?.[0]?.nickname).toBe('nta')
+		expect(persistNotice.isPersistFailed()).toBe(false)
+	})
+
+	it('(bar-flush-r6) the flush path: held, the notice shows; after the unlock the save lands and the notice clears', async () => {
+		await resetBrowser()
+		globals.setCoNET_Data(recWith('bf'))
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 2, hang: 'hold' }
+		const box = track(mod.flushStoreSystemData())
+		await pump(12_000)
+		expect(box.done).toBe(false)
+		expect(persistNotice.isPersistFailed()).toBe(true)
+		releaseHeld()
+		await pump(3_000)
+		expect(box.done && box.value).toBe(true)
+		expect(storedRecord()?.profiles?.[0]?.nickname).toBe('bf')
+		expect(persistNotice.isPersistFailed()).toBe(false)
+	})
+
+	it('(memory-r6) the late account save does not overwrite the memory copy: a new object set while held stays', async () => {
+		await resetBrowser()
+		globals.setCoNET_Data(recWith('nv1'))
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 2, hang: 'hold' }
+		const box = track(mod.persistAndVerifyLocalWallet(undefined, { keepMemory: () => true } as never))
+		await pump(12_000)
+		globals.setCoNET_Data({ ...recWith('nv2') })
+		releaseHeld()
+		await pump(3_000)
+		expect(box.done && box.ok).toBe(true)
+		expect(globals.CoNET_Data?.profiles?.[0]?.nickname).toBe('nv2')
+	})
+
+	it('(first-r6) a first account whose save is held: the create returns persistFailed at about 11 s, and the save still lands after the unlock', async () => {
+		await resetBrowser()
+		installFetch()
+		mod.chainIdentityRead.read = async () => ({ status: 'no_account' })
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 2, hang: 'hold' }
+		const box = track(recoverFirst({ readActivePointer: async () => 'init' }))
+		await pump(12_000)
+		expect(box.done).toBe(true)
+		expect(box.ok && (box.value as { persistFailed?: boolean }).persistFailed).toBe(true)
+		releaseHeld()
+		await pump(3_000)
+		expect(storedKeyIds()).toContain(String(W.address).toLowerCase())
+	})
+
+	it('(nonfirst-r6) a non-first account whose save is held is not released at 11 s: it waits for the unlock', async () => {
+		await resetBrowser()
+		installFetch()
+		mod.chainIdentityRead.read = async () => ({ status: 'no_account' })
+		const box = track(mod.createRecover('synthtag', '123456', { deps: { checkStatus: async () => ({ status: 'loaded', data: clone(rec) }), createWallet: newWalletStub } as never }))
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 2, hang: 'hold' }
+		await pump(15_000)
+		expect(box.done).toBe(false)
+		releaseHeld()
+		await pump(3_000)
+		expect(box.done && box.ok).toBe(true)
+		expect((box.value as { persistFailed?: boolean }).persistFailed).toBeUndefined()
+	})
+
+	it('(pointer-hang-r6) the account pointer read never answers: after 5 s the create goes on (newUser runs), and it is not released early', async () => {
+		await resetBrowser()
+		installFetch()
+		mod.chainIdentityRead.read = async () => ({ status: 'no_account' })
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 2, hang: 'hold' }
+		const box = track(recoverFirst({ readActivePointer: () => new Promise<string | null>(() => undefined) }))
+		await pump(5_500)
+		expect(posts).toHaveLength(1)
+		await pump(20_000)
+		expect(box.done).toBe(false)
+		releaseHeld()
+		await pump(3_000)
+		expect(box.done && box.ok).toBe(true)
+		expect((box.value as { persistFailed?: boolean }).persistFailed).toBeUndefined()
+	})
+
+	it('(pointer-other-r6) an account pointer naming another document: the create is not released early and waits for the unlock', async () => {
+		await resetBrowser()
+		installFetch()
+		mod.chainIdentityRead.read = async () => ({ status: 'no_account' })
+		g.__pouchFault = { op: 'get', name: 'UnknownError', times: 2, hang: 'hold' }
+		const box = track(recoverFirst({ readActivePointer: async () => 'GROUP_DOC_OTHER' }))
+		await pump(15_000)
+		expect(box.done).toBe(false)
+		releaseHeld()
+		await pump(3_000)
+		expect(box.done && box.ok).toBe(true)
+		expect((box.value as { persistFailed?: boolean }).persistFailed).toBeUndefined()
 	})
 })

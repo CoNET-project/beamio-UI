@@ -188,7 +188,7 @@ describe('no writer puts its snapshot over the record (read-modify-write wiring)
 		expect(writer).toMatch(/const owner = ownerOfRecord\(temp\)/)
 		// H47 (c041be6e): the target is resolved inside the bounded save wrapper (runShellPageSave); the same target is read, planned and written
 		expect(writer).toMatch(/const ownDoc = explicitRestoreOwnerOnly\s*\?\s*explicitRestoreTargetDoc\s*:\s*await runShellPageSave\(/)
-		expect(writer).toContain("return runPageIdbStep('docForRecord', () => docForRecord(temp))")
+		expect(writer).toContain("return runPageIdbStep('docForRecord', () => docForRecord(temp), ctx)")
 		expect(writer).toMatch(/if \(!ownDoc\) throw new Error\('explicit_restore_owner_scope_missing'\)/)
 		expect(writer).toMatch(/const own = emptyBase \? emptyBaseStores\(walletStores\(ownDoc\)\) : walletStores\(ownDoc\)/)
 		expect(writer).toMatch(/const plan = planBrowserWrite\(floorRead\)\s*if \(plan\.action === 'refuse'\) throw new Error\(plan\.code\)/)
