@@ -4589,7 +4589,8 @@ export const createRecover = async (BeamioName: string, pin: string, options: { 
 		// the page opened for an existing key never creates a new wallet, even if the store reads as empty now.
 		if (!recoverAllowed(source, options.mustReuseKey === true)) throw new LocalCreateError('existing_key_required')
 		// H47-106: a first account on this device (nothing loaded, the active pointer at the base record) may be released early when its save is slow
-		const firstAccount = local.status === 'empty' && !creatingBeside && !options.createNewAlongside && await pointerIsBaseBounded(deps)
+		// H47-106 (review r1 M1): the early release is the browser path only; in the shell the first account's save is awaited as before (0.53.104)
+		const firstAccount = !isShellContext() && local.status === 'empty' && !creatingBeside && !options.createNewAlongside && await pointerIsBaseBounded(deps)
 		const temp = source === 'reuse_local' && local.status === 'loaded'
 			? ensureProfilePrivateKeyArmorFromMnemonic(local.data)
 			: await deps.createWallet('', keptBeside || options.createNewAlongside === true || onboardingPass)

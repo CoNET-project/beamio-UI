@@ -585,6 +585,22 @@ describe('H47 shell page save: bounded steps, one transient retry, verify after 
 		}
 		return out
 	}
+	/** accountName of every stored record (H47-106 r1: the first account's record carries the name the create was given). */
+	const storedAccountNames = (): string[] => {
+		const out: string[] = []
+		for (const docs of pouchDbs.values()) {
+			for (const d of docs.values()) {
+				try {
+					const rec = JSON.parse(Buffer.from(String(d.title ?? ''), 'base64').toString('utf8'))
+					const name = rec?.beamio?.accountName
+					if (name) out.push(String(name))
+				} catch {
+					// not a stored account record
+				}
+			}
+		}
+		return out
+	}
 	/** A save whose reads hang on both tries: the first try is released by the 5 s bound and reconnects; the second try only shows the notice. */
 	const lockedSave = async (tag: string, releaseAtMs: number) => {
 		await resetBrowser()
@@ -683,6 +699,9 @@ describe('H47 shell page save: bounded steps, one transient retry, verify after 
 		expect(first.done).toBe(false)
 		expect(persistNotice.isPersistFailed()).toBe(true)
 		const again = track(persistNotice.retryPersist())
+		await pump(1_000)
+		expect(again.done).toBe(false)
+		expect(stats.putAttempts).toBe(0)
 		releaseHeld()
 		await pump(5_000)
 		expect(first.done && first.value).toBe(true)
@@ -728,9 +747,47 @@ describe('H47 shell page save: bounded steps, one transient retry, verify after 
 		await pump(12_000)
 		expect(box.done).toBe(true)
 		expect(box.ok && (box.value as { persistFailed?: boolean }).persistFailed).toBe(true)
+		// the create went on with its memory copy; a new object set now must survive the late save (createRecover passes keepMemory)
+		const cur = globals.CoNET_Data as Loose
+		globals.setCoNET_Data({ ...cur, profiles: [{ ...cur.profiles[0], nickname: 'mem-new' }] })
 		releaseHeld()
-		await pump(3_000)
+		await pump(10_000)
 		expect(storedKeyIds()).toContain(String(W.address).toLowerCase())
+		expect(storedAccountNames()).toContain('synthtag')
+		expect(globals.CoNET_Data?.profiles?.[0]?.nickname).toBe('mem-new')
+	})
+
+	it('(keep-r6) createRecover hands the first account\'s save the account name and a keepMemory that reads true after the early release', async () => {
+		await resetBrowser()
+		installFetch()
+		mod.chainIdentityRead.read = async () => ({ status: 'no_account' })
+		let seen: { tag?: unknown; opts?: { keepMemory?: () => boolean } } = {}
+		const persist = (tag?: unknown, opts?: { keepMemory?: () => boolean }) => {
+			seen = { tag, opts }
+			return new Promise<never>(() => undefined)
+		}
+		const box = track(recoverFirst({ readActivePointer: async () => 'init', persist }))
+		await pump(12_000)
+		expect(box.done).toBe(true)
+		expect(seen.tag).toBe('synthtag')
+		expect(typeof seen.opts?.keepMemory).toBe('function')
+		expect(seen.opts?.keepMemory?.()).toBe(true)
+	})
+
+	it('(shell-15s-r6) shell build: a first account whose save is slow is not released at 11 s; the create waits for the save and returns no persistFailed', async () => {
+		await resetBrowser()
+		installFetch()
+		mod.chainIdentityRead.read = async () => ({ status: 'no_account' })
+		g.__shellMode = true
+		const slowSave = (tag: string | undefined, o: unknown) =>
+			new Promise<void>((resolve) => setTimeout(resolve, 30_000)).then(() => { void tag; void o })
+		const box = track(mod.createRecover('synthtag', '123456', { deps: { checkStatus: emptyStub, createWallet: newWalletStub, readActivePointer: async () => 'init', persist: slowSave as never } as never }))
+		await pump(15_000)
+		expect(box.done).toBe(false)
+		expect(persistNotice.isPersistFailed()).toBe(false)
+		await pump(20_000)
+		expect(box.done && box.ok).toBe(true)
+		expect((box.value as { persistFailed?: boolean }).persistFailed).toBeUndefined()
 	})
 
 	it('(nonfirst-r6) a non-first account whose save is held is not released at 11 s: it waits for the unlock', async () => {
